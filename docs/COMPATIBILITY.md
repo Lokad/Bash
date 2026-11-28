@@ -1004,6 +1004,7 @@ with a file input redirection checks its syntax in the caller and
 returns status 1 if that check fails.
 An incomplete top-level `$((` keeps the accumulated trace prefix.
 An incomplete top-level `$[` appends the decoded prompt to that prefix.
+A backtick reached as the final decoded prompt byte is literal.
 Command substitutions and loaded readers repeat
 the leading prefix byte with depth.
 `\#` counts executed top-level file-reader units. Calls and nested readers share the

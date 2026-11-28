@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Treat a final `PS4` backtick as literal after prompt decoding.
 - Recover reached modern command substitutions after a `PS4` scan error.
 - Propagate terminal `PS4` failures before the traced command executes.
 - Match `PIPESTATUS` publication during arithmetic and parameter errors in `PS4`.

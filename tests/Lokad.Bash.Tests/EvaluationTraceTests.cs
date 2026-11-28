@@ -660,6 +660,47 @@ public sealed class EvaluationTraceTests
     }
 
     [Theory]
+    [InlineData(false, "`", "")]
+    [InlineData(true, "`", "")]
+    [InlineData(false, "\\140", "")]
+    [InlineData(true, "\\140", "")]
+    [InlineData(false, "`printf body``", "body")]
+    [InlineData(true, "`printf body``", "body")]
+    public async Task FinalTraceBacktickIsLiteralAfterDecoding(bool prepared, string suffix, string captured)
+    {
+        var script = $$"""
+            value=seen
+            PS4='$value:[{{suffix}}'
+            set -ex
+            : reached
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal($"seen:[{captured}`: reached\n", host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FinalTraceBacktickRetainsEarlierCaptureEffects(bool prepared)
+    {
+        const string script = """
+            PS4='[$(printf once >>marks; printf body)`'
+            set -x
+            : reached
+            """;
+
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("[body`: reached\n", host.StandardError.TextContent);
+        Assert.Equal("once", host.ReadFile("/marks"));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(false, "$value:[$((4+2", 0, "seen:[: reached\n")]
     [InlineData(true, "$value:[$((4+2", 0, "seen:[: reached\n")]
     [InlineData(false, "$value:[$[4+2", 0, "seen:[$value:[$[4+2: reached\n")]

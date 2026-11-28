@@ -977,7 +977,8 @@ internal static partial class WordExpansion
                 }
             }
 
-            if (value == (byte)'`'
+            // A final backtick in the decoded trace prompt is literal.
+            if (value == (byte)'`' && (reader != SegmentReader.TracePrefix || index + 1 < length)
                 && quoteContext is ExpansionQuoteContext.Unquoted or ExpansionQuoteContext.HereDocument)
             {
                 var legacyStatus = ScanCommandSubstitution(content, index, scope.Effects.Memory.Workspace,
