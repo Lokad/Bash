@@ -828,9 +828,11 @@ buffer remains admitted through the single descriptor write. Prompt escapes
 decode before expansion. With `promptvars` enabled, only prefixes with
 remaining expansion syntax enter the word reader. That expansion saves the
 command and capture statuses and suppresses tracing during its own
-substitutions. Decoded prompt storage stays admitted through expansion and
-the write, since the expanded prefix can borrow a decoded slice. File-reader
-units advance one counter before execution. Forked evaluators inherit that
+substitutions. It uses the decoded input when ordinary word expansion
+fails, preserving any effects already reached. Decoded prompt storage
+stays admitted through expansion and the write, since either path can
+borrow it. File-reader units advance one counter before execution.
+Forked evaluators inherit that
 counter and loaded readers reuse it. Each trace resolves its destination in
 the active logical descriptor table. Unsetting `BASH_XTRACEFD` closes its mapping through the
 same descriptor ownership and alias checks as other persistent changes.

@@ -986,8 +986,10 @@ closes the selected descriptor and restores default routing.
 arithmetic, and command expansion once per record, including when stderr is
 closed. `shopt -u promptvars` leaves decoded prompt bytes literal. Hosted
 launches accept `+O promptvars` and `-O promptvars`. An empty or unset
-`PS4` produces no prefix. Command
-substitutions and loaded readers repeat the leading prefix byte with depth.
+`PS4` produces no prefix. Arithmetic evaluation errors and ordinary parameter
+expansion errors report through stderr and display the decoded prefix, then
+the traced command proceeds. Command substitutions and loaded readers repeat
+the leading prefix byte with depth.
 `\#` counts executed top-level file-reader units. Calls and nested readers share the
 current number, and hosted `bash -c` starts at zero. Three-digit octal
 escapes decode before parameter and command expansion. `\s` shows the

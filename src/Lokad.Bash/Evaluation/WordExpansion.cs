@@ -31,7 +31,7 @@ internal static partial class WordExpansion
         await ExpandSegmentAsync(source, syntax: null, scope, builder, allowWordSplitting: false,
             globQuoted: true, ExpansionQuoteContext.HereDocument, new WordPosition(0, 0),
             assignment: null, originalWord: null, SegmentReader.TracePrefix, inheritAssignmentTildes: false).ConfigureAwait(false);
-        return scope.CanExpand ? ExpandedWord.JoinValuesWithSpaces(builder.Build(), scope.Effects.Memory) : ShellValue.Empty;
+        return scope.CanExpand ? ExpandedWord.JoinValuesWithSpaces(builder.Build(), scope.Effects.Memory) : source.ToValue();
     }
 
     internal static Task<IReadOnlyList<ExpandedWord>> ExpandHereInputAsync(
@@ -1269,6 +1269,13 @@ internal static partial class WordExpansion
                 if (parameterScan.MissingReachedArithmeticParenthesis)
                 {
                     await ReportMissingReachedParenthesisAsync().ConfigureAwait(false);
+                    return null;
+                }
+                if (reader == SegmentReader.TracePrefix && parameterStatus is BracedParameterScanStatus.Unterminated
+                    or BracedParameterScanStatus.UnterminatedOperand or BracedParameterScanStatus.MissingBraceAfterSelector)
+                {
+                    await ReportWordSyntaxAsync(content.ToValue(), WordSyntaxFailure.BadSubstitution, scope, hereDocument: true)
+                        .ConfigureAwait(false);
                     return null;
                 }
                 if (subscriptFailure == ParameterSubscriptFailure.Nested)

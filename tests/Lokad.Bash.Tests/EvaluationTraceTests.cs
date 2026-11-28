@@ -342,6 +342,68 @@ public sealed class EvaluationTraceTests
             host.StandardError.TextContent);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TracePromptArithmeticFailureKeepsDecodedBytesAndEarlierEffects(bool prepared)
+    {
+        const string script = """
+            BASH_ARGV0='path/$display'
+            PS4='[\101:\s:$(printf once >>marks; printf before):$((1 / 0)):$(printf late >unreached)] '
+            set -ex
+            printf reached
+            """;
+
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("reached", host.StandardOutput.TextContent);
+        Assert.Equal("line 4: 1 / 0: division by 0 (error token is \"0\")\n"
+            + "[A:\\$display:$(printf once >>marks; printf before):$((1 / 0)):$(printf late >unreached)] printf reached\n",
+            host.StandardError.TextContent);
+        Assert.Equal("once", host.ReadFile("/marks"));
+        Assert.False(host.FileExists("/unreached"));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TracePromptReportsUnclosedParameterAgainstTheDecodedPrefix(bool prepared)
+    {
+        const string script = """
+            value=seen
+            PS4='[\101:$value:${missing:-fallback'
+            set -x
+            : reached
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("line 4: [A:$value:${missing:-fallback: bad substitution\n[A:$value:${missing:-fallback: reached\n",
+            host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TracePromptNounsetFailurePreservesTheCommandAndItsStatus(bool prepared)
+    {
+        const string script = """
+            PS4='[$missing] '
+            set -ux
+            false
+            printf '%s\n' "$?"
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("1\n", host.StandardOutput.TextContent);
+        Assert.Equal("line 3: missing: unbound variable\n[$missing] false\n"
+            + "line 4: missing: unbound variable\n[$missing] printf '%s\\n' 1\n", host.StandardError.TextContent);
+    }
+
     private static async Task<int> RunAsync(string script, TestHost host, bool prepared)
     {
         if (!prepared)
