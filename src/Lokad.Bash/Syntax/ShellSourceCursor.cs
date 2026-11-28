@@ -844,6 +844,7 @@ internal sealed class ShellScanContext
     internal bool PreserveDelimiterLookahead { get; set; }
     internal bool RetainCaptureLookahead { get; set; }
     internal bool RetainCaptureEofDelimiter { get; init; }
+    internal bool ReadPromptSubstitution { get; init; }
     internal bool ReadArithmeticExpansionComments { get; set; }
     internal bool ReadHereDocumentArithmeticDelimiters { get; set; }
     internal bool MissingReachedArithmeticParenthesis { get; set; }

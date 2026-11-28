@@ -995,6 +995,15 @@ required parameter, unbound parameter or invalid braced expansion can
 terminate before the trace write. EXIT runs through the active descriptors
 with tracing disabled. A readonly parameter-default write also terminates
 when `errexit` is disabled.
+For a recoverable malformed modern substitution, the trace records the scan
+diagnostic and evaluates the recovered input in complete reader units.
+Completed units can contribute output and side effects before the rejected
+unit. The trace uses the partial prefix and any remaining prompt text.
+A fatal capture scan returns status 2. A recovered body that starts
+with a file input redirection checks its syntax in the caller and
+returns status 1 if that check fails.
+An incomplete top-level `$((` keeps the accumulated trace prefix.
+An incomplete top-level `$[` appends the decoded prompt to that prefix.
 Command substitutions and loaded readers repeat
 the leading prefix byte with depth.
 `\#` counts executed top-level file-reader units. Calls and nested readers share the

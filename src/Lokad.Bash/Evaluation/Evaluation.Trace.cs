@@ -239,6 +239,8 @@ public sealed partial class Evaluation
         ExpansionFailure? GetTracePrefixFailure(ExpansionErrorKind kind)
         {
             var failure = _state.FatalExpansion;
+            if (failure is { Kind: ExpansionFailureKind.TracePrefix })
+                return failure;
             if (failure is { Kind: ExpansionFailureKind.ParameterDefaultAssignment })
                 return new ExpansionFailure(ExpansionFailureKind.TracePrefix, _state.ErrexitEnabled ? 1 : 2);
             if (failure is { InTraceOperand: true } operand)
@@ -262,6 +264,35 @@ public sealed partial class Evaluation
             leading[..depth].Fill(prefix[0]);
             prefix.CopyTo(leading[depth..]);
         }
+    }
+
+    internal async Task<bool> ReportTraceSubstitutionFailureAsync(ParserFailure failure, ShellSource source,
+        int payloadStart, ScopedEvaluation scope)
+    {
+        var errexit = _state.ErrexitEnabled;
+        if (failure.UnexpectedToken is { } token)
+            await ReportExpandedCaptureTokenAsync(token, source, scope, errexit).ConfigureAwait(false);
+        else if (failure.UnclosedDelimiter is { } eof)
+        {
+            var line = Math.Max(1, HereDocumentExpansionLine(scope)) + 1 + eof.LineAdvance
+                + source.AsSpan(payloadStart, eof.ReadPosition - payloadStart).Count((byte)'\n');
+            await ReportUnclosedDelimiterAsync(eof, line, scope.Context.DiagnosticName, SyntaxDiagnosticOrigin.CommandSubstitution,
+                SyntaxDiagnosticDetail.Complete).ConfigureAwait(false);
+        }
+
+        if (!errexit && !failure.IsNestedSubstitution)
+            return true;
+        SetFatalExpansionError(new ExpansionFailure(ExpansionFailureKind.TracePrefix, 2));
+        return false;
+    }
+
+    internal async Task ReportRecoveredInputCaptureFailureAsync(ParserFailure failure, ShellSource source, ScopedEvaluation scope)
+    {
+        if (failure.UnexpectedToken is { } token)
+            await ReportExpandedCaptureTokenAsync(token, source, scope, brief: false).ConfigureAwait(false);
+        else
+            await ReportSyntaxErrorAsync(failure.Error).ConfigureAwait(false);
+        SetFatalExpansionError(new ExpansionFailure(ExpansionFailureKind.TracePrefix, 1));
     }
 
     private async Task ApplyTraceDescriptorAsync(ScopedEvaluation scope)

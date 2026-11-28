@@ -6903,12 +6903,7 @@ public sealed partial class Evaluation : IFileTester
                 scope.Context.DiagnosticName, origin, SyntaxDiagnosticDetail.Complete).ConfigureAwait(false);
         }
         else if (failure is { Kind: ParserFailureKind.SubstitutionGrammar, UnexpectedToken: { } token })
-        {
-            var line = GetCaptureDiagnosticLine(token, source.Bytes, HereDocumentExpansionLine(scope));
-            var detail = ReaderErrexitEnabled(scope) ? SyntaxDiagnosticDetail.WithoutSourceLine : SyntaxDiagnosticDetail.Complete;
-            await ReportUnexpectedSyntaxAsync(TrimCaptureDiagnosticLine(token, source.Bytes), scope.Context.DiagnosticName,
-                SyntaxDiagnosticOrigin.CommandSubstitution, line, detail).ConfigureAwait(false);
-        }
+            await ReportExpandedCaptureTokenAsync(token, source, scope, ReaderErrexitEnabled(scope)).ConfigureAwait(false);
         else if (failure?.ArithmeticForHeader is { CaptureLine: > 0 } header)
         {
             var line = HereDocumentExpansionLine(scope) + header.CaptureLine;
@@ -6933,6 +6928,14 @@ public sealed partial class Evaluation : IFileTester
         if (interruptedCapture)
             _state.SuppressTemporaryLookup = true;
         _state.SetExpansionError(1, kind);
+    }
+
+    private Task ReportExpandedCaptureTokenAsync(UnexpectedSyntax token, ShellSource source, ScopedEvaluation scope, bool brief)
+    {
+        var line = GetCaptureDiagnosticLine(token, source.Bytes, HereDocumentExpansionLine(scope));
+        var detail = brief ? SyntaxDiagnosticDetail.WithoutSourceLine : SyntaxDiagnosticDetail.Complete;
+        return ReportUnexpectedSyntaxAsync(TrimCaptureDiagnosticLine(token, source.Bytes), scope.Context.DiagnosticName,
+            SyntaxDiagnosticOrigin.CommandSubstitution, line, detail);
     }
 
     internal Task ReportHereDocumentCaptureWarningsAsync(IReadOnlyList<HereDocumentWarning> warnings, ScopedEvaluation scope) =>

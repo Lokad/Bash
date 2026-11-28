@@ -610,7 +610,7 @@ public static class Parser
                 return ShellScanStatus.Invalid;
             }
 
-            if (reachedEnd && tokenizer.AllowEofHereDocuments)
+            if (reachedEnd && (tokenizer.AllowEofHereDocuments || context.ReadPromptSubstitution))
             {
                 error = new ParserFailure(new SyntaxError("Unterminated command substitution.", start), ParserFailureKind.Delimiter)
                 {

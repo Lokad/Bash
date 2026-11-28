@@ -177,8 +177,12 @@ public sealed partial class Evaluation
             {
                 case ScriptCommand scriptCommand:
                     return ApplyNegation(await EvaluateCommandUnitsAsync(scriptCommand.Source, scope,
-                            scriptCommand.SourceReader == ScriptCommand.Reader.LegacyCapture
-                                ? ScriptExecutionKind.LegacyCapture : ScriptExecutionKind.Root,
+                            scriptCommand.SourceReader switch
+                            {
+                                ScriptCommand.Reader.LegacyCapture => ScriptExecutionKind.LegacyCapture,
+                                ScriptCommand.Reader.RecoveredCapture => ScriptExecutionKind.RecoveredCapture,
+                                _ => ScriptExecutionKind.Root
+                            },
                             scriptCommand.SourceReader != ScriptCommand.Reader.Root ? SyntaxDiagnosticOrigin.CommandSubstitution
                                 : scope.Context.SourceMemory?.Kind == SourceMemory.ReaderKind.CommandString ? SyntaxDiagnosticOrigin.CommandString
                                 : SyntaxDiagnosticOrigin.Script)

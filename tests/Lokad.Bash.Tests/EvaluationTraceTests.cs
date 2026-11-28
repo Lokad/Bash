@@ -568,6 +568,160 @@ public sealed class EvaluationTraceTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData(false, "\\n", true)]
+    [InlineData(true, "\\n", true)]
+    [InlineData(false, "; ", false)]
+    [InlineData(true, "; ", false)]
+    public async Task RecoveredTraceCaptureExecutesOnlyEarlierCompleteUnits(bool prepared, string separator, bool completedUnit)
+    {
+        var script = $$"""
+            PS4='[$(printf once >>marks; printf body{{separator}}if)] '
+            set -x
+            : reached
+            """;
+
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        var line = completedUnit ? "if)] " : "printf once >>marks; printf body; if)] ";
+        var first = completedUnit ? 5 : 4;
+        Assert.Equal($"command substitution: line {first}: syntax error near unexpected token `)'\n"
+            + $"command substitution: line {first}: `{line}'\n"
+            + $"command substitution: line {first - 1}: syntax error near unexpected token `)'\n"
+            + $"command substitution: line {first - 1}: `{line[..^1]}'\n"
+            + (completedUnit ? "[body: reached\n" : "[: reached\n"), host.StandardError.TextContent);
+        if (completedUnit)
+            Assert.Equal("once", host.ReadFile("/marks"));
+        else
+            Assert.False(host.FileExists("/marks"));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false, "printf once >unreached\\nif", "-ex", "")]
+    [InlineData(true, "printf once >unreached\\nif", "-ex", "")]
+    [InlineData(false, "printf $(if)", "-x", "command substitution: line 5: `printf $(if))] '\n")]
+    [InlineData(true, "printf $(if)", "-x", "command substitution: line 5: `printf $(if))] '\n")]
+    public async Task FatalTraceCaptureSyntaxRunsExitWithoutExecutingItsPayload(
+        bool prepared, string payload, string flags, string detail)
+    {
+        var script = $$"""
+            trap 'printf "exit:%s\n" "$?"' EXIT
+            PS4='[$({{payload}})] '
+            set {{flags}}
+            : || printf alternative
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(2, await RunAsync(script, host, prepared));
+        Assert.Equal("exit:2\n", host.StandardOutput.TextContent);
+        Assert.Equal($"command substitution: line {(detail.Length == 0 ? 6 : 5)}: syntax error near unexpected token `)'\n"
+            + detail, host.StandardError.TextContent);
+        Assert.False(host.FileExists("/unreached"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MalformedTraceCaptureInParameterOperandKeepsDecodedPrefix(bool prepared)
+    {
+        const string script = """
+            PS4='[${missing:-$(if)}] '
+            set -x
+            : reached
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("command substitution: line 4: syntax error near unexpected token `)'\n"
+            + "command substitution: line 4: `if)}] '\n"
+            + "line 3: [${missing:-$(if)}] : bad substitution\n"
+            + "[${missing:-$(if)}] : reached\n", host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false, "printf data", "-x", "command substitution: line 5: unexpected EOF while looking for matching `)'\n[dat: reached\n")]
+    [InlineData(true, "printf data", "-x", "command substitution: line 5: unexpected EOF while looking for matching `)'\n[dat: reached\n")]
+    [InlineData(false, "", "-ex", "[: reached\n")]
+    [InlineData(true, "", "-ex", "[: reached\n")]
+    public async Task EndOfInputInTraceCaptureUsesReachedSpelling(bool prepared, string payload, string flags, string trace)
+    {
+        var script = $$"""
+            PS4='[$({{payload}}'
+            set {{flags}}
+            : reached
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal(trace, host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false, "$value:[$((4+2", 0, "seen:[: reached\n")]
+    [InlineData(true, "$value:[$((4+2", 0, "seen:[: reached\n")]
+    [InlineData(false, "$value:[$[4+2", 0, "seen:[$value:[$[4+2: reached\n")]
+    [InlineData(true, "$value:[$[4+2", 0, "seen:[$value:[$[4+2: reached\n")]
+    [InlineData(false, "[${missing:-$((4+2}", 1, "line 4: [${missing:-$((4+2}: bad substitution\n")]
+    [InlineData(true, "[${missing:-$((4+2}", 1, "line 4: [${missing:-$((4+2}: bad substitution\n")]
+    public async Task UnclosedTraceArithmeticUsesTheReachedPromptForm(bool prepared, string prefix, int status, string trace)
+    {
+        var script = $$"""
+            value=seen
+            PS4='{{prefix}}'
+            set -ex
+            : reached
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(status, await RunAsync(script, host, prepared));
+        Assert.Equal(trace, host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false, "", 5)]
+    [InlineData(true, "", 5)]
+    [InlineData(false, ":\\n", 6)]
+    [InlineData(true, ":\\n", 6)]
+    public async Task RecoveredTraceCaptureReadsItsTerminalInput(bool prepared, string earlierUnit, int line)
+    {
+        var script = $$"""
+            PS4='[$({{earlierUnit}}<input '
+            set -x
+            : reached
+            """;
+
+        await using var host = new TestHost();
+        host.AddFile("/input", "data\n");
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal($"command substitution: line {line}: unexpected EOF while looking for matching `)'\n[data: reached\n",
+            host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MalformedRecoveredInputCaptureStopsDuringCallerLookahead(bool prepared)
+    {
+        const string script = """
+            PS4='[$(<input\nif)] '
+            set -x
+            : reached
+            """;
+
+        await using var host = new TestHost();
+        host.AddFile("/input", "data\n");
+        Assert.Equal(1, await RunAsync(script, host, prepared));
+        Assert.Equal("command substitution: line 5: syntax error near unexpected token `)'\n"
+            + "command substitution: line 5: `if)] '\n"
+            + "command substitution: line 5: syntax error near unexpected token `)'\n"
+            + "command substitution: line 5: `if)]'\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     private static async Task<int> RunAsync(string script, TestHost host, bool prepared)
     {
         if (!prepared)

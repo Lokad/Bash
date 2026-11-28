@@ -39,6 +39,9 @@ internal abstract record CommandSubstitutionSyntax(ShellSource Source)
     {
         internal bool MissingReachedParenthesis { get; init; }
     }
+
+    /// <summary>Reached input to execute in complete units after a recoverable prompt scan error.</summary>
+    internal sealed record Recovered(ShellSource SourceText) : CommandSubstitutionSyntax(SourceText);
 }
 
 /// <summary>Known syntax failures when Bash rereads the spelling of a parsed substitution.</summary>

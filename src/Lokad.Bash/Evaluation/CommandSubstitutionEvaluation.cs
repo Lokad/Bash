@@ -22,6 +22,28 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
             {
                 if (script is CommandSubstitutionSyntax.Parsed retained)
                     parsed = retained.Script;
+                else if (script is CommandSubstitutionSyntax.Recovered recovered)
+                {
+                    if (StartsWithInput(recovered.Source))
+                    {
+                        // The file shortcut checks its whole input in the caller before selecting an open.
+                        parsedMemory = CreateParseOwner();
+                        var scanner = new ShellScanContext
+                        {
+                            SyntaxMemory = parsedMemory.SyntaxMemory, ReadsCommandString = true, RetainCaptureEofDelimiter = true,
+                            RetainAuthoredReader = recovered.Source.AsSpan().Contains((byte)'\n')
+                        };
+                        if (!Parser.TryParseScript(recovered.Source.Bytes, scanner, out var input, out var failure))
+                        {
+                            await outer.ReportRecoveredInputCaptureFailureAsync(failure, recovered.Source, scope).ConfigureAwait(false);
+                            return new CommandSubstitutionResult(ShellValue.Empty, 1, IgnoredNuls: false);
+                        }
+                        parsed = input;
+                        scope = scope with { Context = scope.Context.WithSourceMemory(parsedMemory) };
+                    }
+                    else
+                        parsed = new ParsedScript([new ScriptCommand(recovered.Source) { SourceReader = ScriptCommand.Reader.RecoveredCapture }]);
+                }
                 else if (script is CommandSubstitutionSyntax.AdjacentSubshell adjacent)
                     parsed = new ParsedScript([new ScriptCommand(adjacent.Source) { SourceReader = ScriptCommand.Reader.AdjacentCapture }]);
                 else if (script is CommandSubstitutionSyntax.Legacy legacy)
@@ -153,13 +175,7 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
             last = list.Right;
         }
 
-        while (last is NegatedCommand negated)
-            last = negated.Inner;
-        if (last is not SimpleCommand
-            {
-                Assignments.Count: 0, Words.Count: 0,
-                Redirections: [{ Kind: RedirectionKind.Input, FileDescriptor: null or 0, VariableName.Length: 0 }]
-            } input)
+        if (SelectInputCommand(last) is not { } input)
             return null;
 
         if (rendered)
@@ -183,13 +199,7 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
             return input;
         }
 
-        var bytes = script.Source.AsSpan();
-        var prefix = bytes.TrimStart(" \t\n"u8);
-        while (prefix.StartsWith("\\\n"u8))
-            prefix = prefix[2..].TrimStart(" \t\n"u8);
-        var startsWithInput = prefix is [(byte)'<', var next, ..] && next is not ((byte)'<' or (byte)'>' or (byte)'&');
-
-        var suffix = bytes[parsed.LastCommandEnd..].TrimStart(" \t"u8);
+        var suffix = script.Source.AsSpan()[parsed.LastCommandEnd..].TrimStart(" \t"u8);
         if (suffix.StartsWith(";"u8))
             suffix = suffix[1..].TrimStart(" \t"u8);
         // The reader consumes an inline comment with its unit. A separate comment or blank line
@@ -201,8 +211,27 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
         }
         if (suffix is not ([] or [(byte)'\n']))
             return null;
-        readInCaller = startsWithInput;
+        readInCaller = StartsWithInput(script.Source);
         return input;
+    }
+
+    internal static SimpleCommand? SelectInputCommand(ICommand command)
+    {
+        while (command is NegatedCommand negated)
+            command = negated.Inner;
+        return command is SimpleCommand
+        {
+            Assignments.Count: 0, Words.Count: 0,
+            Redirections: [{ Kind: RedirectionKind.Input, FileDescriptor: null or 0, VariableName.Length: 0 }]
+        } input ? input : null;
+    }
+
+    private static bool StartsWithInput(ShellSource source)
+    {
+        var prefix = source.AsSpan().TrimStart(" \t\n"u8);
+        while (prefix.StartsWith("\\\n"u8))
+            prefix = prefix[2..].TrimStart(" \t\n"u8);
+        return prefix is [(byte)'<', var next, ..] && next is not ((byte)'<' or (byte)'>' or (byte)'&');
     }
 }
 

@@ -981,7 +981,7 @@ internal static partial class WordExpansion
                 && quoteContext is ExpansionQuoteContext.Unquoted or ExpansionQuoteContext.HereDocument)
             {
                 var legacyStatus = ScanCommandSubstitution(content, index, scope.Effects.Memory.Workspace,
-                    scope.ExpansionOrigin,
+                    scope.ExpansionOrigin, readPromptSubstitution: false,
                     out var legacyScript, out var legacyEndIndex, out var legacyError);
                 if (legacyStatus == ShellScanStatus.Complete)
                 {
@@ -1144,7 +1144,7 @@ internal static partial class WordExpansion
             var endIndex = index;
             var commandStatus = arithmeticStatus == ShellScanStatus.NotFound
                 ? ScanCommandSubstitution(content, index, scope.Effects.Memory.Workspace,
-                    scope.ExpansionOrigin, out script, out endIndex, out commandError)
+                    scope.ExpansionOrigin, reader == SegmentReader.TracePrefix, out script, out endIndex, out commandError)
                 : ShellScanStatus.NotFound;
             if (commandStatus == ShellScanStatus.Complete)
             {
@@ -1158,12 +1158,32 @@ internal static partial class WordExpansion
                 index = endIndex;
                 continue;
             }
+            if (reader == SegmentReader.TracePrefix && commandError is { } rejected
+                && TryGetPromptCaptureRead(rejected, content, index, out var payloadStart, out var readEnd))
+            {
+                if (payloadStart == length)
+                    return null;
+                if (!await scope.Effects.ReportTraceSubstitutionFailureAsync(rejected, content, payloadStart, scope).ConfigureAwait(false))
+                    return null;
+                // The reader returns the consumed string before its last byte.
+                if (readEnd - payloadStart > 1)
+                    await ExpandCommandSubstitutionAsync(new CommandSubstitutionSyntax.Recovered(
+                            content.Slice(payloadStart, readEnd - payloadStart - 1)), scope, output, allowWordSplitting, globQuoted)
+                        .ConfigureAwait(false);
+                index = readEnd - 1;
+                continue;
+            }
             if (quoteContext == ExpansionQuoteContext.HereDocument
                 && (commandStatus is ShellScanStatus.Incomplete or ShellScanStatus.Invalid
                     || arithmeticStatus is ShellScanStatus.Incomplete or ShellScanStatus.Invalid))
             {
                 if (arithmeticError is { Kind: ParserFailureKind.HereDocumentArithmeticDelimiter, UnclosedDelimiter: { } missing })
-                    await ReportHereDocumentArithmeticDelimiterAsync(missing).ConfigureAwait(false);
+                {
+                    if (reader != SegmentReader.TracePrefix)
+                        await ReportHereDocumentArithmeticDelimiterAsync(missing).ConfigureAwait(false);
+                    else if (missing.Delimiter == ']')
+                        output.AppendSource(content, globQuoted);
+                }
                 else
                     await scope.Effects.RejectHereDocumentSubstitutionAsync(
                         commandStatus == ShellScanStatus.NotFound ? arithmeticStatus : commandStatus, commandError ?? arithmeticError,
@@ -1272,8 +1292,10 @@ internal static partial class WordExpansion
                     await ReportMissingReachedParenthesisAsync().ConfigureAwait(false);
                     return null;
                 }
-                if (reader == SegmentReader.TracePrefix && parameterStatus is BracedParameterScanStatus.Unterminated
-                    or BracedParameterScanStatus.UnterminatedOperand or BracedParameterScanStatus.MissingBraceAfterSelector)
+                if (reader == SegmentReader.TracePrefix
+                    && (parameterStatus is BracedParameterScanStatus.Unterminated or BracedParameterScanStatus.UnterminatedOperand
+                        or BracedParameterScanStatus.MissingBraceAfterSelector
+                        || parameterError is { Kind: ParserFailureKind.HereDocumentArithmeticDelimiter }))
                 {
                     await ReportWordSyntaxAsync(content.ToValue(), WordSyntaxFailure.BadSubstitution, scope, hereDocument: true)
                         .ConfigureAwait(false);
@@ -1306,7 +1328,15 @@ internal static partial class WordExpansion
                     }
                     if (quoteContext == ExpansionQuoteContext.HereDocument)
                     {
-                        if (parameterError is { Kind: ParserFailureKind.HereDocumentArithmeticDelimiter, UnclosedDelimiter: { } missing })
+                        if (reader == SegmentReader.TracePrefix
+                            && parameterError is { Kind: ParserFailureKind.SubstitutionGrammar, UnexpectedToken: { } token })
+                        {
+                            if (await scope.Effects.ReportTraceSubstitutionFailureAsync(parameterError, content, token.CapturePayloadStart, scope)
+                                .ConfigureAwait(false))
+                                await ReportWordSyntaxAsync(content.ToValue(), WordSyntaxFailure.BadSubstitution, scope, hereDocument: true)
+                                    .ConfigureAwait(false);
+                        }
+                        else if (parameterError is { Kind: ParserFailureKind.HereDocumentArithmeticDelimiter, UnclosedDelimiter: { } missing })
                             await ReportHereDocumentArithmeticDelimiterAsync(missing).ConfigureAwait(false);
                         else if (parameterStatus is BracedParameterScanStatus.Unterminated or BracedParameterScanStatus.UnterminatedOperand)
                             await ReportParameterSyntaxAsync(content.ToValue(),
@@ -1412,6 +1442,26 @@ internal static partial class WordExpansion
             else
                 output.AppendSource(literal, globQuoted, retainCompactBacking);
         }
+
+        static bool TryGetPromptCaptureRead(ParserFailure error, ShellSource source, int start, out int payloadStart, out int readEnd)
+        {
+            if (error is { Kind: ParserFailureKind.SubstitutionGrammar, UnexpectedToken: { } token }
+                && source.AsSpan().Overlaps(token.Line.AsSpan(), out var lineStart))
+            {
+                payloadStart = token.CapturePayloadStart;
+                readEnd = lineStart + token.Line.Length;
+                return readEnd >= payloadStart;
+            }
+            if (error.UnclosedDelimiter is { Delimiter: ')', AtOpeningDelimiter: false }
+                or { Delimiter: '"' or '\'' or '`', AtOpeningDelimiter: true }
+                && ShellSourceCursor.TryMatchLogicalText(source.AsSpan(), start, "$(", out payloadStart))
+            {
+                readEnd = payloadStart + source.AsSpan()[payloadStart..].TrimEnd((byte)'\n').Length;
+                return true;
+            }
+            payloadStart = readEnd = 0;
+            return false;
+        }
     }
 
     /// <summary>Expands an arithmetic operand once, preserving its writes and first failure.</summary>
@@ -1482,11 +1532,18 @@ internal static partial class WordExpansion
         int startIndex,
         MemoryCapacity memory,
         LegacySubstitutionOrigin legacyOrigin,
+        bool readPromptSubstitution,
         out CommandSubstitutionSyntax? script,
         out int endIndex,
         out ParserFailure? error)
     {
-        var context = new ShellScanContext { SyntaxMemory = memory, LegacyOrigin = legacyOrigin };
+        var context = new ShellScanContext
+        {
+            SyntaxMemory = memory,
+            LegacyOrigin = legacyOrigin,
+            ReadPromptSubstitution = readPromptSubstitution,
+            RetainCaptureEofDelimiter = readPromptSubstitution
+        };
         return CommandSubstitutionScanner.ScanParsed(context, content, startIndex, doubleQuoted: false, out endIndex, out script, out error);
     }
 

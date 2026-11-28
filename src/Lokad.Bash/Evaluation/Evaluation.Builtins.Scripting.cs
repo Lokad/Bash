@@ -262,7 +262,7 @@ public sealed partial class Evaluation
         });
     }
 
-    private enum ScriptExecutionKind { Root, LegacyCapture, Source, Eval, ArrayReaderCallback, Trap }
+    private enum ScriptExecutionKind { Root, LegacyCapture, RecoveredCapture, Source, Eval, ArrayReaderCallback, Trap }
     private const int BuiltinSyntaxErrorStatus = 257;
 
     /// <summary>Admits eval/trap source through execution and any surviving syntax.</summary>
@@ -323,7 +323,7 @@ public sealed partial class Evaluation
     {
         // A reached nested parser needs its own stack headroom for syntax guards,
         // independently of the caller's function/eval execution depth.
-        if (kind is not (ScriptExecutionKind.Root or ScriptExecutionKind.LegacyCapture))
+        if (kind is not (ScriptExecutionKind.Root or ScriptExecutionKind.LegacyCapture or ScriptExecutionKind.RecoveredCapture))
             await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         var sourceOrEval = kind is ScriptExecutionKind.Source or ScriptExecutionKind.Eval;
         var pipelineReader = sourceOrEval && IsPipelineEntryScope(scope);
@@ -424,9 +424,10 @@ public sealed partial class Evaluation
                         UnitReadLine = commands.Current.UnitReadLine == 0 ? 0 : readerLineOffset + commands.Current.UnitReadLine
                     });
                 ApplyReadFunctionBraceLine(lineOffset, readDiagnostics.FunctionBraceLine);
-                var adjacentCapture = kind == ScriptExecutionKind.Root && diagnosticOrigin == SyntaxDiagnosticOrigin.CommandSubstitution;
+                var modernCapture = kind is ScriptExecutionKind.Root or ScriptExecutionKind.RecoveredCapture
+                    && diagnosticOrigin == SyntaxDiagnosticOrigin.CommandSubstitution;
                 await ReportReaderHereDocumentsAsync(readerInput, readDiagnostics.HereDocumentWarnings,
-                    lineOffset, path, useDocumentLine: adjacentCapture, fixedPrefix: null).ConfigureAwait(false);
+                    lineOffset, path, useDocumentLine: modernCapture, fixedPrefix: null).ConfigureAwait(false);
                 if (readDiagnostics.CompoundItems is { } items
                     && await ReportCompoundItemReadDiagnosticsAsync(items, scope, lineOffset).ConfigureAwait(false) is { } readFailure)
                     return nestedLoadedReader
@@ -522,7 +523,12 @@ public sealed partial class Evaluation
                     }
                 }
                 else
-                    command = ((CommandUnitParseResult.Parsed)commands.Current).Command;
+                {
+                    var unit = (CommandUnitParseResult.Parsed)commands.Current;
+                    command = unit.Command;
+                    if (kind == ScriptExecutionKind.RecoveredCapture && unit.ReachesInputEnd)
+                        _finalCaptureInput = CommandSubstitutionEvaluation.SelectInputCommand(command);
+                }
 
                 // Loop flow skips execution but still checks the remaining source/eval syntax.
                 if (skipExecution)

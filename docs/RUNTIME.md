@@ -836,7 +836,12 @@ stays admitted through expansion and the write, since either path can
 borrow it. Terminal failures stop the next command effect and enter
 the ordinary expansion exit path with the active bindings and descriptors.
 Tested arithmetic failure in a prompt operand discards its reached unit
-and uses the script reader's recovery path. File-reader units advance one
+and uses the script reader's recovery path. A recoverable modern capture
+borrows the scanner's reached bytes through the existing capture evaluator.
+Its child reader executes completed units before reporting the rejected
+unit. The existing input-substitution shortcut reads a terminal file
+in the caller or in the child according to its reached position.
+File-reader units advance one
 counter before execution.
 Forked evaluators inherit that
 counter and loaded readers reuse it. Each trace resolves its destination in

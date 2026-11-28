@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Recover reached modern command substitutions after a `PS4` scan error.
 - Propagate terminal `PS4` failures before the traced command executes.
 - Match `PIPESTATUS` publication during arithmetic and parameter errors in `PS4`.
 - Keep the decoded `PS4` prefix after arithmetic and parameter expansion errors.
