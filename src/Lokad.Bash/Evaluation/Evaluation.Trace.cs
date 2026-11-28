@@ -186,17 +186,25 @@ public sealed partial class Evaluation
             descriptor = GetStdErrDescriptor();
         scope.Variables.TryGetScalar(TracePrefixName, out var prefix);
         var expandVariables = _state.HasOption(ShellOption.PromptVariables);
-        var hasSyntax = expandVariables
-            ? HasExpansionSyntax(prefix.Bytes.Span)
-            : prefix.Bytes.Span.Contains((byte)'\\');
+        var bytes = prefix.Bytes.Span;
+        var firstMarker = expandVariables ? bytes.IndexOfAny("$`\\"u8) : bytes.IndexOf((byte)'\\');
+        var firstEscape = firstMarker;
+        var shouldExpand = expandVariables && firstMarker >= 0 && bytes[firstMarker] != (byte)'\\';
+        if (shouldExpand)
+        {
+            var start = firstMarker + 1;
+            var offset = bytes[start..].IndexOf((byte)'\\');
+            firstEscape = offset < 0 ? -1 : start + offset;
+        }
         // Expansion can borrow a literal slice of decoded input.
-        using var decoded = hasSyntax ? DecodeTracePrefix(prefix, scope, expandVariables) : null;
+        using var decoded = firstEscape >= 0 ? DecodeTracePrefix(bytes, firstEscape, scope, expandVariables) : null;
         if (decoded != null)
         {
             prefix = ShellValue.FromBytes(decoded.ToMemory());
-            hasSyntax = expandVariables && HasExpansionSyntax(prefix.Bytes.Span);
+            // Decoding copies the bytes before the first escape unchanged.
+            shouldExpand = shouldExpand || expandVariables && prefix.Bytes.Span[firstEscape..].ContainsAny("$`\\"u8);
         }
-        if (expandVariables && hasSyntax)
+        if (shouldExpand)
         {
             var lastStatus = _state.LastExitCode;
             var captureStatus = _state.LastCommandSubstitutionExitCode;
@@ -252,8 +260,6 @@ public sealed partial class Evaluation
                     || kind is ExpansionErrorKind.HereDocumentWordSyntax or ExpansionErrorKind.HereDocumentMissingBrace)
                 ? new ExpansionFailure(ExpansionFailureKind.TracePrefix) : null;
         }
-
-        static bool HasExpansionSyntax(ReadOnlySpan<byte> bytes) => bytes.ContainsAny("$`\\"u8);
 
         static void PrependPrefix(ByteMemoryBuilder line, ReadOnlySpan<byte> prefix, int depth)
         {

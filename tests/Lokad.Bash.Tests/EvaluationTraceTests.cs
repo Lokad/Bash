@@ -170,6 +170,29 @@ public sealed class EvaluationTraceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task TracePromptExpandsAnAuthoredParameterBeforeItsFirstEscape(bool prepared)
+    {
+        var head = new string('a', 513);
+        var middle = new string('b', 513);
+        var script = $$"""
+            value=seen
+            PS4='{{head}}$value:{{middle}}\101\[\] '
+            set -x
+            : enabled
+            shopt -u promptvars
+            : disabled
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        var expanded = $"{head}seen:{middle}A ";
+        Assert.Equal(expanded + ": enabled\n" + expanded + "shopt -u promptvars\n"
+            + $"{head}$value:{middle}A : disabled\n", host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task TracePromptNumbersFileReaderUnitsAndSharesTheNumberWithNestedReaders(bool prepared)
     {
         const string script = """

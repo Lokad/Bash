@@ -12,31 +12,17 @@ public sealed partial class Evaluation
     private static ReadOnlySpan<byte> PromptVersion => "5.2"u8;
     private static ReadOnlySpan<byte> PromptPatchVersion => "5.2.21"u8;
 
-    private ByteMemoryBuilder? DecodeTracePrefix(ShellValue prefix, ScopedEvaluation scope, bool expandVariables)
+    private ByteMemoryBuilder DecodeTracePrefix(ReadOnlySpan<byte> bytes, int firstEscape, ScopedEvaluation scope, bool expandVariables)
     {
-        var bytes = prefix.Bytes.Span;
-        var firstEscape = bytes.IndexOf((byte)'\\');
-        if (firstEscape < 0)
-            return null;
-
         var result = new ByteMemoryBuilder(0, Memory.Budget);
         try
         {
             result.Append(bytes[..firstEscape]);
             Span<byte> converted = stackalloc byte[20];
-            var position = firstEscape;
-            while (position < bytes.Length)
+            var escapeStart = firstEscape;
+            CheckCancellation();
+            while (true)
             {
-                CheckCancellation();
-                var slash = bytes[position..].IndexOf((byte)'\\');
-                if (slash < 0)
-                {
-                    result.Append(bytes[position..]);
-                    break;
-                }
-
-                var escapeStart = position + slash;
-                result.Append(bytes[position..escapeStart]);
                 if (escapeStart == bytes.Length - 1)
                 {
                     result.Append((byte)'\\');
@@ -44,7 +30,7 @@ public sealed partial class Evaluation
                 }
 
                 var escape = bytes[escapeStart + 1];
-                position = escapeStart + 2;
+                var position = escapeStart + 2;
                 switch (escape)
                 {
                     case >= (byte)'0' and <= (byte)'7':
@@ -99,6 +85,19 @@ public sealed partial class Evaluation
                         result.Append(bytes[escapeStart..position]);
                         break;
                 }
+
+                if (position == bytes.Length)
+                    break;
+                CheckCancellation();
+                var nextEscape = bytes[position..].IndexOf((byte)'\\');
+                if (nextEscape < 0)
+                {
+                    result.Append(bytes[position..]);
+                    break;
+                }
+
+                escapeStart = position + nextEscape;
+                result.Append(bytes[position..escapeStart]);
             }
             return result;
         }
