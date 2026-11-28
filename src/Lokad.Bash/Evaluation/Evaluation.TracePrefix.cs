@@ -8,10 +8,6 @@ namespace Lokad.Bash.Evaluation;
 
 public sealed partial class Evaluation
 {
-    // Use the same GNU Bash 5.2.21 profile for trace rendering on every host.
-    private static ReadOnlySpan<byte> PromptVersion => "5.2"u8;
-    private static ReadOnlySpan<byte> PromptPatchVersion => "5.2.21"u8;
-
     private ByteMemoryBuilder DecodeTracePrefix(ReadOnlySpan<byte> bytes, int firstEscape, ScopedEvaluation scope, bool expandVariables)
     {
         var result = new ByteMemoryBuilder(0, Memory.Budget);
@@ -64,8 +60,8 @@ public sealed partial class Evaluation
                         var name = scope.Variables.ShellName.BeforeFirstNul().Bytes.Span;
                         AppendVisible(name[(name.LastIndexOf((byte)'/') + 1)..]);
                         break;
-                    case (byte)'v': result.Append(PromptVersion); break;
-                    case (byte)'V': result.Append(PromptPatchVersion); break;
+                    case (byte)'v': result.Append(DefaultBashVersion.Bytes.Span[..BashMajorMinorVersion.Length]); break;
+                    case (byte)'V': result.Append(DefaultBashVersion.Bytes.Span[..BashPatchVersion.Length]); break;
                     case (byte)'w':
                     case (byte)'W':
                         AppendDirectory(escape == (byte)'W');

@@ -7,4 +7,7 @@ internal static class TestMemoryBudget
     public const long EvaluationBytes = 128L * 1024 * 1024;
     public const long FunctionFormattingBytes = 64L * 1024 * 1024;
     public const long TextToolBytes = 256L * 1024 * 1024;
+
+    // Coarse namespace charge for the default BASH_VERSION slot, name, and 17-byte value.
+    public const int BashVersionBindingBytes = 218;
 }

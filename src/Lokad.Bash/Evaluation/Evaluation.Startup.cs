@@ -14,6 +14,11 @@ public sealed partial class Evaluation
 {
     private static readonly BindingName ExecutionStringName = "BASH_EXECUTION_STRING";
     private static readonly BindingName ShellLevelName = "SHLVL";
+    private static readonly BindingName BashVersionName = "BASH_VERSION";
+    // Use one GNU Bash compatibility version for both startup and prompt rendering.
+    private const string BashMajorMinorVersion = "5.2";
+    private const string BashPatchVersion = BashMajorMinorVersion + ".21";
+    private static readonly ShellValue DefaultBashVersion = ShellValue.FromText(BashPatchVersion + "(1)-release");
     private static readonly ShellValue WarningPrefix = ShellValue.FromText("warning: ");
     private static readonly ShellValue ShellLevelReset = ShellValue.FromText(") too high, resetting to 1");
     private static readonly ShellValue WarningSubject = ShellValue.FromText("warning");
@@ -49,6 +54,8 @@ public sealed partial class Evaluation
                 bashOptions = variable.Value;
             else if (variable.Name == ShellOptions.SetOptionsName)
                 setOptions = variable.Value;
+            else if (variable.Name == BashVersionName)
+                _vars.SetExported(BashVersionName, true);
             else
                 SetExportedVariable(variable.Name, variable.Value);
         }

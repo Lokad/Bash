@@ -1987,6 +1987,13 @@ stage expands redirections at the parent level. The dynamic scalar
 accepts decimal assignments. Local shadowing, unset and array conversion
 leave the ordinary binding independent of the shell's current level.
 
+`BASH_VERSION` is initialized to the fixed GNU Bash compatibility version
+`5.2.21(1)-release` on a fresh launch. An inherited export attribute is
+preserved and the inherited value is replaced. Ordinary assignments and
+unsets affect the scalar. Subshells inherit the current binding, while a
+fresh hosted script or command string initializes its own. `PS4` version
+escapes use the fixed profile independently of scalar assignments.
+
 `SHLVL` is an exported scalar initialized to one on a fresh launch. An
 inherited launch increments the incoming decimal value, treating a missing
 or invalid value as zero. Negative results become zero. A level of 1000

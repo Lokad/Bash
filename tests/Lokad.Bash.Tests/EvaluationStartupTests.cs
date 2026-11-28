@@ -35,6 +35,57 @@ public sealed class EvaluationStartupTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BashVersionIsAnOrdinaryBindingWithTheTraceProfileAsItsDefault(bool prepared)
+    {
+        const string source = """
+            declare -p BASH_VERSION
+            f() { local -I BASH_VERSION; BASH_VERSION+=:local; printf '%s\n' "$BASH_VERSION"; }
+            f
+            ( BASH_VERSION=fork; printf '%s\n' "$BASH_VERSION" )
+            printf '%s\n' "$BASH_VERSION"
+            unset BASH_VERSION
+            BASH_VERSION=custom
+            PS4='[\v|\V|$BASH_VERSION] '
+            set -x
+            : reached
+            """;
+        var script = prepared ? Parser.Parse(source) : new ParsedScript([new ScriptCommand(ShellSource.FromText(source))]);
+        await using var host = new TestHost();
+        var result = await new Engine().RunAsync(new ShellEvaluation(script), host, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("declare -- BASH_VERSION=\"5.2.21(1)-release\"\n"
+            + "5.2.21(1)-release:local\nfork\n5.2.21(1)-release\n", host.StandardOutput.TextContent);
+        Assert.Equal("[5.2|5.2.21|custom] : reached\n", host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(false, "inherited")]
+    [InlineData(true, "")]
+    public async Task InheritedBashVersionKeepsItsExportAttributeAndRestoresTheProfile(bool prepared, string? inherited)
+    {
+        const string source = "declare -p BASH_VERSION";
+        var label = ShellValue.FromText("fixture");
+        EnvironmentVariable[] environment = inherited == null ? [] : [new("BASH_VERSION", ShellValue.FromText(inherited))];
+        var invocation = new CommandInvocation("bash", [ShellValue.FromText("-c"), ShellValue.FromText(source), label],
+            ShellPath.Root, environment, null, null, null);
+        var script = prepared ? Parser.Parse(source) : new ParsedScript([new ScriptCommand(ShellSource.FromText(source))]);
+        var evaluation = ShellEvaluationStartup.CreateInherited(invocation, script, label, []);
+        await using var host = new TestHost();
+        var result = await new Engine().RunAsync(evaluation, host, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal($"declare {(inherited == null ? "--" : "-x")} BASH_VERSION=\"5.2.21(1)-release\"\n",
+            host.StandardOutput.TextContent);
+        Assert.Equal(inherited != null, evaluation.ExportedVariables.Contains("BASH_VERSION"));
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
     [InlineData(false, null, "1", "")]
     [InlineData(true, null, "1", "")]
     [InlineData(false, " \t+007 \t", "8", "")]

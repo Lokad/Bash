@@ -57,9 +57,9 @@ public sealed class NestedDescriptorCollectionTests
             "external" => "cat; printf child",
             _ => throw new ArgumentOutOfRangeException(nameof(route))
         };
-        // Allow the startup option bindings and PS4 in the parent and its child copy.
+        // Allow the startup option, prompt, and version bindings in both namespaces.
         const int TracePrefixBytes = 170;
-        var governor = new MemoryGovernor(24 * 1024 + 2 * (290 + TracePrefixBytes));
+        var governor = new MemoryGovernor(24 * 1024 + 2 * (290 + TracePrefixBytes + TestMemoryBudget.BashVersionBindingBytes));
         using var owner = governor.CreateScope();
         var evaluation = new Eval(Parser.Parse("set -e; " + body + "; printf tail"),
             new EvaluationDescriptorSetup(DescriptorTable.Snapshot.Standard, borrowed), null, null,

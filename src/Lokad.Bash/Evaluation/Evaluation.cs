@@ -169,6 +169,7 @@ public sealed partial class Evaluation : IFileTester
         _vars.SetIntegerBinding("OPTIND", true);
         _vars.GetoptsPosition = GetoptsCursor.AtArgument(1);
         _vars.TrySetScalar("OPTERR", one);
+        _vars.TrySetScalar(BashVersionName, DefaultBashVersion);
         _vars.TrySetScalar(TracePrefixName, DefaultTracePrefix);
         _vars.InitializeLineNumber();
         _vars.InitializeArgumentZero();

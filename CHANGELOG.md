@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Initialize `BASH_VERSION` from the Bash compatibility profile used by `PS4`.
 - Treat a final `PS4` backtick as literal after prompt decoding.
 - Recover reached modern command substitutions after a `PS4` scan error.
 - Propagate terminal `PS4` failures before the traced command executes.
