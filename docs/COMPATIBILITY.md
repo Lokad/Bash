@@ -1997,8 +1997,9 @@ uses the outermost invoking command in that evaluator. A pipeline's parent
 retains the last simple stage it reached. EXIT reads the saved selection
 through the action. A fork in the action follows its shell's inherited EXIT context.
 Ordinary reads, namerefs and named declaration inspection share the dynamic
-scalar. Direct assignment to the scalar with `-i` evaluates the arithmetic
-expression. Unsetting it removes the projection and permits ordinary reassignment.
+scalar. Direct assignment and `for` iteration with `-i` evaluate the selected
+arithmetic expression. Unsetting the scalar removes the projection and permits
+ordinary reassignment.
 
 `BASH_VERSION` is initialized to the fixed GNU Bash compatibility version
 `5.2.21(1)-release` on a fresh launch. An inherited export attribute is

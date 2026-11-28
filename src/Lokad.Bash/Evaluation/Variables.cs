@@ -203,7 +203,9 @@ public sealed partial class Variables
         TryGetBinding(name, detachBorrowed: false, out var slot) && slot is IndexedSlot { Value.DirectoryStack: not null };
 
     internal bool UsesDirectShellStateAssignment(BindingName name) => IsShellStateName(name)
-        && TryGetBinding(name, detachBorrowed: false, out var slot) && slot is ShellStateSlot and not BashCommandSlot;
+        && TryGetBinding(name, detachBorrowed: false, out var slot) && UsesDirectShellStateAssignment(slot);
+
+    private static bool UsesDirectShellStateAssignment(VariableSlot? slot) => slot is ShellStateSlot and not BashCommandSlot;
 
     private static bool IsShellStateName(BindingName name) => name == ArgumentZeroName || name == SubshellLevelName || name == BashCommandName;
 
@@ -2263,7 +2265,7 @@ public sealed partial class Variables
         {
             if ((attributes & BindingAttributes.Readonly) != 0)
                 return ForAssignmentResult.Readonly;
-            if (!integerEvaluated && (attributes & BindingAttributes.Integer) != 0 && slot is not ShellStateSlot)
+            if (!integerEvaluated && (attributes & BindingAttributes.Integer) != 0 && !UsesDirectShellStateAssignment(slot))
                 return ForAssignmentResult.NeedsIntegerEvaluation;
             SetResolvedValuePreservingArray(name, item, memory, slot, exportArray: AllexportEnabled);
         }

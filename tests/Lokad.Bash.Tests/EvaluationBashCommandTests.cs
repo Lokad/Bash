@@ -181,6 +181,24 @@ public sealed class EvaluationBashCommandTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task IntegerLoopAssignmentToBashCommandEvaluatesEachItem(bool prepared)
+    {
+        const string source = """
+            i=0
+            declare -i BASH_COMMAND=0
+            for BASH_COMMAND in 'i++' 'i++'; do :; done
+            printf 'counter=<%s>\n' "$i"
+            """;
+        await using var host = new TestHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal("counter=<2>\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task ArithmeticLoopTraceSeesThePrecedingReachedCommand(bool prepared)
     {
         const string source = """
