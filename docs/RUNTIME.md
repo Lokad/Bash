@@ -821,6 +821,14 @@ At execution the reader consults the current option state at each reached
 boundary, including the final trivia after the last unit. Trees constructed from
 commands alone have no authored input to echo. Runtime readers keep their
 source and parser range owners through the last pending write.
+Execution tracing observes the fields already admitted by command preparation.
+Wrapper and declaration preparation append their consumed fields in order.
+Structured traces run at their reached evaluator boundaries. The record's byte
+buffer remains admitted through the single descriptor write. Prefix expansion
+saves the command and capture statuses and suppresses tracing during its own
+substitutions. Each trace resolves its logical destination in the active
+descriptor table. Unsetting `BASH_XTRACEFD` closes its mapping through the
+same descriptor ownership and alias checks as other persistent changes.
 For failed compound redirections, a function retains the brace line available
 when its definition was read. Each command unit snapshots the previous reader
 line before executing any of its commands. Later readers can publish a new

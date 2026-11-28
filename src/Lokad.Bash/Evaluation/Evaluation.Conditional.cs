@@ -44,13 +44,13 @@ public sealed partial class Evaluation
         if (command.Condition is not (ConditionalExpression.Logical or ConditionalExpression.Negated))
         {
             CheckCancellation();
-            status = await AwaitWordExpansionAsync(EvaluatePredicateAsync(command.Condition)).ConfigureAwait(false);
+            status = await AwaitWordExpansionAsync(EvaluatePredicateAsync(command.Condition, traceNegated: false)).ConfigureAwait(false);
         }
         else
         {
             using var workMemory = new MemoryCapacity(Memory.Budget, 0);
-            var work = new List<(ConditionalExpression Expression, bool Complete)>();
-            Push(command.Condition, false);
+            var work = new List<(ConditionalExpression Expression, bool Complete, bool TraceNegated)>();
+            Push(command.Condition, false, false);
             using var predicateMemory = Memory.BeginCommand(scope);
             while (work.Count > 0)
             {
@@ -66,7 +66,7 @@ public sealed partial class Evaluation
                         case ConditionalExpression.Negated: status = status == 0 ? 1 : 0; break;
                         case ConditionalExpression.Logical logical:
                             if (logical.And ? status == 0 : status != 0)
-                                Push(logical.Right, false);
+                                Push(logical.Right, false, false);
                             break;
                     }
                     continue;
@@ -74,15 +74,16 @@ public sealed partial class Evaluation
                 switch (frame.Expression)
                 {
                     case ConditionalExpression.Logical logical:
-                        Push(logical, true);
-                        Push(logical.Left, false);
+                        Push(logical, true, false);
+                        Push(logical.Left, false, false);
                         break;
                     case ConditionalExpression.Negated not:
-                        Push(not, true);
-                        Push(not.Inner, false);
+                        Push(not, true, false);
+                        Push(not.Inner, false, !frame.TraceNegated);
                         break;
                     default:
-                        status = await AwaitWordExpansionAsync(EvaluatePredicateAsync(frame.Expression)).ConfigureAwait(false);
+                        status = await AwaitWordExpansionAsync(EvaluatePredicateAsync(frame.Expression, frame.TraceNegated))
+                            .ConfigureAwait(false);
                         // All scratch users have settled. Retain the bindings for the next operand.
                         if (work.Count > 0)
                             predicateMemory.ResetWorkspace();
@@ -90,10 +91,10 @@ public sealed partial class Evaluation
                 }
             }
 
-            void Push(ConditionalExpression expression, bool complete)
+            void Push(ConditionalExpression expression, bool complete, bool traceNegated)
             {
                 Memory.PrepareListCapacity(workMemory, work, 1);
-                work.Add((expression, complete));
+                work.Add((expression, complete, traceNegated));
             }
         }
         return await FinalizeResultAsync(EvaluationResult.FromExitCode(status), negated).ConfigureAwait(false);
@@ -102,22 +103,29 @@ public sealed partial class Evaluation
             WordExpansion.ExpandWithoutBraceAsync(word, scope with { SelectorParameterDiagnostics = true },
                 allowWordSplitting: false, purpose, TildeExpansion.Leading);
 
-        async Task<int> EvaluatePredicateAsync(ConditionalExpression expression)
+        async Task<int> EvaluatePredicateAsync(ConditionalExpression expression, bool traceNegated)
         {
             switch (expression)
             {
                 case ConditionalExpression.NonEmpty nonempty:
                     var expanded = await ExpandAsync(nonempty.Operand, ExpansionPurpose.Scalar).ConfigureAwait(false);
+                    if (Tracing && !_state.HasPendingExpansionError)
+                        await TraceUnaryConditionAsync(NonEmptyTraceOperator, ExpandedWord.JoinValuesWithSpaces(expanded, Memory),
+                            scope, traceNegated).ConfigureAwait(false);
                     return ExpandedWord.IsJoinedValueEmpty(expanded) ? 1 : 0;
                 case ConditionalExpression.Unary unary:
                     var fields = await ExpandAsync(unary.Operand, ExpansionPurpose.Scalar).ConfigureAwait(false);
                     if (_state.HasPendingExpansionError)
                         return 1;
+                    var traced = Tracing;
+                    var traceOperand = traced ? ExpandedWord.JoinValuesWithSpaces(fields, Memory) : default;
+                    if (traced)
+                        await TraceUnaryConditionAsync(unary.TraceOperator, traceOperand, scope, traceNegated).ConfigureAwait(false);
                     var kind = unary.Predicate.Operator;
                     if (kind is UnaryPredicateKind.StringLengthZero or UnaryPredicateKind.StringLengthNonZero)
                         return ExpandedWord.IsJoinedValueEmpty(fields) == (kind == UnaryPredicateKind.StringLengthZero) ? 0 : 1;
 
-                    var operand = ExpandedWord.JoinValuesWithSpaces(fields, Memory);
+                    var operand = traced ? traceOperand : ExpandedWord.JoinValuesWithSpaces(fields, Memory);
                     if (unary.Predicate.IsFilePredicate)
                         return await FileAsync(unary.Predicate.FileKind, operand, null).ConfigureAwait(false);
                     if (unary.Predicate.IsVariablePredicate)
@@ -128,7 +136,7 @@ public sealed partial class Evaluation
                         _ => throw new InvalidOperationException("Unexpected conditional unary predicate.")
                     };
                 case ConditionalExpression.VariableElement element:
-                    return await WordExpansion.TestVariableElementAsync(element.Name, element.Selector, scope)
+                    return await WordExpansion.TestVariableElementAsync(element.Name, element.Selector, scope, traceNegated)
                         .ConfigureAwait(false) ? 0 : 1;
                 case ConditionalExpression.Binary binary:
                     var leftFields = await ExpandAsync(binary.Left, ExpansionPurpose.Scalar).ConfigureAwait(false);
@@ -142,6 +150,8 @@ public sealed partial class Evaluation
                     if (_state.HasPendingExpansionError)
                         return 1;
                     var left = ExpandedWord.JoinValuesWithSpaces(leftFields, Memory);
+                    if (Tracing)
+                        await TraceBinaryConditionAsync(binary, left, rightFields, scope, traceNegated).ConfigureAwait(false);
                     if (predicate.Operator == BinaryPredicateKind.RegexMatch)
                         return await MatchRegexAsync(left, ExpandedWord.JoinWithSpaces(rightFields, Memory)).ConfigureAwait(false);
                     if (predicate.Operator is BinaryPredicateKind.StringEqual or BinaryPredicateKind.StringNotEqual)

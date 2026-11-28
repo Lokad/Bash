@@ -25,6 +25,8 @@ public static class ShellArgumentEscaping
     private const byte BackslashSpecial = 2;
     private static readonly byte[] UnquotedSpecialLookup = CreateUnquotedSpecialLookup();
     private static readonly SearchValues<byte> DoubleQuoteEscapes = SearchValues.Create("\"$`\\"u8);
+    private static readonly SearchValues<byte> TraceWordMetacharacters = SearchValues.Create("\t\n !\"$&'()*;<>?[\\]^`{|}"u8);
+    private enum QuoteProfile { Default, ArithmeticDiagnostic, Trace }
 
     private static byte[] CreateUnquotedSpecialLookup()
     {
@@ -61,14 +63,26 @@ public static class ShellArgumentEscaping
 
     /// <summary>Appends shell syntax under the caller's byte budget; false leaves an incomplete suffix.</summary>
     public static bool TryAppendQuoted(IByteMemoryWriter output, ReadOnlySpan<byte> input, ShellQuoteStyle style) =>
-        TryAppendQuoted(output, input, style, cLocaleDiagnostic: false);
+        TryAppendQuoted(output, input, style, QuoteProfile.Default);
 
     /// <summary>Quotes nonprinting arithmetic source using Bash's C-locale reader profile.</summary>
     internal static bool TryAppendArithmeticDiagnosticToken(IByteMemoryWriter output, ReadOnlySpan<byte> input) =>
-        TryAppendQuoted(output, input, ShellQuoteStyle.AnsiC, cLocaleDiagnostic: true);
+        TryAppendQuoted(output, input, ShellQuoteStyle.AnsiC, QuoteProfile.ArithmeticDiagnostic);
+
+    /// <summary>Renders a reached trace word in the invariant C locale.</summary>
+    internal static bool TryAppendTraceWord(IByteMemoryWriter output, ReadOnlySpan<byte> input, bool assignmentValue)
+    {
+        if (input.IsEmpty)
+            return assignmentValue || output.TryAppend("''"u8);
+        if (input[0] is (byte)'#' or (byte)'~' || input.ContainsAny(TraceWordMetacharacters))
+            return TryAppendBashSingleQuoted(output, input);
+        return input.IndexOfAnyExceptInRange((byte)0x20, (byte)0x7e) < 0
+            ? output.TryAppend(input)
+            : TryAppendQuoted(output, input, ShellQuoteStyle.AnsiC, QuoteProfile.Trace);
+    }
 
     private static bool TryAppendQuoted(IByteMemoryWriter output, ReadOnlySpan<byte> input, ShellQuoteStyle style,
-        bool cLocaleDiagnostic)
+        QuoteProfile profile)
     {
         if (input.IsEmpty)
             return style == ShellQuoteStyle.AssignmentValue
@@ -85,7 +99,7 @@ public static class ShellArgumentEscaping
             {
                 var value = input[index];
                 // Bash protects its internal escape and null markers when reading the operand.
-                if (cLocaleDiagnostic && value is 0x01 or 0x7f && !output.TryAppend("\\001"u8))
+                if (profile == QuoteProfile.ArithmeticDiagnostic && value is 0x01 or 0x7f && !output.TryAppend("\\001"u8))
                     return false;
                 ReadOnlySpan<byte> escaped = value switch
                 {
@@ -118,7 +132,7 @@ public static class ShellArgumentEscaping
                     index += runLength - 1;
                     continue;
                 }
-                var length = cLocaleDiagnostic ? 0 : PrintableCharacterLength(input[index..]);
+                var length = profile == QuoteProfile.Default ? PrintableCharacterLength(input[index..]) : 0;
                 if (length == 0)
                 {
                     octalEscape[0] = (byte)'\\';

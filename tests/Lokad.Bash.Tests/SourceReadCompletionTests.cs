@@ -219,7 +219,8 @@ public sealed class SourceReadCompletionTests
     public async Task SourceGrowsTheParserBufferAfterReleasingBorrowedReadStorage()
     {
         const int WindowBytes = 16 * 1024;
-        var memory = new MemoryGovernor(2 * WindowBytes);
+        const int TracePrefixBytes = 42;
+        var memory = new MemoryGovernor(2 * WindowBytes + TracePrefixBytes);
         using var evaluationMemory = memory.CreateScope();
         using var readMemory = memory.CreateScope();
         var first = Record("value=prefix", 8 * 1024);

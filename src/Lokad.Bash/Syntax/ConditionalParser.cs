@@ -177,7 +177,8 @@ internal sealed class ConditionalParser : IDisposable
                 FailReader("Conditional operand expected.", token, ConditionalReaderError.Term, token.Offset);
                 return null;
             }
-            if (ShellPredicates.TryGetUnaryPredicate(operation[..ReadOperator(token, operation)], out var unary))
+            var unaryLength = ReadOperator(token, operation);
+            if (ShellPredicates.TryGetUnaryPredicate(operation[..unaryLength], out var unary))
             {
                 RecordSpacing(token, termStart, negated, implicitPredicate: false);
                 if (unary.Operator == ShellPredicates.UnaryPredicateKind.VariableIsSet
@@ -189,19 +190,22 @@ internal sealed class ConditionalParser : IDisposable
                 else
                 {
                     var operand = ReadOperand(false, ConditionalReaderError.UnaryOperand);
-                    expression = operand == null ? null : new ConditionalExpression.Unary(unary, operand);
+                    expression = operand == null ? null : new ConditionalExpression.Unary(unary, operand,
+                        PackOperator(operation[..unaryLength]));
                 }
             }
             else
             {
                 var left = ParseWord(token);
-                if (ShellPredicates.TryGetBinaryPredicate(operation[..ReadOperator(Peek(), operation)], out var binary))
+                var binaryLength = ReadOperator(Peek(), operation);
+                if (ShellPredicates.TryGetBinaryPredicate(operation[..binaryLength], out var binary))
                 {
                     RecordSpacing(token, termStart, negated, implicitPredicate: false);
                     RecordSpacing(Take());
                     var right = ReadOperand(binary.Operator == ShellPredicates.BinaryPredicateKind.RegexMatch,
                         ConditionalReaderError.BinaryOperand);
-                    expression = left == null || right == null ? null : new ConditionalExpression.Binary(binary, left, right);
+                    expression = left == null || right == null ? null : new ConditionalExpression.Binary(binary, left, right,
+                        PackOperator(operation[..binaryLength]));
                 }
                 else
                 {
@@ -234,6 +238,14 @@ internal sealed class ConditionalParser : IDisposable
                     return 0;
                 output[count++] = source[index];
             }
+        }
+
+        static uint PackOperator(ReadOnlySpan<byte> bytes)
+        {
+            uint result = 0;
+            for (var index = 0; index < bytes.Length; index++)
+                result |= (uint)bytes[index] << (8 * index);
+            return result;
         }
     }
 

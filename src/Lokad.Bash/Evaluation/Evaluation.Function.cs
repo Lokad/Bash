@@ -70,6 +70,7 @@ public sealed partial class Evaluation
                     CallerSource = scope.Context.CallerSource,
                     ErrexitIgnored = scope.Context.ErrexitIgnored,
                     SourceMemory = function.SourceMemory,
+                    TraceReaderDepth = scope.Context.TraceReaderDepth,
                     Coordinates = function.Coordinates
                 }
             };

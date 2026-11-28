@@ -16,6 +16,8 @@ public sealed partial class Evaluation
         bool? subjectHasMalformedUtf8 = null;
         try
         {
+            if (Tracing)
+                await TraceCaseAsync(caseCommand.Subject, scope).ConfigureAwait(false);
             var subject = ExpandedWord.JoinValuesWithSpaces(
                 await AwaitWordExpansionAsync(WordExpansion.ExpandWithoutBraceAsync(
                     caseCommand.Subject, scope, allowWordSplitting: false, ExpansionPurpose.Scalar, TildeExpansion.Argument))

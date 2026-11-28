@@ -65,6 +65,8 @@ public sealed partial class Evaluation
         {
             using var memory = Memory.BeginCommand(scope);
             await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
+            if (!skipExecution && _state.PendingTraceDescriptor.HasValue)
+                await ApplyTraceDescriptorAsync(scope).ConfigureAwait(false);
             if (captureEnvironment != null)
                 captureEnvironment.CommandActive = true;
             try { result = await EvaluateCommandCoreAsync(command, scope, negated).ConfigureAwait(false); }
@@ -75,6 +77,8 @@ public sealed partial class Evaluation
             }
             captureEnvironment?.Bindings.Dispose();
             await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
+            if (!skipExecution && _state.PendingTraceDescriptor.HasValue)
+                await ApplyTraceDescriptorAsync(scope).ConfigureAwait(false);
             if (HasFatalGlobIgnoreSyntax)
                 result = EvaluationResult.Exit(2);
             // These compound forms publish the final (possibly negated) status only

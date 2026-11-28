@@ -169,6 +169,7 @@ public sealed partial class Evaluation : IFileTester
         _vars.SetIntegerBinding("OPTIND", true);
         _vars.GetoptsPosition = GetoptsCursor.AtArgument(1);
         _vars.TrySetScalar("OPTERR", one);
+        _vars.TrySetScalar(TracePrefixName, DefaultTracePrefix);
         _vars.InitializeLineNumber();
         _vars.InitializeArgumentZero();
         _vars.InitializeSubshellLevel();
@@ -214,6 +215,7 @@ public sealed partial class Evaluation : IFileTester
             CaptureFunctionDepth = context.FunctionContext?.Depth ?? 0,
             HereDocumentWarningLine = hereDocumentWarningLine
         });
+        context = context with { TraceReaderDepth = context.TraceReaderDepth + 1 };
         var state = outer._state.CloneForNestedEvaluation(script, descriptors, ShellForkKind.CommandSubstitution,
             outer.Memory, inheritedExitBindings: null);
         return new Evaluation(
@@ -1302,6 +1304,7 @@ public sealed partial class Evaluation : IFileTester
         if (!await WordExpansion.CheckWordSyntaxAsync(simpleCommand.Words, scope).ConfigureAwait(false))
             return PublishStatus(await FinalizeResultAsync(EvaluationResult.FromExitCode(1), false).ConfigureAwait(false));
 
+        using var trace = Tracing ? new ByteMemoryBuilder(0, Memory.Budget) : null;
         PreparedDeclaration? declaration = null;
         if (simpleCommand.DeclarationAssignments.Count > 0)
         {
@@ -1309,8 +1312,9 @@ public sealed partial class Evaluation : IFileTester
             var authoredName = simpleCommand.Words[0].Parts[0].GetUtf8Text();
             if (!BuiltinClassification.TryResolve(authoredName.AsSpan(), out var authoredBuiltin))
                 throw new InvalidOperationException("A declaration requires a declaration command name.");
+            AppendTraceWord(trace, simpleCommand.Words[0].Parts[0].GetUnexpandedValue());
             declaration = await AwaitWordExpansionAsync(PrepareDeclarationAsync(
-                simpleCommand, new CommandWords(simpleCommand.Words), scope, authoredBuiltin, captureCommandWords: true))
+                simpleCommand, new CommandWords(simpleCommand.Words), scope, authoredBuiltin, captureCommandWords: true, trace))
                 .ConfigureAwait(false);
             simpleCommand = declaration.Command;
         }
@@ -1395,7 +1399,10 @@ public sealed partial class Evaluation : IFileTester
         if (_state.TryConsumeExpansionError(out var nameError))
             return PublishStatus(await FinalizeResultAsync(EvaluationResult.FromExitCode(nameError), false).ConfigureAwait(false));
 
-        var preparation = await AwaitWordExpansionAsync(PrepareCommandAsync(commandWords, commandValue, scope)).ConfigureAwait(false);
+        if (declaration == null)
+            AppendTraceWord(trace, commandValue);
+        var preparation = await AwaitWordExpansionAsync(PrepareCommandAsync(
+            commandWords, commandValue, scope, declaration == null ? trace : null)).ConfigureAwait(false);
         using var functionBorrow = new FunctionBinding.Borrow(preparation is PreparedCommand.Executable
             { Resolution: CommandResolution.Function selectedFunction } ? selectedFunction.Binding : null);
         if (_state.TryConsumeExpansionError(out var preparationError))
@@ -1413,7 +1420,7 @@ public sealed partial class Evaluation : IFileTester
                 && declarationKind is BuiltinKind.Export or BuiltinKind.Readonly or BuiltinKind.Declare or BuiltinKind.Local)
             {
                 declaration ??= await AwaitWordExpansionAsync(PrepareDeclarationAsync(
-                    simpleCommand, command.Words, scope, declarationKind, captureCommandWords: false)).ConfigureAwait(false);
+                    simpleCommand, command.Words, scope, declarationKind, captureCommandWords: false, trace)).ConfigureAwait(false);
                 if (_state.TryConsumeExpansionError(out var declarationError))
                     return PublishStatus(await FailPreparationAsync(declarationError).ConfigureAwait(false));
 
@@ -1428,6 +1435,7 @@ public sealed partial class Evaluation : IFileTester
                 var operands = new List<ShellValue>();
                 if (kind is not null and not BuiltinKind.Printf and not BuiltinKind.Echo)
                     AddOperand(operands, command.CommandValue);
+                var traceStart = operands.Count;
                 var words = command.Words;
                 for (var index = 1; index < words.Count; index++)
                 {
@@ -1436,6 +1444,8 @@ public sealed partial class Evaluation : IFileTester
                         break;
                 }
                 byteOperands = operands;
+                if (declaration == null && !_state.HasPendingExpansionError)
+                    AppendTraceWords(trace, operands, traceStart);
                 if (operands.Count != 0)
                     lastArgument = operands[^1];
             }
@@ -1456,6 +1466,8 @@ public sealed partial class Evaluation : IFileTester
 
         if (_state.TryConsumeExpansionError(out var argumentError))
             return PublishStatus(await FailPreparationAsync(argumentError).ConfigureAwait(false));
+        if (_state.PendingTraceDescriptor.HasValue)
+            await ApplyTraceDescriptorAsync(scope).ConfigureAwait(false);
 
         // Prepare echo output before prefix assignments and redirections can cause effects.
         ReadOnlyMemory<byte> echoContent = default;
@@ -1496,6 +1508,9 @@ public sealed partial class Evaluation : IFileTester
                 return EvaluationResult.Exit(2);
             return PublishStatus(await FailPreparationAsync(assignmentError.Value).ConfigureAwait(false));
         }
+
+        if (trace != null)
+            await WriteTraceAsync(trace, scope).ConfigureAwait(false);
 
         if (directPipelineStage)
         {
@@ -1870,6 +1885,7 @@ public sealed partial class Evaluation : IFileTester
                             CallerSource = builtinScope.Context.CallerSource,
                             ErrexitIgnored = builtinScope.Context.ErrexitIgnored,
                             SourceMemory = builtinScope.Context.SourceMemory,
+                            TraceReaderDepth = builtinScope.Context.TraceReaderDepth,
                             Coordinates = builtinScope.Context.Coordinates
                         }
                     };
@@ -1885,6 +1901,7 @@ public sealed partial class Evaluation : IFileTester
                             ErrexitIgnored = builtinScope.Context.ErrexitIgnored,
                             SourceMemory = builtinScope.Context.SourceMemory,
                             CallerSource = builtinScope.Context.CallerSource,
+                            TraceReaderDepth = builtinScope.Context.TraceReaderDepth,
                             Coordinates = builtinScope.Context.Coordinates,
                             GlobalPrefixes = new GlobalPrefixBindings(bindings,
                                 builtinScope.Context.FunctionContext?.Depth ?? 0, builtinScope.Context.GlobalPrefixes,
@@ -1958,6 +1975,8 @@ public sealed partial class Evaluation : IFileTester
                     BuiltinKind.Hash => await EvaluateBuiltinHashAsync(byteOperands, builtinScope.Context).ConfigureAwait(false),
                     _ => throw new InvalidOperationException($"Builtin '{commandName}' has no evaluator dispatch.")
                 };
+                if (_state.PendingTraceDescriptor.HasValue)
+                    await ApplyTraceDescriptorAsync(builtinScope).ConfigureAwait(false);
                 if (directPipelineStage && executable.Completion == CommandCompletion.Continue
                     && builtinResult.Flow is FlowControlKind.None or FlowControlKind.Return)
                     builtinResult = await RunExitTrapAsync(builtinScope with { Variables = commandVars }, builtinResult)
@@ -2187,6 +2206,7 @@ public sealed partial class Evaluation : IFileTester
 
                 if (_state.TryConsumeExpansionError(out error))
                     return error;
+                var traceValue = value;
 
                 BindingName name = elementNameref || shadowNameref ? target : selectedName;
                 if (elementNameref || shadowNameref || circularPrefix)
@@ -2241,6 +2261,8 @@ public sealed partial class Evaluation : IFileTester
                 // Append preparation can use the previous binding's attributes. The temporary value drops them.
                 commandVars.UpdateBindingAttributes(name, BindingAttributes.None, BindingAttributes.Integer | BindingAttributes.Case);
                 commandVars.SetExported(name, true);
+                if (Tracing)
+                    await TraceAssignmentAsync(assignment, traceValue, assignmentScope).ConfigureAwait(false);
                 if (name == global::Lokad.Bash.Evaluation.Variables.GlobIgnoreName
                     && preparation is not PreparedCommand.Executable
                         { Resolution: CommandResolution.Host, Completion: CommandCompletion.Continue }
@@ -2320,6 +2342,8 @@ public sealed partial class Evaluation : IFileTester
                     if (GetLiteralWithoutGlob(word) is { } literal)
                     {
                         lastArgument = literal.ToValue(Memory);
+                        if (declaration == null)
+                            AppendTraceWord(trace, lastArgument);
                         if (scanPwdOptions && !pwdOptions.Finished)
                             pwdOptions.Read(lastArgument);
                         continue;
@@ -2332,6 +2356,8 @@ public sealed partial class Evaluation : IFileTester
                         break;
                     if (fields.Count != 0)
                         lastArgument = fields[^1];
+                    if (declaration == null)
+                        AppendTraceWords(trace, fields, 0);
                     if (scanPwdOptions && !pwdOptions.Finished)
                     {
                         foreach (var field in fields)
@@ -5128,8 +5154,13 @@ public sealed partial class Evaluation : IFileTester
                 var value = await WordExpansion.ExpandAssignmentValueAsync(assignment.Value, scope).ConfigureAwait(false);
                 if (_state.HasPendingExpansionError)
                     return DirectAssignmentResult.Failed;
-                return await WordExpansion.TryAssignAsync(assignment.Target, value, assignment.Operator, scope).ConfigureAwait(false)
-                    ? DirectAssignmentResult.Assigned : DirectAssignmentResult.Failed;
+                if (Tracing)
+                    await TraceAssignmentAsync(assignment, value, scope).ConfigureAwait(false);
+                if (!await WordExpansion.TryAssignAsync(assignment.Target, value, assignment.Operator, scope).ConfigureAwait(false))
+                    return DirectAssignmentResult.Failed;
+                if (_state.PendingTraceDescriptor.HasValue)
+                    await ApplyTraceDescriptorAsync(scope).ConfigureAwait(false);
+                return DirectAssignmentResult.Assigned;
             }
 
             if (!VariableReference.TryParse(assignment.Target, Memory, out var compoundTarget))
@@ -5165,6 +5196,8 @@ public sealed partial class Evaluation : IFileTester
 
             var kind = !createsGlobalArray && destination.Owner.AssociativeArrays.ContainsKey(destination.Name)
                 ? ArrayKind.Associative : ArrayKind.Indexed;
+            if (Tracing)
+                await TraceCompoundAssignmentAsync(assignment, scope).ConfigureAwait(false);
             return await ExpandAndApplyCompoundArrayItemsAsync(
                 destination, kind, createsGlobalArray ? AssignmentOperator.Replace : assignment.Operator, items,
                 AssignmentContext.Direct, scope, scope, compoundTarget.Name, initializeReadonly: false).ConfigureAwait(false)
@@ -7353,6 +7386,7 @@ public sealed partial class Evaluation : IFileTester
                 {
                     GlobalPrefixes = scope.Context.GlobalPrefixes,
                     ErrexitIgnored = scope.Context.ErrexitIgnored,
+                    TraceReaderDepth = scope.Context.TraceReaderDepth,
                     CallerSource = new SourceCallerFrame(scope.Context.FunctionContext?.Depth ?? 0,
                         scope.Context.CallerSource, callerPositionals, scope.Context.SourceMemory),
                     SourceMemory = sourceMemory
@@ -7693,6 +7727,8 @@ public sealed partial class Evaluation : IFileTester
         async Task<long?> ExpandAndEvaluateAsync()
         {
             var operand = await WordExpansion.PrepareArithmeticAsync(expression, scope, ExpansionPurpose.ArithmeticSource).ConfigureAwait(false);
+            if (Tracing && operand != null)
+                await TraceArithmeticAsync(operand.Value, scope).ConfigureAwait(false);
             return operand == null ? null : await WordExpansion.EvaluateArithmeticAsync(
                 operand, scope, WordExpansion.ArithmeticFailureMode.Diagnostic, ArithmeticCommandName).ConfigureAwait(false);
         }
@@ -8061,6 +8097,7 @@ public sealed partial class Evaluation : IFileTester
         public bool ErrexitIgnored { get; init; }
         public SourceMemory? SourceMemory { get; init; }
         internal CommandCoordinates Coordinates { get; init; }
+        internal int TraceReaderDepth { get; init; }
 
         /// <summary>The source that supplies the reached command's syntax and coordinates.</summary>
         internal ShellValue? DiagnosticName => SourceMemory?.GetDiagnosticName(ReturnTarget == ReturnTargetKind.Function);
@@ -8151,7 +8188,8 @@ public sealed partial class Evaluation : IFileTester
                 CallerSource = CallerSource,
                 ErrexitIgnored = ErrexitIgnored,
                 SourceMemory = SourceMemory,
-                Coordinates = Coordinates
+                Coordinates = Coordinates,
+                TraceReaderDepth = TraceReaderDepth
             });
         }
 

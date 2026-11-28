@@ -22,6 +22,14 @@ internal static partial class WordExpansion
     internal static Task<ShellValue> ExpandAssignmentValueAsync(Word word, ScopedEvaluation scope) =>
         ExpandUnsplitValueAsync(word, scope, ExpansionPurpose.Assignment, TildeExpansion.Assignment);
 
+    internal static async Task<ShellValue> ExpandTracePrefixAsync(ShellSource source, ScopedEvaluation scope)
+    {
+        var builder = new ExpandedWordBuilder(scope.Variables, scope.Effects.Memory, ExpansionPurpose.Scalar,
+            ImplicitEmptyPolicy.Preserve, scope.Effects.CancellationToken);
+        await ExpandHereDocumentOperandAsync(source, scope, builder).ConfigureAwait(false);
+        return scope.CanExpand ? ExpandedWord.JoinValuesWithSpaces(builder.Build(), scope.Effects.Memory) : ShellValue.Empty;
+    }
+
     internal static Task<IReadOnlyList<ExpandedWord>> ExpandHereInputAsync(
         Word word, ScopedEvaluation scope, MemoryCapacity storage) =>
         ExpandWithoutBraceAsync(word, scope, allowWordSplitting: false, ExpansionPurpose.Assignment,

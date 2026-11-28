@@ -45,6 +45,10 @@ internal static class FunctionDefinitionFormatter
         CancellationToken cancellationToken) =>
         TryAppend(new Step.Word(word), output, budget, Format.SubstitutionDiagnostic, cancellationToken);
 
+    internal static bool TryAppendAssignmentSource(AssignmentWord assignment, IByteMemoryWriter output, IMemoryBudget budget,
+        CancellationToken cancellationToken) =>
+        TryAppend(new Step.Assignment(assignment), output, budget, Format.BraceSource, cancellationToken);
+
     /// <summary>Renders a lexical suffix while borrowing the original word parts.</summary>
     internal static bool TryAppendWordSource(IReadOnlyList<WordPart> parts, int firstPart, IByteMemoryWriter output,
         IMemoryBudget budget, CancellationToken cancellationToken, bool normalizeLegacySpelling) =>

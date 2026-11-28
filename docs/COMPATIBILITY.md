@@ -894,8 +894,8 @@ physical source order across pipeline/list headers and completed through timing,
 negation and compound-command wrappers. An incomplete body is rejected rather
 than accepted with GNU's end-of-input warning. Builtins implement their documented option subsets;
 `set` sets positional parameters and supports `-a`/`+a`, `-e`/`+e`, `-f`/`+f`,
-`-u`/`+u`, and `-B`/`+B`, with named `-o`/`+o` forms for `allexport`, `errexit`,
-`noexec`, `noglob`, `nounset`, `onecmd`, `verbose`, and `braceexpand`. With no expanded operands, it lists visible variable
+`-n`/`+n`, `-t`/`+t`, `-u`/`+u`, `-v`/`+v`, `-x`/`+x`, and `-B`/`+B`,
+with named `-o`/`+o` forms for the same options. With no expanded operands, it lists visible variable
 assignments followed by function definitions. Each group uses byte-name
 order. Like bare `declare`, this listing hides the command's own temporary
 prefixes and prints function bodies without their declaration attributes.
@@ -907,7 +907,7 @@ positions and negation suppress it through nested functions/groups and source/ev
 Command substitution clears errexit by default. It inherits the setting
 with `shopt -s inherit_errexit`. Parenthesized subshells inherit it directly.
 `$-` and `${-}` expose the supported mutable flags. `set -o` and `set +o`
-inspect `allexport`, `braceexpand`, `errexit`, `noexec`, `noglob`, `nounset`, `onecmd`, and `verbose`. `test -o` and `[[ -o ]]` query
+inspect `allexport`, `braceexpand`, `errexit`, `noexec`, `noglob`, `nounset`, `onecmd`, `verbose`, and `xtrace`. `test -o` and `[[ -o ]]` query
 the active settings. Unsupported option changes report a diagnostic.
 Downstream closure stops inspection output and diagnostics routed to the
 same handle. Option and positional processing continues.
@@ -932,7 +932,7 @@ Named queries return status 1 if a selected option is off or unrecognized.
 `-s` and `-u` with names set and unset the reached options. Without names
 they list enabled and disabled options respectively. `-o` selects the
 `set` option namespace. That namespace exposes mutable `allexport`, `braceexpand`,
-`errexit`, `noexec`, `noglob`, `nounset`, `onecmd`, and `verbose`, and the fixed `pipefail` setting.
+`errexit`, `noexec`, `noglob`, `nounset`, `onecmd`, `verbose`, and `xtrace`, along with the fixed `pipefail` setting.
 
 `set -n` enables `noexec` after applying the reached builtin's options. Later
 commands skip execution, including expansion and redirection setup. Streamed
@@ -974,6 +974,20 @@ byte when it escapes EOF. Modern capture expansion can echo a document
 again during brace scanning, quote extraction and reached parameter or
 capture reads. A parameter branch can echo a document while leaving the
 capture unexecuted.
+
+`set -x` and `set -o xtrace` trace subsequent reached commands. The trace
+includes expanded arguments, assignment records and reached structured
+operands. A simple invocation writes its record before its own redirections
+open, through the stderr mapping inherited from the enclosing command.
+`BASH_XTRACEFD` selects a logical descriptor instead. Invalid selections
+report a diagnostic and keep the previous selection. Unsetting the binding
+closes the selected descriptor and restores default routing.
+`PS4` defaults to `+ ` and expands once per record, including when stderr
+is closed. An empty or unset `PS4` produces no prefix. Command
+substitutions and loaded readers repeat the leading prefix byte with depth.
+Trace arguments use Bash's C-locale quoting, including octal escapes for
+unprintable bytes. Hosted `bash -x` enables tracing before command input.
+A bare `set -` clears verbose and tracing.
 
 `allexport` is off at startup. `set -a` marks reached scalar assignments
 and function definitions for export. New global scalar declarations can
@@ -1195,7 +1209,7 @@ invalid identifier. A source integer or case flag prepares the reached
 array and its attribute without selecting the stored index or key.
 
 Inside a function, `local -` saves `allexport`, `braceexpand`, `errexit`, `noexec`, `noglob`,
-`nounset`, `onecmd`, `verbose`, `inherit_errexit`, `shift_verbose`, and `sourcepath` and restores them on
+`nounset`, `onecmd`, `verbose`, `xtrace`, `inherit_errexit`, `shift_verbose`, and `sourcepath` and restores them on
 return. A second `local -` keeps the first snapshot, as in the pinned
 Bash 5.2.37 build.
 `local -p -` inspects the current function's snapshot.
@@ -2133,7 +2147,7 @@ decimal. A nonnumeric token stays in the expression and the predicate is false. 
 required operand and returns false for an invalid descriptor.
 
 The unary `-o` predicate in `[[ … ]]`, `test` and `[` reports the current
-settings for `allexport`, `errexit`, `noexec`, `noglob`, `nounset`, `onecmd`, `verbose`, and `braceexpand` and the fixed `pipefail` option.
+settings for `allexport`, `errexit`, `noexec`, `noglob`, `nounset`, `onecmd`, `verbose`, `xtrace`, and `braceexpand`, along with the fixed `pipefail` option.
 All other option names return false.
 
 `[[ … ]]`, `test` and `[` recognize `-v` and `-R`. An assigned empty value counts as

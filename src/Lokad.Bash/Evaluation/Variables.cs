@@ -48,6 +48,7 @@ public sealed partial class Variables
     private const int PositionalEntryBytes = 32;
     internal static readonly BindingName LastArgumentName = "_";
     internal static readonly BindingName GlobIgnoreName = "GLOBIGNORE";
+    internal static readonly BindingName TraceDescriptorName = "BASH_XTRACEFD";
     private static readonly BindingName LineNumberName = "LINENO";
     private static readonly BindingName ArgumentZeroName = "BASH_ARGV0";
     private static readonly BindingName DirectoryStackName = "DIRSTACK";
@@ -156,11 +157,13 @@ public sealed partial class Variables
         StoreBinding(GlobIgnoreName, new ScalarSlot(value), attributes);
     }
 
-    private void RefreshGlobIgnore(BindingName name, bool activatePrefix = false)
+    private void RefreshShellBinding(BindingName name, bool activatePrefix = false)
     {
         // Prepared prefixes and saved slots are detached from the shell's effective filter.
         if (name == GlobIgnoreName && !_suppressGlobIgnoreRefresh && _shellState is { } state)
             state.RefreshGlobIgnore(TryGetExpansionValue(name, out var value) ? value : null, activatePrefix);
+        else if (name == TraceDescriptorName && _shellState is { } traceState)
+            traceState.PendingTraceDescriptor = TryGetExpansionValue(name, out var descriptor) ? descriptor : ShellValue.Empty;
     }
 
     /// <summary>Allows a storage-only update without publishing a special-variable assignment.</summary>
@@ -563,7 +566,7 @@ public sealed partial class Variables
         internal void ActivateGlobIgnorePrefix()
         {
             if (Contains(GlobIgnoreName))
-                _owner.RefreshGlobIgnore(GlobIgnoreName, activatePrefix: true);
+                _owner.RefreshShellBinding(GlobIgnoreName, activatePrefix: true);
         }
         internal bool RetainsBinding(BindingName name) => _retainedNames.Contains(name);
         internal Variables SavedVariables => _saved;
@@ -609,7 +612,7 @@ public sealed partial class Variables
                     _owner.CopyBindingFrom(visible, name);
                 _saved.ClearBinding(name);
             }
-            _owner.RefreshGlobIgnore(name);
+            _owner.RefreshShellBinding(name);
             if (_ownsPrefixNames)
                 _prefixes.Remove(name);
             else
@@ -790,7 +793,7 @@ public sealed partial class Variables
             _prefixes = EmptyPrefixes;
             _retainedNames.Clear();
             if (refreshGlobIgnore)
-                _owner.RefreshGlobIgnore(GlobIgnoreName);
+                _owner.RefreshShellBinding(GlobIgnoreName);
         }
     }
 
@@ -1119,7 +1122,7 @@ public sealed partial class Variables
             if (!ReferenceEquals(active, command))
                 active.CopyBindingFrom(command, name);
             if (!operand.HasDeferredInitializer && (!ReferenceEquals(active, command) || !ReferenceEquals(updated, command)))
-                active.RefreshGlobIgnore(name);
+                active.RefreshShellBinding(name);
             if (declarationOwner.IsScriptPrefix(name))
                 declarationOwner._declaredPrefixes.Add(name);
             // An inherited dynamic local can write shell state after its binding is published.
@@ -1246,7 +1249,7 @@ public sealed partial class Variables
                     var isOptind = name.CachedText == "OPTIND";
                     var isOptindReference = isOptind && _owner.HasNamerefAttribute(name);
                     _owner.TransferBindingFrom(_saved, name);
-                    _owner.RefreshGlobIgnore(name);
+                    _owner.RefreshShellBinding(name);
                     if (isOptindReference)
                         _owner._getoptsCursor = _owner.SelectGetoptsIndex();
                     else if (isOptind)
@@ -1506,7 +1509,7 @@ public sealed partial class Variables
                 scalar.Value = value;
             ResetGetoptsPosition(resolved);
             UpdateFieldSeparatorBinding(resolved);
-            RefreshGlobIgnore(resolved);
+            RefreshShellBinding(resolved);
         }
         else
             ReplaceValue(resolved, new ScalarSlot(value) { Attributes = export ? BindingAttributes.Exported : BindingAttributes.None });
@@ -1568,7 +1571,7 @@ public sealed partial class Variables
             if (RemoveValue<NamerefSlot>(name))
             {
                 SetAttribute(name, BindingAttributes.Exported, false);
-                RefreshGlobIgnore(name);
+                RefreshShellBinding(name);
             }
             return true;
         }
@@ -1596,7 +1599,7 @@ public sealed partial class Variables
                 && entry is IndexedSlot { Value.DirectoryStack: { } stack } && !IsBorrowedBinding(name))
                 stack.ClearDirectoryListingTracking();
             ClearBinding(name);
-            RefreshGlobIgnore(name);
+            RefreshShellBinding(name);
         }
     }
 
@@ -1742,7 +1745,7 @@ public sealed partial class Variables
     {
         StoreBinding(name, new IndexedSlot(array));
         ResetGetoptsPosition(name);
-        RefreshGlobIgnore(name);
+        RefreshShellBinding(name);
     }
 
     /// <summary>Stages an independently admitted element before replacing a hidden binding.</summary>
@@ -1785,7 +1788,7 @@ public sealed partial class Variables
         {
             using (TrackBindingMemory(resolved))
                 array.SetSequential(origin, values, memory, cancellationToken, prepaidEntryBytes);
-            RefreshGlobIgnore(resolved);
+            RefreshShellBinding(resolved);
         }
         else
         {
@@ -1909,7 +1912,7 @@ public sealed partial class Variables
         {
             using (TrackBindingMemory(resolved))
                 indexed.Value.Set(index, value, memory, prepaidBytes);
-            RefreshGlobIgnore(resolved);
+            RefreshShellBinding(resolved);
         }
         else
         {
@@ -1969,7 +1972,7 @@ public sealed partial class Variables
         {
             using (TrackBindingMemory(resolved))
                 associative.Value.Set(key, value, memory);
-            RefreshGlobIgnore(resolved);
+            RefreshShellBinding(resolved);
         }
         else
         {

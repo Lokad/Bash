@@ -1,0 +1,307 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using Lokad.Bash.Helpers;
+using Lokad.Bash.Syntax;
+
+namespace Lokad.Bash.Evaluation;
+
+public sealed partial class Evaluation
+{
+    private static readonly BindingName TracePrefixName = "PS4";
+    private static readonly ShellValue DefaultTracePrefix = ShellValue.FromText("+ ");
+    private const uint NonEmptyTraceOperator = (uint)'-' | ((uint)'n' << 8);
+
+    internal bool Tracing => _state.HasOption(ShellOption.Xtrace);
+
+    private static ShellValue AppendTraceWord(ByteMemoryBuilder? record, ShellValue word)
+    {
+        if (record == null)
+            return word;
+        if (record.Length != 0)
+            record.Append((byte)' ');
+        if (!ShellArgumentEscaping.TryAppendTraceWord(record, word.Bytes.Span, assignmentValue: false))
+            throw new ByteMemoryBuilder.LimitExceededException();
+        return word;
+    }
+
+    private static void AppendTraceWords(ByteMemoryBuilder? record, IReadOnlyList<ShellValue> words, int start)
+    {
+        if (record == null)
+            return;
+        for (var index = start; index < words.Count; index++)
+            AppendTraceWord(record, words[index]);
+    }
+
+    private void AppendTraceDeclaration(ByteMemoryBuilder record, PreparedDeclarationOperand operand)
+    {
+        if (operand.Value is not { } value)
+        {
+            AppendTraceWord(record, operand.Name);
+            return;
+        }
+
+        var name = operand.Name.Bytes;
+        var separator = operand.AssignmentSeparator.Bytes;
+        var length = (long)name.Length + separator.Length + value.Bytes.Length;
+        if (length >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
+            throw new ByteMemoryBuilder.LimitExceededException();
+        using var word = new ByteMemoryBuilder(0, Memory.Budget);
+        var bytes = word.AppendSpan((int)length, exactCapacity: true);
+        name.Span.CopyTo(bytes);
+        separator.Span.CopyTo(bytes[name.Length..]);
+        value.Bytes.Span.CopyTo(bytes[(name.Length + separator.Length)..]);
+        AppendTraceWord(record, ShellValue.FromBytes(word.ToMemory()));
+    }
+
+    private async Task TraceAssignmentAsync(AssignmentWord assignment, ShellValue value, ScopedEvaluation scope)
+    {
+        using var record = new ByteMemoryBuilder(0, Memory.Budget);
+        record.Append(assignment.Target.Bytes);
+        record.Append(assignment.Operator == AssignmentOperator.Append ? "+="u8 : "="u8);
+        if (!ShellArgumentEscaping.TryAppendTraceWord(record, value.Bytes.Span, assignmentValue: true))
+            throw new ByteMemoryBuilder.LimitExceededException();
+        await WriteTraceAsync(record, scope).ConfigureAwait(false);
+    }
+
+    private async Task TraceCompoundAssignmentAsync(AssignmentWord assignment, ScopedEvaluation scope)
+    {
+        using var record = new ByteMemoryBuilder(0, Memory.Budget);
+        if (!FunctionDefinitionFormatter.TryAppendAssignmentSource(assignment, record, Memory.Budget, _cancellationToken))
+            throw new ByteMemoryBuilder.LimitExceededException();
+        await WriteTraceAsync(record, scope).ConfigureAwait(false);
+    }
+
+    private async Task TraceCaseAsync(Word subject, ScopedEvaluation scope)
+    {
+        using var record = new ByteMemoryBuilder(0, Memory.Budget);
+        record.Append("case "u8);
+        AppendTraceSourceWord(record, subject);
+        record.Append(" in"u8);
+        await WriteTraceAsync(record, scope).ConfigureAwait(false);
+    }
+
+    private async Task TraceForAsync(ForCommand command, BindingName name, ScopedEvaluation scope)
+    {
+        using var record = new ByteMemoryBuilder(0, Memory.Budget);
+        record.Append("for "u8).Append(name.ToValue().Bytes).Append(" in"u8);
+        foreach (var word in command.Items)
+        {
+            record.Append((byte)' ');
+            AppendTraceSourceWord(record, word);
+        }
+        await WriteTraceAsync(record, scope).ConfigureAwait(false);
+    }
+
+    private void AppendTraceSourceWord(ByteMemoryBuilder record, Word word)
+    {
+        if (!FunctionDefinitionFormatter.TryAppendWordSource(word, record, Memory.Budget, _cancellationToken))
+            throw new ByteMemoryBuilder.LimitExceededException();
+    }
+
+    private async Task TraceArithmeticAsync(ShellValue expression, ScopedEvaluation scope)
+    {
+        using var record = new ByteMemoryBuilder(0, Memory.Budget);
+        record.Append("(( "u8).Append(expression.Bytes).Append(" ))"u8);
+        await WriteTraceAsync(record, scope).ConfigureAwait(false);
+    }
+
+    private async Task TraceUnaryConditionAsync(uint operation, ShellValue operand, ScopedEvaluation scope, bool negated)
+    {
+        using var record = new ByteMemoryBuilder(0, Memory.Budget);
+        AppendConditionStart(record, negated);
+        AppendConditionOperator(record, operation);
+        record.Append((byte)' ');
+        AppendConditionValue(record, operand);
+        record.Append(" ]]"u8);
+        await WriteTraceAsync(record, scope).ConfigureAwait(false);
+    }
+
+    private async Task TraceBinaryConditionAsync(ConditionalExpression.Binary binary, ShellValue left,
+        IReadOnlyList<ExpandedWord> right, ScopedEvaluation scope, bool negated)
+    {
+        using var record = new ByteMemoryBuilder(0, Memory.Budget);
+        AppendConditionStart(record, negated);
+        AppendConditionValue(record, left);
+        record.Append((byte)' ');
+        AppendConditionOperator(record, binary.TraceOperator);
+        record.Append((byte)' ');
+
+        var start = record.Length;
+        var quotePattern = binary.Predicate.Operator is ShellPredicates.BinaryPredicateKind.StringEqual
+            or ShellPredicates.BinaryPredicateKind.StringNotEqual;
+        for (var index = 0; index < right.Count; index++)
+        {
+            if (index != 0)
+                record.Append((byte)' ');
+            foreach (var part in right[index].Segments)
+                AppendConditionSegment(record, part, quotePattern);
+        }
+        if (record.Length == start)
+            record.Append("''"u8);
+        record.Append(" ]]"u8);
+        await WriteTraceAsync(record, scope).ConfigureAwait(false);
+    }
+
+    internal async Task TraceVariableElementAsync(ShellValue name, ShellValue subscript, ScopedEvaluation scope, bool negated)
+    {
+        using var record = new ByteMemoryBuilder(0, Memory.Budget);
+        AppendConditionStart(record, negated);
+        record.Append("-v "u8).Append(name.Bytes).Append((byte)'[').Append(subscript.Bytes).Append("] ]]"u8);
+        await WriteTraceAsync(record, scope).ConfigureAwait(false);
+    }
+
+    private static void AppendConditionStart(ByteMemoryBuilder record, bool negated) =>
+        record.Append(negated ? "[[ ! "u8 : "[[ "u8);
+
+    private static void AppendConditionOperator(ByteMemoryBuilder record, uint operation)
+    {
+        while (operation != 0)
+        {
+            record.Append((byte)operation);
+            operation >>= 8;
+        }
+    }
+
+    private static void AppendConditionValue(ByteMemoryBuilder record, ShellValue value) =>
+        record.Append(value.IsEmpty ? "''"u8 : value.Bytes.Span);
+
+    private static void AppendConditionSegment(ByteMemoryBuilder record, ExpandedSegment segment, bool quotePattern)
+    {
+        if (!quotePattern || !segment.IsGlobQuoted)
+        {
+            record.Append(segment.Content.Bytes);
+            return;
+        }
+        foreach (var value in segment.Content.Bytes.Span)
+            record.Append((byte)'\\').Append(value);
+    }
+
+    private async Task WriteTraceAsync(ByteMemoryBuilder record, ScopedEvaluation scope)
+    {
+        var descriptor = _state.TraceDescriptor is { } logical
+            ? CaptureDescriptorBindings().Bindings.Resolve(logical) : FileDescriptor.Closed;
+        if (descriptor.IsClosed)
+            descriptor = GetStdErrDescriptor();
+        scope.Variables.TryGetScalar(TracePrefixName, out var prefix);
+        if (prefix.Bytes.Span.IndexOfAny("$`\\"u8) >= 0)
+        {
+            var lastStatus = _state.LastExitCode;
+            var captureStatus = _state.LastCommandSubstitutionExitCode;
+            var fatalExpansion = _state.FatalExpansion;
+            _state.SetOption(ShellOption.Xtrace, false);
+            try
+            {
+                using var decoded = DecodeTracePrefix(prefix);
+                var source = ShellSource.FromBytes(decoded?.ToMemory() ?? prefix.Bytes);
+                prefix = await WordExpansion.ExpandTracePrefixAsync(source, scope).ConfigureAwait(false);
+            }
+            finally
+            {
+                _state.TryConsumeExpansionError(out _);
+                _state.FatalExpansion = fatalExpansion;
+                _state.LastExitCode = lastStatus;
+                _state.LastCommandSubstitutionExitCode = captureStatus;
+                _state.SetOption(ShellOption.Xtrace, true);
+            }
+        }
+
+        if (descriptor.IsClosed)
+            return;
+        record.Append((byte)'\n');
+        if (!prefix.IsEmpty)
+            PrependPrefix(record, prefix.Bytes.Span, scope.Context.TraceReaderDepth);
+        await ExecuteWriteAsync(descriptor, record.ToMemory()).ConfigureAwait(false);
+
+        static void PrependPrefix(ByteMemoryBuilder line, ReadOnlySpan<byte> prefix, int depth)
+        {
+            var length = (long)prefix.Length + depth;
+            if (length >= ByteMemoryBuilder.MaxMemoryBuilderBytes || !line.CanAppend((int)length))
+                throw new ByteMemoryBuilder.LimitExceededException();
+            var leading = line.PrependSpan((int)length);
+            leading[..depth].Fill(prefix[0]);
+            prefix.CopyTo(leading[depth..]);
+        }
+    }
+
+    private async Task ApplyTraceDescriptorAsync(ScopedEvaluation scope)
+    {
+        if (_state.PendingTraceDescriptor is not { } value)
+            return;
+        _state.PendingTraceDescriptor = null;
+        if (value.IsEmpty)
+        {
+            if (_state.TraceDescriptor is { } old)
+            {
+                var handle = CaptureDescriptorBindings().Bindings.Resolve(old);
+                BindPersistentDescriptor(old, DescriptorBinding.Closed);
+                _state.TraceDescriptor = null;
+                if (!handle.IsClosed && OwnsPersistentHandle(handle) && !_state.ReferencesDescriptor(handle)
+                    && _state.TryTakeRedirectionDescriptor(handle, Memory))
+                    await CloseOwnedDescriptorAsync(handle).ConfigureAwait(false);
+            }
+            return;
+        }
+
+        if (Integers.TryParseBuiltinNumber(value.Bytes.Span, _cancellationToken, out var number) && number is >= 0 and <= int.MaxValue)
+        {
+            var selected = new LogicalDescriptor((int)number);
+            var binding = CaptureDescriptorBindings().Bindings.ResolveBinding(selected);
+            if (!binding.Handle.IsClosed)
+            {
+                if (binding.CannotWrite)
+                    await ReportDescriptorAsync(": cannot open as FILE").ConfigureAwait(false);
+                else
+                    _state.TraceDescriptor = selected;
+                return;
+            }
+        }
+        await ReportDescriptorAsync(": invalid value for trace file descriptor").ConfigureAwait(false);
+
+        Task ReportDescriptorAsync(string reason) =>
+            ReportCommandDiagnosticAsync([global::Lokad.Bash.Evaluation.Variables.TraceDescriptorName.ToValue()],
+                [value, ShellValue.FromText(reason)], scope);
+    }
+
+    private ByteMemoryBuilder? DecodeTracePrefix(ShellValue prefix)
+    {
+        var bytes = prefix.Bytes.Span;
+        var start = bytes.IndexOf((byte)'\\');
+        if (start < 0)
+            return null;
+        var result = new ByteMemoryBuilder(0, Memory.Budget);
+        try
+        {
+            result.Append(bytes[..start]);
+            for (var index = start; index < bytes.Length; index++)
+            {
+                var value = bytes[index];
+                if (value != (byte)'\\' || index + 1 == bytes.Length)
+                {
+                    result.Append(value);
+                    continue;
+                }
+                switch (bytes[index + 1])
+                {
+                    case (byte)'n': result.Append((byte)'\n'); break;
+                    case (byte)'r': result.Append((byte)'\r'); break;
+                    case (byte)'a': result.Append((byte)'\a'); break;
+                    case (byte)'e': result.Append((byte)0x1b); break;
+                    case (byte)'\\': result.Append((byte)'\\'); break;
+                    case (byte)'[':
+                    case (byte)']': break;
+                    default:
+                        result.Append(value);
+                        continue;
+                }
+                index++;
+            }
+            return result;
+        }
+        catch
+        {
+            result.Dispose();
+            throw;
+        }
+    }
+}

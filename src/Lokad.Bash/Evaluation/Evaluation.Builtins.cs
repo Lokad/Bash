@@ -88,7 +88,8 @@ public sealed partial class Evaluation
     private async Task<PreparedCommand> PrepareCommandAsync(
         CommandWords sourceWords,
         ShellValue commandValue,
-        ScopedEvaluation scope)
+        ScopedEvaluation scope,
+        ByteMemoryBuilder? trace)
     {
         var lookupMode = CommandLookupMode.Normal;
         ExecOptions? executionOptions = null;
@@ -208,7 +209,7 @@ public sealed partial class Evaluation
                 if (next is { } firstName)
                     AddCapturedName(firstName);
                 for (var index = fieldIndex; index < fields.Count; index++)
-                    AddCapturedName(fields[index]);
+                    AddCapturedName(AppendTraceWord(trace, fields[index]));
                 fields.Clear();
                 fieldMemory.Dispose();
 
@@ -217,7 +218,7 @@ public sealed partial class Evaluation
                     var word = sourceWords[index];
                     if (word.Parts is [LiteralWordPart { Kind: WordPartKind.SingleQuoted } literal])
                     {
-                        AddCapturedName(literal.Value);
+                        AddCapturedName(AppendTraceWord(trace, literal.Value));
                         continue;
                     }
 
@@ -225,6 +226,7 @@ public sealed partial class Evaluation
                     await AppendOperandValuesAsync(word, scope, names).ConfigureAwait(false);
                     if (_state.HasPendingExpansionError)
                         break;
+                    AppendTraceWords(trace, names, firstAdded);
                     // Reserve decoding before later operand effects; malformed bytes need no text copy.
                     for (var nameIndex = firstAdded; nameIndex < names.Count; nameIndex++)
                         ReserveNameDecoding(names[nameIndex]);
@@ -298,14 +300,14 @@ public sealed partial class Evaluation
             while (!_state.HasPendingExpansionError)
             {
                 if (fieldIndex < fields.Count)
-                    return lastReadArgument = fields[fieldIndex++];
+                    return lastReadArgument = AppendTraceWord(trace, fields[fieldIndex++]);
                 if (wordIndex >= sourceWords.Count)
                     break;
                 fields.Clear();
                 fieldIndex = 0;
                 var word = sourceWords[wordIndex++];
                 if (word.Parts.Count == 1 && word.Parts[0].Kind == WordPartKind.SingleQuoted)
-                    return lastReadArgument = word.Parts[0].GetUnexpandedValue();
+                    return lastReadArgument = AppendTraceWord(trace, word.Parts[0].GetUnexpandedValue());
                 await AppendOperandValuesAsync(word, scope, fields, fieldMemory).ConfigureAwait(false);
                 if (_state.HasPendingExpansionError)
                     fields.Clear();

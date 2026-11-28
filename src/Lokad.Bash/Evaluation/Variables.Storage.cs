@@ -222,7 +222,7 @@ public sealed partial class Variables
         }
         StoreBinding(name, replacement);
         ResetGetoptsPosition(name);
-        RefreshGlobIgnore(name);
+        RefreshShellBinding(name);
     }
 
     private void StoreBinding(BindingName name, VariableSlot slot) => StoreBinding(name, slot, slot.Attributes);
@@ -429,7 +429,7 @@ public sealed partial class Variables
                 indexed.Value.RemoveFunctionName(index, memory);
             else
                 indexed.Value.Remove(index);
-            RefreshGlobIgnore(name);
+            RefreshShellBinding(name);
             return true;
         }
         return false;
@@ -454,7 +454,7 @@ public sealed partial class Variables
         }
         if (name == FieldSeparators.Name)
             RefreshIndexedFieldSeparators();
-        RefreshGlobIgnore(name);
+        RefreshShellBinding(name);
     }
 
     internal BindingAttributes GetAssignmentAttributes(BindingName name) =>

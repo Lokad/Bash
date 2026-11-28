@@ -353,6 +353,7 @@ public sealed partial class Evaluation
             scope = scope with
             {
                 InNestedCommandUnits = true,
+                Context = scope.Context with { TraceReaderDepth = scope.Context.TraceReaderDepth + 1 },
                 InnerReaderRedirectionDepth = !outermostLoadedReader || _state.ForkKind == ShellForkKind.CommandSubstitution
                     ? redirectionDepth : null,
                 CaptureReader = captureReader,

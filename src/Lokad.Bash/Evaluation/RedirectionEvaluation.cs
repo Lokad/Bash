@@ -197,7 +197,8 @@ internal sealed class RedirectionEvaluation
 
         scope.Effects.TrackOwnedDescriptor(descriptor.Value);
         _openedDescriptors.AddPrepared(descriptor.Value);
-        SetOpenedBinding(new DescriptorBinding(descriptor.Value, mode is FileOpenMode.WriteTruncate or FileOpenMode.WriteAppend));
+        SetOpenedBinding(new DescriptorBinding(descriptor.Value, mode is FileOpenMode.WriteTruncate or FileOpenMode.WriteAppend)
+            { IsReadOnly = mode == FileOpenMode.Read });
 
         void SetOpenedBinding(DescriptorBinding binding)
         {

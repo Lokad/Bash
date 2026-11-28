@@ -6,9 +6,9 @@ namespace Lokad.Bash.Syntax;
 internal abstract record ConditionalExpression
 {
     internal sealed record NonEmpty(Word Operand) : ConditionalExpression;
-    internal sealed record Unary(ShellPredicates.UnaryPredicate Predicate, Word Operand) : ConditionalExpression;
+    internal sealed record Unary(ShellPredicates.UnaryPredicate Predicate, Word Operand, uint TraceOperator) : ConditionalExpression;
     internal sealed record VariableElement(Word Name, Word Selector) : ConditionalExpression;
-    internal sealed record Binary(ShellPredicates.BinaryPredicate Predicate, Word Left, Word Right) : ConditionalExpression;
+    internal sealed record Binary(ShellPredicates.BinaryPredicate Predicate, Word Left, Word Right, uint TraceOperator) : ConditionalExpression;
     internal sealed record Negated(ConditionalExpression Inner) : ConditionalExpression;
     internal sealed record Logical(bool And, ConditionalExpression Left, ConditionalExpression Right) : ConditionalExpression;
 }

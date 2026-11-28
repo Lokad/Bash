@@ -397,6 +397,8 @@ internal sealed class EvaluationState
 
     /// <summary>The shell's errexit option; tested execution contexts suppress its effect without changing it.</summary>
     internal ShellOption EnabledOptions { get; set; } = ShellOptions.Default;
+    internal LogicalDescriptor? TraceDescriptor { get; set; }
+    internal ShellValue? PendingTraceDescriptor { get; set; }
     public bool ErrexitEnabled
     {
         get => HasOption(ShellOption.Errexit);
@@ -959,6 +961,7 @@ internal sealed class EvaluationState
             PreparationDiagnosticName = PreparationDiagnosticName,
             FunctionBraceLine = FunctionBraceLine,
             EnabledOptions = options,
+            TraceDescriptor = TraceDescriptor,
             // The enclosing evaluation retains the immutable value through this fork.
             _bashOptionProjection = _bashOptionProjection with { OwnedBytes = 0 },
             _captureOptionDotglob = _captureOptionDotglob,
@@ -1011,8 +1014,13 @@ internal sealed class EvaluationState
 
     /// <summary>Commits the current scope's changed bindings through their temporary restoration boundaries.</summary>
     public IReadOnlyCollection<FileDescriptor> PreserveRedirectionTable(
-        EvaluationMemory? memory, OrderedDescriptorSet? pending, IReadOnlySet<FileDescriptor>? borrowed) =>
-        _redirections.Preserve(memory, pending, borrowed);
+        EvaluationMemory? memory, OrderedDescriptorSet? pending, IReadOnlySet<FileDescriptor>? borrowed)
+    {
+        var preserved = _redirections.Preserve(memory, pending, borrowed);
+        if (TraceDescriptor is { } selected && CurrentRedirectionTable?.Resolve(selected).IsClosed == true)
+            TraceDescriptor = null;
+        return preserved;
+    }
 
     /// <summary>Persists a binding through enclosing scopes up to its temporary restoration boundary.</summary>
     public void SetPersistentDescriptor(LogicalDescriptor descriptor, DescriptorBinding binding, EvaluationMemory? memory, bool acquired) =>

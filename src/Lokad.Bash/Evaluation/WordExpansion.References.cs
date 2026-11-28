@@ -544,12 +544,14 @@ internal static partial class WordExpansion
     }
 
     /// <summary>Expands a lexical conditional selector once, then reads the selected location.</summary>
-    internal static async Task<bool> TestVariableElementAsync(Word name, Word selector, ScopedEvaluation scope)
+    internal static async Task<bool> TestVariableElementAsync(Word name, Word selector, ScopedEvaluation scope, bool traceNegated)
     {
         var operandName = await ExpandUnsplitValueAsync(name, scope, ExpansionPurpose.Scalar, TildeExpansion.Leading)
             .ConfigureAwait(false);
         var subscript = await ExpandUnsplitValueAsync(selector, scope, ExpansionPurpose.Scalar, TildeExpansion.None)
             .ConfigureAwait(false);
+        if (scope.CanExpand && scope.Effects.Tracing)
+            await scope.Effects.TraceVariableElementAsync(operandName, subscript, scope, traceNegated).ConfigureAwait(false);
         if (!scope.CanExpand || !VariableNames.IsValidVariableName(operandName.Bytes.Span))
             return false;
         scope.Effects.Memory.Charge(checked(4L * operandName.Bytes.Length));

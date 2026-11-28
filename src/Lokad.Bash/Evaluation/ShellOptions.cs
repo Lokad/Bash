@@ -20,7 +20,7 @@ internal enum ShellOption
     NoExec = 32,
     OneCommand = 64,
     Verbose = 128,
-    GlobSkipDots = 256,
+    Xtrace = 256,
     Dotglob = 512,
     Pipefail = 1024,
     InheritErrexit = 2048,
@@ -33,7 +33,8 @@ internal enum ShellOption
     Globstar = 262144,
     Nullglob = 524288,
     NoCaseGlob = 1048576,
-    NoCaseMatch = 2097152
+    NoCaseMatch = 2097152,
+    GlobSkipDots = 4194304
 }
 
 internal static class ShellOptions
@@ -59,7 +60,8 @@ internal static class ShellOptions
         new(ShellValue.FromText("nounset"), ShellOption.Nounset, (byte)'u'),
         new(ShellValue.FromText("onecmd"), ShellOption.OneCommand, (byte)'t'),
         new(ShellValue.FromText("pipefail"), ShellOption.Pipefail),
-        new(ShellValue.FromText("verbose"), ShellOption.Verbose, (byte)'v')
+        new(ShellValue.FromText("verbose"), ShellOption.Verbose, (byte)'v'),
+        new(ShellValue.FromText("xtrace"), ShellOption.Xtrace, (byte)'x')
     ];
 
     private static readonly Entry[] BashOptions =
@@ -138,7 +140,7 @@ internal static class ShellOptions
 
     private enum ProjectionKind { Binding, Flags, Listing, Commands }
     private sealed record Projection(ShellValue Value);
-    private const int ProjectionCapacity = 256;
+    private const int ProjectionCapacity = 512;
     private static Projection?[]? _setBindings, _shortFlags, _setListings, _setCommands;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

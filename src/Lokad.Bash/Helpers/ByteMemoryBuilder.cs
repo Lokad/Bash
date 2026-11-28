@@ -169,6 +169,15 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
         return span;
     }
 
+    /// <summary>Opens space at the start of a completed record for its late-bound prefix.</summary>
+    internal Span<byte> PrependSpan(int length)
+    {
+        var previousLength = _length;
+        AppendSpan(length);
+        _buffer.AsSpan(0, previousLength).CopyTo(_buffer.AsSpan(length));
+        return _buffer.AsSpan(0, length);
+    }
+
     /// <summary>
     /// Truncates the written payload to an earlier length.
     /// </summary>

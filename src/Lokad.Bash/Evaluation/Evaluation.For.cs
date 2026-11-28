@@ -46,6 +46,8 @@ public sealed partial class Evaluation
         for (var index = 0; items != null; index++)
         {
             CheckCancellation();
+            if (Tracing)
+                await TraceForAsync(forCommand, name, scope).ConfigureAwait(false);
             var item = items[index];
             if (index + 1 == items.Count)
             {

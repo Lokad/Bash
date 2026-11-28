@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Trace reached commands with `set -x` and hosted `bash -x`, including `PS4` and `BASH_XTRACEFD`.
 - Decode escaped double quotes inside explicitly double-quoted backtick substitutions.
 - Echo modern capture here-documents during verbose word expansion.
 - Preserve authored verbose input in modern substitutions expanded from here-documents.

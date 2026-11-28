@@ -15,7 +15,7 @@ public sealed partial class Evaluation
     /// <summary>Prepares declaration fields once; compound writes precede dispatch and later operand expansion.</summary>
     private async Task<PreparedDeclaration> PrepareDeclarationAsync(
         SimpleCommand command, CommandWords sourceWords, ScopedEvaluation scope, BuiltinKind builtin,
-        bool captureCommandWords)
+        bool captureCommandWords, ByteMemoryBuilder? trace)
     {
         var options = new DeclarationOptions(builtin);
         // Parser-recognized assignments run before resolution. A shadowing function can still receive the words.
@@ -446,6 +446,7 @@ public sealed partial class Evaluation
 
         void AddField(ShellValue field, Word? sourceWord, int remainingFields)
         {
+            AppendTraceWord(trace, field);
             lastArgument = field;
             lastAssignment = null;
             if (words != null)
@@ -464,6 +465,8 @@ public sealed partial class Evaluation
 
         void AddAssignment(PreparedDeclarationOperand operand)
         {
+            if (trace != null)
+                AppendTraceDeclaration(trace, operand);
             lastAssignment = operand;
             CaptureArgument(operand);
             AddOperand(operands, operand);

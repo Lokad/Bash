@@ -225,6 +225,7 @@ public sealed partial class Evaluation
                 {
                     GlobalPrefixes = prefixes,
                     CallerSource = callerSource,
+                    TraceReaderDepth = scope.Context.TraceReaderDepth,
                     SourceMemory = sourceMemory
                 },
                 Timing = null,
