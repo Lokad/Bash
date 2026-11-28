@@ -1512,7 +1512,11 @@ public sealed partial class Evaluation : IFileTester
         }
 
         if (trace != null)
+        {
             await WriteTraceAsync(trace, scope).ConfigureAwait(false);
+            if (_state.HasPendingExpansionError)
+                return await FailPreparationAsync(1).ConfigureAwait(false);
+        }
 
         if (directPipelineStage)
         {
@@ -2264,7 +2268,11 @@ public sealed partial class Evaluation : IFileTester
                 commandVars.UpdateBindingAttributes(name, BindingAttributes.None, BindingAttributes.Integer | BindingAttributes.Case);
                 commandVars.SetExported(name, true);
                 if (Tracing)
+                {
                     await TraceAssignmentAsync(assignment, traceValue, assignmentScope).ConfigureAwait(false);
+                    if (_state.HasPendingExpansionError)
+                        return 1;
+                }
                 if (name == global::Lokad.Bash.Evaluation.Variables.GlobIgnoreName
                     && preparation is not PreparedCommand.Executable
                         { Resolution: CommandResolution.Host, Completion: CommandCompletion.Continue }
@@ -5157,7 +5165,11 @@ public sealed partial class Evaluation : IFileTester
                 if (_state.HasPendingExpansionError)
                     return DirectAssignmentResult.Failed;
                 if (Tracing)
+                {
                     await TraceAssignmentAsync(assignment, value, scope).ConfigureAwait(false);
+                    if (_state.HasPendingExpansionError)
+                        return DirectAssignmentResult.Failed;
+                }
                 if (!await WordExpansion.TryAssignAsync(assignment.Target, value, assignment.Operator, scope).ConfigureAwait(false))
                     return DirectAssignmentResult.Failed;
                 if (_state.PendingTraceDescriptor.HasValue)
@@ -5199,7 +5211,11 @@ public sealed partial class Evaluation : IFileTester
             var kind = !createsGlobalArray && destination.Owner.AssociativeArrays.ContainsKey(destination.Name)
                 ? ArrayKind.Associative : ArrayKind.Indexed;
             if (Tracing)
+            {
                 await TraceCompoundAssignmentAsync(assignment, scope).ConfigureAwait(false);
+                if (_state.HasPendingExpansionError)
+                    return DirectAssignmentResult.Failed;
+            }
             return await ExpandAndApplyCompoundArrayItemsAsync(
                 destination, kind, createsGlobalArray ? AssignmentOperator.Replace : assignment.Operator, items,
                 AssignmentContext.Direct, scope, scope, compoundTarget.Name, initializeReadonly: false).ConfigureAwait(false)
@@ -6200,6 +6216,8 @@ public sealed partial class Evaluation : IFileTester
 
     private void SetScopedExpansionFailure(ExpansionFailure failure, ScopedEvaluation scope)
     {
+        if (scope.InTracePrefix && (scope.InTraceOperand || scope.Arithmetic != null && failure.IsTerminalParameterFailure))
+            failure = failure with { InTraceOperand = true };
         if (failure.IsTerminalParameterFailure)
             failure = failure with
             {
@@ -6212,7 +6230,7 @@ public sealed partial class Evaluation : IFileTester
         SyntaxDiagnosticPrefix prefix, ScopedEvaluation scope)
     {
         var write = WriteDiagnosticAsync(subject, message, _builtinDiagnostics, ClosedStderrHandling.AttemptWrite, prefix);
-        return scope.Timing != null && _state.FatalExpansion is { IsTerminalParameterFailure: true } failure
+        return !scope.InTracePrefix && scope.Timing != null && _state.FatalExpansion is { IsTerminalParameterFailure: true } failure
             && (failure.UnwindsLoadedReader || _state.ErrexitEnabled)
             ? SettleTimingAfterParameterFailureAsync(write, scope, failure.UnwindsLoadedReader) : write;
 
@@ -7737,7 +7755,11 @@ public sealed partial class Evaluation : IFileTester
         {
             var operand = await WordExpansion.PrepareArithmeticAsync(expression, scope, ExpansionPurpose.ArithmeticSource).ConfigureAwait(false);
             if (Tracing && operand != null)
+            {
                 await TraceArithmeticAsync(operand.Value, scope).ConfigureAwait(false);
+                if (_state.HasPendingExpansionError)
+                    return null;
+            }
             return operand == null ? null : await WordExpansion.EvaluateArithmeticAsync(
                 operand, scope, WordExpansion.ArithmeticFailureMode.Diagnostic, ArithmeticCommandName).ConfigureAwait(false);
         }

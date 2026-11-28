@@ -17,7 +17,11 @@ public sealed partial class Evaluation
         try
         {
             if (Tracing)
+            {
                 await TraceCaseAsync(caseCommand.Subject, scope).ConfigureAwait(false);
+                if (_state.HasPendingExpansionError)
+                    return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+            }
             var subject = ExpandedWord.JoinValuesWithSpaces(
                 await AwaitWordExpansionAsync(WordExpansion.ExpandWithoutBraceAsync(
                     caseCommand.Subject, scope, allowWordSplitting: false, ExpansionPurpose.Scalar, TildeExpansion.Argument))

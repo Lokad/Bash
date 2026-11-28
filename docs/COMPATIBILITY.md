@@ -986,11 +986,15 @@ closes the selected descriptor and restores default routing.
 arithmetic, and command expansion once per record, including when stderr is
 closed. `shopt -u promptvars` leaves decoded prompt bytes literal. Hosted
 launches accept `+O promptvars` and `-O promptvars`. An empty or unset
-`PS4` produces no prefix. Arithmetic evaluation errors and ordinary parameter
-expansion errors report through stderr and display the decoded prefix, then
-the traced command proceeds. Recoverable parameter errors publish a single
-`1` in `PIPESTATUS`. Arithmetic evaluation errors retain the prior pipeline
-statuses. Both preserve `$?` for the traced command.
+`PS4` produces no prefix. Recoverable arithmetic and parameter expansion
+errors report through stderr and display the decoded prefix before the
+traced command runs. Parameter recovery publishes a single `1` in
+`PIPESTATUS`. Arithmetic recovery retains the prior pipeline statuses.
+Both preserve `$?` for the traced command. With `errexit` enabled, a
+required parameter, unbound parameter or invalid braced expansion can
+terminate before the trace write. EXIT runs through the active descriptors
+with tracing disabled. A readonly parameter-default write also terminates
+when `errexit` is disabled.
 Command substitutions and loaded readers repeat
 the leading prefix byte with depth.
 `\#` counts executed top-level file-reader units. Calls and nested readers share the

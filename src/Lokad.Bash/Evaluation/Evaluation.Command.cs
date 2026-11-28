@@ -110,6 +110,8 @@ public sealed partial class Evaluation
         var hasExitAction = !_state.ExitedThroughExec && _state.Traps?.HasPendingExitAction == true;
         if (hasExitAction)
         {
+            if (result.Flow == FlowControlKind.Exit && _state.FatalExpansion is { Kind: ExpansionFailureKind.TracePrefix })
+                return await RunExitTrapAsync(scope, result, ExitTrapKind.Expansion).ConfigureAwait(false);
             if (result.DeferredErrexit is { IsActive: false })
                 return await RunErrexitExitTrapAsync(scope, result, result.DefersLoadedErrexit).ConfigureAwait(false);
             if (result.Flow == FlowControlKind.Exit && _state.ErrexitEnabled

@@ -833,7 +833,11 @@ fails, preserving any effects already reached. Trace parameter failures
 publish through the ordinary pipeline-status binding path. Trace arithmetic
 errors leave that binding at its reached value. Decoded prompt storage
 stays admitted through expansion and the write, since either path can
-borrow it. File-reader units advance one counter before execution.
+borrow it. Terminal failures stop the next command effect and enter
+the ordinary expansion exit path with the active bindings and descriptors.
+Tested arithmetic failure in a prompt operand discards its reached unit
+and uses the script reader's recovery path. File-reader units advance one
+counter before execution.
 Forked evaluators inherit that
 counter and loaded readers reuse it. Each trace resolves its destination in
 the active logical descriptor table. Unsetting `BASH_XTRACEFD` closes its mapping through the

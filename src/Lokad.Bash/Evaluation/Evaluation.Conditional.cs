@@ -120,7 +120,11 @@ public sealed partial class Evaluation
                     var traced = Tracing;
                     var traceOperand = traced ? ExpandedWord.JoinValuesWithSpaces(fields, Memory) : default;
                     if (traced)
+                    {
                         await TraceUnaryConditionAsync(unary.TraceOperator, traceOperand, scope, traceNegated).ConfigureAwait(false);
+                        if (_state.HasPendingExpansionError)
+                            return 1;
+                    }
                     var kind = unary.Predicate.Operator;
                     if (kind is UnaryPredicateKind.StringLengthZero or UnaryPredicateKind.StringLengthNonZero)
                         return ExpandedWord.IsJoinedValueEmpty(fields) == (kind == UnaryPredicateKind.StringLengthZero) ? 0 : 1;
@@ -151,7 +155,11 @@ public sealed partial class Evaluation
                         return 1;
                     var left = ExpandedWord.JoinValuesWithSpaces(leftFields, Memory);
                     if (Tracing)
+                    {
                         await TraceBinaryConditionAsync(binary, left, rightFields, scope, traceNegated).ConfigureAwait(false);
+                        if (_state.HasPendingExpansionError)
+                            return 1;
+                    }
                     if (predicate.Operator == BinaryPredicateKind.RegexMatch)
                         return await MatchRegexAsync(left, ExpandedWord.JoinWithSpaces(rightFields, Memory)).ConfigureAwait(false);
                     if (predicate.Operator is BinaryPredicateKind.StringEqual or BinaryPredicateKind.StringNotEqual)

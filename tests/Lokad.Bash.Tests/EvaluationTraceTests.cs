@@ -464,6 +464,110 @@ public sealed class EvaluationTraceTests
         Assert.Empty(host.StandardError.Content.ToArray());
     }
 
+    [Theory]
+    [InlineData(false, ": >unreached")]
+    [InlineData(true, ": >unreached")]
+    [InlineData(false, "item=command")]
+    [InlineData(true, "item=command")]
+    [InlineData(false, "items=(command \"$(printf later >unreached)\")")]
+    [InlineData(true, "items=(command \"$(printf later >unreached)\")")]
+    [InlineData(false, "first=first second=$(printf later >unreached) :")]
+    [InlineData(true, "first=first second=$(printf later >unreached) :")]
+    [InlineData(false, "(( item=7 ))")]
+    [InlineData(true, "(( item=7 ))")]
+    [InlineData(false, "case \"$(printf subject >unreached; printf item)\" in item) printf command;; esac")]
+    [InlineData(true, "case \"$(printf subject >unreached; printf item)\" in item) printf command;; esac")]
+    [InlineData(false, "for item in one; do printf command; done")]
+    [InlineData(true, "for item in one; do printf command; done")]
+    [InlineData(false, "[[ -n first && -n \"$(printf later >unreached; printf yes)\" ]] || printf alternative")]
+    [InlineData(true, "[[ -n first && -n \"$(printf later >unreached; printf yes)\" ]] || printf alternative")]
+    public async Task TerminalTracePrefixStopsTheReachedCommandBeforeItsNextEffect(bool prepared, string command)
+    {
+        var script = $$"""
+            trap 'printf "exit:%s:%s:%s\n" "$?" "${item-unset}" "${items[0]-unset}"' EXIT
+            PS4='[${missing:?required}] '
+            set -ex
+            {{command}}
+            printf later
+            """;
+
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+        Assert.Equal(1, await RunAsync(script, host, prepared));
+        Assert.Equal("exit:1:unset:unset\n", host.StandardOutput.TextContent);
+        Assert.Equal("line 4: missing: required\n", host.StandardError.TextContent);
+        Assert.False(host.FileExists("/unreached"));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false, "${value:=set}", "-x", 2, "value: readonly variable")]
+    [InlineData(true, "${value:=set}", "-x", 2, "value: readonly variable")]
+    [InlineData(false, "$missing", "-eux", 1, "missing: unbound variable")]
+    [InlineData(true, "$missing", "-eux", 1, "missing: unbound variable")]
+    [InlineData(false, "$((missing))", "-ux", 1, "missing: unbound variable")]
+    [InlineData(true, "$((missing))", "-ux", 1, "missing: unbound variable")]
+    [InlineData(false, "$((${missing:?required}+1))", "-x", 1, "missing: required")]
+    [InlineData(true, "$((${missing:?required}+1))", "-x", 1, "missing: required")]
+    public async Task TerminalTracePrefixChoosesTheExpansionStatus(
+        bool prepared, string prefix, string flags, int status, string diagnostic)
+    {
+        var script = $$"""
+            readonly value=
+            PS4='[{{prefix}}] '
+            set {{flags}}
+            : || printf alternative
+            printf later
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(status, await RunAsync(script, host, prepared));
+        Assert.Empty(host.StandardOutput.Content.ToArray());
+        Assert.Equal($"line 4: {diagnostic}\n", host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ArithmeticFailureInsideATestedTraceOperandDiscardsTheUnit(bool prepared)
+    {
+        const string script = """
+            PS4='[${missing:-$((1/0))}] '
+            set -ex
+            : || printf alternative; printf same
+            printf 'later:%s/%s' "$?" "${PIPESTATUS[*]}"
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("later:1/1", host.StandardOutput.TextContent);
+        Assert.Equal("line 3: 1/0: division by 0 (error token is \"0\")\n", host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TerminalTracePrefixRunsExitWithActiveBindingsAndDescriptors(bool prepared)
+    {
+        const string script = """
+            TIMEFORMAT=timed
+            trap 'printf "exit:%s:%s\n" "$?" "$inside"; PS4="safe "; set -x; printf resumed; exit 7' EXIT
+            f() { local -; local inside=body; PS4='[${missing:?required}] '; set -ex; : abort; }
+            time f >out 2>diagnostic
+            """;
+
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+        Assert.Equal(7, await RunAsync(script, host, prepared));
+        Assert.Empty(host.StandardOutput.Content.ToArray());
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal("exit:1:body\nresumed", host.ReadFile("/out"));
+        Assert.Equal("line 3: missing: required\nssafe printf resumed\nssafe exit 7\n", host.ReadFile("/diagnostic"));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     private static async Task<int> RunAsync(string script, TestHost host, bool prepared)
     {
         if (!prepared)

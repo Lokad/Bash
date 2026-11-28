@@ -55,7 +55,11 @@ internal enum ExpansionFailureKind
     /// <summary>A direct write failed; eval/source can return control to their caller.</summary>
     AssignmentTarget,
     /// <summary>An invalid command in a GLOBIGNORE pattern terminates an errexit-enabled shell.</summary>
-    GlobIgnoreSyntax
+    GlobIgnoreSyntax,
+    /// <summary>A trace prompt terminates evaluation before the traced effect.</summary>
+    TracePrefix,
+    /// <summary>Arithmetic in a trace operand rejects a tested reader unit.</summary>
+    TraceOperandArithmetic
 }
 
 internal readonly record struct ExpansionFailure(ExpansionFailureKind Kind, int ExitCode)
@@ -66,6 +70,8 @@ internal readonly record struct ExpansionFailure(ExpansionFailureKind Kind, int 
     internal bool IsTerminalParameterFailure =>
         Kind is ExpansionFailureKind.RequiredParameter or ExpansionFailureKind.UnboundParameter
             or ExpansionFailureKind.InvalidParameterTransform;
+
+    internal bool InTraceOperand { get; init; }
 
     // A local option scope may be restored before the loaded script reader handles the failure.
     internal bool CanResumeUntestedUnit { get; init; }

@@ -225,7 +225,7 @@ public sealed partial class Evaluation
                 {
                     GlobalPrefixes = prefixes,
                     CallerSource = callerSource,
-                    TraceReaderDepth = scope.Context.TraceReaderDepth,
+                    TraceReaderDepth = scope.Context.TraceReaderDepth + (failure is { Kind: ExpansionFailureKind.TracePrefix } ? 1 : 0),
                     SourceMemory = sourceMemory
                 },
                 Timing = null,
@@ -257,8 +257,8 @@ public sealed partial class Evaluation
             traps.EndExit();
             // Later command finalization reads the fatal status as the result unwinds.
             _state.FatalExpansion = kind == ExitTrapKind.Expansion
-                && failure is { IsTerminalParameterFailure: true } parameterFailure
-                    ? parameterFailure with { ExitCode = result.ExitCode } : failure;
+                && failure is { } expansion && (expansion.IsTerminalParameterFailure || expansion.Kind == ExpansionFailureKind.TracePrefix)
+                    ? expansion with { ExitCode = result.ExitCode } : failure;
             _state.LastExitCode = result.ExitCode;
         }
 

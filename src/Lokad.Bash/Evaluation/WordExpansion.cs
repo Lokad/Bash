@@ -1419,7 +1419,8 @@ internal static partial class WordExpansion
         ShellSource expression, ScopedEvaluation scope, ExpansionPurpose purpose, ShellValue command,
         ShellScanContext? scanContext)
     {
-        var operand = await PrepareArithmeticAsync(expression, null, scope, purpose, scanContext).ConfigureAwait(false);
+        var preparation = scope with { InTraceOperand = scope.InTracePrefix };
+        var operand = await PrepareArithmeticAsync(expression, null, preparation, purpose, scanContext).ConfigureAwait(false);
         return operand == null ? null : await EvaluateArithmeticAsync(operand, scope, ArithmeticFailureMode.Expansion, command)
             .ConfigureAwait(false);
     }
@@ -1427,7 +1428,8 @@ internal static partial class WordExpansion
     private static async Task<long?> ExpandArithmeticOperandAsync(
         ArithmeticSource expression, ScopedEvaluation scope, ExpansionPurpose purpose)
     {
-        var operand = await PrepareArithmeticAsync(expression, scope, purpose).ConfigureAwait(false);
+        var preparation = scope with { InTraceOperand = scope.InTracePrefix };
+        var operand = await PrepareArithmeticAsync(expression, preparation, purpose).ConfigureAwait(false);
         return operand == null ? null : await EvaluateArithmeticAsync(operand, scope, ArithmeticFailureMode.Expansion).ConfigureAwait(false);
     }
 
@@ -1560,7 +1562,7 @@ internal static partial class WordExpansion
     }
 
     private static Task ExpandHereDocumentOperandAsync(ShellSource expression, ScopedEvaluation scope, ExpandedWordBuilder builder) =>
-        ExpandSegmentAsync(expression, syntax: null, scope, builder,
+        ExpandSegmentAsync(expression, syntax: null, scope with { InTraceOperand = scope.InTracePrefix }, builder,
             allowWordSplitting: false, globQuoted: true, ExpansionQuoteContext.HereDocument, new WordPosition(0, 0),
             assignment: null, originalWord: null, SegmentReader.HereDocumentOperand, inheritAssignmentTildes: false);
 

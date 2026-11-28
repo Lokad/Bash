@@ -756,6 +756,9 @@ public sealed partial class Evaluation
 
     private int? GetRecoverableScriptExpansionStatus(ScriptExecutionKind kind, ScopedEvaluation scope)
     {
+        if (_state.FatalExpansion is { Kind: ExpansionFailureKind.TraceOperandArithmetic } promptFailure)
+            return _state.ForkKind == null && (scope.Context.FunctionContext == null || IsLoadedReader(kind))
+                ? promptFailure.ExitCode : null;
         if (_state.FatalExpansion is { Kind: ExpansionFailureKind.PathnameNoMatch } pathnameFailure)
             return _state.ForkKind == null && (!_state.ErrexitEnabled || scope.Context.ErrexitIgnored)
                 ? pathnameFailure.ExitCode : null;
@@ -816,6 +819,7 @@ public sealed partial class Evaluation
     {
         { Kind: ExpansionFailureKind.IntegerAssignment or ExpansionFailureKind.ArrayIndex or ExpansionFailureKind.UnboundArrayLength,
             ExitCode: var status } => status,
+        { Kind: ExpansionFailureKind.TraceOperandArithmetic, ExitCode: var status } => status,
         { Kind: ExpansionFailureKind.ParameterDefaultAssignment, ExitCode: 2 } => 2,
         { Kind: ExpansionFailureKind.AssignmentTarget, CanResumeUntestedUnit: true } => 1,
         _ => null
@@ -856,11 +860,11 @@ public sealed partial class Evaluation
                 return await RecoverDiscardedCommandUnitAsync(scope, resetStatus: loadedReader).ConfigureAwait(false);
             _state.LastExitCode = exitCode;
         }
-        if (kind == ExpansionFailureKind.IntegerAssignment || publishLoadedAssignment)
+        if (kind is ExpansionFailureKind.IntegerAssignment or ExpansionFailureKind.TraceOperandArithmetic || publishLoadedAssignment)
         {
             // The caller's bindings and descriptors are visible again. Integer assignments
             // replace PIPESTATUS only after a previous success.
-            if (publishLoadedAssignment || _state.LastExitCode.GetValueOrDefault() == 0)
+            if (publishLoadedAssignment || kind == ExpansionFailureKind.TraceOperandArithmetic || _state.LastExitCode.GetValueOrDefault() == 0)
                 await PublishRecoveredPipelineStatusAsync(exitCode, scope).ConfigureAwait(false);
             _state.LastExitCode = exitCode;
         }

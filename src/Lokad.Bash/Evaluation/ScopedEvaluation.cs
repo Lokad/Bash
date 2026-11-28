@@ -90,6 +90,7 @@ internal readonly record struct ScopedEvaluation(
 
     /// <summary>The trace prompt's word expansion has its own pipeline-status publication rules.</summary>
     internal bool InTracePrefix { get; init; }
+    internal bool InTraceOperand { get; init; }
 
     /// <summary>The nearest in-process simple invocation with redirections to restore.</summary>
     internal Evaluation.RedirectionScope? ErrexitRedirections { get; init; }

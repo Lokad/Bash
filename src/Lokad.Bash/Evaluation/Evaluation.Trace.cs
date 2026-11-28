@@ -201,19 +201,31 @@ public sealed partial class Evaluation
             var lastStatus = _state.LastExitCode;
             var captureStatus = _state.LastCommandSubstitutionExitCode;
             var fatalExpansion = _state.FatalExpansion;
+            ExpansionFailure? traceFailure = null;
+            var expanded = false;
             _state.SetOption(ShellOption.Xtrace, false);
             try
             {
                 var source = ShellSource.FromBytes(prefix.Bytes);
                 prefix = await WordExpansion.ExpandTracePrefixAsync(source, scope).ConfigureAwait(false);
+                expanded = true;
             }
             finally
             {
-                _state.TryConsumeExpansionError(out _);
+                if (_state.TryConsumeExpansionError(out _, out var kind) && expanded)
+                    traceFailure = GetTracePrefixFailure(kind);
                 _state.FatalExpansion = fatalExpansion;
                 _state.LastExitCode = lastStatus;
                 _state.LastCommandSubstitutionExitCode = captureStatus;
-                _state.SetOption(ShellOption.Xtrace, true);
+                if (!traceFailure.HasValue)
+                    _state.SetOption(ShellOption.Xtrace, true);
+            }
+            if (traceFailure is { } failed)
+            {
+                // EXIT inherits the reached bindings and descriptors with tracing disabled.
+                SetFatalExpansionError(failed);
+                SuppressPendingTimings(scope.Timing);
+                return;
             }
         }
 
@@ -223,6 +235,21 @@ public sealed partial class Evaluation
         if (!prefix.IsEmpty)
             PrependPrefix(record, prefix.Bytes.Span, scope.Context.TraceReaderDepth);
         await ExecuteWriteAsync(descriptor, record.ToMemory()).ConfigureAwait(false);
+
+        ExpansionFailure? GetTracePrefixFailure(ExpansionErrorKind kind)
+        {
+            var failure = _state.FatalExpansion;
+            if (failure is { Kind: ExpansionFailureKind.ParameterDefaultAssignment })
+                return new ExpansionFailure(ExpansionFailureKind.TracePrefix, _state.ErrexitEnabled ? 1 : 2);
+            if (failure is { InTraceOperand: true } operand)
+                return new ExpansionFailure(operand.Kind == ExpansionFailureKind.Arithmetic && scope.Context.ErrexitIgnored
+                    ? ExpansionFailureKind.TraceOperandArithmetic : ExpansionFailureKind.TracePrefix);
+            return _state.ErrexitEnabled
+                && (failure is { IsTerminalParameterFailure: true }
+                    or { Kind: ExpansionFailureKind.UnboundArrayLength or ExpansionFailureKind.WordSyntax or ExpansionFailureKind.ParameterTarget }
+                    || kind is ExpansionErrorKind.HereDocumentWordSyntax or ExpansionErrorKind.HereDocumentMissingBrace)
+                ? new ExpansionFailure(ExpansionFailureKind.TracePrefix) : null;
+        }
 
         static bool HasExpansionSyntax(ReadOnlySpan<byte> bytes) => bytes.ContainsAny("$`\\"u8);
 
