@@ -147,15 +147,23 @@ public sealed partial class Variables
         public override ShellStateSlot CloneForShell(Variables owner) => new ArgumentZeroSlot(owner);
     }
 
-    private sealed class BashCommandSlot(Variables shell) : ShellStateSlot(shell)
+    private sealed class BashCommandSlot(Variables shell, ShellValue? storedValue) : ShellStateSlot(shell)
     {
+        public ShellValue? StoredValue { get; private set; } = storedValue;
+
         public override ShellValue Value
         {
             get => Shell.VisibleShellState?.ReadBashCommand() ?? ShellValue.Empty;
-            set { } // Reads always project the reached command until the binding is removed.
+            set
+            {
+                var growth = EstimateValueBytes(value) - EstimateValueBytes(StoredValue.GetValueOrDefault());
+                if (growth > 0)
+                    Shell.VisibleShellState?.PrepareBashCommandValueStorage(growth);
+                StoredValue = value;
+            }
         }
 
-        public override ShellStateSlot CloneForShell(Variables owner) => new BashCommandSlot(owner);
+        public override ShellStateSlot CloneForShell(Variables owner) => new BashCommandSlot(owner, StoredValue);
     }
 
     private sealed class SubshellLevelSlot(Variables shell) : ShellStateSlot(shell)
@@ -561,6 +569,7 @@ public sealed partial class Variables
                 _directoryStack = stack;
                 return;
             }
+            var scalarValue = preserve && _previous is ScalarSlot scalar ? owner.ReadScalarValue(scalar) : (ShellValue?)null;
             if (_previous != null)
             {
                 SavedBytes = EstimateSlotBytes(name, _previous);
@@ -576,8 +585,8 @@ public sealed partial class Variables
             }
             var staged = preserve && _previous is IndexedSlot indexed
                 ? indexed.Value.Clone() : new IndexedArray(isInitialized: true);
-            if (preserve && _previous is ScalarSlot scalar)
-                staged.Set(default, scalar.Value);
+            if (scalarValue is { } previousScalar)
+                staged.Set(default, previousScalar);
             else if (preserve && namerefValue is { } raw)
                 staged.Set(default, raw);
             staged.MarkInitialized();
@@ -641,7 +650,7 @@ public sealed partial class Variables
 
     /// <summary>Live typed lookup. Membership is read-only; value access can detach mutable storage.</summary>
     private sealed class BindingView<TSlot, TValue>(
-        Variables owner, Func<TSlot, TValue> select, bool detachBorrowedValues)
+        Variables owner, Func<Variables, TSlot, TValue> select, bool detachBorrowedValues)
         : IReadOnlyDictionary<BindingName, TValue> where TSlot : VariableSlot
     {
         public int Count => owner.EnumerateBindings().Count(entry => entry.Value is TSlot);
@@ -654,7 +663,7 @@ public sealed partial class Variables
         {
             if (owner.TryGetBinding(key, detachBorrowedValues, out var slot) && slot is TSlot typed)
             {
-                value = select(typed);
+                value = select(owner, typed);
                 return true;
             }
             value = default;

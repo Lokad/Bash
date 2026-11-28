@@ -127,14 +127,20 @@ internal static partial class WordExpansion
                 destination = retained;
                 target = WithElementWriteOwner(retained);
             }
-            ShellValue? previous = operation == AssignmentOperator.Append && !recreatesBinding
-                && !target.AppendToEmpty && target.TryRead(destination, out var stored)
-                ? stored : null;
             var attributes = recreatesBinding || target is Scalar && destination.UsesDirectShellStateAssignment(Name)
                 ? Variables.BindingAttributes.None : destination.GetAssignmentAttributes(Name);
             if ((attributes & Variables.BindingAttributes.Integer) != 0
                 && declarationWrite == DeclarationWrite.Ordinary && destination.IsReadonly(Name))
                 return null;
+            ShellValue? previous = null;
+            if (operation == AssignmentOperator.Append && !recreatesBinding && !target.AppendToEmpty)
+            {
+                if (target is Scalar && (attributes & Variables.BindingAttributes.Integer) != 0
+                    && (target.ReadOwner ?? destination).TryReadStoredBashCommand(Name, out var stored))
+                    previous = stored;
+                else if (target.TryRead(destination, out stored))
+                    previous = stored;
+            }
             if (await PrepareAssignmentValueAsync(value, previous, attributes, valueScope, command)
                 .ConfigureAwait(false) is not { } prepared)
                 return null;

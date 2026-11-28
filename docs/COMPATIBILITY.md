@@ -1998,7 +1998,9 @@ retains the last simple stage it reached. EXIT reads the saved selection
 through the action. A fork in the action follows its shell's inherited EXIT context.
 Ordinary reads, namerefs and named declaration inspection share the dynamic
 scalar. Direct assignment and `for` iteration with `-i` evaluate the selected
-arithmetic expression. Unsetting the scalar removes the projection and permits
+arithmetic expression. Integer append uses the last stored operand, which a
+dynamic read refreshes to the command it observes. Environment construction
+uses the stored value. Unsetting the scalar removes the projection and permits
 ordinary reassignment.
 
 `BASH_VERSION` is initialized to the fixed GNU Bash compatibility version

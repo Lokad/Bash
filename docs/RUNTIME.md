@@ -13,6 +13,9 @@ Each evaluator keeps its own selection. A pipeline retains the preceding
 selection through stages prepared before the first simple command, and an EXIT
 action inherits the snapshot through its existing trap context. A loaded reader
 holds its invoking selection for restoration and for EXIT during nested readers.
+The stored `BASH_COMMAND` operand belongs to the binding. It can retain the
+materialized bytes after the evaluator advances its selection. The binding
+estimate covers those bytes through cloning, shadowing, and replacement.
 
 Conditional parsing selects its closing delimiter in the operand's lexical role.
 Token-start comments stop only at LF; quotes, expansions and delimiter spellings

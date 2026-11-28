@@ -125,7 +125,8 @@ public sealed partial class Variables
         return overhead + (slot switch
         {
             LineNumberSlot or SubshellLevelSlot => EstimateValueBytes(11),
-            ArgumentZeroSlot or ShellOptionsSlot or BashCommandSlot => 0, // Borrow bytes outside the binding.
+            ArgumentZeroSlot or ShellOptionsSlot => 0, // Borrow bytes outside the binding.
+            BashCommandSlot command => EstimateValueBytes(command.StoredValue.GetValueOrDefault()),
             ScalarSlot scalar => EstimateValueBytes(scalar.Value),
             IndexedSlot indexed => indexed.Value.EstimatedMemoryBytes + (indexed.DirectoryListing?.EstimatedMemoryBytes ?? 0),
             AssociativeSlot associative => associative.Value.EstimatedMemoryBytes,
@@ -135,7 +136,7 @@ public sealed partial class Variables
     }
 
     internal void InitializeLineNumber() => StoreBinding(LineNumberName, new LineNumberSlot(1));
-    internal void InitializeBashCommand() => StoreBinding(BashCommandName, new BashCommandSlot(this));
+    internal void InitializeBashCommand() => StoreBinding(BashCommandName, new BashCommandSlot(this, storedValue: null));
 
     internal void InitializeArgumentZero() => StoreBinding(ArgumentZeroName, new ArgumentZeroSlot(this));
 
@@ -279,6 +280,7 @@ public sealed partial class Variables
     {
         if (!name.IsIdentifier)
             return false;
+        RefreshBashCommandBinding(name);
         DeclareUnassigned(name, AllexportEnabled ? BindingAttributes.Exported : BindingAttributes.None);
         return true;
     }
@@ -386,10 +388,10 @@ public sealed partial class Variables
     private Variables()
     {
         _positionalView = new PositionalParametersView(this);
-        Scalars = new BindingView<ScalarSlot, ShellValue>(this, slot => slot.Value, detachBorrowedValues: true);
-        IndexedArrays = new BindingView<IndexedSlot, IndexedArray>(this, slot => slot.Value, detachBorrowedValues: true);
-        AssociativeArrays = new BindingView<AssociativeSlot, AssociativeArray>(this, slot => slot.Value, detachBorrowedValues: true);
-        NamerefTargets = new BindingView<NamerefSlot, NamerefTarget>(this, slot => slot.Value, detachBorrowedValues: false);
+        Scalars = new BindingView<ScalarSlot, ShellValue>(this, static (owner, slot) => owner.ReadScalarValue(slot), detachBorrowedValues: true);
+        IndexedArrays = new BindingView<IndexedSlot, IndexedArray>(this, static (_, slot) => slot.Value, detachBorrowedValues: true);
+        AssociativeArrays = new BindingView<AssociativeSlot, AssociativeArray>(this, static (_, slot) => slot.Value, detachBorrowedValues: true);
+        NamerefTargets = new BindingView<NamerefSlot, NamerefTarget>(this, static (_, slot) => slot.Value, detachBorrowedValues: false);
         ExportedNames = new ExportedNameView(this);
         ReadonlyNames = new AttributeView(this, BindingAttributes.Readonly);
     }
@@ -1055,6 +1057,7 @@ public sealed partial class Variables
                 declarationOwner = enclosing.DeclarationOwner(name);
             }
 
+            (prefixes?.Contains(name) == true ? command : savedBinding).RefreshBashCommandBinding(name);
             var updated = command;
             ShellStateSlot? shellStateAssignment = null;
             if (declarationOwner._names.Contains(name))
@@ -1198,7 +1201,7 @@ public sealed partial class Variables
                 if (kind == ArrayAssignmentKind.Auto)
                 {
                     if (IsShellStateName(resolved) && variables.TryGetBinding(resolved, out var slot)
-                        && slot is ShellStateSlot dynamic)
+                        && slot is ShellStateSlot dynamic && UsesDirectShellStateAssignment(dynamic))
                         shellStateAssignment = dynamic;
                     else
                         variables.SetAssignedScalar(resolved, operand.Value, memory, prefixOperator: null, export: allexport);
@@ -1335,8 +1338,42 @@ public sealed partial class Variables
         // Integer-valued dynamic getters cache formatted bytes in their slots.
         if (scalar is LineNumberSlot or SubshellLevelSlot)
             return Scalars.TryGetValue(name, out value);
-        value = scalar.Value;
+        value = ReadScalarValue(scalar);
         return true;
+    }
+
+    private ShellValue ReadScalarValue(ScalarSlot scalar)
+    {
+        var value = scalar.Value;
+        if (scalar is BashCommandSlot command
+            && (command.StoredValue is not { } previous || !previous.Bytes.Equals(value.Bytes)))
+        {
+            // A projection can outlive its source selection once it becomes the stored operand.
+            var owner = this;
+            while (owner._commandSource is { } source && !owner._bindings.ContainsKey(BashCommandName))
+                owner = source.Variables;
+            using (owner.TrackBindingMemory(BashCommandName))
+                command.Value = value;
+        }
+        return value;
+    }
+
+    internal bool TryReadStoredBashCommand(BindingName name, out ShellValue value)
+    {
+        if (name == BashCommandName && TryGetBinding(name, detachBorrowed: false, out var slot)
+            && slot is BashCommandSlot { StoredValue: { } stored })
+        {
+            value = stored;
+            return true;
+        }
+        value = ShellValue.Empty;
+        return false;
+    }
+
+    internal void RefreshBashCommandBinding(BindingName name)
+    {
+        if (name == BashCommandName && TryGetBinding(name, detachBorrowed: false, out var slot) && slot is BashCommandSlot command)
+            ReadScalarValue(command);
     }
 
     /// <summary>Expansion assignments update element zero without replacing an existing array.</summary>
@@ -2052,7 +2089,7 @@ public sealed partial class Variables
         var valueStyle = style == VariableDisplayStyle.Assignment ? ShellQuoteStyle.AssignmentValue : ShellQuoteStyle.DoubleQuoted;
         var appended = slot switch
         {
-            ScalarSlot scalar => !appendScalarValue || AppendValue(scalar.Value, valueStyle),
+            ScalarSlot scalar => !appendScalarValue || AppendValue(ReadScalarValue(scalar), valueStyle),
             NamerefSlot reference when !reference.Value.IsUnset => !appendScalarValue || AppendValue(reference.Value.Value, valueStyle),
             _ => TryAppendArrayAssignment(slot, output, CancellationToken.None)
         };
@@ -2594,6 +2631,11 @@ public sealed partial class Variables
             ShellValue value;
             switch (slot)
             {
+                case BashCommandSlot { StoredValue: { } cached }:
+                    value = cached;
+                    break;
+                case BashCommandSlot:
+                    continue;
                 case ScalarSlot scalar:
                     value = scalar.Value;
                     break;

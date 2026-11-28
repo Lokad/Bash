@@ -44,6 +44,8 @@ internal sealed partial class EvaluationState
 
     internal ShellValue ReadBashCommand() => ProjectBashCommand(_shellMemory?.CancellationToken ?? CancellationToken.None);
 
+    internal void PrepareBashCommandValueStorage(long bytes) => _shellMemory?.PrepareRetainedStorage(bytes);
+
     private ShellValue ProjectBashCommand(CancellationToken cancellationToken)
     {
         if (_shellMemory is not { } memory || _bashCommand.Node == null && !_bashCommand.WrapArithmetic)

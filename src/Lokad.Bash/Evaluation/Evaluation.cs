@@ -2201,6 +2201,7 @@ public sealed partial class Evaluation : IFileTester
                 if (elementNameref && commandVars.TryResolveBinding(target, selectOwner: null,
                         BindingResolution.LastNameref, out var elementAlias))
                     selectedName = elementAlias.Name;
+                commandVars.RefreshBashCommandBinding(selectedName);
                 // Readonly belongs to the selected binding, not a reference followed to reach it.
                 if (commandVars.IsReadonlyBinding(selectedName))
                 {

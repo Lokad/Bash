@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preserve the stored `BASH_COMMAND` operand for integer append and exports.
 - Restore `BASH_COMMAND` across loaded readers and evaluate direct integer assignments to it.
 - Project the reached command through `BASH_COMMAND`, including EXIT snapshots.
 - Initialize `BASH_VERSION` from the Bash compatibility profile used by `PS4`.

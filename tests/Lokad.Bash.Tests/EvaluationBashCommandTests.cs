@@ -1,3 +1,4 @@
+using Lokad.Bash.Commands;
 using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
 using Lokad.Bash.Tests.EndToEnd;
@@ -194,6 +195,94 @@ public sealed class EvaluationBashCommandTests
         Assert.Equal(0, await RunAsync(source, prepared, host));
         Assert.Equal("counter=<2>\n", host.StandardOutput.TextContent);
         Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task IntegerAppendUsesTheStoredValueAcrossUnreadCommands(bool prepared)
+    {
+        const string source = """
+            i=0
+            declare -i BASH_COMMAND=5
+            : unread
+            BASH_COMMAND+=i++
+            BASH_COMMAND+=i++
+            printf 'counter=<%s>\n' "$i"
+            """;
+        await using var host = new TestHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal("counter=<2>\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReadingBashCommandRefreshesTheStoredIntegerAppendOperand(bool prepared)
+    {
+        const string source = """
+            i=0
+            declare -i BASH_COMMAND=5
+            : "$BASH_COMMAND"
+            : unread
+            BASH_COMMAND+=i++; printf 'same unit\n'
+            printf 'status=<%s> counter=<%s>\n' "$?" "$i"
+            """;
+        await using var host = new TestHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal("status=<1> counter=<0>\n", host.StandardOutput.TextContent);
+        Assert.Equal("line 5: : \"$BASH_COMMAND\": syntax error: operand expected (error token is \": \"$BASH_COMMAND\"\")\n",
+            host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AChildInheritsAnIndependentStoredBashCommandOperand(bool prepared)
+    {
+        const string source = """
+            i=0
+            declare -i BASH_COMMAND=5
+            ( BASH_COMMAND+=i++; printf 'child=<%s>\n' "$i"; : "$BASH_COMMAND" )
+            BASH_COMMAND+=i++
+            printf 'parent=<%s>\n' "$i"
+            """;
+        await using var host = new TestHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal("child=<1>\nparent=<1>\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnExportedBashCommandSuppliesTheStoredValueToTheHost(bool prepared)
+    {
+        const string source = """
+            declare -ix BASH_COMMAND=5
+            cat
+            """;
+        await using var host = new BashCommandExportHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal("5", host.Value);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    private sealed class BashCommandExportHost : TestHost
+    {
+        internal string? Value { get; private set; }
+
+        public override Task<CommandExecutionResult> RunCommandAsync(
+            CommandInvocation command, CommandLaunchFailureReporting reporting, CancellationToken cancel)
+        {
+            Value = Assert.Single(command.Environment, entry => entry.Name == "BASH_COMMAND").Value.ToUtf8String();
+            return Task.FromResult<CommandExecutionResult>(new CommandExecutionResult.Completed(0));
+        }
     }
 
     [Theory]
