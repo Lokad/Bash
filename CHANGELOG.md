@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Support `shopt -u promptvars` and hosted `bash +O promptvars` to decode
+  `PS4` escapes without expanding the decoded prompt.
+- Preserve backslashes rendered from control bytes in trace shell names and paths.
 - Expand `PS4` command numbers, octal bytes, paths and timestamps.
 - Trace reached commands with `set -x` and hosted `bash -x`, including `PS4` and `BASH_XTRACEFD`.
 - Decode escaped double quotes inside explicitly double-quoted backtick substitutions.

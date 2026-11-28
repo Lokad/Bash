@@ -270,6 +270,78 @@ public sealed class EvaluationTraceTests
             host.StandardError.TextContent);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PromptVariablesToggleKeepsEscapeDecodingAndSkipsExpansionEffects(bool prepared)
+    {
+        const string script = """
+            value=seen
+            shopt -p promptvars
+            ( shopt -u promptvars; shopt -p promptvars )
+            shopt -p promptvars
+            f() { local -; shopt -u promptvars; }
+            f
+            shopt -p promptvars
+            case :$BASHOPTS: in *:promptvars:*) printf 'unexpected\n';; *) printf 'disabled\n';; esac
+            shopt -s promptvars
+            case :$BASHOPTS: in *:promptvars:*) printf 'enabled\n';; esac
+            PS4='[\134$val:\101:$value:$(printf tick >>marks; printf captured):$((1+2))] '
+            set -x
+            shopt -u promptvars
+            : disabled
+            shopt -s promptvars
+            : enabled
+            """;
+
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("shopt -s promptvars\nshopt -u promptvars\nshopt -s promptvars\nshopt -u promptvars\n"
+            + "disabled\nenabled\n", host.StandardOutput.TextContent);
+        const string decoded = "[\\$val:A:$value:$(printf tick >>marks; printf captured):$((1+2))] ";
+        Assert.Equal("[$val:A:seen:captured:3] shopt -u promptvars\n" + decoded + ": disabled\n"
+            + decoded + "shopt -s promptvars\n[$val:A:seen:captured:3] : enabled\n", host.StandardError.TextContent);
+        Assert.Equal("ticktick", host.ReadFile("/marks"));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HostedPromptVariablesOptionControlsExpansion(bool prepared)
+    {
+        const string script = """
+            bash +O promptvars -c 'value=seen; PS4="[\101:\$value] "; set -x; : disabled'
+            bash -O promptvars -c 'value=seen; PS4="[\101:\$value] "; set -x; : enabled'
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("[A:$value] : disabled\n[A:seen] : enabled\n", host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TracePromptProtectsBackslashesFromCaretRendering(bool prepared)
+    {
+        const string script = """
+            value=expanded
+            BASH_ARGV0=$'prefix/name\034$value'
+            PWD=$'/path/place\034'
+            PS4='[\s|\w$value|\W$value] '
+            set -x
+            : reached
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("[name^\\$value|/path/place^\\expanded|place^\\expanded] : reached\n",
+            host.StandardError.TextContent);
+    }
+
     private static async Task<int> RunAsync(string script, TestHost host, bool prepared)
     {
         if (!prepared)

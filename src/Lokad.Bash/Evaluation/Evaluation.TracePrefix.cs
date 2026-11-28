@@ -12,7 +12,7 @@ public sealed partial class Evaluation
     private static ReadOnlySpan<byte> PromptVersion => "5.2"u8;
     private static ReadOnlySpan<byte> PromptPatchVersion => "5.2.21"u8;
 
-    private ByteMemoryBuilder? DecodeTracePrefix(ShellValue prefix, ScopedEvaluation scope)
+    private ByteMemoryBuilder? DecodeTracePrefix(ShellValue prefix, ScopedEvaluation scope, bool expandVariables)
     {
         var bytes = prefix.Bytes.Span;
         var firstEscape = bytes.IndexOf((byte)'\\');
@@ -162,7 +162,8 @@ public sealed partial class Evaluation
             {
                 if (item is < 0x20 and not (byte)'\t' or 0x7f)
                 {
-                    result.Append((byte)'^').Append((byte)(item ^ 0x40));
+                    result.Append((byte)'^');
+                    AppendProtected((byte)(item ^ 0x40));
                     continue;
                 }
                 if (item > 0x7f)
@@ -194,7 +195,7 @@ public sealed partial class Evaluation
         // Values inserted by prompt escapes act as quoted data in the expansion pass.
         void AppendProtected(byte value)
         {
-            if (value is (byte)'$' or (byte)'`' or (byte)'\\' or (byte)'"')
+            if (expandVariables && value is (byte)'$' or (byte)'`' or (byte)'\\' or (byte)'"')
                 result.Append((byte)'\\');
             result.Append(value);
         }

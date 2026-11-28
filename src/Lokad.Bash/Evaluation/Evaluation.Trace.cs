@@ -185,10 +185,18 @@ public sealed partial class Evaluation
         if (descriptor.IsClosed)
             descriptor = GetStdErrDescriptor();
         scope.Variables.TryGetScalar(TracePrefixName, out var prefix);
-        var expandsPrefix = prefix.Bytes.Span.IndexOfAny("$`\\"u8) >= 0;
+        var expandVariables = _state.HasOption(ShellOption.PromptVariables);
+        var hasSyntax = expandVariables
+            ? HasExpansionSyntax(prefix.Bytes.Span)
+            : prefix.Bytes.Span.Contains((byte)'\\');
         // Expansion can borrow a literal slice of decoded input.
-        using var decoded = expandsPrefix ? DecodeTracePrefix(prefix, scope) : null;
-        if (expandsPrefix)
+        using var decoded = hasSyntax ? DecodeTracePrefix(prefix, scope, expandVariables) : null;
+        if (decoded != null)
+        {
+            prefix = ShellValue.FromBytes(decoded.ToMemory());
+            hasSyntax = expandVariables && HasExpansionSyntax(prefix.Bytes.Span);
+        }
+        if (expandVariables && hasSyntax)
         {
             var lastStatus = _state.LastExitCode;
             var captureStatus = _state.LastCommandSubstitutionExitCode;
@@ -196,7 +204,7 @@ public sealed partial class Evaluation
             _state.SetOption(ShellOption.Xtrace, false);
             try
             {
-                var source = ShellSource.FromBytes(decoded?.ToMemory() ?? prefix.Bytes);
+                var source = ShellSource.FromBytes(prefix.Bytes);
                 prefix = await WordExpansion.ExpandTracePrefixAsync(source, scope).ConfigureAwait(false);
             }
             finally
@@ -215,6 +223,8 @@ public sealed partial class Evaluation
         if (!prefix.IsEmpty)
             PrependPrefix(record, prefix.Bytes.Span, scope.Context.TraceReaderDepth);
         await ExecuteWriteAsync(descriptor, record.ToMemory()).ConfigureAwait(false);
+
+        static bool HasExpansionSyntax(ReadOnlySpan<byte> bytes) => bytes.ContainsAny("$`\\"u8);
 
         static void PrependPrefix(ByteMemoryBuilder line, ReadOnlySpan<byte> prefix, int depth)
         {

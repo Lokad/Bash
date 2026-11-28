@@ -824,8 +824,10 @@ source and parser range owners through the last pending write.
 Execution tracing observes the fields already admitted by command preparation.
 Wrapper and declaration preparation append their consumed fields in order.
 Structured traces run at their reached evaluator boundaries. The record's byte
-buffer remains admitted through the single descriptor write. Prefix expansion
-saves the command and capture statuses and suppresses tracing during its own
+buffer remains admitted through the single descriptor write. Prompt escapes
+decode before expansion. With `promptvars` enabled, only prefixes with
+remaining expansion syntax enter the word reader. That expansion saves the
+command and capture statuses and suppresses tracing during its own
 substitutions. Decoded prompt storage stays admitted through expansion and
 the write, since the expanded prefix can borrow a decoded slice. File-reader
 units advance one counter before execution. Forked evaluators inherit that

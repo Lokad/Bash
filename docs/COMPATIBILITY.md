@@ -926,7 +926,7 @@ during application, preserving any changes already applied. After `-`,
 
 `shopt` inspects and changes `dotglob`, `failglob`, `globskipdots`, `globstar`,
 `inherit_errexit`, `localvar_inherit`, `nocaseglob`, `nocasematch`, `nullglob`,
-`patsub_replacement`, `shift_verbose`, `sourcepath`, and `xpg_echo`.
+`patsub_replacement`, `promptvars`, `shift_verbose`, `sourcepath`, and `xpg_echo`.
 `-p` prints reusable settings and `-q` suppresses listing output.
 Named queries return status 1 if a selected option is off or unrecognized.
 `-s` and `-u` with names set and unset the reached options. Without names
@@ -982,8 +982,11 @@ open, through the stderr mapping inherited from the enclosing command.
 `BASH_XTRACEFD` selects a logical descriptor instead. Invalid selections
 report a diagnostic and keep the previous selection. Unsetting the binding
 closes the selected descriptor and restores default routing.
-`PS4` defaults to `+ ` and expands once per record, including when stderr
-is closed. An empty or unset `PS4` produces no prefix. Command
+`PS4` defaults to `+ `. The default `promptvars` option enables parameter,
+arithmetic, and command expansion once per record, including when stderr is
+closed. `shopt -u promptvars` leaves decoded prompt bytes literal. Hosted
+launches accept `+O promptvars` and `-O promptvars`. An empty or unset
+`PS4` produces no prefix. Command
 substitutions and loaded readers repeat the leading prefix byte with depth.
 `\#` counts executed top-level file-reader units. Calls and nested readers share the
 current number, and hosted `bash -c` starts at zero. Three-digit octal

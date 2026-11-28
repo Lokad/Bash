@@ -34,13 +34,15 @@ internal enum ShellOption
     Nullglob = 524288,
     NoCaseGlob = 1048576,
     NoCaseMatch = 2097152,
-    GlobSkipDots = 4194304
+    GlobSkipDots = 4194304,
+    PromptVariables = 8388608
 }
 
 internal static class ShellOptions
 {
     internal const ShellOption Fixed = ShellOption.Pipefail;
-    private const ShellOption DefaultBashFlags = ShellOption.GlobSkipDots | ShellOption.PatsubReplacement | ShellOption.SourcePath;
+    private const ShellOption DefaultBashFlags = ShellOption.GlobSkipDots | ShellOption.PatsubReplacement
+        | ShellOption.PromptVariables | ShellOption.SourcePath;
     internal const ShellOption Default = Fixed | ShellOption.BraceExpand | DefaultBashFlags;
     internal static readonly BindingName BashOptionsName = "BASHOPTS";
     internal static readonly BindingName SetOptionsName = "SHELLOPTS";
@@ -76,6 +78,7 @@ internal static class ShellOptions
         new(ShellValue.FromText("nocasematch"), ShellOption.NoCaseMatch),
         new(ShellValue.FromText("nullglob"), ShellOption.Nullglob),
         new(ShellValue.FromText("patsub_replacement"), ShellOption.PatsubReplacement),
+        new(ShellValue.FromText("promptvars"), ShellOption.PromptVariables),
         new(ShellValue.FromText("shift_verbose"), ShellOption.ShiftVerbose),
         new(ShellValue.FromText("sourcepath"), ShellOption.SourcePath),
         new(ShellValue.FromText("xpg_echo"), ShellOption.XpgEcho)
