@@ -1095,7 +1095,10 @@ public sealed partial class Variables
                     if ((inherit || command.IsTemporaryBinding(name))
                         && local.NamerefTargets.TryGetValue(name, out var inheritedReference))
                     {
-                        if (inherit && inheritedReference.IsUnset)
+                        if (inherit && name == BashCommandName && local.TryGetBinding(name, out var inheritedSlot)
+                            && inheritedSlot is BashCommandNamerefSlot inheritedCommand)
+                            local.ReplaceValue(name, inheritedCommand.ToScalar());
+                        else if (inherit && inheritedReference.IsUnset)
                             local.ReplaceValue(name, new UnassignedSlot());
                         else
                             local.SetResolvedScalar(name, inheritedReference.Value);
@@ -1295,14 +1298,9 @@ public sealed partial class Variables
             return false;
         }
 
-        if (!TryResolveWholeName(name, out var resolved) || resolved.IsEmpty)
-        {
-            value = ShellValue.Empty;
-            return false;
-        }
-
-        if (TryGetBinding(resolved, detachBorrowed: false, out var slot) && slot is ScalarSlot scalar)
-            return TryReadScalarSlot(resolved, scalar, out value);
+        if (TryResolveReadBinding(name, out var binding) && binding.Reference.Kind == VariableReferenceKind.Name
+            && binding.Owner.TryGetBinding(binding.Name, detachBorrowed: false, out var slot) && slot is ScalarSlot scalar)
+            return binding.Owner.TryReadScalarSlot(binding.Name, scalar, out value);
 
         value = ShellValue.Empty;
         return false;
@@ -1311,8 +1309,8 @@ public sealed partial class Variables
     /// <summary>Reads a scalar or array element zero for expansion, after nameref resolution.</summary>
     internal bool TryGetExpansionValue(BindingName name, out ShellValue value)
     {
-        if (TryResolveWholeName(name, out var resolved))
-            return TryReadResolvedExpansionValue(resolved, out value);
+        if (TryResolveReadBinding(name, out var binding) && binding.Reference.Kind == VariableReferenceKind.Name)
+            return binding.Owner.TryReadResolvedExpansionValue(binding.Name, out value);
         value = ShellValue.Empty;
         return false;
     }
@@ -1349,10 +1347,7 @@ public sealed partial class Variables
             && (command.StoredValue is not { } previous || !previous.Bytes.Equals(value.Bytes)))
         {
             // A projection can outlive its source selection once it becomes the stored operand.
-            var owner = this;
-            while (owner._commandSource is { } source && !owner._bindings.ContainsKey(BashCommandName))
-                owner = source.Variables;
-            using (owner.TrackBindingMemory(BashCommandName))
+            using (BashCommandBindingOwner().TrackBindingMemory(BashCommandName))
                 command.Value = value;
         }
         return value;
@@ -1372,8 +1367,39 @@ public sealed partial class Variables
 
     internal void RefreshBashCommandBinding(BindingName name)
     {
-        if (name == BashCommandName && TryGetBinding(name, detachBorrowed: false, out var slot) && slot is BashCommandSlot command)
+        if (name != BashCommandName || !TryGetBinding(name, detachBorrowed: false, out var slot))
+            return;
+        if (slot is BashCommandSlot command)
             ReadScalarValue(command);
+        else if (slot is BashCommandNamerefSlot reference)
+            ReadBashCommandNameref(reference);
+    }
+
+    private Variables BashCommandBindingOwner()
+    {
+        var owner = this;
+        while (owner._commandSource is { } source && !owner._bindings.ContainsKey(BashCommandName))
+            owner = source.Variables;
+        return owner;
+    }
+
+    private NamerefTarget ReadBashCommandNameref(BashCommandNamerefSlot command)
+    {
+        var state = command.Shell.VisibleShellState;
+        var value = state?.ReadBashCommand() ?? ShellValue.Empty;
+        if (command.Value.AssignedValue is { } stored && stored.Bytes.Equals(value.Bytes))
+            return command.Value;
+
+        var memory = state?.BashCommandMemory;
+        var reference = VariableReference.TryParseNamerefTarget(value, memory, out var parsed)
+            ? parsed : (VariableReference?)null;
+        var target = CreateNamerefTarget(value, reference, memory);
+        var growth = EstimateValueBytes(value) - EstimateValueBytes(command.Value.Value);
+        if (growth > 0)
+            state?.PrepareBashCommandValueStorage(growth);
+        using (BashCommandBindingOwner().TrackBindingMemory(BashCommandName))
+            command.RefreshTarget(target);
+        return target;
     }
 
     /// <summary>Expansion assignments update element zero without replacing an existing array.</summary>
@@ -1581,7 +1607,7 @@ public sealed partial class Variables
             return false;
 
         VariableBinding? referent = flags != UnsetFlags.NamerefOnly
-            && TryResolveBinding(name, selectOwner: null, out var binding) ? binding : null;
+            && TryResolveReadBinding(name, out var binding) ? binding : null;
         return TryUnsetSelected(SelectUnsetTarget(name, referent, checkUninitializedTerminal: true), flags);
     }
 
@@ -2090,6 +2116,7 @@ public sealed partial class Variables
         var appended = slot switch
         {
             ScalarSlot scalar => !appendScalarValue || AppendValue(ReadScalarValue(scalar), valueStyle),
+            BashCommandNamerefSlot command => !appendScalarValue || AppendValue(ReadBashCommandNameref(command).Value, valueStyle),
             NamerefSlot reference when !reference.Value.IsUnset => !appendScalarValue || AppendValue(reference.Value.Value, valueStyle),
             _ => TryAppendArrayAssignment(slot, output, CancellationToken.None)
         };
@@ -2313,6 +2340,26 @@ public sealed partial class Variables
     private void SetNamerefTarget(BindingName name, ShellValue? target, VariableReference? reference, EvaluationMemory? memory,
         bool export)
     {
+        var value = CreateNamerefTarget(target, reference, memory);
+        var shell = name == BashCommandName && TryGetBinding(name, detachBorrowed: false, out var previous) ? previous switch
+        {
+            BashCommandSlot command => command.Shell,
+            BashCommandNamerefSlot command => command.Shell,
+            _ => null
+        } : null;
+        var slot = shell == null ? new NamerefSlot(value) : new BashCommandNamerefSlot(shell, value);
+        if (export)
+            slot.Attributes = BindingAttributes.Exported;
+        ReplaceValue(name, slot);
+        if (IsIntegerBinding(name))
+            SetIntegerBinding(name, false);
+        // The cursor selects the referent at declaration. Later writes to the target name
+        // can change the visible index without restarting the scan.
+        ReselectGetoptsIndex(name);
+    }
+
+    private static NamerefTarget CreateNamerefTarget(ShellValue? target, VariableReference? reference, EvaluationMemory? memory)
+    {
         BindingName? literalName = null;
         if (target is { } spelling && reference is { Kind: not VariableReferenceKind.Name })
         {
@@ -2321,19 +2368,16 @@ public sealed partial class Variables
             literalName = BindingName.FromValue(spelling);
         }
 
-        ReplaceValue(name, new NamerefSlot(new NamerefTarget(target, reference, literalName))
-            { Attributes = export ? BindingAttributes.Exported : BindingAttributes.None });
-        if (IsIntegerBinding(name))
-            SetIntegerBinding(name, false);
-        // The cursor selects the referent at declaration. Later writes to the target name
-        // can change the visible index without restarting the scan.
-        ReselectGetoptsIndex(name);
+        return new NamerefTarget(target, reference, literalName);
     }
 
     internal bool IsArrayNameref(BindingName name) => HasAttribute(name, BindingAttributes.ArrayNameref);
 
     internal bool HasNamerefAttribute(BindingName name) => TryGetBinding(name, detachBorrowed: false, out var slot)
         && slot.HasNamerefAttribute;
+
+    internal bool IsBashCommandNameref(BindingName name) => name == BashCommandName
+        && TryGetBinding(name, detachBorrowed: false, out var slot) && slot is BashCommandNamerefSlot;
 
     internal bool IsUnsetNameref(BindingName name) => NamerefTargets.TryGetValue(name, out var target) && target.IsUnset;
 
@@ -2356,6 +2400,12 @@ public sealed partial class Variables
     {
         if (HasAttribute(name, BindingAttributes.Readonly))
             return false;
+        if (name == BashCommandName && TryGetBinding(name, detachBorrowed: false, out var slot)
+            && slot is BashCommandNamerefSlot command)
+        {
+            ReplaceValue(name, command.ToScalar());
+            return true;
+        }
         if (!IsArrayNameref(name))
             return RemoveValue<NamerefSlot>(name);
         SetAttribute(name, BindingAttributes.ArrayNameref, false);
@@ -2375,19 +2425,42 @@ public sealed partial class Variables
         TryResolveBinding(name, selectOwner, resolution, namerefScope: null, out binding);
 
     internal bool TryResolveBinding(BindingName name, Func<BindingName, Variables>? selectOwner,
-        BindingResolution resolution, LocalBindings? namerefScope, out VariableBinding binding)
+        BindingResolution resolution, LocalBindings? namerefScope, out VariableBinding binding) =>
+        TryResolveBinding(name, selectOwner, resolution, namerefScope, refreshBashCommand: false, out binding);
+
+    internal bool TryResolveReadBinding(BindingName name, out VariableBinding binding) =>
+        TryResolveReadBinding(name, BindingResolution.Referent, out binding);
+
+    internal bool TryResolveReadBinding(BindingName name, BindingResolution resolution, out VariableBinding binding) =>
+        TryResolveBinding(name, selectOwner: null, resolution, namerefScope: null, refreshBashCommand: true, out binding);
+
+    private bool TryReadNamerefTarget(BindingName name, bool refreshBashCommand, out NamerefTarget target)
+    {
+        if (!refreshBashCommand || name != BashCommandName)
+            return NamerefTargets.TryGetValue(name, out target);
+        if (TryGetBinding(name, detachBorrowed: false, out var slot) && slot is NamerefSlot reference)
+        {
+            target = reference is BashCommandNamerefSlot command ? ReadBashCommandNameref(command) : reference.Value;
+            return true;
+        }
+        target = default;
+        return false;
+    }
+
+    private bool TryResolveBinding(BindingName name, Func<BindingName, Variables>? selectOwner,
+        BindingResolution resolution, LocalBindings? namerefScope, bool refreshBashCommand, out VariableBinding binding)
     {
         binding = new VariableBinding(VariableReference.ForName(name), this);
         if (name.IsEmpty)
             return false;
-        if (!NamerefTargets.TryGetValue(name, out var target) || target.Reference is not { } reference
-            || namerefScope?.Declares(name) == false)
+        if (namerefScope?.Declares(name) == false || !TryReadNamerefTarget(name, refreshBashCommand, out var target)
+            || target.Reference is not { } reference)
             return true;
-        return TryFollowReferences(target, reference, selectOwner, resolution, namerefScope, ref binding);
+        return TryFollowReferences(target, reference, selectOwner, resolution, namerefScope, refreshBashCommand, ref binding);
 
         static bool TryFollowReferences(NamerefTarget target, VariableReference reference,
             Func<BindingName, Variables>? selectOwner, BindingResolution resolution, LocalBindings? namerefScope,
-            ref VariableBinding binding)
+            bool refreshBashCommand, ref VariableBinding binding)
         {
             var origin = binding;
             var initialTarget = target;
@@ -2398,7 +2471,7 @@ public sealed partial class Variables
             {
                 var selected = SelectReference(reference, target.LiteralName);
                 var isNameref = selected.Reference.Kind == VariableReferenceKind.Name
-                    && selected.Owner.NamerefTargets.TryGetValue(selected.Name, out target);
+                    && selected.Owner.TryReadNamerefTarget(selected.Name, refreshBashCommand, out target);
                 if (resolution != BindingResolution.Referent && !isNameref
                     && !(resolution == BindingResolution.LastExpansionNameref && selected.IsArrayNameref))
                     return true;

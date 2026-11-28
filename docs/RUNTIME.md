@@ -16,6 +16,9 @@ holds its invoking selection for restoration and for EXIT during nested readers.
 The stored `BASH_COMMAND` operand belongs to the binding. It can retain the
 materialized bytes after the evaluator advances its selection. The binding
 estimate covers those bytes through cloning, shadowing, and replacement.
+Converting the binding to a nameref keeps the same projection owner. Read lookup
+refreshes the stored target through the existing reference parser. Ordinary
+assignment lookup uses the stored target without rendering another command.
 
 Conditional parsing selects its closing delimiter in the operand's lexical role.
 Token-start comments stop only at LF; quotes, expansions and delimiter spellings

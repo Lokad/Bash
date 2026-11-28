@@ -288,7 +288,8 @@ internal static partial class WordExpansion
                     if (!scope.CanExpand)
                         return;
                     var action = assignmentSource is { Kind: VariableReferenceKind.Name } namedSource
-                        ? await PrepareNamerefAssignmentAsync(namedSource.Name, expanded, AssignmentOperator.Replace, scope, ExpansionFailureKind.NamerefDefault).ConfigureAwait(false)
+                        ? await PrepareNamerefAssignmentAsync(namedSource.Name, expanded, AssignmentOperator.Replace, scope,
+                            ExpansionFailureKind.NamerefDefault, assignmentCommand: null).ConfigureAwait(false)
                         : new NamerefAssignmentResult(NamerefAssignmentAction.Assign, expanded);
                     if (action.Action == NamerefAssignmentAction.Fail)
                         return;
@@ -634,7 +635,7 @@ internal static partial class WordExpansion
             if (syntax.Reference is { Kind: VariableReferenceKind.Name } binding
                 && scope.Variables.HasNamerefAttribute(binding.Name))
             {
-                var found = scope.Variables.TryResolveBinding(binding.Name, selectOwner: null,
+                var found = scope.Variables.TryResolveReadBinding(binding.Name,
                     BindingResolution.LastExpansionNameref, out var terminal);
                 var projected = found && terminal.IsArrayNameref;
                 if (projected)

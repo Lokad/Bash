@@ -288,6 +288,128 @@ public sealed class EvaluationBashCommandTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task BashCommandNamerefReadsTheLiveTarget(bool prepared)
+    {
+        const string source = """
+            saved=old
+            true=live
+            declare -n BASH_COMMAND=saved
+            true
+            for item in "${BASH_COMMAND-absent}"; do printf '<%s>\n' "$item"; done
+            """;
+        await using var host = new TestHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal("<live>\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnOrdinaryWriteThroughBashCommandUsesTheStoredTarget(bool prepared)
+    {
+        const string source = """
+            saved=old
+            true=live
+            declare -n BASH_COMMAND=saved
+            BASH_COMMAND=first
+            true
+            for item in "$BASH_COMMAND"; do :; done
+            BASH_COMMAND=last
+            printf 'saved=<%s> true=<%s>\n' "$saved" "$true"
+            """;
+        await using var host = new TestHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal("saved=<first> true=<last>\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvalidStoredBashCommandTargetReportsTheAuthoredAssignmentCommand(bool prepared)
+    {
+        const string source = """
+            saved=old
+            item=changed
+            declare -n BASH_COMMAND=saved
+            : "$BASH_COMMAND"
+            first=one BASH_COMMAND=$item last=three
+            printf 'status=<%s> saved=<%s> first=<%s> last=<%s>\n' "$?" "$saved" "$first" "${last-absent}"
+            """;
+        await using var host = new TestHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal("status=<1> saved=<old> first=<one> last=<absent>\n", host.StandardOutput.TextContent);
+        Assert.Equal("line 4: : \"$BASH_COMMAND\": invalid variable name for name reference\n"
+            + "line 5: `first=one BASH_COMMAND=$item last=three': not a valid identifier\n", host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClearingTheBashCommandNamerefAttributeRestoresScalarProjection(bool prepared)
+    {
+        const string source = """
+            saved=old
+            declare -n BASH_COMMAND=saved
+            declare -p BASH_COMMAND
+            declare +n BASH_COMMAND
+            declare -p BASH_COMMAND
+            """;
+        await using var host = new TestHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal("declare -n BASH_COMMAND=\"declare -p BASH_COMMAND\"\n"
+            + "declare -- BASH_COMMAND=\"declare -p BASH_COMMAND\"\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnsettingBashCommandWithoutNamerefFlagUsesTheLiveTarget(bool prepared)
+    {
+        const string source = """
+            saved=old
+            declare -n BASH_COMMAND=saved
+            unset -v BASH_COMMAND
+            declare -p saved BASH_COMMAND
+            """;
+        await using var host = new TestHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal("declare -- saved=\"old\"\ndeclare -n BASH_COMMAND=\"declare -p saved BASH_COMMAND\"\n",
+            host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InheritingTheBashCommandNamerefKeepsALocalDynamicScalar(bool prepared)
+    {
+        const string source = """
+            saved=old
+            declare -n BASH_COMMAND=saved
+            f() { local -I BASH_COMMAND; declare -p BASH_COMMAND; printf 'local=<%s>\n' "$BASH_COMMAND"; }
+            f
+            declare -p BASH_COMMAND
+            """;
+        await using var host = new TestHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal("declare -- BASH_COMMAND=\"declare -p BASH_COMMAND\"\n"
+            + "local=<printf 'local=<%s>\\n' \"$BASH_COMMAND\">\n"
+            + "declare -n BASH_COMMAND=\"declare -p BASH_COMMAND\"\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task ArithmeticLoopTraceSeesThePrecedingReachedCommand(bool prepared)
     {
         const string source = """

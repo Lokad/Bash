@@ -64,6 +64,7 @@ public sealed partial class Variables
             var copy = this switch
             {
                 ShellStateSlot dynamic when shellOwner != null => dynamic.CloneForShell(shellOwner),
+                BashCommandNamerefSlot command when shellOwner != null => new BashCommandNamerefSlot(shellOwner, command.Value),
                 IndexedSlot { Value.DirectoryStack: not null } when shellOwner?._directoryStack is { } stack =>
                     new IndexedSlot(stack),
                 IndexedSlot { Value.IsCallerArray: true } caller when shellOwner != null =>
@@ -131,7 +132,7 @@ public sealed partial class Variables
     /// <summary>Projects shell state through a visible or saved binding.</summary>
     private abstract class ShellStateSlot(Variables shell) : ScalarSlot(ShellValue.Empty)
     {
-        protected Variables Shell { get; } = shell;
+        public Variables Shell { get; } = shell;
         public abstract ShellStateSlot CloneForShell(Variables owner);
         protected override VariableSlot CloneValue() => CloneForShell(Shell);
     }
@@ -218,10 +219,18 @@ public sealed partial class Variables
         protected override VariableSlot CloneValue() => new AssociativeSlot(Value.Clone());
     }
 
-    private sealed class NamerefSlot(NamerefTarget value) : VariableSlot
+    private class NamerefSlot(NamerefTarget value) : VariableSlot
     {
-        public NamerefTarget Value { get; } = value;
+        public NamerefTarget Value { get; protected set; } = value;
         protected override VariableSlot CloneValue() => new NamerefSlot(Value);
+    }
+
+    private sealed class BashCommandNamerefSlot(Variables shell, NamerefTarget value) : NamerefSlot(value)
+    {
+        public Variables Shell { get; } = shell;
+        public BashCommandSlot ToScalar() => new(Shell, Value.AssignedValue);
+        public void RefreshTarget(NamerefTarget target) => Value = target;
+        protected override VariableSlot CloneValue() => new BashCommandNamerefSlot(Shell, Value);
     }
 
     /// <summary>Replaces the value while borrowing its declaration attributes.</summary>

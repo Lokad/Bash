@@ -2186,7 +2186,7 @@ public sealed partial class Evaluation : IFileTester
                     return error;
 
                 // Select before RHS effects: unset and element namerefs are shadowed, not followed.
-                var resolvedPrefix = commandVars.TryResolveBinding(target, selectOwner: null, out var prefixBinding);
+                var resolvedPrefix = commandVars.TryResolveReadBinding(target, out var prefixBinding);
                 var circularPrefix = !resolvedPrefix;
                 if (circularPrefix)
                     await ReportCircularNameReferenceAsync(target, assignmentScope).ConfigureAwait(false);
@@ -2859,6 +2859,8 @@ public sealed partial class Evaluation : IFileTester
                 }
                 // Global declarations can write indexed elements through the active scope.
                 var sourceName = reference.Name;
+                if (options.NamerefChange == DeclarationAttributeChange.Clear)
+                    (options.Global ? SelectGlobalOwner(sourceName) : commandVars).RefreshBashCommandBinding(sourceName);
                 commandVars.InitializeCallerArgumentSnapshot(sourceName, Memory);
                 if (commandVars.IsCallerArray(sourceName))
                 {
@@ -5181,7 +5183,7 @@ public sealed partial class Evaluation : IFileTester
                     if (_state.HasPendingExpansionError)
                         return DirectAssignmentResult.Failed;
                 }
-                if (!await WordExpansion.TryAssignAsync(assignment.Target, value, assignment.Operator, scope).ConfigureAwait(false))
+                if (!await WordExpansion.TryAssignAsync(assignment.Target, value, assignment.Operator, scope, simpleCommand).ConfigureAwait(false))
                     return DirectAssignmentResult.Failed;
                 if (_state.PendingTraceDescriptor.HasValue)
                     await ApplyTraceDescriptorAsync(scope).ConfigureAwait(false);

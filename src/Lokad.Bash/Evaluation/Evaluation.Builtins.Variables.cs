@@ -68,7 +68,7 @@ public sealed partial class Evaluation
             var mayFallBackToFunction = !variables && (!namerefs || !isIdentifier);
             var binding = default(VariableBinding);
             var resolvedBinding = (!namerefs || mayFallBackToFunction)
-                && commandVars.TryResolveBinding(unsetName, selectOwner: null, out binding);
+                && commandVars.TryResolveReadBinding(unsetName, out binding);
             var projected = !namerefs && resolvedBinding && binding.IsArrayNameref;
             if (projected)
                 resolvedBinding = WordExpansion.TryFollowArrayNamerefProjections(ref binding, scope, BindingResolution.Referent,

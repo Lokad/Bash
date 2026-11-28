@@ -361,7 +361,7 @@ internal static partial class WordExpansion
 
     /// <summary>Applies a direct assignment after its RHS has expanded in the active scope.</summary>
     internal static async Task<bool> TryAssignAsync(
-        ShellSource source, ShellValue value, AssignmentOperator operation, ScopedEvaluation scope)
+        ShellSource source, ShellValue value, AssignmentOperator operation, ScopedEvaluation scope, SimpleCommand command)
     {
         if (!VariableReference.TryParse(source, scope.Effects.Memory, out var reference))
             return false;
@@ -369,7 +369,8 @@ internal static partial class WordExpansion
         scope.ExposeCaptureAssignment(reference.Name);
         if (reference.Kind == VariableReferenceKind.Name)
         {
-            var action = await PrepareNamerefAssignmentAsync(reference.Name, value, operation, scope, ExpansionFailureKind.AssignmentTarget).ConfigureAwait(false);
+            var action = await PrepareNamerefAssignmentAsync(reference.Name, value, operation, scope,
+                ExpansionFailureKind.AssignmentTarget, command).ConfigureAwait(false);
             if (action.Action != NamerefAssignmentAction.Assign)
                 return action.Action == NamerefAssignmentAction.Handled;
         }
@@ -400,7 +401,8 @@ internal static partial class WordExpansion
     private readonly record struct NamerefAssignmentResult(NamerefAssignmentAction Action, ShellValue Value);
 
     private static async Task<NamerefAssignmentResult> PrepareNamerefAssignmentAsync(
-        BindingName name, ShellValue value, AssignmentOperator operation, ScopedEvaluation scope, ExpansionFailureKind failure)
+        BindingName name, ShellValue value, AssignmentOperator operation, ScopedEvaluation scope,
+        ExpansionFailureKind failure, SimpleCommand? assignmentCommand)
     {
         if (!scope.Variables.TryResolveBinding(name, selectOwner: null, out var selectedBinding))
         {
@@ -413,7 +415,7 @@ internal static partial class WordExpansion
             return new(NamerefAssignmentAction.Fail, value);
         }
         if (selectedBinding.TryGetInvalidNameref(out var rawTarget))
-            return await RejectAssignmentAsync(rawTarget.IsEmpty ? null : rawTarget).ConfigureAwait(false);
+            return await RejectInvalidBindingAsync(selectedBinding, rawTarget).ConfigureAwait(false);
         switch (Variables.GetNamerefAssignmentFailure(name, selectedBinding, value, scope.Effects.Memory))
         {
             case NamerefAssignmentFailure.None:
@@ -467,7 +469,7 @@ internal static partial class WordExpansion
         async Task<NamerefAssignmentResult> AssignSelectedAsync(VariableBinding binding)
         {
             if (binding.TryGetInvalidNameref(out var spelling))
-                return await RejectAssignmentAsync(spelling.IsEmpty ? null : spelling).ConfigureAwait(false);
+                return await RejectInvalidBindingAsync(binding, spelling).ConfigureAwait(false);
             var reference = binding.Reference;
             var target = await ResolveDeclarationReferenceAsync(reference, scope, binding.Owner, binding.Owner).ConfigureAwait(false);
             if (!scope.CanExpand)
@@ -495,6 +497,17 @@ internal static partial class WordExpansion
                 && target is ResolvedVariableReference.Indexed or ResolvedVariableReference.Associative)
                 binding.Owner.TryGetExpansionValue(target.Name, out value);
             return new(NamerefAssignmentAction.Handled, value);
+        }
+
+        async Task<NamerefAssignmentResult> RejectInvalidBindingAsync(VariableBinding binding, ShellValue spelling)
+        {
+            if (assignmentCommand == null || !binding.Owner.IsBashCommandNameref(binding.Name))
+                return await RejectAssignmentAsync(spelling.IsEmpty ? null : spelling).ConfigureAwait(false);
+            // The assignment diagnostic names the failing command. Rendering it leaves the stored reference intact.
+            using var output = new ByteMemoryBuilder(0, scope.Effects.Memory.Budget);
+            if (!FunctionDefinitionFormatter.TryAppendBashCommand(assignmentCommand, output, scope.Effects.CancellationToken))
+                throw new ByteMemoryBuilder.LimitExceededException();
+            return await RejectAssignmentAsync(ShellValue.FromBytes(output.ToMemory())).ConfigureAwait(false);
         }
 
         async Task<NamerefAssignmentResult> RejectAssignmentAsync(ShellValue? invalidTarget)
@@ -573,7 +586,7 @@ internal static partial class WordExpansion
         var variables = scope.Variables;
         if (reference.Kind == VariableReferenceKind.Name)
         {
-            if (!variables.TryResolveBinding(reference.Name, selectOwner: null, out var binding)
+            if (!variables.TryResolveReadBinding(reference.Name, out var binding)
                 || !TryFollowArrayNamerefProjections(ref binding, scope) || binding.Reference.Kind != VariableReferenceKind.Name)
                 return false;
             binding.Owner.InitializeCallerArgumentSnapshot(binding.Name, scope.Effects.Memory);
@@ -687,7 +700,7 @@ internal static partial class WordExpansion
         var appendToEmpty = false;
         if (use is ReferenceUse.Read or ReferenceUse.BindingRead or ReferenceUse.DefaultRead or ReferenceUse.Length or ReferenceUse.Presence
             && reference.Kind != VariableReferenceKind.Name
-            && !targetVariables.TryResolveBinding(reference.Name, selectOwner: null, out _))
+            && !targetVariables.TryResolveReadBinding(reference.Name, out _))
         {
             var selected = await ResolveReadBindingAsync(reference, use, scope, targetVariables).ConfigureAwait(false);
             if (selected is { } fallback)
@@ -712,7 +725,9 @@ internal static partial class WordExpansion
             }
             else if (savedProjection is { } saved)
                 binding = saved;
-            else if (!targetVariables.TryResolveBinding(reference.Name, selectOwner: null, out binding))
+            else if (!(use is ReferenceUse.ArithmeticRead or ReferenceUse.ArithmeticAssign
+                    ? targetVariables.TryResolveReadBinding(reference.Name, out binding)
+                    : targetVariables.TryResolveBinding(reference.Name, selectOwner: null, out binding)))
             {
                 if (use is ReferenceUse.ArithmeticRead or ReferenceUse.ArithmeticAssign)
                 {
@@ -819,7 +834,9 @@ internal static partial class WordExpansion
         {
             var readsElement = use is ReferenceUse.Read or ReferenceUse.BindingRead or ReferenceUse.DefaultRead
                 or ReferenceUse.Presence or ReferenceUse.ArithmeticRead;
-            var reached = targetVariables.TryResolveBinding(name, selectOwner: null, out var initial);
+            var reached = readsElement || use is ReferenceUse.Length or ReferenceUse.Unset or ReferenceUse.ArithmeticAssign
+                ? targetVariables.TryResolveReadBinding(name, out var initial)
+                : targetVariables.TryResolveBinding(name, selectOwner: null, out initial);
             var fromArrayNameref = reached && initial.IsArrayNameref;
             reachedArrayNameref = fromArrayNameref;
             if (fromArrayNameref && (readsElement || use == ReferenceUse.Length || assignsProjectedElement))
@@ -1171,7 +1188,7 @@ internal static partial class WordExpansion
     private static async ValueTask<VariableBinding?> ResolveReadBindingAsync(
         VariableReference reference, ReferenceUse use, ScopedEvaluation scope, Variables variables)
     {
-        if (!variables.TryResolveBinding(reference.Name, selectOwner: null, out var binding))
+        if (!variables.TryResolveReadBinding(reference.Name, out var binding))
         {
             await scope.Effects.ReportCircularNameReferenceAsync(reference.Name, scope).ConfigureAwait(false);
             var found = scope.Context.TryResolveCircularBinding(reference.Name, variables, out binding);

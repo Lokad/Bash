@@ -2002,6 +2002,10 @@ arithmetic expression. Integer append uses the last stored operand, which a
 dynamic read refreshes to the command it observes. Environment construction
 uses the stored value. Unsetting the scalar removes the projection and permits
 ordinary reassignment.
+`declare -n` on the dynamic binding preserves command projection. A read
+refreshes the stored reference target, and an ordinary assignment follows that
+stored target. Named declarations display the live spelling. `declare +n`
+restores the dynamic scalar and `unset -n` removes the reference.
 
 `BASH_VERSION` is initialized to the fixed GNU Bash compatibility version
 `5.2.21(1)-release` on a fresh launch. An inherited export attribute is
