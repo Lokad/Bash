@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Restore `BASH_COMMAND` across loaded readers and evaluate direct integer assignments to it.
 - Project the reached command through `BASH_COMMAND`, including EXIT snapshots.
 - Initialize `BASH_VERSION` from the Bash compatibility profile used by `PS4`.
 - Treat a final `PS4` backtick as literal after prompt decoding.

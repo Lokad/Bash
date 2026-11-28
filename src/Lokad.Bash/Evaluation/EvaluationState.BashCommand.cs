@@ -13,6 +13,7 @@ internal sealed partial class EvaluationState
     private const int CompactCommandSourceBytes = 16 * 1024;
 
     private BashCommandSelection _bashCommand;
+    private BashCommandSelection? _outerReaderCommand;
 
     internal void SelectBashCommand(ICommand command, SourceMemory? owner)
     {
@@ -80,6 +81,12 @@ internal sealed partial class EvaluationState
 
     internal BashCommandScope SaveBashCommand() => Traps?.ExitTrapStatus == null ? new(this) : default;
 
+    internal void SelectBashCommandForExit()
+    {
+        if (_outerReaderCommand is { } invocation)
+            ChangeBashCommand(invocation);
+    }
+
     internal SourceMemory? RetainPipelineCommandSource(EvaluationMemory memory)
     {
         // Stages preceding the first simple command borrow the previously selected command.
@@ -94,17 +101,25 @@ internal sealed partial class EvaluationState
     {
         private readonly EvaluationState? _state;
         private readonly BashCommandSelection _selection;
+        private readonly bool _ownsReaderInvocation;
 
         internal BashCommandScope(EvaluationState state)
         {
             _state = state;
             _selection = state._bashCommand;
             _selection.Owner?.Retain();
+            _ownsReaderInvocation = !state._outerReaderCommand.HasValue;
+            if (_ownsReaderInvocation)
+                state._outerReaderCommand = _selection;
         }
 
         public void Dispose()
         {
-            _state?.ChangeBashCommand(_selection);
+            if (_state == null)
+                return;
+            _state.ChangeBashCommand(_selection);
+            if (_ownsReaderInvocation)
+                _state._outerReaderCommand = null;
             _selection.Owner?.Release();
         }
     }

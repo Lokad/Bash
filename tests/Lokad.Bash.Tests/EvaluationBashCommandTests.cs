@@ -93,6 +93,94 @@ public sealed class EvaluationBashCommandTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task ExitDuringNestedReadersSeesTheOutermostInvocation(bool prepared)
+    {
+        const string source = """
+            trap 'printf "exit=<%s>\n" "$BASH_COMMAND"' EXIT
+            source ./outer
+            """;
+        await using var host = new TestHost();
+        host.AddFile("/outer", "eval 'source ./inner'\n");
+        host.AddFile("/inner", "exit 7\n");
+
+        Assert.Equal(7, await RunAsync(source, prepared, host));
+        Assert.Equal("exit=<source ./outer>\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReturningMapfileCallbackRestoresTheMapfileCommand(bool prepared)
+    {
+        const string source = """
+            callback() { printf 'callback=<%s>\n' "$BASH_COMMAND"; }
+            mapfile -t -c 1 -C callback data <<< word
+            for text in "$BASH_COMMAND"; do printf '<%s>\n' "$text"; done
+            """;
+        await using var host = new TestHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal("callback=<printf 'callback=<%s>\\n' \"$BASH_COMMAND\">\n"
+            + "<mapfile -t -c 1 -C callback data <<< word>\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExitDuringMapfileCallbackSeesTheMapfileCommand(bool prepared)
+    {
+        const string source = """
+            trap 'printf "exit=<%s>\n" "$BASH_COMMAND"' EXIT
+            mapfile -t -c 1 -C 'exit 7; :' data <<< word
+            """;
+        await using var host = new TestHost();
+
+        Assert.Equal(7, await RunAsync(source, prepared, host));
+        Assert.Equal("exit=<mapfile -t -c 1 -C 'exit 7; :' data <<< word>\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task IntegerAssignmentToBashCommandEvaluatesArithmetic(bool prepared)
+    {
+        const string source = """
+            i=0
+            declare -i BASH_COMMAND=i++
+            BASH_COMMAND=i++
+            printf 'counter=<%s>\n' "$i"
+            """;
+        await using var host = new TestHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal("counter=<2>\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvalidIntegerAssignmentToBashCommandDiscardsTheReaderUnit(bool prepared)
+    {
+        const string source = """
+            declare -i BASH_COMMAND
+            BASH_COMMAND=1+; printf 'same unit\n'
+            printf 'status=<%s>\n' "$?"
+            """;
+        await using var host = new TestHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal("status=<1>\n", host.StandardOutput.TextContent);
+        Assert.Equal("line 2: 1+: syntax error: operand expected (error token is \"+\")\n",
+            host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task ArithmeticLoopTraceSeesThePrecedingReachedCommand(bool prepared)
     {
         const string source = """

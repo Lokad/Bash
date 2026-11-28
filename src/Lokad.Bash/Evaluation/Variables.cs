@@ -202,8 +202,8 @@ public sealed partial class Variables
     internal bool IsDirectoryStackBinding(BindingName name) =>
         TryGetBinding(name, detachBorrowed: false, out var slot) && slot is IndexedSlot { Value.DirectoryStack: not null };
 
-    internal bool IsShellStateBinding(BindingName name) => IsShellStateName(name)
-        && TryGetBinding(name, detachBorrowed: false, out var slot) && slot is ShellStateSlot;
+    internal bool UsesDirectShellStateAssignment(BindingName name) => IsShellStateName(name)
+        && TryGetBinding(name, detachBorrowed: false, out var slot) && slot is ShellStateSlot and not BashCommandSlot;
 
     private static bool IsShellStateName(BindingName name) => name == ArgumentZeroName || name == SubshellLevelName || name == BashCommandName;
 

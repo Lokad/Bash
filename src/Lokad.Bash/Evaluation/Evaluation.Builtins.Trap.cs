@@ -179,6 +179,7 @@ public sealed partial class Evaluation
         _state.LastExitCode = status;
         try
         {
+            _state.SelectBashCommandForExit();
             if (kind != ExitTrapKind.Completion)
                 await ReportPendingTimingsAsync(scope.Timing, stop: null).ConfigureAwait(false);
 

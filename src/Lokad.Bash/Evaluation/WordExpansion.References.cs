@@ -130,7 +130,7 @@ internal static partial class WordExpansion
             ShellValue? previous = operation == AssignmentOperator.Append && !recreatesBinding
                 && !target.AppendToEmpty && target.TryRead(destination, out var stored)
                 ? stored : null;
-            var attributes = recreatesBinding || target is Scalar && destination.IsShellStateBinding(Name)
+            var attributes = recreatesBinding || target is Scalar && destination.UsesDirectShellStateAssignment(Name)
                 ? Variables.BindingAttributes.None : destination.GetAssignmentAttributes(Name);
             if ((attributes & Variables.BindingAttributes.Integer) != 0
                 && declarationWrite == DeclarationWrite.Ordinary && destination.IsReadonly(Name))
@@ -763,7 +763,7 @@ internal static partial class WordExpansion
                     binding.Owner.InitializeCallerArgumentSnapshot(binding.Name, scope.Effects.Memory);
                 return ResolveNameReference(binding.Name, targetVariables, appendToEmpty
                     || use == ReferenceUse.DirectAssign && sourceName == binding.Name
-                        && targetVariables.IsShellStateBinding(binding.Name));
+                        && targetVariables.UsesDirectShellStateAssignment(binding.Name));
             }
             // Bash's length expansion does not select an element reached through a nameref.
             if (use == ReferenceUse.Length)

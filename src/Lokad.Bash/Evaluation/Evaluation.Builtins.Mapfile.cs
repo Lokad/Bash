@@ -414,6 +414,7 @@ public sealed partial class Evaluation
         var sourceMemory = SourceMemory.CreateIndependentReader(Memory.Budget, scope.Context.SourceMemory);
         try
         {
+            using var invokingCommand = _state.SaveBashCommand();
             using var builder = new ByteMemoryBuilder((int)length, sourceMemory.Budget);
             builder.Append(action.Bytes).Append((byte)' ').Append(indexText[..digits]).Append((byte)' ');
             if (!ShellArgumentEscaping.TryAppendLiteralSingleQuoted(builder, record.Bytes.Span, quotedLength))
