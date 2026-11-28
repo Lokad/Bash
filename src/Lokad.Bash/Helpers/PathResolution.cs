@@ -60,6 +60,10 @@ public readonly struct ResolvedPath(ReadOnlyMemory<byte> display, ShellPath abso
 /// </summary>
 public static class PathResolution
 {
+    internal static int MatchingHomePrefixLength(ReadOnlySpan<byte> path, ReadOnlySpan<byte> home) =>
+        home.Length > 1 && path.StartsWith(home) && (path.Length == home.Length || path[home.Length] == (byte)'/')
+            ? home.Length : 0;
+
     /// <summary>Distinguishes absence from a file blocking a path whose lookup reported Missing.</summary>
     /// <remarks>The caller supplies its path semantics; a null parent marks the root.</remarks>
     public static async Task<OperationErrorKind> ClassifyMissingPathAsync<TPath>(

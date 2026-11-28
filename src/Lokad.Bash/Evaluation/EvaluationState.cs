@@ -394,6 +394,7 @@ internal sealed class EvaluationState
     /// </summary>
     public int? LastExitCode { get; set; }
     internal int FunctionBraceLine { get; set; }
+    internal long CommandNumber { get; set; }
 
     /// <summary>The shell's errexit option; tested execution contexts suppress its effect without changing it.</summary>
     internal ShellOption EnabledOptions { get; set; } = ShellOptions.Default;
@@ -960,6 +961,7 @@ internal sealed class EvaluationState
             // The parent command remains alive through the child's execution and cleanup.
             PreparationDiagnosticName = PreparationDiagnosticName,
             FunctionBraceLine = FunctionBraceLine,
+            CommandNumber = CommandNumber,
             EnabledOptions = options,
             TraceDescriptor = TraceDescriptor,
             // The enclosing evaluation retains the immutable value through this fork.
@@ -1434,8 +1436,6 @@ internal sealed class EvaluationState
         var start = selected ?? 0;
         var end = selected.HasValue ? start + 1 : _directoryStack.Count;
         var homeBytes = home.BeforeFirstNul().Bytes.Span;
-        if (homeBytes.Length <= 1)
-            homeBytes = default;
         long bytes = end - start;
         for (var index = start; index < end; index++)
         {
@@ -1475,13 +1475,13 @@ internal sealed class EvaluationState
             }
 
             var path = GetDirectoryStackEntry(index).Value.Bytes.Span;
-            if (!homePrefix.IsEmpty && path.StartsWith(homePrefix)
-                && (path.Length == homePrefix.Length || path[homePrefix.Length] == (byte)'/'))
+            var homeLength = PathResolution.MatchingHomePrefixLength(path, homePrefix);
+            if (homeLength != 0)
             {
                 if (writing)
                     destination[position] = (byte)'~';
                 position++;
-                path = path[homePrefix.Length..];
+                path = path[homeLength..];
             }
             if (writing)
                 path.CopyTo(destination[position..]);

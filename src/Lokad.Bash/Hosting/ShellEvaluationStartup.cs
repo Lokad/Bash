@@ -36,7 +36,8 @@ public static class ShellEvaluationStartup
             .WithStandardStreams(command.StdIn, command.StdOut, command.StdErr);
         var evaluation = new ShellEvaluation(script, new EvaluationOptions(0, command.CurrentDirectory),
             new EvaluationDescriptorSetup(DescriptorTable.Snapshot.FromInheritedBindings(bindings), command.BorrowedDescriptors),
-            command.CommandName, command.Environment, argumentZero, positionalParameters, launch.EnabledOptions);
+            command.CommandName, command.Environment, argumentZero, positionalParameters, launch.EnabledOptions,
+            launch.CommandString);
         evaluation.SetInheritedFunctions(command.CommandName, command.Functions, inherited.Imports);
         if (launch.Error == ShellLaunchError.None && launch.ReaderIndex < command.Arguments.Count)
         {

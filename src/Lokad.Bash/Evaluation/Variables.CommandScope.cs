@@ -53,6 +53,7 @@ public sealed partial class Variables
                 { PrefixCollectionMemory = prefixCollectionMemory },
             _positional = caller._positional,
             _argumentZero = caller._argumentZero,
+            _shellInvocationName = caller._shellInvocationName,
             SubshellLevel = caller.SubshellLevel,
             _getoptsCursor = caller._getoptsCursor,
             _deferFieldSeparators = caller._deferFieldSeparators,

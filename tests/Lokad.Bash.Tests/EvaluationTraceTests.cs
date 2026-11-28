@@ -148,6 +148,128 @@ public sealed class EvaluationTraceTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TracePromptDecodesOctalBeforeExpandingAndKeepsAuthoredQuotes(bool prepared)
+    {
+        const string script = """
+            value=seen
+            PS4='"\044value"|\134$value|\000\001\177|\777\400|\1 \07 \08 \x41 '
+            set -x
+            : values
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal<byte>(
+            [.. "\"seen\"|$value|"u8, 1, 127, (byte)'|', 255, .. "|\\1 \\07 \\08 \\x41 : values\n"u8],
+            host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TracePromptNumbersFileReaderUnitsAndSharesTheNumberWithNestedReaders(bool prepared)
+    {
+        const string script = """
+            # This line has no command.
+            PS4='[\#] '
+            set -x
+
+            : first; : second
+            f() { : function; eval ': loaded'; }
+            f
+            value=$(: captured; printf data)
+            bash -c 'PS4="[\#] "; set -x; : command
+            : second-command'
+            : after
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("[3] : first\n[3] : second\n[5] f\n[5] : function\n[5] eval ': loaded'\n[[5] : loaded\n"
+            + "[[6] : captured\n[[6] printf data\n[6] value=data\n"
+            + "[7] bash -c 'PS4=\"[\\#] \"; set -x; : command\n: second-command'\n"
+            + "[0] : command\n[0] : second-command\n[8] : after\n", host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TracePromptRendersHostedNamesAndDirectoriesAsLiteralBytes(bool prepared)
+    {
+        const string script = """
+            bash ./child
+            bash -c 'PS4="\s "; set -x; : command' 'path/$display'
+            """;
+        const string child = """
+            HOME=/virtual
+            PWD='/virtual/$value'
+            value=expanded
+            PS4='[\s:\w:\W] '
+            set -x
+            : file
+            BASH_ARGV0=$'prefix/new\001'
+            : renamed
+            """;
+
+        await using var host = new TestHost();
+        host.AddFile("/child", child);
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("[bash:~/$value:$value] : file\n[bash:~/$value:$value] BASH_ARGV0=$'prefix/new\\001'\n"
+            + "[new^A:~/$value:$value] : renamed\n$display : command\n", host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TracePromptUsesTheEvaluationTimestampAndProtectsDateLiterals(bool prepared)
+    {
+        const string script = """
+            value=expanded
+            PS4='[\d|\t|\T|\@|\A|\D{%Y/%m/%d %z $value}|\D{}] '
+            set -x
+            : time
+            """;
+        var options = EvaluationOptions.Default with
+        {
+            Timestamp = new DateTimeOffset(2024, 2, 29, 16, 5, 6, TimeSpan.FromMinutes(90))
+        };
+        await using var host = new TestHost();
+        using var memory = host.MemoryBudget.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(script), options: options), host, memory, CancellationToken.None)
+            : await BashScript.RunAsync(host, script, options, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[Thu Feb 29|16:05:06|04:05:06|04:05 PM|16:05|2024/02/29 +0130 $value|16:05:06] : time\n",
+            host.StandardError.TextContent);
+    }
+
+    [Fact]
+    public async Task TracePromptTrimsDirectoriesAfterHomeAbbreviation()
+    {
+        const string script = """
+            PWD=/grand/parent/a/b
+            HOME=/grand
+            PROMPT_DIRTRIM=1
+            PS4='[\w:\W] '
+            set -x
+            : abbreviated
+            HOME=/elsewhere
+            : absolute
+            PROMPT_DIRTRIM=2
+            : two
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared: false));
+        Assert.Equal("[~/.../b:b] : abbreviated\n[~/.../b:b] HOME=/elsewhere\n"
+            + "[.../b:b] : absolute\n[.../b:b] PROMPT_DIRTRIM=2\n[.../a/b:b] : two\n",
+            host.StandardError.TextContent);
+    }
+
     private static async Task<int> RunAsync(string script, TestHost host, bool prepared)
     {
         if (!prepared)

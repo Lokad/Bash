@@ -32,7 +32,8 @@ public sealed partial class Evaluation
         IReadOnlyList<EnvironmentVariable> environment,
         ShellValue argumentZero,
         IReadOnlyList<ShellValue> positionalParameters,
-        ShellOption launchOptions)
+        ShellOption launchOptions,
+        bool commandString)
         : this(script, descriptors, publishNextStep: null, onComplete: null,
             options, new MemoryGovernor(long.MaxValue), sourceMemory: null)
     {
@@ -62,6 +63,8 @@ public sealed partial class Evaluation
         else if (level != 1)
             SetExportedVariable(ShellLevelName, ShellValue.FromInteger(level));
         _vars.ArgumentZero = argumentZero;
+        if (!commandString)
+            _vars.SetShellInvocationName(invocationName);
         _vars.SubshellLevel = 0;
         ReplacePositionalParameters(positionalParameters);
     }

@@ -545,6 +545,9 @@ public sealed partial class Evaluation
                         || _state.ForkKind == ShellForkKind.CommandSubstitution
                             && (kind == ScriptExecutionKind.LegacyCapture || kind == ScriptExecutionKind.Root
                                 && diagnosticOrigin == SyntaxDiagnosticOrigin.CommandSubstitution));
+                if (kind == ScriptExecutionKind.Root && ReadsNumberedCommandUnits
+                    && diagnosticOrigin != SyntaxDiagnosticOrigin.CommandString)
+                    _state.CommandNumber++;
                 result = await EvaluateCommandAsync(command,
                     scope with
                     {

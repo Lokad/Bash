@@ -16,6 +16,8 @@ internal enum TildeExpansion { None, Leading, Assignment, Argument, AssignDefaul
 /// </summary>
 internal static partial class WordExpansion
 {
+    private enum SegmentReader { Word, HereDocumentOperand, TracePrefix }
+
     private static readonly SearchValues<byte> LiteralRunBoundaries = SearchValues.Create("$`\\"u8);
     private static readonly SearchValues<byte> AssignmentLiteralRunBoundaries = SearchValues.Create("$`\\=:"u8);
 
@@ -26,7 +28,9 @@ internal static partial class WordExpansion
     {
         var builder = new ExpandedWordBuilder(scope.Variables, scope.Effects.Memory, ExpansionPurpose.Scalar,
             ImplicitEmptyPolicy.Preserve, scope.Effects.CancellationToken);
-        await ExpandHereDocumentOperandAsync(source, scope, builder).ConfigureAwait(false);
+        await ExpandSegmentAsync(source, syntax: null, scope, builder, allowWordSplitting: false,
+            globQuoted: true, ExpansionQuoteContext.HereDocument, new WordPosition(0, 0),
+            assignment: null, originalWord: null, SegmentReader.TracePrefix, inheritAssignmentTildes: false).ConfigureAwait(false);
         return scope.CanExpand ? ExpandedWord.JoinValuesWithSpaces(builder.Build(), scope.Effects.Memory) : ShellValue.Empty;
     }
 
@@ -444,7 +448,7 @@ internal static partial class WordExpansion
             if (part is SourceWordPart { Kind: WordPartKind.Unquoted } source)
             {
                 var next = await ExpandSegmentAsync(source.Source, source, scope, builder, allowWordSplitting, globQuoted: false,
-                        ExpansionQuoteContext.Unquoted, position, assignment, word, inHereDocumentOperand: false,
+                        ExpansionQuoteContext.Unquoted, position, assignment, word, SegmentReader.Word,
                         inheritAssignmentTildes)
                     .ConfigureAwait(false);
                 if (next is { } selected)
@@ -618,7 +622,7 @@ internal static partial class WordExpansion
                         globQuoted: true,
                         ExpansionQuoteContext.DoubleQuoted, new WordPosition(0, 0), assignment: null,
                         originalWord: quoted.HasExpandedParameterQuoteSyntax ? word : null,
-                        inHereDocumentOperand: false, inheritAssignmentTildes: false)
+                        SegmentReader.Word, inheritAssignmentTildes: false)
                     .ConfigureAwait(false);
                 break;
             case WordPartKind.CommandSubstitution:
@@ -894,7 +898,7 @@ internal static partial class WordExpansion
         SourceWordPart part, ScopedEvaluation scope, ExpandedWordBuilder output,
         bool allowWordSplitting, bool globQuoted, ExpansionQuoteContext quoteContext) =>
         ExpandSegmentAsync(part.Source, part, scope, output, allowWordSplitting, globQuoted, quoteContext,
-            new WordPosition(0, 0), null, null, inHereDocumentOperand: false, inheritAssignmentTildes: false);
+            new WordPosition(0, 0), null, null, SegmentReader.Word, inheritAssignmentTildes: false);
 
     private static async Task<WordPosition?> ExpandSegmentAsync(
         ShellSource content,
@@ -907,10 +911,11 @@ internal static partial class WordExpansion
         WordPosition start,
         AssignmentTildes? assignment,
         Word? originalWord,
-        bool inHereDocumentOperand,
+        SegmentReader reader,
         bool inheritAssignmentTildes)
     {
         var length = content.Length;
+        var inHereDocumentOperand = reader == SegmentReader.HereDocumentOperand;
         ShellScanContext? parameterScan = null;
         var checkArithmeticComments = false;
         var trackSourceIfs = output.Purpose == ExpansionPurpose.Normal && allowWordSplitting && !globQuoted
@@ -955,13 +960,14 @@ internal static partial class WordExpansion
                 }
 
                 if (escaped is (byte)'$' or (byte)'`' or (byte)'\\'
-                    || inHereDocumentOperand && escaped is (byte)'"' or (byte)'}')
+                    || reader != SegmentReader.Word && escaped == (byte)'"'
+                    || inHereDocumentOperand && escaped == (byte)'}')
                 {
                     output.AppendSource(content.Slice(index + 1, 1), globQuoted);
                     index++;
                     continue;
                 }
-                if (inHereDocumentOperand)
+                if (reader != SegmentReader.Word)
                 {
                     var size = Utf8Text.FirstCharacterLength(content.AsSpan()[(index + 1)..]);
                     output.AppendHereDocumentUnprotected(content.Slice(index, size + 1).ToValue());
@@ -1548,7 +1554,7 @@ internal static partial class WordExpansion
     private static Task ExpandHereDocumentOperandAsync(ShellSource expression, ScopedEvaluation scope, ExpandedWordBuilder builder) =>
         ExpandSegmentAsync(expression, syntax: null, scope, builder,
             allowWordSplitting: false, globQuoted: true, ExpansionQuoteContext.HereDocument, new WordPosition(0, 0),
-            assignment: null, originalWord: null, inHereDocumentOperand: true, inheritAssignmentTildes: false);
+            assignment: null, originalWord: null, SegmentReader.HereDocumentOperand, inheritAssignmentTildes: false);
 
     private static ExpansionWordSyntax GetOperandSyntax(ExpansionPurpose purpose) => purpose switch
     {

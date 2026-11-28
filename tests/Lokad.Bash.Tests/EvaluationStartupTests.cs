@@ -496,7 +496,8 @@ public sealed class EvaluationStartupTests
             DescriptorTable.Snapshot.Standard.WithStandardStreams(FileDescriptor.StdIn, output, FileDescriptor.StdErr),
             [output]);
         var evaluation = new ShellEvaluation(Parser.Parse("inspect \"$0\" \"$1\" \"$#\" \"$PWD\" \"$VALUE\""),
-            new EvaluationOptions(0, directory), descriptors, "bash", environment, argumentZero, arguments, ShellOptions.Default);
+            new EvaluationOptions(0, directory), descriptors, "bash", environment, argumentZero, arguments,
+            ShellOptions.Default, commandString: false);
 
         arguments.Clear();
         environment.Clear();

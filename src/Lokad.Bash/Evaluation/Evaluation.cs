@@ -691,6 +691,8 @@ public sealed partial class Evaluation : IFileTester
         foreach (var command in script.Commands)
         {
             CheckCancellation();
+            if (command is not ScriptCommand && ReadsNumberedCommandUnits && !_state.NoExecEnabled)
+                _state.CommandNumber++;
             var result = await EvaluateCommandAsync(command, scope, negated: false, authoredReader,
                 readerUnit: command is ListCommand ? -1 : 0,
                 renderedReader: authoredReader == null && _captureUsesRenderedReader && script.RenderedLineBreaks != 0

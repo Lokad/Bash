@@ -54,6 +54,7 @@ public sealed partial class Variables
     private static readonly BindingName DirectoryStackName = "DIRSTACK";
     private IndexedArray? _directoryStack;
     private static readonly BindingName SubshellLevelName = "BASH_SUBSHELL";
+    private static readonly ShellValue DefaultShellName = ShellValue.FromText("bash");
 
     /// <summary>Retains an assigned spelling even when it does not parse as a reference.</summary>
     private readonly record struct NamerefTarget(ShellValue? AssignedValue, VariableReference? Reference, BindingName? LiteralName)
@@ -66,6 +67,8 @@ public sealed partial class Variables
     /// Holds the shell name used for $0 expansion.
     /// </summary>
     private ShellValue _argumentZero = ShellValue.Empty;
+    // A file reader's $0 names the script. The prompt keeps the shell invocation name.
+    private ShellValue? _shellInvocationName;
     private int _bindingCapacity;
     private long _bindingBytes;
     private LocalBindings? _savedLocalBindings;
@@ -91,6 +94,10 @@ public sealed partial class Variables
                 ?? PositionalMemoryBytes;
             if (_commandSource is null || !_argumentZero.Bytes.Equals(_commandSource.Variables._argumentZero.Bytes))
                 inherited = checked(inherited + EstimateValueBytes(_argumentZero));
+            if (_shellInvocationName is { } shellName && !shellName.Bytes.Equals(DefaultShellName.Bytes)
+                && !shellName.Bytes.Equals(_argumentZero.Bytes)
+                && (_commandSource is null || !shellName.Bytes.Equals(_commandSource.Variables.ShellName.Bytes)))
+                inherited = checked(inherited + EstimateValueBytes(shellName));
             var separators = _commandSource is { } source
                 && ReferenceEquals(CachedFieldSeparators, source.Variables.CachedFieldSeparators)
                     ? 0 : CachedFieldSeparators.EstimatedMemoryBytes;
@@ -281,9 +288,15 @@ public sealed partial class Variables
         set
         {
             _argumentZero = value;
+            _shellInvocationName = value;
             _savedLocalBindings?.RefreshSavedMemory();
         }
     }
+
+    internal ShellValue ShellName => _shellInvocationName ?? DefaultShellName;
+
+    internal void SetShellInvocationName(string name) =>
+        _shellInvocationName = name == "bash" ? null : ShellValue.FromText(name);
 
     internal int SubshellLevel { get; set; }
 
@@ -425,6 +438,7 @@ public sealed partial class Variables
         clone._deferFieldSeparators = _deferFieldSeparators;
         clone._positional = _positional.CopyActiveValues();
         clone._argumentZero = _argumentZero;
+        clone._shellInvocationName = _shellInvocationName;
         clone.SubshellLevel = SubshellLevel;
         clone._getoptsCursor = _getoptsCursor;
 

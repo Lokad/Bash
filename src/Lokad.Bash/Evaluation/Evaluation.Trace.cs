@@ -13,6 +13,7 @@ public sealed partial class Evaluation
     private const uint NonEmptyTraceOperator = (uint)'-' | ((uint)'n' << 8);
 
     internal bool Tracing => _state.HasOption(ShellOption.Xtrace);
+    private bool ReadsNumberedCommandUnits => _state.ForkKind == null && !_state.UsesCommandStringExpansionExit;
 
     private static ShellValue AppendTraceWord(ByteMemoryBuilder? record, ShellValue word)
     {
@@ -184,7 +185,10 @@ public sealed partial class Evaluation
         if (descriptor.IsClosed)
             descriptor = GetStdErrDescriptor();
         scope.Variables.TryGetScalar(TracePrefixName, out var prefix);
-        if (prefix.Bytes.Span.IndexOfAny("$`\\"u8) >= 0)
+        var expandsPrefix = prefix.Bytes.Span.IndexOfAny("$`\\"u8) >= 0;
+        // Expansion can borrow a literal slice of decoded input.
+        using var decoded = expandsPrefix ? DecodeTracePrefix(prefix, scope) : null;
+        if (expandsPrefix)
         {
             var lastStatus = _state.LastExitCode;
             var captureStatus = _state.LastCommandSubstitutionExitCode;
@@ -192,7 +196,6 @@ public sealed partial class Evaluation
             _state.SetOption(ShellOption.Xtrace, false);
             try
             {
-                using var decoded = DecodeTracePrefix(prefix);
                 var source = ShellSource.FromBytes(decoded?.ToMemory() ?? prefix.Bytes);
                 prefix = await WordExpansion.ExpandTracePrefixAsync(source, scope).ConfigureAwait(false);
             }
@@ -263,45 +266,4 @@ public sealed partial class Evaluation
                 [value, ShellValue.FromText(reason)], scope);
     }
 
-    private ByteMemoryBuilder? DecodeTracePrefix(ShellValue prefix)
-    {
-        var bytes = prefix.Bytes.Span;
-        var start = bytes.IndexOf((byte)'\\');
-        if (start < 0)
-            return null;
-        var result = new ByteMemoryBuilder(0, Memory.Budget);
-        try
-        {
-            result.Append(bytes[..start]);
-            for (var index = start; index < bytes.Length; index++)
-            {
-                var value = bytes[index];
-                if (value != (byte)'\\' || index + 1 == bytes.Length)
-                {
-                    result.Append(value);
-                    continue;
-                }
-                switch (bytes[index + 1])
-                {
-                    case (byte)'n': result.Append((byte)'\n'); break;
-                    case (byte)'r': result.Append((byte)'\r'); break;
-                    case (byte)'a': result.Append((byte)'\a'); break;
-                    case (byte)'e': result.Append((byte)0x1b); break;
-                    case (byte)'\\': result.Append((byte)'\\'); break;
-                    case (byte)'[':
-                    case (byte)']': break;
-                    default:
-                        result.Append(value);
-                        continue;
-                }
-                index++;
-            }
-            return result;
-        }
-        catch
-        {
-            result.Dispose();
-            throw;
-        }
-    }
 }

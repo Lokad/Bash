@@ -826,8 +826,11 @@ Wrapper and declaration preparation append their consumed fields in order.
 Structured traces run at their reached evaluator boundaries. The record's byte
 buffer remains admitted through the single descriptor write. Prefix expansion
 saves the command and capture statuses and suppresses tracing during its own
-substitutions. Each trace resolves its logical destination in the active
-descriptor table. Unsetting `BASH_XTRACEFD` closes its mapping through the
+substitutions. Decoded prompt storage stays admitted through expansion and
+the write, since the expanded prefix can borrow a decoded slice. File-reader
+units advance one counter before execution. Forked evaluators inherit that
+counter and loaded readers reuse it. Each trace resolves its destination in
+the active logical descriptor table. Unsetting `BASH_XTRACEFD` closes its mapping through the
 same descriptor ownership and alias checks as other persistent changes.
 For failed compound redirections, a function retains the brace line available
 when its definition was read. Each command unit snapshots the previous reader

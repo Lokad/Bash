@@ -308,6 +308,8 @@ public sealed partial class Evaluation
                             if (!recoveredUnit && StopsAfterCommandUnit)
                                 break;
                             recoveredUnit = false;
+                            if (authoredReader != null && ReadsNumberedCommandUnits && !_state.NoExecEnabled)
+                                _state.CommandNumber++;
                         }
                         var unitReader = index == 0 || step.StartsCommandUnit || step.StartsReaderUnit ? authoredReader : null;
                         if (step.StartsCommandUnit || unitScope.Context.Coordinates.FunctionBraceBeforeUnit == null)

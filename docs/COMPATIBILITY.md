@@ -985,6 +985,15 @@ closes the selected descriptor and restores default routing.
 `PS4` defaults to `+ ` and expands once per record, including when stderr
 is closed. An empty or unset `PS4` produces no prefix. Command
 substitutions and loaded readers repeat the leading prefix byte with depth.
+`\#` counts executed top-level file-reader units. Calls and nested readers share the
+current number, and hosted `bash -c` starts at zero. Three-digit octal
+escapes decode before parameter and command expansion. `\s` shows the
+shell name, and `\w` and `\W` show the reached directory or its basename
+with home abbreviation and `PROMPT_DIRTRIM`.
+Time escapes and `\D{format}` use the evaluation timestamp and its offset.
+`\v` and `\V` render the fixed GNU Bash 5.2.21 compatibility profile.
+The non-interactive values for `\!`, `\j` and `\l` are `1`, `0` and `tty`.
+Host identity escapes `\u`, `\h` and `\H` remain literal.
 Trace arguments use Bash's C-locale quoting, including octal escapes for
 unprintable bytes. Hosted `bash -x` enables tracing before command input.
 A bare `set -` clears verbose and tracing.
