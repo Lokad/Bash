@@ -50,6 +50,7 @@ public sealed partial class Variables
     internal static readonly BindingName GlobIgnoreName = "GLOBIGNORE";
     internal static readonly BindingName TraceDescriptorName = "BASH_XTRACEFD";
     private static readonly BindingName LineNumberName = "LINENO";
+    private static readonly BindingName BashCommandName = "BASH_COMMAND";
     private static readonly BindingName ArgumentZeroName = "BASH_ARGV0";
     private static readonly BindingName DirectoryStackName = "DIRSTACK";
     private IndexedArray? _directoryStack;
@@ -124,7 +125,7 @@ public sealed partial class Variables
         return overhead + (slot switch
         {
             LineNumberSlot or SubshellLevelSlot => EstimateValueBytes(11),
-            ArgumentZeroSlot or ShellOptionsSlot => 0, // Both borrow immutable bytes outside the binding.
+            ArgumentZeroSlot or ShellOptionsSlot or BashCommandSlot => 0, // Borrow bytes outside the binding.
             ScalarSlot scalar => EstimateValueBytes(scalar.Value),
             IndexedSlot indexed => indexed.Value.EstimatedMemoryBytes + (indexed.DirectoryListing?.EstimatedMemoryBytes ?? 0),
             AssociativeSlot associative => associative.Value.EstimatedMemoryBytes,
@@ -134,6 +135,7 @@ public sealed partial class Variables
     }
 
     internal void InitializeLineNumber() => StoreBinding(LineNumberName, new LineNumberSlot(1));
+    internal void InitializeBashCommand() => StoreBinding(BashCommandName, new BashCommandSlot(this));
 
     internal void InitializeArgumentZero() => StoreBinding(ArgumentZeroName, new ArgumentZeroSlot(this));
 
@@ -203,7 +205,7 @@ public sealed partial class Variables
     internal bool IsShellStateBinding(BindingName name) => IsShellStateName(name)
         && TryGetBinding(name, detachBorrowed: false, out var slot) && slot is ShellStateSlot;
 
-    private static bool IsShellStateName(BindingName name) => name == ArgumentZeroName || name == SubshellLevelName;
+    private static bool IsShellStateName(BindingName name) => name == ArgumentZeroName || name == SubshellLevelName || name == BashCommandName;
 
     internal bool IsDynamicArgumentZero(BindingName name) => name == ArgumentZeroName
         && TryGetBinding(name, detachBorrowed: false, out var slot) && slot is ArgumentZeroSlot;

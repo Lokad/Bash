@@ -131,6 +131,7 @@ public sealed partial class Evaluation
             if (first == words.Count)
                 return ApplyNegation(EvaluationResult.FromExitCode(0), negated);
 
+            using var invokingCommand = _state.SaveBashCommand();
             var result = await EvaluateExpandedCommandUnitsAsync(words, first, scope, ScriptExecutionKind.Eval)
                 .ConfigureAwait(false);
             return ApplyNegation(result, negated);
@@ -162,6 +163,7 @@ public sealed partial class Evaluation
             ? PositionalParametersRestorePolicy.UnlessReplaced : PositionalParametersRestorePolicy.Always;
         using var positionalScope = argumentCount == 0 ? null : scope.Variables.EnterSourcePositionals(
             words, argumentStart, restorePolicy);
+        using var sourceInvocation = _state.SaveBashCommand();
         return ApplyNegation(await ExecuteSourceAsync(commandName, path, scope, positionalScope).ConfigureAwait(false), negated);
 
         async Task<EvaluationResult> ReportUsageAsync(ShellValue operand, string reason)
@@ -561,6 +563,7 @@ public sealed partial class Evaluation
                         TerminalLaunch = terminal ? SelectTerminalLaunch(command, allowDirectRedirections: false) : null
                     }, negated: false)
                     .ConfigureAwait(false);
+                _state.CompactBashCommandSource(unitMemory, _cancellationToken);
                 if (result.Flow == FlowControlKind.Return)
                     return kind == ScriptExecutionKind.Source ? EvaluationResult.FromExitCode(result.ExitCode) : result;
                 if (_state.ForkKind == null

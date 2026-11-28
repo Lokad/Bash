@@ -22,6 +22,7 @@ public sealed partial class Evaluation
                 if (_state.HasPendingExpansionError)
                     return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
             }
+            _state.SelectBashCommand(caseCommand, scope.Context.SourceMemory);
             var subject = ExpandedWord.JoinValuesWithSpaces(
                 await AwaitWordExpansionAsync(WordExpansion.ExpandWithoutBraceAsync(
                     caseCommand.Subject, scope, allowWordSplitting: false, ExpansionPurpose.Scalar, TildeExpansion.Argument))

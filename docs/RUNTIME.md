@@ -5,6 +5,14 @@ state and emits typed operations; `Engine` executes those operations through
 `IBashHost`. Nested evaluations and pipelines share this same execution path.
 The host owns all external effects and must authorize the capabilities it exposes.
 
+`BASH_COMMAND` keeps the selected syntax under its existing source owner and
+renders only when read or compacted. Materialized bytes have a separate admitted
+owner. Large completed reader units can release their parse after publishing
+the compact spelling. Refusal to compact keeps the already admitted selection.
+Each evaluator keeps its own selection. A pipeline retains the preceding
+selection through stages prepared before the first simple command, and an EXIT
+action inherits the snapshot through its existing trap context.
+
 Conditional parsing selects its closing delimiter in the operand's lexical role.
 Token-start comments stop only at LF; quotes, expansions and delimiter spellings
 inside them stay inert. LF separates complete predicates and precedes terms, but

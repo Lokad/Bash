@@ -364,7 +364,8 @@ public partial class EvaluationTests
         var state = new Eval(Parser.Parse("test " + terms),
             options: EvaluationOptions.Default with { CurrentDirectory = new ShellPath(directory) });
         // Include the caller argument, shell option, and version bindings in the shell baseline.
-        var budget = new MemoryGovernor(16 * 1024 + 582 + TestMemoryBudget.BashVersionBindingBytes);
+        var budget = new MemoryGovernor(16 * 1024 + 582
+            + TestMemoryBudget.BashVersionBindingBytes + TestMemoryBudget.BashCommandBindingBytes);
         using var owner = budget.CreateScope();
         var host = new TestOperationVisitor([]) { MemoryBudget = owner, RecordAppends = true };
         host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.File));

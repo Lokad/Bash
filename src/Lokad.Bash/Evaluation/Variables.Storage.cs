@@ -147,6 +147,17 @@ public sealed partial class Variables
         public override ShellStateSlot CloneForShell(Variables owner) => new ArgumentZeroSlot(owner);
     }
 
+    private sealed class BashCommandSlot(Variables shell) : ShellStateSlot(shell)
+    {
+        public override ShellValue Value
+        {
+            get => Shell.VisibleShellState?.ReadBashCommand() ?? ShellValue.Empty;
+            set { } // Reads always project the reached command until the binding is removed.
+        }
+
+        public override ShellStateSlot CloneForShell(Variables owner) => new BashCommandSlot(owner);
+    }
+
     private sealed class SubshellLevelSlot(Variables shell) : ShellStateSlot(shell)
     {
         private (int Level, ShellValue Value) _cached;

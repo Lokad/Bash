@@ -69,7 +69,7 @@ public sealed partial class Evaluation
 
             // The condition and increment finish each iteration, just like the body command.
             using var memory = Memory.BeginCommand(scope);
-            var result = await EvaluateArithmeticCommandOperandAsync(expression, scope).ConfigureAwait(false);
+            var result = await EvaluateArithmeticCommandOperandAsync(expression, scope, loopClause: true).ConfigureAwait(false);
             _state.PreparationDiagnosticName = ArithmeticDiagnosticName;
             return result;
         }

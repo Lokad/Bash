@@ -52,6 +52,7 @@ public sealed partial class Evaluation
                 if (_state.HasPendingExpansionError)
                     return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
             }
+            _state.SelectBashCommand(forCommand, scope.Context.SourceMemory);
             var item = items[index];
             if (index + 1 == items.Count)
             {

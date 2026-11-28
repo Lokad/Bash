@@ -1987,6 +1987,17 @@ stage expands redirections at the parent level. The dynamic scalar
 accepts decimal assignments. Local shadowing, unset and array conversion
 leave the ordinary binding independent of the shell's current level.
 
+`BASH_COMMAND` projects the reached command's byte-oriented spelling.
+Expansion in a simple command sees its own authored words, assignments and
+redirections in normalized spacing. Conditional and arithmetic commands
+publish their operands. Some compound phases, including item expansion in
+`for`, use the preceding selection. `eval` and `source` restore the invoking
+command on return. A pipeline's parent retains the last simple stage it
+reached. EXIT reads the saved selection through the action. A fork in the
+action follows its shell's inherited EXIT context.
+Ordinary reads, namerefs and named declaration inspection share the dynamic
+scalar. Unsetting it removes the projection and permits ordinary reassignment.
+
 `BASH_VERSION` is initialized to the fixed GNU Bash compatibility version
 `5.2.21(1)-release` on a fresh launch. An inherited export attribute is
 preserved and the inherited value is replaced. Ordinary assignments and

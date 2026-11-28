@@ -172,6 +172,7 @@ public sealed partial class Evaluation : IFileTester
         _vars.TrySetScalar(BashVersionName, DefaultBashVersion);
         _vars.TrySetScalar(TracePrefixName, DefaultTracePrefix);
         _vars.InitializeLineNumber();
+        _vars.InitializeBashCommand();
         _vars.InitializeArgumentZero();
         _vars.InitializeSubshellLevel();
         _vars.InitializeShellOptions();
@@ -564,6 +565,7 @@ public sealed partial class Evaluation : IFileTester
                     _state.PreparationDiagnosticName = default;
                     ReleaseGlobIgnoreDiagnostics();
                     ReleaseReadWorkspace();
+                    _state.ReleaseBashCommand();
                     startupSource?.Release();
                     Interlocked.Exchange(ref _preparedSubstitutionMemory, null)?.Release();
                     _state.ReleaseExportedFunctionSelection();
@@ -1010,6 +1012,7 @@ public sealed partial class Evaluation : IFileTester
             }
             finally
             {
+                childState.ReleaseBashCommand();
                 childState.ReleaseFunctions();
                 _state = parentState;
                 _savedDescriptorMemoryBytes -= savedDescriptorBytes;
@@ -1095,6 +1098,7 @@ public sealed partial class Evaluation : IFileTester
         var pipes = new List<PipeDescriptors>(links.Length);
         var stages = new List<PipelineEvaluationStage>(stageCount);
         using var pipelineMemory = Memory.Budget.CreateScope();
+        SourceMemory? priorCommandSource = null;
         var ownershipTransferred = false;
         try
         {
@@ -1124,6 +1128,8 @@ public sealed partial class Evaluation : IFileTester
             var subshellExitBoundary = SubshellExitBoundary(scope);
             RedirectionState.InheritedExitBindings? inheritedExitBindings = null;
             var capturedInheritedExitBindings = false;
+            if (first is not SimpleCommand { IsEmpty: false })
+                priorCommandSource = _state.RetainPipelineCommandSource(Memory);
             for (var index = 0; index < stageCount; index++)
             {
                 var stdIn = index > 0 ? new DescriptorBinding(pipes[index - 1].Read)
@@ -1131,6 +1137,8 @@ public sealed partial class Evaluation : IFileTester
                 var stdOut = index < links.Length ? new DescriptorBinding(pipes[index].Write, IsWriteOnly: true)
                     : bindings.ResolveBinding(LogicalDescriptor.StdOut);
                 var sourceCommand = index == 0 ? first : links[index - 1].Right;
+                if (sourceCommand is SimpleCommand { IsEmpty: false })
+                    _state.SelectBashCommand(sourceCommand, scope.Context.SourceMemory);
                 var command = index < links.Length && links[index].Operator == PipelineOperator.PipeAndError
                     ? AppendPipeStandardError(sourceCommand) : sourceCommand;
                 var script = new ParsedScript([command]);
@@ -1230,6 +1238,7 @@ public sealed partial class Evaluation : IFileTester
             }
             finally
             {
+                priorCommandSource?.Release();
                 foreach (var stage in stages)
                     stage.Evaluation.ReleaseFunctions();
             }
@@ -7751,7 +7760,7 @@ public sealed partial class Evaluation : IFileTester
     private static readonly ShellValue ArithmeticCommandName = ShellValue.FromText("((");
 
     /// <summary>Expands a reached command or loop operand once before numeric evaluation.</summary>
-    private Task<long?> EvaluateArithmeticCommandOperandAsync(ArithmeticSource expression, ScopedEvaluation scope)
+    private Task<long?> EvaluateArithmeticCommandOperandAsync(ArithmeticSource expression, ScopedEvaluation scope, bool loopClause)
     {
         return AwaitWordExpansionAsync(ExpandAndEvaluateAsync());
 
@@ -7764,6 +7773,8 @@ public sealed partial class Evaluation : IFileTester
                 if (_state.HasPendingExpansionError)
                     return null;
             }
+            if (loopClause && operand != null)
+                _state.SelectBashArithmetic(operand.Value, expression.Source, scope.Context.SourceMemory);
             return operand == null ? null : await WordExpansion.EvaluateArithmeticAsync(
                 operand, scope, WordExpansion.ArithmeticFailureMode.Diagnostic, ArithmeticCommandName).ConfigureAwait(false);
         }

@@ -59,7 +59,10 @@ public sealed class NestedDescriptorCollectionTests
         };
         // Allow the startup option, prompt, and version bindings in both namespaces.
         const int TracePrefixBytes = 170;
-        var governor = new MemoryGovernor(24 * 1024 + 2 * (290 + TracePrefixBytes + TestMemoryBudget.BashVersionBindingBytes));
+        // A capture overlaps the parent's fork charge with the child's execution baseline.
+        var commandBindings = route == "substitution" ? 3 : 2;
+        var governor = new MemoryGovernor(24 * 1024 + 2 * (290 + TracePrefixBytes + TestMemoryBudget.BashVersionBindingBytes)
+            + commandBindings * TestMemoryBudget.BashCommandBindingBytes);
         using var owner = governor.CreateScope();
         var evaluation = new Eval(Parser.Parse("set -e; " + body + "; printf tail"),
             new EvaluationDescriptorSetup(DescriptorTable.Snapshot.Standard, borrowed), null, null,

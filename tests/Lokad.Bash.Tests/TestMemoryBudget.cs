@@ -10,4 +10,5 @@ internal static class TestMemoryBudget
 
     // Coarse namespace charge for the default BASH_VERSION slot, name, and 17-byte value.
     public const int BashVersionBindingBytes = 218;
+    public const int BashCommandBindingBytes = 152;
 }

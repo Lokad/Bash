@@ -10,7 +10,7 @@ namespace Lokad.Bash.Syntax;
 /// <summary>Renders retained syntax and its line layout without evaluation.</summary>
 internal static class FunctionDefinitionFormatter
 {
-    private enum Format { Display, Export, ImportValidation, ImportCoordinates, BraceSource, SubstitutionSource, SubstitutionWord, SubstitutionDisplay, SubstitutionDiagnostic, CaptureCoordinates, CaptureReader }
+    private enum Format { Display, Export, ImportValidation, ImportCoordinates, BraceSource, SubstitutionSource, SubstitutionWord, SubstitutionDisplay, SubstitutionDiagnostic, CaptureCoordinates, CaptureReader, BashCommand }
     private enum CaptureSpelling { Source, Word, Display, Diagnostic }
 
     /// <remarks>False leaves partial output; callers must discard it.</remarks>
@@ -44,6 +44,9 @@ internal static class FunctionDefinitionFormatter
     internal static bool TryAppendWordDisplay(Word word, IByteMemoryWriter output, IMemoryBudget budget,
         CancellationToken cancellationToken) =>
         TryAppend(new Step.Word(word), output, budget, Format.SubstitutionDiagnostic, cancellationToken);
+
+    internal static bool TryAppendBashCommand(ICommand command, ByteMemoryBuilder output, CancellationToken cancellationToken) =>
+        TryAppend(new Step.Command(command, 0), output, output.Budget, Format.BashCommand, cancellationToken);
 
     internal static bool TryAppendAssignmentSource(AssignmentWord assignment, IByteMemoryWriter output, IMemoryBudget budget,
         CancellationToken cancellationToken) =>
@@ -193,19 +196,20 @@ internal static class FunctionDefinitionFormatter
         hasDecodedNulCapture = false;
         var importCoordinates = format == Format.ImportCoordinates;
         var display = format == Format.Display || importCoordinates;
+        var bashCommand = format == Format.BashCommand;
         var importValidation = format == Format.ImportValidation;
         var captureSpelling = format switch
         {
             Format.Display or Format.SubstitutionDisplay or Format.ImportValidation or Format.ImportCoordinates => CaptureSpelling.Display,
-            Format.SubstitutionDiagnostic => CaptureSpelling.Diagnostic,
+            Format.SubstitutionDiagnostic or Format.BashCommand => CaptureSpelling.Diagnostic,
             Format.SubstitutionWord => CaptureSpelling.Word,
             _ => CaptureSpelling.Source
         };
         var substitutionSource = format is Format.SubstitutionSource or Format.SubstitutionWord or Format.SubstitutionDisplay
             or Format.SubstitutionDiagnostic or Format.CaptureReader;
-        var displayRedirections = display || substitutionSource;
+        var displayRedirections = display || substitutionSource || bashCommand;
         var displayHereDocumentDelimiters = display || format is Format.SubstitutionDisplay or Format.SubstitutionDiagnostic;
-        var inlineSource = format == Format.BraceSource || substitutionSource;
+        var inlineSource = format == Format.BraceSource || substitutionSource || bashCommand;
         var lines = output as LineCounter;
         var capture = format == Format.CaptureCoordinates;
         var renderedInput = output as RenderedCaptureInput;
@@ -494,7 +498,8 @@ internal static class FunctionDefinitionFormatter
                     }
                     else if (redirection.HereDocumentDelimiter is { } delimiterWord)
                     {
-                        QueueDocument(redirection);
+                        if (!bashCommand)
+                            QueueDocument(redirection);
                         // Body collection marks a protected delimiter by storing a literal body.
                         if (displayHereDocumentDelimiters && redirection.Target.Parts is [{ Kind: WordPartKind.SingleQuoted }])
                         {
@@ -679,9 +684,10 @@ internal static class FunctionDefinitionFormatter
                             ScheduleLoop("until", loop.Condition, loop.Body, indent);
                             break;
                         case ForCommand loop:
-                            Push(new Step.Text(";"), new Step.Layout(indent), new Step.Text("do"),
-                                new Step.Layout(indent + 4), new Step.Command(loop.Body, indent + 4),
-                                new Step.Line(indent, Terminate: true), new Step.Text("done"));
+                            if (!bashCommand)
+                                Push(new Step.Text(";"), new Step.Layout(indent), new Step.Text("do"),
+                                    new Step.Layout(indent + 4), new Step.Command(loop.Body, indent + 4),
+                                    new Step.Line(indent, Terminate: true), new Step.Text("done"));
                             PrepareWork(Math.Max(0, checked(2 * loop.Items.Count - 1)));
                             for (var index = loop.Items.Count - 1; index >= 0; index--)
                             {
@@ -717,6 +723,13 @@ internal static class FunctionDefinitionFormatter
                                 return false;
                             break;
                         case CaseCommand selection:
+                            if (bashCommand)
+                            {
+                                if (!Append("case ")) return false;
+                                Push(new Step.Word(selection.Subject), new Step.Text(" in "));
+                                break;
+                            }
+
                             PushStep(new Step.Text("esac"));
                             for (var index = selection.Items.Count - 1; index >= 0; index--)
                             {

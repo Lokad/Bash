@@ -246,7 +246,7 @@ internal sealed record FunctionBinding
 /// <summary>
 /// Holds mutable evaluation state that is independent of operation execution.
 /// </summary>
-internal sealed class EvaluationState
+internal sealed partial class EvaluationState
 {
     /// <summary>
     /// Stores the pending expansion exit code and its origin until preparation handles the failure.
@@ -572,7 +572,7 @@ internal sealed class EvaluationState
         + _ownedDirectoryPathBytes + (_directoryListing?.EstimatedMemoryBytes ?? 0)
         + 24L * (_directoryListingChangedSlots?.EnsureCapacity(0) ?? 0));
     internal long RetainedShellStorageBytes =>
-        checked(RetainedDirectoryStackBytes + RetainedGlobIgnoreBytes + _bashOptionProjection.OwnedBytes);
+        checked(RetainedDirectoryStackBytes + RetainedGlobIgnoreBytes + _bashOptionProjection.OwnedBytes + _bashCommand.OwnedBytes);
 
     private static long EstimateDirectoryStackBytes(int capacity) => 32L + 16L * capacity;
     private int DirectoryStackSlot(int index) => _directoryStack.Count - 1 - index;
@@ -970,6 +970,8 @@ internal sealed class EvaluationState
             CommandNumber = CommandNumber,
             EnabledOptions = options,
             TraceDescriptor = TraceDescriptor,
+            // The parent remains live until the fork settles.
+            _bashCommand = _bashCommand with { Owner = null, OwnedBytes = 0 },
             // The enclosing evaluation retains the immutable value through this fork.
             _bashOptionProjection = _bashOptionProjection with { OwnedBytes = 0 },
             _captureOptionDotglob = _captureOptionDotglob,

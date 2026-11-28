@@ -28,7 +28,8 @@ public sealed class PrintfByteValueTests
             Assert.Null(step);
             Assert.Equal(0, evaluation.LastExitCode);
             Assert.True(evaluation.Variables["saved"].Bytes.Span.SequenceEqual(value));
-            Assert.InRange(governor.ReservedBytes, 2L * PrefixBytes, 2L * PrefixBytes + 4096);
+            Assert.InRange(governor.ReservedBytes, 2L * PrefixBytes,
+                2L * PrefixBytes + 4096 + TestMemoryBudget.BashCommandBindingBytes);
             Assert.True(governor.PeakBytes >= OutputBytes + PrefixBytes);
         }
         else

@@ -173,6 +173,9 @@ public sealed partial class Evaluation
             if (skipExecution)
                 return EvaluationResult.FromExitCode(_state.LastExitCode.GetValueOrDefault());
 
+            if (locationCommand is SimpleCommand { IsEmpty: false } or ArithmeticCommand or ConditionalCommand)
+                _state.SelectBashCommand(locationCommand, scope.Context.SourceMemory);
+
             switch (command)
             {
                 case ScriptCommand scriptCommand:
@@ -240,7 +243,7 @@ public sealed partial class Evaluation
                     _state.PreparationDiagnosticName = ArithmeticDiagnosticName;
                     PreparePipelineStatusStorage(1);
                     var arithmeticScope = scope with { AssignsCaptureArithmetic = true };
-                    var arithmeticResult = await EvaluateArithmeticCommandOperandAsync(arithmeticCommand.Syntax, arithmeticScope)
+                    var arithmeticResult = await EvaluateArithmeticCommandOperandAsync(arithmeticCommand.Syntax, arithmeticScope, loopClause: false)
                         .ConfigureAwait(false);
                     var arithmeticStatus = arithmeticResult is null or 0 ? 1 : 0;
                     return await FinalizeResultAsync(
