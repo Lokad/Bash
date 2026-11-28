@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Match `PIPESTATUS` publication during arithmetic and parameter errors in `PS4`.
 - Keep the decoded `PS4` prefix after arithmetic and parameter expansion errors.
 - Support `shopt -u promptvars` and hosted `bash +O promptvars` to decode
   `PS4` escapes without expanding the decoded prompt.

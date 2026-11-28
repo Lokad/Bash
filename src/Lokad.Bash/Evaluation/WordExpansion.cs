@@ -26,6 +26,7 @@ internal static partial class WordExpansion
 
     internal static async Task<ShellValue> ExpandTracePrefixAsync(ShellSource source, ScopedEvaluation scope)
     {
+        scope = scope with { InTracePrefix = true };
         var builder = new ExpandedWordBuilder(scope.Variables, scope.Effects.Memory, ExpansionPurpose.Scalar,
             ImplicitEmptyPolicy.Preserve, scope.Effects.CancellationToken);
         await ExpandSegmentAsync(source, syntax: null, scope, builder, allowWordSplitting: false,

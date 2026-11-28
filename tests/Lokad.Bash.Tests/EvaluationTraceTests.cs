@@ -404,6 +404,66 @@ public sealed class EvaluationTraceTests
             + "line 4: missing: unbound variable\n[$missing] printf '%s\\n' 1\n", host.StandardError.TextContent);
     }
 
+    [Theory]
+    [InlineData(false, "$((9 / 0))", "-x", "7/7 0")]
+    [InlineData(true, "$((9 / 0))", "-x", "7/7 0")]
+    [InlineData(false, "${missing:?required}", "-x", "7/1")]
+    [InlineData(true, "${missing:?required}", "-x", "7/1")]
+    [InlineData(false, "$missing", "-ux", "7/1")]
+    [InlineData(true, "$missing", "-ux", "7/1")]
+    [InlineData(false, "${#missing[@]}", "-ux", "7/1")]
+    [InlineData(true, "${#missing[@]}", "-ux", "7/1")]
+    [InlineData(false, "${missing:-fallback", "-x", "7/1")]
+    [InlineData(true, "${missing:-fallback", "-x", "7/1")]
+    [InlineData(false, "${value@Z}", "-x", "7/1")]
+    [InlineData(true, "${value@Z}", "-x", "7/1")]
+    public async Task CaseSubjectReadsThePipelineStatusLeftByTracePrefixExpansion(
+        bool prepared, string prefix, string flags, string expected)
+    {
+        var script = $$"""
+            value=present
+            PS4='[{{prefix}}] '
+            set {{flags}}
+            (exit 7) | :
+            case "$?/${PIPESTATUS[*]}" in
+                '7/7 0') printf '7/7 0';;
+                '7/1') printf '7/1';;
+                *) printf unexpected;;
+            esac
+            """;
+
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false, "$((9 / 0))", "0 0")]
+    [InlineData(true, "$((9 / 0))", "0 0")]
+    [InlineData(false, "${missing:?required}", "1")]
+    [InlineData(true, "${missing:?required}", "1")]
+    public async Task ConditionalRightOperandReadsTracePipelineStatusWithStderrClosed(
+        bool prepared, string prefix, string expected)
+    {
+        var script = $$"""
+            PS4='[{{prefix}}] '
+            exec 2>&-
+            set -x
+            : | :
+            if [[ -n left && "${PIPESTATUS[*]}/$?" == '{{expected}}/0' ]]; then
+                printf reached
+            fi
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("reached", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
     private static async Task<int> RunAsync(string script, TestHost host, bool prepared)
     {
         if (!prepared)

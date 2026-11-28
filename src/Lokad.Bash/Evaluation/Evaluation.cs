@@ -5992,7 +5992,11 @@ public sealed partial class Evaluation : IFileTester
         if (_state.FatalExpansion.HasValue)
             return Task.CompletedTask;
         if (failure is { } fatal)
+        {
             SetScopedExpansionFailure(fatal, scope);
+            if (scope.InTracePrefix)
+                PublishExpansionPipelineStatus(1, scope);
+        }
         _state.SetExpansionError(failure?.ExitCode ?? 1, ExpansionErrorKind.HereDocumentParameter);
         return WriteExpansionFailureDiagnosticAsync(subject, message, GetHereDocumentParameterDiagnosticPrefix(scope), scope);
     }
@@ -6003,6 +6007,8 @@ public sealed partial class Evaluation : IFileTester
         if (_state.FatalExpansion.HasValue)
             return Task.CompletedTask;
         _state.SetExpansionError(1, missingBrace ? ExpansionErrorKind.HereDocumentMissingBrace : ExpansionErrorKind.HereDocumentWordSyntax);
+        if (scope.InTracePrefix)
+            PublishExpansionPipelineStatus(1, scope);
         return WriteExpansionFailureDiagnosticAsync(subject, message, GetHereDocumentParameterDiagnosticPrefix(scope), scope);
     }
 
@@ -6032,7 +6038,7 @@ public sealed partial class Evaluation : IFileTester
         ReadOnlySpan<ShellValue> message = [ShellValue.FromText("unbound variable")];
         return hereDocument
             ? ReportHereDocumentParameterFailureAsync(subject, message, scope,
-                kind == ExpansionFailureKind.UnboundParameter ? GetUnitExpansionFailure(kind, scope) : null)
+                kind == ExpansionFailureKind.UnboundParameter || scope.InTracePrefix ? GetUnitExpansionFailure(kind, scope) : null)
             : ReportParameterExpansionFailureAsync(subject, message, scope, kind);
     }
 
@@ -6172,7 +6178,8 @@ public sealed partial class Evaluation : IFileTester
         // Expansion publishes its failure before the reader selects the shell's exit status.
         SetScopedExpansionFailure(failure, scope);
         _state.LastExitCode = failure.ExitCode;
-        PublishExpansionPipelineStatus(1, scope);
+        if (!scope.InTracePrefix || kind != ExpansionFailureKind.Arithmetic)
+            PublishExpansionPipelineStatus(1, scope);
         return WriteExpansionFailureDiagnosticAsync(subject, message, prefix, scope);
     }
 

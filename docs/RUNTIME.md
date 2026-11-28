@@ -829,7 +829,9 @@ decode before expansion. With `promptvars` enabled, only prefixes with
 remaining expansion syntax enter the word reader. That expansion saves the
 command and capture statuses and suppresses tracing during its own
 substitutions. It uses the decoded input when ordinary word expansion
-fails, preserving any effects already reached. Decoded prompt storage
+fails, preserving any effects already reached. Trace parameter failures
+publish through the ordinary pipeline-status binding path. Trace arithmetic
+errors leave that binding at its reached value. Decoded prompt storage
 stays admitted through expansion and the write, since either path can
 borrow it. File-reader units advance one counter before execution.
 Forked evaluators inherit that

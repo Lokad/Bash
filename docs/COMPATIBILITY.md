@@ -988,7 +988,10 @@ closed. `shopt -u promptvars` leaves decoded prompt bytes literal. Hosted
 launches accept `+O promptvars` and `-O promptvars`. An empty or unset
 `PS4` produces no prefix. Arithmetic evaluation errors and ordinary parameter
 expansion errors report through stderr and display the decoded prefix, then
-the traced command proceeds. Command substitutions and loaded readers repeat
+the traced command proceeds. Recoverable parameter errors publish a single
+`1` in `PIPESTATUS`. Arithmetic evaluation errors retain the prior pipeline
+statuses. Both preserve `$?` for the traced command.
+Command substitutions and loaded readers repeat
 the leading prefix byte with depth.
 `\#` counts executed top-level file-reader units. Calls and nested readers share the
 current number, and hosted `bash -c` starts at zero. Three-digit octal
