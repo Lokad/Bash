@@ -817,6 +817,12 @@ of their targets. Cached membership follows that value's byte-slice identity.
 This deliberately retains consistent target lookup where the two pinned GNU 5.2
 builds give different stale-cache results for IFS nameref-target changes.
 
+In a command word that receives aggregate field splitting, a leading run of
+IFS whitespace and the next non-whitespace IFS separator form one delimiter.
+Direct positional `$@` and `$*` and array value aggregates take this path.
+A direct braced positional star `${*}` and array-key stars use ordinary
+field splitting.
+
 For an indexed `IFS`, current splitting reads the low-order bytes of the
 greatest index in little-endian order up to the first zero byte. The empty
 indexed array projects byte `FF` as a delimiter, matching the pinned Linux

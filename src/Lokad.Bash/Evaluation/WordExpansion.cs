@@ -1365,8 +1365,12 @@ internal static partial class WordExpansion
                 if (quoteContext == ExpansionQuoteContext.HereDocument)
                     output.AppendHereDocumentFields(arguments, HereDocumentJoin.PositionalStar);
                 else
+                {
+                    if (allowWordSplitting)
+                        output.MarkAggregateFieldSplit();
                     output.AppendJoinedFields(arguments, allowWordSplitting, globQuoted, PositionalStarSplit.EvenWhenEmpty,
                         preserveQuotedEmpty: true);
+                }
                 index++;
                 continue;
             }

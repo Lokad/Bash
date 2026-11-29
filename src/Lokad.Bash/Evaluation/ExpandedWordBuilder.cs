@@ -134,6 +134,7 @@ internal sealed class ExpandedWordBuilder
     private bool _hasQuotedScalarSlice;
     private bool _hasQuotedFieldlessAt;
     private bool _hasUnquotedAggregate;
+    private bool _hasAggregateFieldSplit;
     private bool _hasUnquotedAggregateSlice;
     private bool _splitOnSpaces;
     private bool _splitIndirectSliceOnSpaces;
@@ -476,6 +477,7 @@ internal sealed class ExpandedWordBuilder
         }
         var unquotedAggregate = Purpose == ExpansionPurpose.Normal && allowWordSplitting && !positionalStarWithEmptyIfs;
         _hasUnquotedAggregate |= unquotedAggregate;
+        _hasAggregateFieldSplit |= unquotedAggregate;
         if (allowWordSplitting && !fieldSeparators.IsEmpty)
         {
             return AppendSeparatedFields(fields, fieldSeparators.First, allowWordSplitting, globQuoted);
@@ -656,6 +658,8 @@ internal sealed class ExpandedWordBuilder
     internal void AppendHereDocumentUnprotected(ShellValue value) =>
         GetPart(PartOrigin.Expansion, globQuoted: true).AppendValue(value);
 
+    internal void MarkAggregateFieldSplit() => _hasAggregateFieldSplit = true;
+
     /// <summary>Splices operand fields into the enclosing word without flattening their quote metadata.</summary>
     internal void AppendSelectedOperand(
         ExpandedWordBuilder? operand,
@@ -670,13 +674,17 @@ internal sealed class ExpandedWordBuilder
             if (quoteContext == ExpansionQuoteContext.Unquoted)
                 PromotedIndexedIfsInOperand |= operand.PromotedIndexedIfsInArithmetic || operand.PromotedIndexedIfsInOperand;
             RefreshedIndexedIfs |= operand.RefreshedIndexedIfs;
+            _hasAggregateFieldSplit |= !globQuoted && (operand._hasOperandAt || operand._hasAggregateFieldSplit);
         }
         var words = operand == null ? [] : SelectFields(operand);
         if (words.Count == 0)
         {
             // A selected fieldless @ operand contributes a protected empty field inside double quotes.
             if (quoteContext == ExpansionQuoteContext.DoubleQuoted && operand?._hasQuotedFieldlessAt == true)
+            {
+                MarkAggregateFieldSplit();
                 AppendEmptyAggregateField();
+            }
             else
                 AppendExpansion(ShellValue.Empty, allowWordSplitting, globQuoted);
             return;
@@ -1396,6 +1404,10 @@ internal sealed class ExpandedWordBuilder
             SegmentBuilder? loneSliceEscapeInField = null;
             var caseNullCount = 0;
             var pendingBreak = false;
+            // Bash starts aggregate splitting without trimming a leading run of IFS whitespace.
+            var combineLeadingAggregateDelimiter = first == firstWord && Purpose == ExpansionPurpose.Normal
+                && !quotedGroup && !encodesQuoting && !splitOnSpace
+                && (_hasNormalQuotedAggregate || _hasAggregateFieldSplit || _hasOperandAt);
             ReadOnlyMemory<byte> pendingSlice = default;
             var pendingSliceQuoted = false;
             using var pendingBytes = new ByteMemoryBuilder(0, _memory.Budget);
@@ -1682,6 +1694,7 @@ internal sealed class ExpandedWordBuilder
 
             void AppendBytes(ReadOnlyMemory<byte> bytes, bool globQuoted, bool borrowInput)
             {
+                combineLeadingAggregateDelimiter = false;
                 var protectedCaseBytes = encodesCaseQuoting && globQuoted;
                 if (field.Count == 0 || borrowedTail || field[^1].IsGlobQuoted != globQuoted)
                 {
@@ -1780,12 +1793,21 @@ internal sealed class ExpandedWordBuilder
                     else
                     {
                         whitespaceAfterField = false;
-                        emitEmpty = true;
-                        if (splitCasePattern && field.Count == 0 && caseNullCount == 0)
-                            caseNullCount = 1;
-                        StartNewField();
-                        if (HasFirstCasePatternField())
-                            return;
+                        if (combineLeadingAggregateDelimiter && pendingBreak && field.Count == 0 && !emitEmpty)
+                        {
+                            // The first non-whitespace IFS byte belongs to the leading whitespace delimiter.
+                            combineLeadingAggregateDelimiter = false;
+                            pendingBreak = false;
+                        }
+                        else
+                        {
+                            emitEmpty = true;
+                            if (splitCasePattern && field.Count == 0 && caseNullCount == 0)
+                                caseNullCount = 1;
+                            StartNewField();
+                            if (HasFirstCasePatternField())
+                                return;
+                        }
                     }
                     position += length;
                     literalStart = position;
@@ -1904,6 +1926,7 @@ internal sealed class ExpandedWordBuilder
             {
                 if (!splitCasePattern)
                     _memory.Charge(fieldStorage, 256);
+                combineLeadingAggregateDelimiter = false;
                 pendingBreak = false;
                 CompleteField();
             }

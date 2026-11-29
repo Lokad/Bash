@@ -1341,6 +1341,32 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
     }
 
+    [Theory]
+    [InlineData("set --; x=' : '; y=': '", """$x"$@"$y""", "1<>")]
+    [InlineData("set --; x=' '; y=':'", "$x${missing:-$@}$y", "0")]
+    [InlineData("set --; x=' : '; y=': '", """$x"${missing:-$@}"$y""", "1<>")]
+    [InlineData("set -- '' a ''; x=' '; y=':'", "$x$*$y", "2<a><>")]
+    [InlineData("set -- '' a ''; x=' '; y=':'", "$x${*}$y", "3<><a><>")]
+    [InlineData("a=('' a ''); x=' '; y=':'", "$x${a[@]:0}$y", "2<a><>")]
+    [InlineData("a=(); x=' '; y=':'", "$x${!a[*]}$y", "1<>")]
+    [InlineData("x=' : '; y=': '", "$x$y", "2<><>")]
+    public async Task AggregateSplittingCombinesLeadingWhitespaceWithTheNextIfsSeparator(
+        string setup, string word, string expected)
+    {
+        var result = await EvaluationTestHelper.RunAsync($$"""
+            IFS=': '
+            unset missing
+            {{setup}}
+            set -- {{word}}
+            printf '%s' "$#"
+            for item; do printf '<%s>' "$item"; done
+            """);
+
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
     [Fact]
     public async Task Evaluation_WordSplitting_RespectsEmptyIfs()
     {

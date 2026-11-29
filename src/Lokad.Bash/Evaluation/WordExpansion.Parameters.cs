@@ -178,6 +178,7 @@ internal static partial class WordExpansion
         }
         if (inspection)
         {
+            MarkAggregateStarSplit();
             ExpandInspectionTransform(transform, parameter, scope, output, allowWordSplitting, globQuoted, quoteContext, starSplit);
             return;
         }
@@ -196,6 +197,7 @@ internal static partial class WordExpansion
                     return;
                 }
                 var nameLength = parsed.Name.Length + (parsed.Modifier == ParameterModifier.Indirect ? 1 : 0);
+                MarkAggregateStarSplit();
                 await ExpandSubstringAsync(parsed.Word, content[..nameLength].ToValue(), parameter, scope, output,
                         allowWordSplitting, globQuoted, quoteContext, arithmeticPurpose, starSplit, scanContext.ExtendedQuotesDisabled,
                         parsed.Modifier == ParameterModifier.Indirect)
@@ -432,6 +434,16 @@ internal static partial class WordExpansion
             }
             default:
                 throw new InvalidOperationException($"Unexpected braced parameter operator '{parsed.Kind}'.");
+        }
+
+        void MarkAggregateStarSplit()
+        {
+            // Plain braced positional stars and named key stars only use the ordinary field split.
+            var arrayValues = parameter.Kind == VariableReferenceKind.Star && parameter.Source is { IsAggregate: true }
+                && (parsed.Modifier == ParameterModifier.None || indirectName.HasValue);
+            var indirectStar = indirectName is { } selected && selected.AsSpan() is [(byte)'*'];
+            if (allowWordSplitting && (arrayValues || indirectStar))
+                output.MarkAggregateFieldSplit();
         }
 
         bool ReachesRemoval(ParameterValue value) =>
@@ -1320,6 +1332,7 @@ internal static partial class WordExpansion
 
         void EmitFields(IEnumerable<ShellValue> fields, bool projected)
         {
+            MarkAggregateStarSplit();
             if (parsed.Modifier == ParameterModifier.Length
                 || parsed.Modifier == ParameterModifier.None && parsed.Kind == BracedParameterOperatorKind.None
                     && GetSpecialParameterKind(parsed.Name.AsSpan()) is SpecialParameterKind.Status or SpecialParameterKind.Count)
