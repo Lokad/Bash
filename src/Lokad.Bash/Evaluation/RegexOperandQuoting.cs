@@ -16,11 +16,13 @@ internal readonly struct RegexOperandQuoting
     private const int ScanSize = 4096;
 
     private readonly byte[]? _activity;
+    private readonly int _firstOpen;
 
-    private RegexOperandQuoting(ShellValue value, byte[]? activity)
+    private RegexOperandQuoting(ShellValue value, byte[]? activity, int firstOpen)
     {
         Value = value;
         _activity = activity;
+        _firstOpen = firstOpen;
     }
 
     internal ShellValue Value { get; }
@@ -45,12 +47,12 @@ internal readonly struct RegexOperandQuoting
         var bytes = value.Bytes.Span;
         var activity = ExpandedWord.CreateGlobActivity(words, bytes.Length, memory, out _);
         if (activity == null)
-            return new RegexOperandQuoting(value, activity);
+            return new RegexOperandQuoting(value, activity, -1);
 
         var firstOpen = bytes.IndexOf((byte)'[');
         var lastClose = bytes.LastIndexOf((byte)']');
         if (firstOpen < 0 || firstOpen >= lastClose)
-            return new RegexOperandQuoting(value, activity);
+            return new RegexOperandQuoting(value, activity, firstOpen);
 
         var mask = new GlobMaskSpan(activity);
         var elements = BracketElement.None;
@@ -72,7 +74,7 @@ internal readonly struct RegexOperandQuoting
             }
             index = end;
         }
-        return new RegexOperandQuoting(value, activity);
+        return new RegexOperandQuoting(value, activity, firstOpen);
 
         static bool HasQuotedPunctuation(IReadOnlyList<ExpandedWord> words, CancellationToken token)
         {
@@ -99,10 +101,12 @@ internal readonly struct RegexOperandQuoting
     }
 
     /// <summary>Appends the operand, creating a matching buffer only when its bytes need editing.</summary>
-    internal void Append(ref ByteMemoryBuilder? output, EvaluationMemory memory, bool forMatching)
+    internal void Append(ref ByteMemoryBuilder? output, EvaluationMemory memory, bool forMatching,
+        out List<int>? quotedClosers)
     {
         var bytes = Value.Bytes.Span;
         var token = memory.CancellationToken;
+        quotedClosers = null;
         var copied = 0;
         for (var offset = 0; offset < bytes.Length;)
         {
@@ -124,6 +128,20 @@ internal readonly struct RegexOperandQuoting
                     var preserveBackslash = forMatching && _activity != null
                         && (activity == QuotedBracketMember || activity == Quoted && value == (byte)']')
                         && HasUnpairedBackslash(bytes, _activity, index, token);
+                    if (preserveBackslash && value == (byte)']')
+                    {
+                        // The rendered regex decides whether the backslash is inside a bracket.
+                        if (_firstOpen >= 0 && _firstOpen < index)
+                        {
+                            var offsetInPattern = (output?.Length ?? 0) + (long)(index - copied);
+                            if (offsetInPattern >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
+                                throw new ByteMemoryBuilder.LimitExceededException();
+                            quotedClosers ??= new List<int>();
+                            memory.PrepareListCapacity(quotedClosers, 1);
+                            quotedClosers.Add((int)offsetInPattern);
+                        }
+                        continue;
+                    }
                     if (!escape && !preserveBackslash)
                         continue;
                     var destination = output ??= new ByteMemoryBuilder(0, memory.Budget);

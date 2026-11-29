@@ -324,10 +324,11 @@ public sealed partial class Evaluation
                 expression = string.Empty;
                 try
                 {
+                    List<int>? quotedClosers = null;
                     if (quotedOperand is { } quoting)
-                        quoting.Append(ref escaped, Memory, forMatching: true);
+                        quoting.Append(ref escaped, Memory, forMatching: true, out quotedClosers);
                     var rendered = escaped?.ToMemory() ?? patternBytes;
-                    if (!TranslatePattern(rendered.Span, ref translated))
+                    if (!TranslatePattern(rendered.Span, quotedClosers, ref translated))
                         return false;
 
                     _cancellationToken.ThrowIfCancellationRequested();
@@ -341,7 +342,7 @@ public sealed partial class Evaluation
                 }
             }
 
-            bool TranslatePattern(ReadOnlySpan<byte> source, ref ByteMemoryBuilder? output)
+            bool TranslatePattern(ReadOnlySpan<byte> source, List<int>? quotedClosers, ref ByteMemoryBuilder? output)
             {
                 // .NET's default end anchor also accepts the position before a final LF.
                 var projectAnchors = hasFinalLf && source.Contains((byte)'$');
@@ -349,15 +350,17 @@ public sealed partial class Evaluation
                     return true;
                 // Preserve the existing semantics of .NET extensions such as inline options.
                 if (projectAnchors && (source.IndexOf("(?"u8) >= 0 || source.IndexOf("-["u8) >= 0))
-                    projectAnchors = WalkPattern(source, RegexPatternPass.DetectExtensions, ref output);
-                return WalkPattern(source, projectAnchors ? RegexPatternPass.ClassesAndEndAnchors
+                    projectAnchors = WalkPattern(source, quotedClosers, RegexPatternPass.DetectExtensions, ref output);
+                return WalkPattern(source, quotedClosers, projectAnchors ? RegexPatternPass.ClassesAndEndAnchors
                     : RegexPatternPass.Classes, ref output);
             }
 
-            bool WalkPattern(ReadOnlySpan<byte> source, RegexPatternPass pass, ref ByteMemoryBuilder? output)
+            bool WalkPattern(ReadOnlySpan<byte> source, List<int>? quotedClosers, RegexPatternPass pass,
+                ref ByteMemoryBuilder? output)
             {
                 var copyStart = 0;
                 var firstMember = -1;
+                var closer = 0;
                 var afterRangeSeparator = false;
                 var afterEquivalence = false;
                 for (var index = 0; index < source.Length; index++)
@@ -366,6 +369,26 @@ public sealed partial class Evaluation
                     var ch = source[index];
                     if (ch == (byte)'\\' && index + 1 < source.Length)
                     {
+                        if (firstMember >= 0 && quotedClosers != null && source[index + 1] == (byte)']')
+                        {
+                            while (closer < quotedClosers.Count && quotedClosers[closer] < index + 1)
+                            {
+                                _cancellationToken.ThrowIfCancellationRequested();
+                                closer++;
+                            }
+                            if (closer < quotedClosers.Count && quotedClosers[closer] == index + 1)
+                            {
+                                if (pass != RegexPatternPass.DetectExtensions)
+                                {
+                                    (output ??= new ByteMemoryBuilder(0, Memory.Budget))
+                                        .Append(source[copyStart..index]).Append((byte)'\\');
+                                    copyStart = index;
+                                }
+                                afterRangeSeparator = false;
+                                afterEquivalence = false;
+                                continue;
+                            }
+                        }
                         index++;
                         // In the POSIX atom grammar a backslash in a bracket is
                         // a member before the hyphen, even when .NET escapes it.

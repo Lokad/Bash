@@ -263,6 +263,38 @@ public sealed class RegexCaptureTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task QuotedRegexClosersUseTheReachedBracketContext(bool prepared)
+    {
+        const string script = """
+            outside='^a\'
+            after='^[a]\'
+            bracket='^[a\'
+            second='[b\'
+            escaped='^a\[\'
+            [[ 'a]' =~ $outside']'$ ]]
+            printf '<%s,%s>' "$?" "${BASH_REMATCH[0]-unset}"
+            [[ 'a]' =~ $after']'$ ]]
+            printf '<%s,%s>' "$?" "${BASH_REMATCH[0]-unset}"
+            [[ 'a[]' =~ $escaped']'$ ]]
+            printf '<%s,%s>' "$?" "${BASH_REMATCH[0]-unset}"
+            [[ '\b' =~ $bracket']'$second']'$ ]]
+            printf '<%s,%s>' "$?" "${BASH_REMATCH[0]-unset}"
+            """;
+
+        await using var host = new TestHost();
+        using var owner = host.MemoryBudget.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<0,a]><0,a]><0,a[]><0,\\b>", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task OrdinaryEndAnchorsRequireTheEndOfTheSubject(bool prepared)
     {
         const string script = """

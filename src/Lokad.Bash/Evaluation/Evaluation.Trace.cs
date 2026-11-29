@@ -171,7 +171,7 @@ public sealed partial class Evaluation
         if (regexOperand is { } quoting)
         {
             ByteMemoryBuilder? destination = record;
-            quoting.Append(ref destination, Memory, forMatching: false);
+            quoting.Append(ref destination, Memory, forMatching: false, out _);
         }
         else
         {
