@@ -99,6 +99,30 @@ public sealed class FunctionDefinitionOutputTests
         Assert.EndsWith("    cat <<END\nbody\nEND\n\n}\n", Utf8Text.Decode(output.ToMemory()));
     }
 
+    [Fact]
+    public void WideForHeadersReuseRendererWorkspace()
+    {
+        const int WordCount = 256;
+        const int Repeats = 4;
+        var items = string.Join(" ", Enumerable.Repeat("'literal data'", WordCount));
+        var definition = Assert.IsType<FunctionDefinition>(
+            Assert.Single(Parser.Parse("f(){ for item in " + items + "; do :; done; }").Commands));
+        var governor = new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes);
+        using var output = new ByteMemoryBuilder(0, governor);
+
+        Render();
+        Assert.Equal("f () \n{ \n    for item in " + items + ";\n    do\n        :;\n    done\n}\n",
+            Utf8Text.Decode(output.ToMemory()));
+        AllocationAssert.SustainedReuse(Render, Repeats, maximumBytes: Repeats * 4096);
+        Assert.Equal(output.Capacity, governor.ReservedBytes);
+
+        void Render()
+        {
+            output.Truncate(0);
+            Assert.True(FunctionDefinitionFormatter.TryAppend(definition, output));
+        }
+    }
+
     [Theory]
     [InlineData("cat <<DOC; printf same; printf last\nbody\nDOC",
         "cat <<DOC\nbody\nDOC\n printf same; printf last")]

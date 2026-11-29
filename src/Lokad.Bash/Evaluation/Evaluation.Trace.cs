@@ -122,15 +122,11 @@ public sealed partial class Evaluation
         await WriteTraceAsync(record, scope).ConfigureAwait(false);
     }
 
-    private async Task TraceForAsync(ForCommand command, BindingName name, ScopedEvaluation scope)
+    private async Task TraceForAsync(ForCommand command, ScopedEvaluation scope)
     {
         using var record = new ByteMemoryBuilder(0, Memory.Budget);
-        record.Append("for "u8).Append(name.ToValue().Bytes).Append(" in"u8);
-        foreach (var word in command.Items)
-        {
-            record.Append((byte)' ');
-            AppendTraceSourceWord(record, word);
-        }
+        if (!FunctionDefinitionFormatter.TryAppendForHeaderSource(command, record, _cancellationToken))
+            throw new ByteMemoryBuilder.LimitExceededException();
         await WriteTraceAsync(record, scope).ConfigureAwait(false);
     }
 

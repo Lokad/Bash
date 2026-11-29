@@ -41,6 +41,9 @@ internal static class FunctionDefinitionFormatter
         CancellationToken cancellationToken, ShellScanContext? captures = null) =>
         TryAppend(new Step.Word(word), output, budget, Format.BraceSource, cancellationToken, captures: captures);
 
+    internal static bool TryAppendForHeaderSource(ForCommand command, ByteMemoryBuilder output, CancellationToken cancellationToken) =>
+        TryAppend(new Step.ForHeader(command), output, output.Budget, Format.BraceSource, cancellationToken);
+
     internal static bool TryAppendWordDisplay(Word word, IByteMemoryWriter output, IMemoryBudget? budget,
         CancellationToken cancellationToken) =>
         TryAppend(new Step.Word(word), output, budget, Format.SubstitutionDiagnostic, cancellationToken);
@@ -297,9 +300,10 @@ internal static class FunctionDefinitionFormatter
                         });
                     break;
                 case Step.Word(var word):
-                    if (format == Format.Export)
-                        hasDecodedNulCapture |= word.HasDecodedNulCapture;
-                    if (!AppendWordParts(word.Parts, 0, 0)) return false;
+                    if (!AppendWord(word, ref hasDecodedNulCapture)) return false;
+                    break;
+                case Step.ForHeader(var loop):
+                    if (!AppendForHeader(loop, emptyListSpace: false, ref hasDecodedNulCapture)) return false;
                     break;
                 case Step.WordTail(var parts, var firstPart, var firstOffset):
                     if (!AppendWordParts(parts, firstPart, firstOffset)) return false;
@@ -701,15 +705,7 @@ internal static class FunctionDefinitionFormatter
                                 Push(new Step.Text(";"), new Step.Layout(indent), new Step.Text("do"),
                                     new Step.Layout(indent + 4), new Step.Command(loop.Body, indent + 4),
                                     new Step.Line(indent, Terminate: true), new Step.Text("done"));
-                            PrepareWork(Math.Max(0, checked(2 * loop.Items.Count - 1)));
-                            for (var index = loop.Items.Count - 1; index >= 0; index--)
-                            {
-                                work.Push(new Step.Word(loop.Items[index]));
-                                if (index != 0) work.Push(new Step.Text(" "));
-                            }
-                            if (!Append("for ")
-                                || !(loop.InvalidName.IsEmpty ? Append(loop.Name) : output.TryAppend(loop.InvalidName.Bytes.Span))
-                                || !Append(" in ")) return false;
+                            if (!AppendForHeader(loop, emptyListSpace: true, ref hasDecodedNulCapture)) return false;
                             break;
                         case ArithmeticForCommand loop:
                             loop.Split(out var init, out var loopCondition, out var update);
@@ -817,6 +813,29 @@ internal static class FunctionDefinitionFormatter
                 if (locations.TryGet(command, out var location))
                     locations.Update(command, location with { CompoundHereDocumentLine = line });
             compoundDocumentLocations.Clear();
+        }
+
+        bool AppendForHeader(ForCommand loop, bool emptyListSpace, ref bool containsDecodedNul)
+        {
+            if (!Append("for ")
+                || !(loop.InvalidName.IsEmpty ? Append(loop.Name) : output.TryAppend(loop.InvalidName.Bytes.Span))
+                || !Append(" in"))
+                return false;
+
+            for (var index = 0; index < loop.Items.Count; index++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!output.TryAppend((byte)' ') || !AppendWord(loop.Items[index], ref containsDecodedNul))
+                    return false;
+            }
+            return loop.Items.Count != 0 || !emptyListSpace || output.TryAppend((byte)' ');
+        }
+
+        bool AppendWord(Word word, ref bool containsDecodedNul)
+        {
+            if (format == Format.Export)
+                containsDecodedNul |= word.HasDecodedNulCapture;
+            return AppendWordParts(word.Parts, 0, 0);
         }
 
         bool AppendWordParts(IReadOnlyList<WordPart> parts, int firstPart, int firstOffset)
@@ -1310,6 +1329,7 @@ internal static class FunctionDefinitionFormatter
         public sealed record Commands(IReadOnlyList<ICommand> Value) : Step;
         public sealed record Pipe(PipelineOperator Operator) : Step;
         public sealed record Word(Syntax.Word Value) : Step;
+        public sealed record ForHeader(ForCommand Value) : Step;
         public sealed record WordTail(IReadOnlyList<WordPart> Parts, int FirstPart, int FirstOffset) : Step;
         public sealed record Condition(ConditionalExpression Value) : Step;
         public sealed record Assignment(AssignmentWord Value) : Step;

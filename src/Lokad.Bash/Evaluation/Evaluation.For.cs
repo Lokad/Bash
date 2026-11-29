@@ -50,7 +50,7 @@ public sealed partial class Evaluation
             CheckCancellation();
             if (Tracing)
             {
-                await TraceForAsync(forCommand, name, scope).ConfigureAwait(false);
+                await TraceForAsync(forCommand, scope).ConfigureAwait(false);
                 if (_state.HasPendingExpansionError)
                     return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
             }

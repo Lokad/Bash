@@ -349,6 +349,32 @@ public sealed class EvaluationTraceTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ForTraceKeepsAuthoredItemsAndReevaluatesThePrefix(bool prepared)
+    {
+        const string script = """
+            PS4='+$((n+=1)) '
+            n=0
+            set -x
+            for item in "two words" $(printf c) before''; do
+                : "$item"
+            done
+            set +x
+            printf '%s' "$n"
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("7", host.StandardOutput.TextContent);
+        Assert.Equal("++1 printf c\n"
+            + "+1 for item in \"two words\" $(printf c) before''\n+2 : 'two words'\n"
+            + "+3 for item in \"two words\" $(printf c) before''\n+4 : c\n"
+            + "+5 for item in \"two words\" $(printf c) before''\n+6 : before\n+7 set +x\n",
+            host.StandardError.TextContent);
+    }
+
     [Fact]
     public async Task DirectAssignmentTracesBeforePublishingOrRejectingTheValue()
     {
