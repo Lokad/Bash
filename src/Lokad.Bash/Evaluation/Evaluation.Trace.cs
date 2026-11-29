@@ -55,11 +55,12 @@ public sealed partial class Evaluation
         AppendTraceWord(record, ShellValue.FromBytes(word.ToMemory()));
     }
 
-    private async Task TraceAssignmentAsync(AssignmentWord assignment, ShellValue value, ScopedEvaluation scope)
+    private async Task TraceAssignmentAsync(
+        ReadOnlyMemory<byte> target, AssignmentOperator operation, ShellValue value, ScopedEvaluation scope)
     {
         using var record = new ByteMemoryBuilder(0, Memory.Budget);
-        record.Append(assignment.Target.Bytes);
-        record.Append(assignment.Operator == AssignmentOperator.Append ? "+="u8 : "="u8);
+        record.Append(target);
+        record.Append(operation == AssignmentOperator.Append ? "+="u8 : "="u8);
         if (!ShellArgumentEscaping.TryAppendTraceWord(record, value.Bytes.Span, assignmentValue: true))
             throw new ByteMemoryBuilder.LimitExceededException();
         await WriteTraceAsync(record, scope).ConfigureAwait(false);

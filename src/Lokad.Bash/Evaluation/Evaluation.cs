@@ -2316,7 +2316,7 @@ public sealed partial class Evaluation : IFileTester
                 commandVars.SetExported(name, true);
                 if (Tracing)
                 {
-                    await TraceAssignmentAsync(assignment, traceValue, assignmentScope).ConfigureAwait(false);
+                    await TraceAssignmentAsync(assignment.Target.Bytes, assignment.Operator, traceValue, assignmentScope).ConfigureAwait(false);
                     if (_state.HasPendingExpansionError)
                         return 1;
                 }
@@ -2884,6 +2884,13 @@ public sealed partial class Evaluation : IFileTester
                     : operand.Value == null ? ArrayAssignmentKind.Auto
                     : options.IndexedChange == DeclarationAttributeChange.Set ? ArrayAssignmentKind.Indexed : options.ArrayKind;
                 var arrayAttributeAssignment = setsNamedAttribute && arrayKind != ArrayAssignmentKind.Auto;
+                if (setsNamedAttribute && !arrayAttributeAssignment && operand.Value is { } traceValue && Tracing)
+                {
+                    // export and readonly trace the prepared assignment in the builtin's descriptor and binding scope.
+                    await TraceAssignmentAsync(operand.Name.Bytes, operand.Operator, traceValue, executionScope).ConfigureAwait(false);
+                    if (HasPendingExpansionError)
+                        break;
+                }
                 var assignmentExport = arrayAttributeAssignment && options.Builtin == BuiltinKind.Export
                     ? DeclarationAttributeChange.Set : options.ExportChange;
                 if (assignmentExport == DeclarationAttributeChange.Clear && AllexportEnabled && !setsNamedAttribute
@@ -5218,7 +5225,7 @@ public sealed partial class Evaluation : IFileTester
                     return DirectAssignmentResult.Failed;
                 if (Tracing)
                 {
-                    await TraceAssignmentAsync(assignment, value, scope).ConfigureAwait(false);
+                    await TraceAssignmentAsync(assignment.Target.Bytes, assignment.Operator, value, scope).ConfigureAwait(false);
                     if (_state.HasPendingExpansionError)
                         return DirectAssignmentResult.Failed;
                 }

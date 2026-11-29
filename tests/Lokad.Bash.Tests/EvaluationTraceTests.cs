@@ -32,6 +32,56 @@ public sealed class EvaluationTraceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task NamedAttributeAssignmentsTraceOnceInsideBuiltinRedirections(bool prepared)
+    {
+        const string script = """
+            readonly locked=kept
+            set -x
+            export name="$(printf once >>marks; printf 'two words')" 2>trace
+            readonly name+=' extra'
+            export locked=lost
+            printf '<%s><%s><%s>' "$?" "$name" "$locked"
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("once", host.ReadFile("/marks"));
+        Assert.Equal("+ name='two words'\n", host.ReadFile("/trace"));
+        Assert.Equal("<1><two words extra><kept>", host.StandardOutput.TextContent);
+        Assert.Equal("++ printf once\n++ printf 'two words'\n+ export 'name=two words'\n"
+            + "+ readonly 'name+= extra'\n+ name+=' extra'\n+ export locked=lost\n+ locked=lost\n"
+            + "line 5: locked: readonly variable\n+ printf '<%s><%s><%s>' 1 'two words extra' kept\n",
+            host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TerminalAssignmentTraceLeavesTheExportValueUnchanged(bool prepared)
+    {
+        const string script = """
+            count=0
+            steps=(initial ready)
+            value=old
+            PS4='$((count+=1)) ${steps[count]:?finished} '
+            trap 'printf "exit:<%s><%s>" "$value" "$count"' EXIT
+            set -ex
+            export value=new
+            printf unreached
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(1, await RunAsync(script, host, prepared));
+        Assert.Equal("exit:<old><2>", host.StandardOutput.TextContent);
+        Assert.Equal("1 ready export value=new\nline 7: steps[count]: finished\n",
+            host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task TracePrefixUsesPriorStatusAndExpandsWithClosedStderr(bool prepared)
     {
         const string script = """

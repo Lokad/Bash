@@ -991,6 +991,10 @@ capture unexecuted.
 includes expanded arguments, assignment records and reached structured
 operands. A simple invocation writes its record before its own redirections
 open, through the stderr mapping inherited from the enclosing command.
+Scalar assignment operands to `export` and `readonly` emit a separate record
+before attempting the assignment. This record uses the builtin's active
+redirections and temporary bindings. An invalid identifier or an explicit
+array-kind option skips this scalar assignment record.
 `BASH_XTRACEFD` selects a logical descriptor instead. Invalid selections
 report a diagnostic and keep the previous selection. Unsetting the binding
 closes the selected descriptor and restores default routing.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Trace reached scalar assignments inside `export` and `readonly`, including
+  their active redirections and temporary bindings.
 - Support prompt expansion through the `@P` parameter transformation.
 - Support `shopt -s execfail` and hosted `bash -O execfail` for failed command launches.
 - Support `shopt -s cdable_vars` and hosted `bash -O cdable_vars` for directory
