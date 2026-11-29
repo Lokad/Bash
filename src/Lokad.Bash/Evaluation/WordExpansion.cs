@@ -488,7 +488,8 @@ internal static partial class WordExpansion
             scope.Effects.CancellationToken.ThrowIfCancellationRequested();
             if (BracedParameterScanner.HasPrefix(source, cursor.Position))
             {
-                var status = BracedParameterScanner.ScanExpansion(context, source, cursor.Position, capturePayload: false,
+                var status = BracedParameterScanner.ScanExpansion(context, source, cursor.Position,
+                    doubleQuoted: true, capturePayload: false,
                     out var end, out _, out _, out var failure, out _);
                 if (failure is ParameterSubscriptFailure.Direct or ParameterSubscriptFailure.Nested)
                     return failure;
@@ -622,7 +623,7 @@ internal static partial class WordExpansion
                         allowWordSplitting: false,
                         globQuoted: true,
                         ExpansionQuoteContext.DoubleQuoted, new WordPosition(0, 0), assignment: null,
-                        originalWord: quoted.HasExpandedParameterQuoteSyntax ? word : null,
+                        originalWord: quoted.HasExpandedParameterQuoteSyntax || quoted.ExtendedQuotesDisabled ? word : null,
                         SegmentReader.Word, inheritAssignmentTildes: false)
                     .ConfigureAwait(false);
                 break;
@@ -1278,10 +1279,12 @@ internal static partial class WordExpansion
                 {
                     parameterScan = quoteContext == ExpansionQuoteContext.HereDocument
                         ? CreateHereDocumentScanContext() : CreateExpansionScanContext(scope);
+                    parameterScan.ExtendedQuotesDisabled = syntax is { ExtendedQuotesDisabled: true };
                     checkArithmeticComments = ArithmeticExpansionScanner.HasPossibleExpansionComment(content.AsSpan());
                 }
                 parameterScan.ReadArithmeticExpansionComments = checkArithmeticComments;
-                var parameterStatus = BracedParameterScanner.ScanExpansion(parameterScan, content, index, capturePayload: true,
+                var parameterStatus = BracedParameterScanner.ScanExpansion(parameterScan, content, index,
+                    quoteContext == ExpansionQuoteContext.DoubleQuoted, capturePayload: true,
                     out var closingIndex, out var payload, out var parameterError, out var subscriptFailure, out var rejectedSelector);
                 parameterScan.ReadArithmeticExpansionComments = false;
                 if (parameterStatus == BracedParameterScanStatus.Found
@@ -1321,7 +1324,8 @@ internal static partial class WordExpansion
                 }
                 else if (parameterStatus != BracedParameterScanStatus.Found)
                 {
-                    if (syntax?.HasExpandedParameterQuoteSyntax == true)
+                    if (syntax is { HasExpandedParameterQuoteSyntax: true }
+                        || syntax is { ExtendedQuotesDisabled: true } && quoteContext == ExpansionQuoteContext.DoubleQuoted)
                     {
                         await ReportParameterWordSyntaxAsync(originalWord, content, missingBrace: true, scope, captures: null,
                             quoteSegment: quoteContext == ExpansionQuoteContext.DoubleQuoted).ConfigureAwait(false);

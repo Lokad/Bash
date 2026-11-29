@@ -1613,7 +1613,7 @@ internal sealed class Tokenizer
         var arithmetic = syntax is not (ExpansionWordSyntax.Parameter or ExpansionWordSyntax.BraceExpanded
             or ExpansionWordSyntax.ExpandedSelector);
         var dollarQuotes = syntax is not (ExpansionWordSyntax.DecodedArithmetic or ExpansionWordSyntax.ExpandedSelector
-            or ExpansionWordSyntax.ExpandedArithmeticSelector);
+            or ExpansionWordSyntax.ExpandedArithmeticSelector) && (!quotedOperand || !_scanContext.ExtendedQuotesDisabled);
         var continuesQuote = false;
         var renderedLineAdjustment = 0;
         var subscriptFailure = ParameterSubscriptFailure.None;
@@ -1652,6 +1652,7 @@ internal sealed class Tokenizer
                 RenderedLineAdjustment = renderedLineAdjustment,
                 ParameterSubscriptFailure = subscriptFailure,
                 HasExpandedParameterQuoteSyntax = expandedParameterQuoteSyntax,
+                ExtendedQuotesDisabled = _scanContext.ExtendedQuotesDisabled,
                 EndsAtDecodedNul = part.EndsAtDecodedNul,
                 SpellingCaptures = part.Captures
             });
@@ -1752,15 +1753,18 @@ internal sealed class Tokenizer
             }
 
             var quoteContentStart = Position + 1;
+            var preserveLocaleDollar = syntax == ExpansionWordSyntax.Parameter
+                && quotedOperand && _scanContext.ExtendedQuotesDisabled;
             // The invariant profile uses the original text of a locale-quoted word.
-            if (current == (byte)'"' || current == (byte)'$' && dollarQuotes
+            if (current == (byte)'"' || current == (byte)'$' && (dollarQuotes || preserveLocaleDollar)
                 && ShellSourceCursor.TryMatchLogicalText(span, Position, "$\"", out quoteContentStart))
             {
                 FlushUnquoted();
-                if (current == (byte)'$')
+                var leadingDollar = current == (byte)'$' && preserveLocaleDollar ? Position : -1;
+                if (current == (byte)'$' && dollarQuotes)
                     spelling.RecordLocalePrefix(Position, quoteContentStart - 1);
                 Position = quoteContentStart;
-                var quotedParts = ReadDoubleQuotedParts(span, syntax, spelling, inheritsQuotes: quotedOperand);
+                var quotedParts = ReadDoubleQuotedParts(span, syntax, spelling, quotedOperand, leadingDollar);
                 if (!endsAtDecodedNul)
                 {
                     parts.AddRange(quotedParts);
@@ -2042,7 +2046,7 @@ internal sealed class Tokenizer
     /// Reads double-quoted text, preserving escaped-character provenance.
     /// </summary>
     private List<WordPart> ReadDoubleQuotedParts(ReadOnlySpan<byte> span, ExpansionWordSyntax syntax,
-        ConditionalParser.OperandSpelling spelling, bool inheritsQuotes)
+        ConditionalParser.OperandSpelling spelling, bool inheritsQuotes, int leadingDollar)
     {
         var quoteStart = Position - 1;
         var quoteBounds = new QuotedWordBounds(Position, 0);
@@ -2053,6 +2057,8 @@ internal sealed class Tokenizer
         var expandedParameterQuoteSyntax = false;
         var endsAtDecodedNul = false;
         var content = new WordPartBuffer(_input, _scanContext);
+        if (leadingDollar >= 0)
+            content.AppendSource(leadingDollar, 1);
 
         void AddPart(WordPart part)
         {
@@ -2085,6 +2091,7 @@ internal sealed class Tokenizer
                 RenderedLineAdjustment = renderedLineAdjustment,
                 ParameterSubscriptFailure = subscriptFailure,
                 HasExpandedParameterQuoteSyntax = expandedParameterQuoteSyntax,
+                ExtendedQuotesDisabled = _scanContext.ExtendedQuotesDisabled,
                 EndsAtDecodedNul = part.EndsAtDecodedNul,
                 SpellingCaptures = part.Captures
             });

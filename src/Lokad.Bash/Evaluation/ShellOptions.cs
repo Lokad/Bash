@@ -37,14 +37,15 @@ internal enum ShellOption
     GlobSkipDots = 4194304,
     PromptVariables = 8388608,
     CdableVariables = 16777216,
-    ExecFail = 33554432
+    ExecFail = 33554432,
+    ExtendedQuotes = 67108864
 }
 
 internal static class ShellOptions
 {
     internal const ShellOption Fixed = ShellOption.Pipefail;
     private const ShellOption DefaultBashFlags = ShellOption.GlobSkipDots | ShellOption.PatsubReplacement
-        | ShellOption.PromptVariables | ShellOption.SourcePath;
+        | ShellOption.PromptVariables | ShellOption.SourcePath | ShellOption.ExtendedQuotes;
     internal const ShellOption Default = Fixed | ShellOption.BraceExpand | DefaultBashFlags;
     internal static readonly BindingName BashOptionsName = "BASHOPTS";
     internal static readonly BindingName SetOptionsName = "SHELLOPTS";
@@ -73,6 +74,7 @@ internal static class ShellOptions
         new(ShellValue.FromText("cdable_vars"), ShellOption.CdableVariables),
         new(ShellValue.FromText("dotglob"), ShellOption.Dotglob),
         new(ShellValue.FromText("execfail"), ShellOption.ExecFail),
+        new(ShellValue.FromText("extquote"), ShellOption.ExtendedQuotes),
         new(ShellValue.FromText("failglob"), ShellOption.Failglob),
         new(ShellValue.FromText("globskipdots"), ShellOption.GlobSkipDots),
         new(ShellValue.FromText("globstar"), ShellOption.Globstar),

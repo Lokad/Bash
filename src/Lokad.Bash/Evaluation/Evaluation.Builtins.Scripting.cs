@@ -319,9 +319,41 @@ public sealed partial class Evaluation
             _ => SyntaxDiagnosticOrigin.Script
         });
 
-    /// <summary>Shares complete-command parsing and execution across the public entry point, source, eval and EXIT actions.</summary>
-    private async Task<EvaluationResult> EvaluateCommandUnitsAsync(
-        ShellSource source, ScopedEvaluation scope, ScriptExecutionKind kind, SyntaxDiagnosticOrigin diagnosticOrigin)
+    private Task<EvaluationResult> EvaluateCommandUnitsAsync(
+        ShellSource source, ScopedEvaluation scope, ScriptExecutionKind kind, SyntaxDiagnosticOrigin diagnosticOrigin) =>
+        EvaluateCommandUnitsAsync(source, scope, kind, diagnosticOrigin, 0);
+
+    // Bytes already decoded by the enclosing reader remain decoded in a modern capture.
+    private bool ReaderQuoteModeChanged => _state.Script.ExtendedQuotesDisabled != ExtendedQuotesDisabled
+        && (!_captureUsesRenderedReader || _state.Script.ExtendedQuotesDisabled);
+
+    private async Task<EvaluationResult> EvaluateRenderedReaderAsync(RenderedCaptureInput input, int start, ScopedEvaluation scope)
+    {
+        var parent = scope.Context.SourceMemory;
+        var owner = new SourceMemory((parent?.Budget ?? Memory.Budget).CreateScope(), parent);
+        try
+        {
+            var source = input.AdmitSource(owner.SyntaxMemory);
+            return await EvaluateAuthoredReaderAsync(source, start, scope with { Context = scope.Context.WithSourceMemory(owner) })
+                .ConfigureAwait(false);
+        }
+        finally { owner.Release(); }
+    }
+
+    private Task<EvaluationResult> EvaluateAuthoredReaderAsync(ShellSource source, int start, ScopedEvaluation scope)
+    {
+        if (_state.ForkKind == ShellForkKind.CommandSubstitution)
+            return EvaluateCommandUnitsAsync(source, scope,
+                _captureUsesRenderedReader ? ScriptExecutionKind.Root : ScriptExecutionKind.LegacyCapture,
+                SyntaxDiagnosticOrigin.CommandSubstitution, start);
+        var origin = scope.Context.SourceMemory?.Kind == SourceMemory.ReaderKind.CommandString
+            ? SyntaxDiagnosticOrigin.CommandString : SyntaxDiagnosticOrigin.Script;
+        return EvaluateCommandUnitsAsync(source, scope, ScriptExecutionKind.Root, origin, start);
+    }
+
+    /// <summary>Shares reached command reading across root scripts, captures, loaded readers and EXIT actions.</summary>
+    private async Task<EvaluationResult> EvaluateCommandUnitsAsync(ShellSource source, ScopedEvaluation scope,
+        ScriptExecutionKind kind, SyntaxDiagnosticOrigin diagnosticOrigin, int start)
     {
         // A reached nested parser needs its own stack headroom for syntax guards,
         // independently of the caller's function/eval execution depth.
@@ -382,13 +414,16 @@ public sealed partial class Evaluation
                 || diagnosticOrigin is SyntaxDiagnosticOrigin.CommandString or SyntaxDiagnosticOrigin.CommandSubstitution,
             RetainCaptureEofDelimiter = sourceOrEval
         };
-        using var commands = Parser.TryParseCommandUnits(source.Bytes, scanContext).GetEnumerator();
+        using var commands = Parser.TryParseCommandUnits(source.Bytes, scanContext, start).GetEnumerator();
         var streamedRoot = kind == ScriptExecutionKind.Root
             && diagnosticOrigin is SyntaxDiagnosticOrigin.Script or SyntaxDiagnosticOrigin.CommandString;
         var fileReader = streamedRoot && diagnosticOrigin == SyntaxDiagnosticOrigin.Script;
         var usesImmediateParserExit = streamedRoot || sourceOrEval || kind == ScriptExecutionKind.Trap;
-        var reportReaderInput = usesImmediateParserExit || kind is ScriptExecutionKind.ArrayReaderCallback or ScriptExecutionKind.LegacyCapture;
-        var readEnd = 0;
+        var renderedCapture = _captureUsesRenderedReader && diagnosticOrigin == SyntaxDiagnosticOrigin.CommandSubstitution
+            && kind == ScriptExecutionKind.Root;
+        var reportReaderInput = usesImmediateParserExit || renderedCapture
+            || kind is ScriptExecutionKind.ArrayReaderCallback or ScriptExecutionKind.LegacyCapture;
+        var readEnd = start;
         while (true)
         {
             CheckCancellation();
@@ -402,6 +437,7 @@ public sealed partial class Evaluation
                 && _state.ForkKind == null && !stopAfterPrimaryDiagnostic;
             scanContext.ReadEmptyCommandUnit = fileReader && StopsAfterCommandUnit;
             scanContext.TrackReaderSpelling = reportReaderInput && _state.HasOption(ShellOption.Verbose);
+            scanContext.ExtendedQuotesDisabled = ExtendedQuotesDisabled;
             try
             {
                 var hasUnit = commands.MoveNext();
@@ -528,7 +564,7 @@ public sealed partial class Evaluation
                 {
                     var unit = (CommandUnitParseResult.Parsed)commands.Current;
                     command = unit.Command;
-                    if (kind == ScriptExecutionKind.RecoveredCapture && unit.ReachesInputEnd)
+                    if ((kind == ScriptExecutionKind.RecoveredCapture || renderedCapture) && unit.ReachesInputEnd)
                         _finalCaptureInput = CommandSubstitutionEvaluation.SelectInputCommand(command);
                 }
 

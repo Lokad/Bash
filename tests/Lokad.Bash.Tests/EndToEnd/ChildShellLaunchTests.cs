@@ -201,8 +201,8 @@ public sealed class ChildShellLaunchTests
             """, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("child:globskipdots:localvar_inherit:patsub_replacement:promptvars:sourcepath/braceexpand:errexit:pipefail\n"
-            + "cleared:globskipdots:patsub_replacement:promptvars:sourcepath/braceexpand:pipefail\n", host.StandardOutput.TextContent);
+        Assert.Equal("child:extquote:globskipdots:localvar_inherit:patsub_replacement:promptvars:sourcepath/braceexpand:errexit:pipefail\n"
+            + "cleared:extquote:globskipdots:patsub_replacement:promptvars:sourcepath/braceexpand:pipefail\n", host.StandardOutput.TextContent);
         Assert.Empty(host.StandardError.Content.ToArray());
         Assert.Equal(0, host.OpenFileCount);
     }

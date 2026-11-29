@@ -28,7 +28,7 @@ public sealed class EvaluationStartupTests
         var result = await new Engine().RunAsync(evaluation, host, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("set:chosen:first:globskipdots:localvar_inherit:patsub_replacement:promptvars:sourcepath\n", host.StandardOutput.TextContent);
+        Assert.Equal("set:chosen:first:extquote:globskipdots:localvar_inherit:patsub_replacement:promptvars:sourcepath\n", host.StandardOutput.TextContent);
         Assert.Empty(host.StandardError.Content.ToArray());
         Assert.Contains("BASHOPTS", evaluation.ExportedVariables);
         Assert.Contains("BASHOPTS", evaluation.ReadonlyVariables);

@@ -10,7 +10,7 @@ internal static class BracedParameterScanner
 {
     private static ReadOnlySpan<byte> ParameterNameTerminators => "#%^,:-=?+/@}"u8;
     private enum ScanPhase { Lexical, Operand, Expansion }
-    internal enum LexicalQuotes { Preserve, Unquoted, DoubleQuoted }
+    internal enum LexicalQuotes { Preserve, Unquoted, DoubleQuoted, RuntimeDoubleQuoted }
 
     /// <summary>Gets whether a validated position begins <c>${</c>.</summary>
     public static bool HasPrefix(ShellSource text, int startIndex) =>
@@ -137,6 +137,7 @@ internal static class BracedParameterScanner
         ShellScanContext context,
         ShellSource text,
         int startIndex,
+        bool doubleQuoted,
         bool capturePayload,
         out int endIndex,
         out ShellSource payload,
@@ -147,7 +148,8 @@ internal static class BracedParameterScanner
         var edits = new ParameterSpellingEdits();
         var status = ScanCore(context, text, startIndex, out endIndex, out _, out payload, out _, out _, out error,
             out subscriptFailure, out _, capturePayload, trackRenderedLines: false, ScanPhase.Expansion,
-            LexicalQuotes.Preserve, ref edits);
+            doubleQuoted && context.ExtendedQuotesDisabled ? LexicalQuotes.RuntimeDoubleQuoted : LexicalQuotes.Preserve,
+            ref edits);
         rejectedSelector = edits.RejectedSelector;
         return status;
     }
@@ -217,7 +219,8 @@ internal static class BracedParameterScanner
                 && text[nameEnd] == (byte)'[' ? nameEnd : -1;
             var selectorDepth = 0;
             var selectorEnd = -1;
-            var quotePattern = quotes == LexicalQuotes.DoubleQuoted &&
+            var doubleQuoted = quotes is LexicalQuotes.DoubleQuoted or LexicalQuotes.RuntimeDoubleQuoted;
+            var quotePattern = doubleQuoted &&
                 IsPatternOperator(text, nameEnd == nameStart ? ReadSpecialNameEnd(text, start) : nameEnd);
             var lateSelectorEnd = -1;
             var firstBrace = -1;
@@ -229,7 +232,8 @@ internal static class BracedParameterScanner
             {
                 if (cursor.TrySkipReadAheadBodies())
                     continue;
-                if (quotes != LexicalQuotes.Preserve && selectorDepth == 0 && !cursor.IsQuoted && cursor.Current == (byte)'$'
+                if (quotes is (LexicalQuotes.Unquoted or LexicalQuotes.DoubleQuoted)
+                    && selectorDepth == 0 && !cursor.IsQuoted && cursor.Current == (byte)'$'
                     && ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), cursor.Position, "$'", out _))
                 {
                     var literalStart = cursor.Position;
@@ -237,11 +241,12 @@ internal static class BracedParameterScanner
                         break;
                     // Bash retains literal quoting in unquoted operands and in pattern operators.
                     // Other double-quoted parameters receive decoded bytes as operand syntax.
-                    edits.AddQuote(context, literalStart, cursor.Position, literal,
-                        protect: quotes != LexicalQuotes.DoubleQuoted || quotePattern);
+                    if (!context.ExtendedQuotesDisabled || quotes != LexicalQuotes.DoubleQuoted || quotePattern)
+                        edits.AddQuote(context, literalStart, cursor.Position, literal,
+                            protect: quotes != LexicalQuotes.DoubleQuoted || quotePattern);
                     continue;
                 }
-                if (cursor.TryConsumeQuoteOrEscape())
+                if (cursor.TryConsumeQuoteOrEscape(quotes != LexicalQuotes.RuntimeDoubleQuoted || quotePattern || selectorDepth != 0))
                     continue;
 
                 var nestedStart = cursor.Position;
@@ -367,7 +372,7 @@ internal static class BracedParameterScanner
                         if (selectorDepth == 0)
                         {
                             selectorEnd = cursor.Position + 1;
-                            if (quotes == LexicalQuotes.DoubleQuoted)
+                            if (doubleQuoted)
                                 quotePattern = IsPatternOperator(text, selectorEnd);
                         }
                     }

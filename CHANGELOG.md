@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Support `shopt -u extquote` at reached shell input boundaries.
 - Trace quoted POSIX regular expression punctuation in `[[ ... =~ ... ]]`.
 - Trace conditional predicate negation at its authored scope.
 - Convert a reached associative binding to indexed for inferred compound

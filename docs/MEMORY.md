@@ -453,6 +453,9 @@ bytes with the parsed redirection, for collection and later function serializati
 Braced operands and adjacent capture spelling borrow unchanged ANSI-C bytes from
 the source until the normalized output is written. Tokenized literal values keep
 independent backing so they can survive the source reader.
+When a quote-mode change makes a modern capture reread rendered input, a source
+owner admits the existing buffer before its command units borrow it. Published
+functions can retain this owner through the last use of their syntax.
 Contiguous here-document bodies borrow their input source bytes. Tab removal or
 continuation joining uses the existing syntax owner for normalized backing.
 Here-document completion admits the traversal stack and node replacement map

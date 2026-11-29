@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
 
@@ -37,6 +38,13 @@ internal sealed class RenderedCaptureInput(IMemoryBudget budget) : IByteMemoryWr
 
     internal bool TryGetUnit(ICommand command, out Range range) => _units.TryGetValue(command, out range);
 
+    /// <summary>Admits the rendered bytes to the source owner of a reread.</summary>
+    internal ShellSource AdmitSource(MemoryCapacity owner)
+    {
+        owner.Grow(MemoryCapacity.ArrayBackingBytes<byte>(_bytes.CapacityForLength(_bytes.Length)));
+        return Source;
+    }
+
     internal int EnterSubstitution() => _nestedDepth++ == 0 ? Length : -1;
 
     internal void LeaveSubstitution(int start)
@@ -56,7 +64,14 @@ internal sealed class RenderedCaptureInput(IMemoryBudget budget) : IByteMemoryWr
         _documents.Add(start..Length);
     }
 
-    internal void Complete()
+    internal void Render(ParsedScript script, CancellationToken cancellationToken)
+    {
+        if (!FunctionDefinitionFormatter.TryAppendCaptureInput(script, this, cancellationToken))
+            throw new ByteMemoryBuilder.LimitExceededException();
+        Complete();
+    }
+
+    private void Complete()
     {
         FinishUnit();
         Source = ShellSource.FromBytes(_bytes.ToMemory());

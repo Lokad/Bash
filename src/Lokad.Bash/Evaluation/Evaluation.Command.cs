@@ -312,30 +312,46 @@ public sealed partial class Evaluation
                             continue;
                         }
 
+                        if (step.StartsCommandUnit && !recoveredUnit && StopsAfterCommandUnit)
+                            break;
+
+                        var beginsReaderUnit = index == 0 || step.StartsCommandUnit || step.StartsReaderUnit;
+                        var unitReader = beginsReaderUnit ? authoredReader : null;
+                        if (beginsReaderUnit && ReaderQuoteModeChanged)
+                        {
+                            if (renderedReader != null)
+                            {
+                                var input = EnsureRenderedInput(renderedReader);
+                                if (input.TryGetUnit(step.Command, out var unit))
+                                {
+                                    var remaining = await EvaluateRenderedReaderAsync(input, unit.Start.Value,
+                                        listScope).ConfigureAwait(false);
+                                    return ApplyNegation(remaining, listNegated);
+                                }
+                            }
+                            else if (unitReader != null)
+                            {
+                                var remaining = await EvaluateAuthoredReaderAsync(unitReader.Source,
+                                    unitReader.Unit(nextReaderUnit).Start.Value, listScope).ConfigureAwait(false);
+                                return ApplyNegation(remaining, listNegated);
+                            }
+                        }
                         if (step.StartsCommandUnit)
                         {
-                            if (!recoveredUnit && StopsAfterCommandUnit)
-                                break;
                             recoveredUnit = false;
                             if (authoredReader != null && ReadsNumberedCommandUnits && !_state.NoExecEnabled)
                                 _state.CommandNumber++;
                         }
-                        var unitReader = index == 0 || step.StartsCommandUnit || step.StartsReaderUnit ? authoredReader : null;
                         if (step.StartsCommandUnit || unitScope.Context.Coordinates.FunctionBraceBeforeUnit == null)
                             unitScope = BeginPreparedCommandUnit(listScope, step.Command, beginsExecutionUnit: true);
                         else if (step.StartsReaderUnit)
                             unitScope = BeginPreparedCommandUnit(unitScope, step.Command, beginsExecutionUnit: false);
-                        if (index != 0 && renderedReader != null && _state.HasOption(ShellOption.Verbose) && !GetStdErrDescriptor().IsClosed)
+                        if (index != 0 && authoredReader == null && renderedReader != null
+                            && _state.HasOption(ShellOption.Verbose) && !GetStdErrDescriptor().IsClosed)
                         {
-                            if (renderedInput == null)
-                            {
-                                renderedInput = new RenderedCaptureInput(Memory.Budget);
-                                if (!FunctionDefinitionFormatter.TryAppendCaptureInput(renderedReader, renderedInput, CancellationToken))
-                                    throw new ByteMemoryBuilder.LimitExceededException();
-                                renderedInput.Complete();
-                            }
-                            if (renderedInput.TryGetUnit(step.Command, out var read))
-                                await WriteVerboseSourceAsync(renderedInput.Source, read, renderedInput.Spelling).ConfigureAwait(false);
+                            var input = EnsureRenderedInput(renderedReader);
+                            if (input.TryGetUnit(step.Command, out var read))
+                                await WriteVerboseSourceAsync(input.Source, read, input.Spelling).ConfigureAwait(false);
                         }
                         var currentScope = step.ErrexitIgnored
                             ? unitScope with { Context = unitScope.Context.WithErrexitIgnored() } : unitScope;
@@ -377,6 +393,15 @@ public sealed partial class Evaluation
                     return ApplyNegation(result, listNegated);
                 }
                 finally { renderedInput?.Dispose(); }
+
+                RenderedCaptureInput EnsureRenderedInput(ParsedScript script)
+                {
+                    if (renderedInput != null)
+                        return renderedInput;
+                    renderedInput = new RenderedCaptureInput(Memory.Budget);
+                    renderedInput.Render(script, CancellationToken);
+                    return renderedInput;
+                }
             }
         }
     }

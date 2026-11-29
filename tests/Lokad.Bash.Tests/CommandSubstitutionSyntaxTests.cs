@@ -478,7 +478,7 @@ public sealed class CommandSubstitutionSyntaxTests
         var users = Enumerable.Range(0, 8).Select(index => Task.Run(() =>
         {
             using var borrow = new SourceMemory.Borrow(owner);
-            Assert.True(owner.TryPrepareLegacy(ReadBackticks(source), CancellationToken.None, out var result, out _));
+            Assert.True(owner.TryPrepareLegacy(ReadBackticks(source), extendedQuotesDisabled: false, CancellationToken.None, out var result, out _));
             return result;
         })).ToArray();
 
@@ -486,12 +486,12 @@ public sealed class CommandSubstitutionSyntaxTests
         Assert.All(prepared, tree => Assert.Same(prepared[0], tree));
         var retained = governor.ReservedBytes;
         Assert.True(retained > 0);
-        Assert.True(owner.TryPrepareLegacy(legacy, CancellationToken.None, out var replay, out _));
+        Assert.True(owner.TryPrepareLegacy(legacy, extendedQuotesDisabled: false, CancellationToken.None, out var replay, out _));
         Assert.Same(prepared[0], replay);
         Assert.Equal(retained, governor.ReservedBytes);
 
         var independentlySpelled = ReadBackticks(ShellSource.FromText(source.ToUtf8String()));
-        Assert.True(owner.TryPrepareLegacy(independentlySpelled, CancellationToken.None, out var different, out _));
+        Assert.True(owner.TryPrepareLegacy(independentlySpelled, extendedQuotesDisabled: false, CancellationToken.None, out var different, out _));
         Assert.NotSame(replay, different);
         using (new SourceMemory.Borrow(owner))
         {
@@ -510,15 +510,15 @@ public sealed class CommandSubstitutionSyntaxTests
         var legacy = ReadBackticks(ShellSource.FromText("`printf value`"));
         using (governor.Reserve(governor.LimitBytes - 256))
             Assert.Throws<MemoryBudgetExceededException>(() =>
-                owner.TryPrepareLegacy(legacy, CancellationToken.None, out _, out _));
+                owner.TryPrepareLegacy(legacy, extendedQuotesDisabled: false, CancellationToken.None, out _, out _));
         Assert.Equal(0, governor.ReservedBytes);
         using var canceled = new CancellationTokenSource();
         canceled.Cancel();
         Assert.Throws<OperationCanceledException>(() =>
-            owner.TryPrepareLegacy(legacy, canceled.Token, out _, out _));
+            owner.TryPrepareLegacy(legacy, extendedQuotesDisabled: false, canceled.Token, out _, out _));
         Assert.Equal(0, governor.ReservedBytes);
 
-        Assert.True(owner.TryPrepareLegacy(legacy, CancellationToken.None, out _, out _));
+        Assert.True(owner.TryPrepareLegacy(legacy, extendedQuotesDisabled: false, CancellationToken.None, out _, out _));
         Assert.True(governor.ReservedBytes > 0);
         owner.Release();
         Assert.Equal(0, governor.ReservedBytes);
@@ -540,12 +540,12 @@ public sealed class CommandSubstitutionSyntaxTests
         var owner = new SourceMemory(governor.CreateScope());
         try
         {
-            Assert.True(owner.TryPrepareLegacy(bare, CancellationToken.None, out var bareTree, out _));
-            Assert.True(owner.TryPrepareLegacy(quoted, CancellationToken.None, out var quotedTree, out _));
+            Assert.True(owner.TryPrepareLegacy(bare, extendedQuotesDisabled: false, CancellationToken.None, out var bareTree, out _));
+            Assert.True(owner.TryPrepareLegacy(quoted, extendedQuotesDisabled: false, CancellationToken.None, out var quotedTree, out _));
             Assert.NotSame(bareTree, quotedTree);
-            Assert.True(owner.TryPrepareLegacy(bare, CancellationToken.None, out var bareReplay, out _));
+            Assert.True(owner.TryPrepareLegacy(bare, extendedQuotesDisabled: false, CancellationToken.None, out var bareReplay, out _));
             Assert.Same(bareTree, bareReplay);
-            Assert.True(owner.TryPrepareLegacy(quoted, CancellationToken.None, out var quotedReplay, out _));
+            Assert.True(owner.TryPrepareLegacy(quoted, extendedQuotesDisabled: false, CancellationToken.None, out var quotedReplay, out _));
             Assert.Same(quotedTree, quotedReplay);
         }
         finally

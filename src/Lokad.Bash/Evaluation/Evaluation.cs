@@ -271,6 +271,7 @@ public sealed partial class Evaluation : IFileTester
     public EvaluationOptions Options { get; }
 
     internal ShellValue ShellOptionFlags => ShellOptions.Flags(_state.EnabledOptions);
+    internal bool ExtendedQuotesDisabled => !_state.HasOption(ShellOption.ExtendedQuotes);
     internal bool BraceExpansionEnabled => _state.HasOption(ShellOption.BraceExpand);
     internal bool NounsetEnabled => _state.HasOption(ShellOption.Nounset);
     internal bool AllexportEnabled => _state.HasOption(ShellOption.Allexport);
@@ -683,6 +684,18 @@ public sealed partial class Evaluation : IFileTester
             await WriteVerboseSourceAsync(reader.Source, 0..reader.EmptyFirstUnitEnd, reader.Spelling).ConfigureAwait(false);
             return EvaluationResult.FromExitCode(0);
         }
+        if (ReaderQuoteModeChanged)
+        {
+            if (_captureUsesRenderedReader)
+            {
+                using var rendered = new RenderedCaptureInput(Memory.Budget);
+                rendered.Render(script, CancellationToken);
+                return await EvaluateRenderedReaderAsync(rendered, 0, scope).ConfigureAwait(false);
+            }
+            if (authoredReader != null)
+                return await EvaluateAuthoredReaderAsync(authoredReader.Source, authoredReader.Content.Start.Value, scope)
+                    .ConfigureAwait(false);
+        }
         if (_state.CommandLaunchEnvironment != EvaluationState.LaunchEnvironment.Pipeline && script.Commands is [var unit]
             && (_captureUsesRenderedReader || script.FinalUnitReachesInputEnd
                 && (_state.UsesCommandStringExpansionExit || _state.ForkKind == ShellForkKind.CommandSubstitution)))
@@ -698,8 +711,8 @@ public sealed partial class Evaluation : IFileTester
                 _state.CommandNumber++;
             var result = await EvaluateCommandAsync(command, scope, negated: false, authoredReader,
                 readerUnit: command is ListCommand ? -1 : 0,
-                renderedReader: authoredReader == null && _captureUsesRenderedReader && script.RenderedLineBreaks != 0
-                    && command is ListCommand ? script : null)
+                renderedReader: _captureUsesRenderedReader && command is ListCommand
+                    && (script.ExtendedQuotesDisabled || authoredReader == null && script.RenderedLineBreaks != 0) ? script : null)
                 .ConfigureAwait(false);
             var completedUnit = result.Flow == FlowControlKind.None;
 

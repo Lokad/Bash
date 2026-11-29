@@ -164,12 +164,13 @@ public static class Parser
     }
 
     /// <summary>Prepares a backtick body and keeps its authored reader when later input can be reached.</summary>
-    internal static bool TryParseLegacyCapture(ReadOnlyMemory<byte> input, MemoryCapacity memory,
+    internal static bool TryParseLegacyCapture(ReadOnlyMemory<byte> input, MemoryCapacity memory, bool extendedQuotesDisabled,
         [NotNullWhen(true)] out ParsedScript? script, [NotNullWhen(false)] out ParserFailure? failure) =>
         TryParseScript(input, new ShellScanContext
         {
             SyntaxMemory = memory,
             ReadsCommandString = true,
+            ExtendedQuotesDisabled = extendedQuotesDisabled,
             RetainAuthoredReader = input.Length > 1 && input.Span[..^1].Contains((byte)'\n')
         }, out script, out failure);
 
@@ -221,7 +222,11 @@ public static class Parser
 
     /// <summary>Shares one structural context while the execution owner supplies each unit's allowance.</summary>
     internal static IEnumerable<CommandUnitParseResult> TryParseCommandUnits(
-        ReadOnlyMemory<byte> input, ShellScanContext scanContext)
+        ReadOnlyMemory<byte> input, ShellScanContext scanContext) =>
+        TryParseCommandUnits(input, scanContext, 0);
+
+    internal static IEnumerable<CommandUnitParseResult> TryParseCommandUnits(
+        ReadOnlyMemory<byte> input, ShellScanContext scanContext, int start)
     {
         if (input.Length > MaximumScriptBytes)
         {
@@ -239,6 +244,8 @@ public static class Parser
             AllowEofHereDocuments = true,
             EndInputOnQuotedSubstitutionFailure = true
         };
+        if (start != 0)
+            tokenizer.ResumeCommandUnits(start);
         while (true)
         {
             tokenizer.BeginCommandUnit();
@@ -676,7 +683,8 @@ public static class Parser
         command == null ? new ParsedScript([]) :
         new ParsedScript([CompleteHereDocuments(tokenizer, command)])
         {
-            Locations = tokenizer.Locations
+            Locations = tokenizer.Locations,
+            ExtendedQuotesDisabled = tokenizer.ScanContext.ExtendedQuotesDisabled
         };
 
     private static ICommand CompleteHereDocuments(Tokenizer tokenizer, ICommand command)

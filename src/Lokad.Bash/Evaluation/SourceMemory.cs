@@ -20,7 +20,7 @@ internal sealed class SourceMemory
     // invocations retain this coarse owner, not individual syntax nodes or value objects.
     private int _references = 1;
     private readonly SourceMemory? _parent;
-    private readonly record struct LegacyKey(ReadOnlyMemory<byte> Spelling, LegacyQuoteMode QuoteMode);
+    private readonly record struct LegacyKey(ReadOnlyMemory<byte> Spelling, LegacyQuoteMode QuoteMode, bool ExtendedQuotesDisabled);
     private ImmutableDictionary<LegacyKey, ParsedScript> _legacySyntax = ImmutableDictionary<LegacyKey, ParsedScript>.Empty;
     public IMemoryScope Budget { get; }
     public MemoryCapacity SyntaxMemory { get; }
@@ -98,12 +98,13 @@ internal sealed class SourceMemory
 
     /// <summary>Prepares one reached backtick body under the owner of its original spelling.</summary>
     /// <remarks>The caller holds a live source reference through parsing and consumption.</remarks>
-    internal bool TryPrepareLegacy(CommandSubstitutionSyntax.Legacy legacy, CancellationToken cancellationToken,
+    internal bool TryPrepareLegacy(CommandSubstitutionSyntax.Legacy legacy, bool extendedQuotesDisabled,
+        CancellationToken cancellationToken,
         [NotNullWhen(true)] out ParsedScript? script, [NotNullWhen(false)] out ParserFailure? failure)
     {
         cancellationToken.ThrowIfCancellationRequested();
         // Share only parses of the same physical slice and decoded quoting role.
-        var key = new LegacyKey(legacy.Spelling.Bytes, legacy.QuoteMode);
+        var key = new LegacyKey(legacy.Spelling.Bytes, legacy.QuoteMode, extendedQuotesDisabled);
         var snapshot = Volatile.Read(ref _legacySyntax);
         failure = null;
         if (snapshot.TryGetValue(key, out script))
@@ -121,7 +122,7 @@ internal sealed class SourceMemory
                 syntaxMemory.Grow(32L + input.Length);
                 input = input.ToArray();
             }
-            if (!Parser.TryParseLegacyCapture(input, syntaxMemory, out script, out failure))
+            if (!Parser.TryParseLegacyCapture(input, syntaxMemory, extendedQuotesDisabled, out script, out failure))
                 return false;
             syntaxMemory.DetachReservation();
 

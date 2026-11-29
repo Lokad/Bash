@@ -87,7 +87,7 @@ public sealed class AnsiCQuotedWordTests
     [InlineData("unset v\ntrap 'printf \"EXIT:%s\" \"$?\"' EXIT\nset -e\nprintf '%s' \"${v:-$'a\\0hidden'}\"\nprintf bad\n",
         1, "EXIT:1", "line 4: bad substitution: no closing `}' in \"${v:-a\n")]
     public Task DecodedNulEndsAWordWithAnUnprotectedParameterOperand(string script, int status, string stdout, string stderr) =>
-        AssertDecodedNulExecutionAsync(script, status, stdout, stderr);
+        AssertPreparedAndStreamedAsync(script, status, stdout, stderr);
 
     [Theory]
     [InlineData("n=0; unset v\nprintf '[%s]' \"$((++n))\" \"$(printf inner >&2; printf %s \"${v:-$'a\\0hidden'}\")\" 2>err\n"
@@ -115,7 +115,7 @@ public sealed class AnsiCQuotedWordTests
         + "if printf '[%s]' \"$(printf inner >&2; printf %s \"${v:-$'a\\0hidden'}\")\"; then printf skipped; fi\nprintf after",
         2, "[exit:2]", "command substitution: line 5: unexpected EOF while looking for matching `\"'\n")]
     public Task DecodedNulCaptureFailsBeforeItsBodyRuns(string script, int status, string stdout, string stderr) =>
-        AssertDecodedNulExecutionAsync(script, status, stdout, stderr);
+        AssertPreparedAndStreamedAsync(script, status, stdout, stderr);
 
     [Theory]
     [InlineData("$((++n))$(printf inner >&2; printf %s \"${v:-$'a\\0hidden'}\")",
@@ -124,10 +124,90 @@ public sealed class AnsiCQuotedWordTests
         "[next:1 n:0]", "command substitution: line 4: unexpected EOF while looking for matching `\"'\n")]
     public Task DisabledBraceExpansionChecksDamagedCapturesAtTheReachedQuoteBoundary(
         string word, string stdout, string stderr) =>
-        AssertDecodedNulExecutionAsync("set +B\nn=0; unset v\nprintf '[%s]' " + word
+        AssertPreparedAndStreamedAsync("set +B\nn=0; unset v\nprintf '[%s]' " + word
             + "\nprintf '[next:%s n:%s]' \"$?\" \"$n\"\n", 0, stdout, stderr);
 
-    private static async Task AssertDecodedNulExecutionAsync(string script, int status, string stdout, string stderr)
+    [Fact]
+    public Task ExtendedQuotesFollowTheReaderUnitAndTheFunctionDefinition()
+    {
+        const string script = """
+            {
+                shopt -u extquote
+                printf '<group:%s>' "${v:-$'A\nB'}"
+            }
+            f() { printf '<function:%s>' "${v:-$'A\nB'}"; }
+            printf '<line:%s:%s>' "$LINENO" "${v:-$'A\nB'}"
+            shopt -s extquote; f
+            printf '<next:%s>' "${v:-$'A\nB'}"
+            """;
+
+        return AssertPreparedAndStreamedAsync(script, 0, "<group:A\nB><line:6:$'A\\nB'><function:$'A\\nB'><next:A\nB>", "");
+    }
+
+    [Fact]
+    public Task ExtendedQuotesDistinguishModernAndBacktickReaders()
+    {
+        const string script = """
+            modern=$(
+                shopt -u extquote
+                printf '%s' "${v:-$'A\nB'}"
+            )
+            legacy=`
+                shopt -u extquote
+                printf '%s' "${v:-$'A\nB'}"
+            `
+            shopt -u extquote
+            next=$(
+                shopt -s extquote
+                printf '%s' "${v:-$'A\nB'}"
+            )
+            printf '<%s><%s><%s><%s>' "$modern" "$legacy" "$next" "${v:-$'A\nB'}"
+            """;
+
+        return AssertPreparedAndStreamedAsync(script, 0, "<A\nB><$'A\\nB'><A\nB><$'A\\nB'>", "");
+    }
+
+    [Fact]
+    public Task DisabledExtendedQuotesPreserveTheDollarDuringLocaleQuoteRemoval()
+    {
+        const string script = """
+            A=prefix
+            shopt -u extquote
+            printf '<%s>' "${v:-$"A B"}"
+            """;
+
+        return AssertPreparedAndStreamedAsync(script, 0, "<prefix B>", "");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ModernInputRereadsPreservedQuotesAndKeepsTheCallerAssignment(bool prepared)
+    {
+        const string script = """
+            shopt -u extquote
+            f() { printf '<%s><%s>' "$(<"${path:=$'sample'}")" "$path"; }
+            shopt -s extquote
+            f
+            """;
+
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        host.AddFile("/sample", "data\n");
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<data><sample>", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    private static async Task AssertPreparedAndStreamedAsync(string script, int status, string stdout, string stderr)
     {
         foreach (var prepared in new[] { false, true })
         {

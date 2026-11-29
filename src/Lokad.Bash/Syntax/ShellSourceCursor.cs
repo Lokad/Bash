@@ -829,6 +829,7 @@ internal sealed class ShellScanContext
     /// <summary>One reached command unit's coarse syntax and payload allowance; null denotes caller-owned parsing.</summary>
     internal MemoryCapacity? SyntaxMemory { get; set; }
     internal bool ReadEmptyCommandUnit { get; set; }
+    internal bool ExtendedQuotesDisabled { get; set; }
     internal bool RetainAuthoredReader { get; init; }
     internal bool TrackReaderSpelling { get; set; }
     internal int ReaderEnd { get; set; }

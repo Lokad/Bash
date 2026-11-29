@@ -29,6 +29,7 @@ public sealed class ParsedScript
 
     internal CommandLocations? Locations { get; init; }
     internal AuthoredReader? Reader { get; set; }
+    internal bool ExtendedQuotesDisabled { get; init; }
 
     internal sealed record AuthoredReader(ShellSource Source, Range Content, IReadOnlyList<int> UnitEnds,
         int EmptyFirstUnitEnd, ReaderSpelling Spelling)

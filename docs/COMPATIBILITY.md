@@ -941,7 +941,7 @@ followed by usage. It returns status 2 during validation or status 1
 during application, preserving any changes already applied. After `-`,
 `--`, or the first positional operand, `--help` is a positional argument.
 
-`shopt` inspects and changes `cdable_vars`, `dotglob`, `execfail`, `failglob`, `globskipdots`, `globstar`,
+`shopt` inspects and changes `cdable_vars`, `dotglob`, `execfail`, `extquote`, `failglob`, `globskipdots`, `globstar`,
 `inherit_errexit`, `localvar_inherit`, `nocaseglob`, `nocasematch`, `nullglob`,
 `patsub_replacement`, `promptvars`, `shift_verbose`, `sourcepath`, and `xpg_echo`.
 `-p` prints reusable settings and `-q` suppresses listing output.
@@ -1470,7 +1470,8 @@ Definition display and export render implicit nonempty predicates with `-n`,
 use spaces around groups and connectors, and render locale quotes as double
 quotes in the invariant locale. Nested captures use the same conditional
 spelling when their enclosing condition is rendered.
-Braced parameter operands decode authored ANSI-C literals during tokenization.
+With default `extquote` behavior, braced parameter operands decode
+authored ANSI-C literals during tokenization.
 Unquoted operands and pattern operators preserve the decoded literal's quoting.
 Double-quoted defaults, alternates, assigning defaults and error operands use
 the decoded bytes as parameter syntax. A decoded delimiter can change the
@@ -1479,6 +1480,15 @@ word a decoded NUL in one of these operands ends the normalized word. If its
 prefix still needs a closing brace, the word fails before its expansions run,
 even when the operator would skip the operand. An already complete prefix
 expands normally. Only selected operands evaluate their expansions.
+`shopt -u extquote` keeps authored ANSI-C spelling in ordinary double-quoted
+parameter operands and follows the shell's dollar expansion after locale quote
+removal. Unquoted operands and ANSI-C quotes in pattern operators retain their
+usual decoding. A complete command unit captures its read-time setting,
+including compound lists and function definitions. A later file, `eval`,
+`source`, or backtick reader unit uses the reached setting. Modern command
+substitutions keep bytes decoded by the enclosing reader. If that reader left
+the quote spelling intact, a later capture unit can decode it after enabling
+`extquote`. Hosted startup accepts `+O extquote` and `-O extquote`.
 Definition display uses the prepared spelling, including truncated operands
 in `[[` and conditional captures nested in ordinary words and other parameters.
 With brace expansion enabled, the argument word list checks damaged capture

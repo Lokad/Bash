@@ -18,6 +18,8 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
         try
         {
             ParsedScript parsed;
+            SimpleCommand? finalInput;
+            bool readInCaller;
             try
             {
                 if (script is CommandSubstitutionSyntax.Parsed retained)
@@ -54,9 +56,10 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
                     ParsedScript? prepared;
                     ParserFailure? failure;
                     if (temporary)
-                        Parser.TryParseLegacyCapture(legacy.Source.Bytes, owner.SyntaxMemory, out prepared, out failure);
+                        Parser.TryParseLegacyCapture(legacy.Source.Bytes, owner.SyntaxMemory, outer.ExtendedQuotesDisabled,
+                            out prepared, out failure);
                     else
-                        owner.TryPrepareLegacy(legacy, outer.CancellationToken, out prepared, out failure);
+                        owner.TryPrepareLegacy(legacy, outer.ExtendedQuotesDisabled, outer.CancellationToken, out prepared, out failure);
 
                     if (prepared != null)
                     {
@@ -83,6 +86,20 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
                     parsed = Parser.Parse(script.Source.Bytes, new ShellScanContext { SyntaxMemory = parsedMemory.SyntaxMemory });
                     scope = scope with { Context = scope.Context.WithSourceMemory(parsedMemory) };
                 }
+
+                finalInput = SelectFinalInput(parsed, outer.CancellationToken, out readInCaller);
+                if (readInCaller && script is CommandSubstitutionSyntax.Parsed && parsed.ExtendedQuotesDisabled
+                    && !outer.ExtendedQuotesDisabled)
+                {
+                    // The file shortcut still expands in the caller after rereading its preserved spelling.
+                    parsedMemory = CreateParseOwner();
+                    using var input = new RenderedCaptureInput(parsedMemory.Budget);
+                    input.Render(parsed, outer.CancellationToken);
+                    var source = input.AdmitSource(parsedMemory.SyntaxMemory);
+                    parsed = Parser.Parse(source.Bytes, new ShellScanContext { SyntaxMemory = parsedMemory.SyntaxMemory });
+                    scope = scope with { Context = scope.Context.WithSourceMemory(parsedMemory) };
+                    finalInput = SelectFinalInput(parsed, outer.CancellationToken, out readInCaller);
+                }
             }
             catch (SyntaxException exception)
             {
@@ -91,7 +108,6 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
             }
 
             parsedMemory?.SyntaxMemory.ReleaseUnusedCapacityOnPublication();
-            var finalInput = SelectFinalInput(parsed, outer.CancellationToken, out var readInCaller);
             if (finalInput != null && readInCaller)
                 return await outer.ReadInputSubstitutionAsync(finalInput.Redirections, scope, writeToCapture: false).ConfigureAwait(false);
 

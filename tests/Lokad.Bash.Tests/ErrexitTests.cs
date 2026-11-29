@@ -156,7 +156,7 @@ public sealed class ErrexitTests
         var bytes = output.Content.Length;
         var pending = governor.ReservedBytes;
         Assert.Equal(FileDescriptor.StdOut, output.FileDescriptor);
-        Assert.Equal("shopt -s globskipdots\nshopt -s patsub_replacement\nshopt -s promptvars\nshopt -s sourcepath\n"u8.ToArray(),
+        Assert.Equal("shopt -s extquote\nshopt -s globskipdots\nshopt -s patsub_replacement\nshopt -s promptvars\nshopt -s sourcepath\n"u8.ToArray(),
             output.Content.ToArray());
         output.SetResult(fails ? DescriptorWriteResult.Failure(new OperationError("synthetic output failure\n"))
             : DescriptorWriteResult.Closed);
@@ -228,9 +228,9 @@ public sealed class ErrexitTests
             """, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("capture:globskipdots:localvar_inherit:patsub_replacement:promptvars:sourcepath/braceexpand:pipefail\n"
-            + "capture:globskipdots:inherit_errexit:patsub_replacement:promptvars:sourcepath/braceexpand:errexit:pipefail\n"
-            + "parent:globskipdots:inherit_errexit:localvar_inherit:patsub_replacement:promptvars:sourcepath/braceexpand:errexit:pipefail\n",
+        Assert.Equal("capture:extquote:globskipdots:localvar_inherit:patsub_replacement:promptvars:sourcepath/braceexpand:pipefail\n"
+            + "capture:extquote:globskipdots:inherit_errexit:patsub_replacement:promptvars:sourcepath/braceexpand:errexit:pipefail\n"
+            + "parent:extquote:globskipdots:inherit_errexit:localvar_inherit:patsub_replacement:promptvars:sourcepath/braceexpand:errexit:pipefail\n",
             host.StandardOutput.TextContent);
         Assert.Empty(host.StandardError.Content.ToArray());
         Assert.Equal(0, host.OpenFileCount);
@@ -243,11 +243,11 @@ public sealed class ErrexitTests
         var baseline = state.RetainedShellStorageBytes;
         var initial = state.ReadBashOptions();
         Assert.True(ShellOptions.DefaultBashBinding.Bytes.Equals(initial.Bytes));
-        Assert.Equal("globskipdots:patsub_replacement:promptvars:sourcepath"u8.ToArray(), initial.Bytes.ToArray());
+        Assert.Equal("extquote:globskipdots:patsub_replacement:promptvars:sourcepath"u8.ToArray(), initial.Bytes.ToArray());
         Assert.Equal(baseline, state.RetainedShellStorageBytes);
 
         state.SetOption(ShellOption.SourcePath, false);
-        Assert.Equal("globskipdots:patsub_replacement:promptvars"u8.ToArray(), state.ReadBashOptions().Bytes.ToArray());
+        Assert.Equal("extquote:globskipdots:patsub_replacement:promptvars"u8.ToArray(), state.ReadBashOptions().Bytes.ToArray());
         state.SetOption(ShellOption.SourcePath, true);
         Assert.True(initial.Bytes.Equals(state.ReadBashOptions().Bytes));
         Assert.Equal(baseline, state.RetainedShellStorageBytes);
@@ -267,7 +267,7 @@ public sealed class ErrexitTests
         Assert.Equal(parentBaseline, parent.RetainedShellStorageBytes);
         var initial = parent.ReadBashOptions();
         var owned = MemoryCapacity.ArrayBackingBytes<byte>(initial.Bytes.Length);
-        Assert.Equal("dotglob:globskipdots:patsub_replacement:promptvars:sourcepath"u8.ToArray(), initial.Bytes.ToArray());
+        Assert.Equal("dotglob:extquote:globskipdots:patsub_replacement:promptvars:sourcepath"u8.ToArray(), initial.Bytes.ToArray());
         Assert.Equal(owned, parent.RetainedShellStorageBytes - parentBaseline);
 
         var child = inlineSubshell ? parent.CloneForSubshell(memory, inheritedExitBindings: null)
@@ -281,7 +281,7 @@ public sealed class ErrexitTests
         var changed = child.ReadBashOptions();
         child.SetOption(ShellOption.Errexit, true);
         Assert.True(changed.Bytes.Equals(child.ReadBashOptions().Bytes));
-        Assert.Equal("dotglob:globskipdots:nullglob:patsub_replacement:promptvars:sourcepath"u8.ToArray(), changed.Bytes.ToArray());
+        Assert.Equal("dotglob:extquote:globskipdots:nullglob:patsub_replacement:promptvars:sourcepath"u8.ToArray(), changed.Bytes.ToArray());
         Assert.Equal(MemoryCapacity.ArrayBackingBytes<byte>(changed.Bytes.Length), child.RetainedShellStorageBytes - childBaseline);
         Assert.True(initial.Bytes.Equals(parent.ReadBashOptions().Bytes));
         Assert.Equal(owned, parent.RetainedShellStorageBytes - parentBaseline);
@@ -311,15 +311,15 @@ public sealed class ErrexitTests
 
         Assert.Null(await evaluation.GetNextStep());
         var lastOptions = evaluation.Variables["BASHOPTS"];
-        Assert.Equal("dotglob:globskipdots:patsub_replacement:promptvars:sourcepath", firstOptions.ToUtf8String());
-        Assert.Equal("failglob:globskipdots:patsub_replacement:promptvars:sourcepath", secondOptions.ToUtf8String());
-        Assert.Equal("failglob:globskipdots:nullglob:patsub_replacement:promptvars:sourcepath", lastOptions.ToUtf8String());
+        Assert.Equal("dotglob:extquote:globskipdots:patsub_replacement:promptvars:sourcepath", firstOptions.ToUtf8String());
+        Assert.Equal("extquote:failglob:globskipdots:patsub_replacement:promptvars:sourcepath", secondOptions.ToUtf8String());
+        Assert.Equal("extquote:failglob:globskipdots:nullglob:patsub_replacement:promptvars:sourcepath", lastOptions.ToUtf8String());
         Assert.True(lastOptions.Bytes.Equals(evaluation.Variables["BASHOPTS"].Bytes));
     }
 
     [Theory]
-    [InlineData("set", "BASHOPTS=dotglob:globskipdots:patsub_replacement:promptvars:sourcepath", "SHELLOPTS=braceexpand:pipefail")]
-    [InlineData("declare -p", "declare -r BASHOPTS=\"dotglob:globskipdots:patsub_replacement:promptvars:sourcepath\"", "declare -r SHELLOPTS=\"braceexpand:pipefail\"")]
+    [InlineData("set", "BASHOPTS=dotglob:extquote:globskipdots:patsub_replacement:promptvars:sourcepath", "SHELLOPTS=braceexpand:pipefail")]
+    [InlineData("declare -p", "declare -r BASHOPTS=\"dotglob:extquote:globskipdots:patsub_replacement:promptvars:sourcepath\"", "declare -r SHELLOPTS=\"braceexpand:pipefail\"")]
     public async Task OperandFreeVariableListingsIncludeTheLiveOptions(string command, string bashOptions, string setOptions)
     {
         var result = await EvaluationTestHelper.RunAsync("shopt -s dotglob\n" + command);
