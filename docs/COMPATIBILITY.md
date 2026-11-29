@@ -555,8 +555,11 @@ Command substitution removes NUL bytes and trailing LF bytes while retaining sta
 Removing NUL bytes emits a warning at the reached command's source location.
 Case subject and pattern expansion use the line where the subject ends.
 An adjacent subshell opener can begin a command substitution, as in
-`$((printf value);)`. A complete authored `$((…))` shape selects arithmetic
-even when its expression is invalid. When rereading a reached arithmetic
+`$((printf value);)`. A complete authored `$((…))` shape is an arithmetic
+candidate. When a nested capture leaves unbalanced parentheses in the reached
+operand outside quotes, the expansion runs as a command substitution. Ordinary
+words use the rendered capture spelling for this check. Expanding here-documents
+use the authored spelling. When rereading a reached arithmetic
 expansion, an unquoted `#` after a space, tab or LF covers the rest of that
 physical line for delimiter matching. A missing closer fails before operand
 expansion. Comment bytes remain in the arithmetic operand when the same

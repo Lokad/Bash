@@ -1081,15 +1081,15 @@ internal static partial class WordExpansion
                         ExtendedQuotesDisabled = syntax is { ExtendedQuotesDisabled: true }
                     };
                 arithmeticStatus = ArithmeticExpansionScanner.Scan(context, content, index, out arithmeticEnd,
-                    out var spelling, out _, out bracketed, out _, out arithmeticError);
+                    out var spelling, out var containsCommandSubstitution, out bracketed, out _, out arithmeticError);
                 expression = spelling.Source;
                 invalidQuotedBracket = arithmeticStatus == ShellScanStatus.Complete && bracketed
                     && quoteContext == ExpansionQuoteContext.DoubleQuoted
                     && !ArithmeticExpansionScanner.TryPrepareDoubleQuotedBracketOperand(context, ref expression);
                 if (arithmeticStatus == ShellScanStatus.Complete && !bracketed)
                 {
-                    var reached = ArithmeticExpansionScanner.ReadReachedArithmeticParentheses(content, index, arithmeticEnd,
-                        context.SyntaxMemory);
+                    var reached = ArithmeticExpansionScanner.ReadReachedArithmeticParentheses(context, content, index, arithmeticEnd,
+                        containsCommandSubstitution, authoredSpelling: quoteContext == ExpansionQuoteContext.HereDocument);
                     arithmeticEnd = reached.End;
                     missingReachedParenthesis = reached.Missing;
                     reachedSubshell = reached.Subshell;

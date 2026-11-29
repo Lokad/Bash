@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Threading;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
 
@@ -219,12 +221,71 @@ internal static class ArithmeticExpansionScanner
 
     internal readonly record struct ReachedParentheses(int End, CommandSubstitutionSyntax.AdjacentSubshell? Subshell, bool Missing);
 
-    internal static ReachedParentheses ReadReachedArithmeticParentheses(ShellSource text, int start, int authoredEnd,
-        MemoryCapacity? memory)
+    internal static ReachedParentheses ReadReachedArithmeticParentheses(ShellScanContext context, ShellSource text,
+        int start, int authoredEnd, bool containsCommandSubstitution, bool authoredSpelling)
     {
-        if (!HasPossibleExpansionComment(text.AsSpan(start, authoredEnd - start + 1)))
-            return new ReachedParentheses(authoredEnd, null, false);
-        return RescanReachedArithmeticParentheses(text, start, authoredEnd, memory, out _);
+        var reached = HasPossibleExpansionComment(text.AsSpan(start, authoredEnd - start + 1))
+            ? RescanReachedArithmeticParentheses(text, start, authoredEnd, context.SyntaxMemory, out _)
+            : new ReachedParentheses(authoredEnd, null, false);
+        if (reached.Missing || reached.Subshell != null || !containsCommandSubstitution)
+            return reached;
+
+        _ = ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), start, "$((", out var operandStart);
+        var operandEnd = authoredEnd - 1;
+        while (operandEnd >= operandStart + 2 && text[operandEnd] == (byte)'\n' && text[operandEnd - 1] == (byte)'\\')
+            operandEnd -= 2;
+        var operand = text.Slice(operandStart, operandEnd - operandStart);
+
+        // The outer pair can be complete even when the reached operand spelling
+        // is unbalanced. Ordinary words contain rendered nested captures.
+        using var scratch = context.SyntaxMemory is { } memory ? new MemoryCapacity(memory.Budget, 0) : null;
+        var quotes = new ShellScanContext { SyntaxMemory = scratch, ExtendedQuotesDisabled = context.ExtendedQuotesDisabled };
+        if (authoredSpelling)
+            return ShellSourceCursor.HasBalancedOperandParentheses(operand, quotes, context, []) ? reached
+                : new ReachedParentheses(authoredEnd, ReadAdjacentBody(text, start, authoredEnd, context.SyntaxMemory), false);
+
+        using var rendered = scratch == null ? ByteMemoryBuilder.CreateUnaccounted(0) : new ByteMemoryBuilder(0, scratch);
+        var writer = new ArithmeticOperandSpelling(rendered, scratch);
+        rendered.Append((byte)'(');
+        RenderOperand(writer);
+        if (ShellSourceCursor.HasBalancedOperandParentheses(ShellSource.FromBytes(rendered.ToMemory()[1..]), quotes, null, writer.Captures))
+            return reached;
+        rendered.Truncate(1);
+        RenderOperand(rendered);
+        rendered.Append((byte)')');
+        return new ReachedParentheses(authoredEnd,
+            new CommandSubstitutionSyntax.AdjacentSubshell(ShellSource.FromBytes(rendered.ToCompactMemory(context.SyntaxMemory))), false);
+
+        void RenderOperand(IByteMemoryWriter output)
+        {
+            if (!FunctionDefinitionFormatter.TryAppendSourceWithCaptures(operand, context, output, scratch?.Budget, CancellationToken.None))
+                throw new ByteMemoryBuilder.LimitExceededException();
+        }
+    }
+
+    internal sealed class ArithmeticOperandSpelling(ByteMemoryBuilder output, MemoryCapacity? memory) : ISubstitutionSpellingWriter
+    {
+        private readonly List<Range> _captures = [];
+
+        internal IReadOnlyList<Range> Captures => _captures;
+
+        public int EnterSubstitution()
+        {
+            var index = _captures.Count;
+            // The caller keeps the subshell's opening parenthesis before the checked operand.
+            var start = output.Length - 1;
+            memory?.PrepareListCapacity(_captures, 1);
+            _captures.Add(start..start);
+            return index;
+        }
+
+        public void LeaveSubstitution(int index) => _captures[index] = _captures[index].Start..(output.Length - 1);
+
+        public bool TryAppend(ReadOnlySpan<byte> bytes) => output.TryAppend(bytes);
+
+        public bool TryAppend(byte value) => output.TryAppend(value);
+
+        public bool TryAppend(int count, byte value) => output.TryAppend(count, value);
     }
 
     internal static bool TrySelectCommentedAdjacentSubshell(ShellSource text, int start, int? commandEnd, bool quoted,

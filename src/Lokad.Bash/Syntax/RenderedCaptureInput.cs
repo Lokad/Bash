@@ -8,7 +8,7 @@ namespace Lokad.Bash.Syntax;
 
 /// <summary>Owns the rendered bytes for a reached modern capture reader and indexes its command units.</summary>
 internal sealed class RenderedCaptureInput(IMemoryBudget budget, RenderedCaptureInput.Tracking tracking)
-    : IByteMemoryWriter, IDisposable
+    : ISubstitutionSpellingWriter, IDisposable
 {
     internal enum Tracking { None, CommandUnits, Verbose }
 
@@ -60,9 +60,9 @@ internal sealed class RenderedCaptureInput(IMemoryBudget budget, RenderedCapture
         return source;
     }
 
-    internal int EnterSubstitution() => _nestedDepth++ == 0 && tracking == Tracking.Verbose ? Length : -1;
+    int ISubstitutionSpellingWriter.EnterSubstitution() => _nestedDepth++ == 0 && tracking == Tracking.Verbose ? Length : -1;
 
-    internal void LeaveSubstitution(int start)
+    void ISubstitutionSpellingWriter.LeaveSubstitution(int start)
     {
         _nestedDepth--;
         if (start < 0 || !_bytes.ToMemory().Span[start..].Contains((byte)'\n'))
@@ -123,4 +123,11 @@ internal sealed class RenderedCaptureInput(IMemoryBudget budget, RenderedCapture
         _bytes.Dispose();
         _memory.Dispose();
     }
+}
+
+/// <summary>Records the boundaries of substitutions written by the source formatter.</summary>
+internal interface ISubstitutionSpellingWriter : IByteMemoryWriter
+{
+    int EnterSubstitution();
+    void LeaveSubstitution(int start);
 }

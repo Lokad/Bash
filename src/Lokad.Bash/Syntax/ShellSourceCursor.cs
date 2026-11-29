@@ -181,6 +181,46 @@ internal sealed class ShellSourceCursor
         return false;
     }
 
+    /// <summary>Checks reached arithmetic spelling, including the parentheses of unquoted nested captures.</summary>
+    internal static bool HasBalancedOperandParentheses(ShellSource source, ShellScanContext context,
+        ShellScanContext? authoredCaptures, IReadOnlyList<Range> renderedCaptures)
+    {
+        var cursor = new ShellSourceCursor(source, 0, context);
+        var balance = 0;
+        var nextCapture = 0;
+        while (!cursor.IsAtEnd)
+        {
+            if (cursor.TryConsumeQuoteOrEscape(recognizeAnsiC: false))
+                continue;
+            if (cursor.IsDoubleQuoted && cursor.Current is (byte)'$' or (byte)'`')
+            {
+                while (nextCapture < renderedCaptures.Count && renderedCaptures[nextCapture].Start.Value < cursor.Position)
+                    nextCapture++;
+                if (nextCapture < renderedCaptures.Count && renderedCaptures[nextCapture].Start.Value == cursor.Position)
+                {
+                    cursor.Position = renderedCaptures[nextCapture++].End.Value;
+                    continue;
+                }
+                if (authoredCaptures != null && authoredCaptures.TryGetCommandSubstitution(source, cursor.Position, out var cached))
+                {
+                    cursor.Position += cached.Length;
+                    continue;
+                }
+                if (cursor.SkipNestedExpansion(BracedParameterRecognition.All) is ShellNestedExpansionScan.Complete)
+                    continue;
+            }
+            if (!cursor.IsQuoted)
+            {
+                if (cursor.Current == (byte)'(')
+                    balance++;
+                else if (cursor.Current == (byte)')' && --balance < 0)
+                    return false;
+            }
+            cursor.Advance();
+        }
+        return balance == 0;
+    }
+
     /// <summary>Reads one ordinary or ANSI-C literal, retaining its physical span even after decoded NUL.</summary>
     internal bool TryReadQuotedLiteral(out ShellValue value) =>
         TryReadQuotedLiteral(out value, allowUnterminated: false);

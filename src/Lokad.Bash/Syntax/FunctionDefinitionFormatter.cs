@@ -113,7 +113,7 @@ internal static class FunctionDefinitionFormatter
             return style == CaptureSpelling.Word
                 ? CommandSubstitutionScanner.TryAppendLegacyWordSpelling(legacy, output, cancellationToken)
                 : output.TryAppend(legacy.Spelling.AsSpan());
-        var input = output as RenderedCaptureInput;
+        var input = output as ISubstitutionSpellingWriter;
         var start = input?.EnterSubstitution() ?? -1;
         var rendered = AppendModern();
         if (rendered)
@@ -822,6 +822,11 @@ internal static class FunctionDefinitionFormatter
                     && !Append("\"\"")) return false;
                 if (quotedPart != doubleQuoted && !Append("\"")) return false;
                 doubleQuoted = quotedPart;
+                var endsAtDecodedNul = part is SourceWordPart { EndsAtDecodedNul: true }
+                    or CommandSubstitutionWordPart { Substitution: CommandSubstitutionSyntax.Parsed { AdjacentSpelling.EndsAtDecodedNul: true } };
+                // Keep quote boundaries in the balance projection without walking their contents.
+                if (quotedPart && !endsAtDecodedNul && output is ArithmeticExpansionScanner.ArithmeticOperandSpelling)
+                    continue;
                 if (capture && lines != null && part is SourceWordPart sourcePart)
                     CountWordFunctionBraces(sourcePart, lines);
                 var success = part.Kind switch
@@ -859,8 +864,7 @@ internal static class FunctionDefinitionFormatter
                 if (!success) return false;
                 if (capture && lines != null && part is SourceWordPart { RenderedLineAdjustment: var adjustment })
                     lines.Adjust(adjustment);
-                if (part is SourceWordPart { EndsAtDecodedNul: true }
-                    or CommandSubstitutionWordPart { Substitution: CommandSubstitutionSyntax.Parsed { AdjacentSpelling.EndsAtDecodedNul: true } })
+                if (endsAtDecodedNul)
                 {
                     if (lines != null)
                         lines.HasDecodedNulWord = true;

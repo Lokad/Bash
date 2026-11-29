@@ -148,13 +148,14 @@ public sealed class SourceWordPart : WordPart
                 continue;
             var context = new ShellScanContext { SyntaxMemory = memory, ExtendedQuotesDisabled = extendedQuotesDisabled };
             var status = ArithmeticExpansionScanner.Scan(context, source, index, out var end,
-                out var spelling, out _, out var bracketed, out _, out _);
+                out var spelling, out var containsCommandSubstitution, out var bracketed, out _, out _);
             if (status != ShellScanStatus.Complete)
                 continue;
             memory?.Grow(256);
             var expression = spelling.Source;
             var reached = bracketed ? new ArithmeticExpansionScanner.ReachedParentheses(end, null, false)
-                : ArithmeticExpansionScanner.ReadReachedArithmeticParentheses(source, index, end, memory);
+                : ArithmeticExpansionScanner.ReadReachedArithmeticParentheses(context, source, index, end, containsCommandSubstitution,
+                    authoredSpelling: kind == WordPartKind.HereDocument);
             var operand = (bracketed
                 ? kind == WordPartKind.DoubleQuoted
                     && !ArithmeticExpansionScanner.TryPrepareDoubleQuotedBracketOperand(context, ref expression)

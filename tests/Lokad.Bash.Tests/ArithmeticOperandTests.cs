@@ -283,6 +283,53 @@ public sealed class ArithmeticOperandTests
         Assert.Equal(expectedError, result.StdErr);
     }
 
+    [Theory]
+    [InlineData("printf '<%s>\\n' \"$(( $(case x in (x) printf inner >>events; printf unit;; esac) + 1 ))\"", "picked", "innerouter")]
+    [InlineData("printf '<%s>\\n' \"${missing:-$(( $(case x in x) printf inner >>events; printf unit;; esac) + 1 ))}\"", "picked", "innerouter")]
+    [InlineData("cat <<EOF\n<$(( $(case x in x) printf inner >>events; printf unit;; esac) + 1 ))>\nEOF", "picked", "innerouter")]
+    [InlineData("cat <<EOF\n<$(( $(case x in (x) printf inner >>events; printf unit;; esac) + 1 ))>\nEOF", "4", "inner")]
+    [InlineData("cat <<EOF\n<${missing:-$(( $(case x in (x) printf inner >>events; printf unit;; esac) + 1 ))}>\nEOF", "4", "inner")]
+    [InlineData("printf '<%s>\\n' \"$[ $(case x in x) printf inner >>events; printf unit;; esac) + 1 ]\"", "4", "inner")]
+    [InlineData("printf '<%s>\\n' \"$(( $(printf %s \"$(case x in x) printf inner >>events; printf unit;; esac)\") + 1 ))\"", "4", "inner")]
+    public async Task NestedCaseParenthesesUseTheReachedOperandSpelling(string command, string value, string effects)
+    {
+        var source = "unit=3\nunit() { printf outer >>events; printf picked; }\n" + command + "\n";
+        foreach (var prepared in new[] { false, true })
+        {
+            var governor = new MemoryGovernor(TestMemoryBudget.EvaluationBytes);
+            using var owner = governor.CreateScope();
+            await using var host = new TestHost { MemoryBudget = owner };
+
+            var result = prepared
+                ? await new Engine().RunAsync(new Eval(Parser.Parse(source)), host, owner, CancellationToken.None)
+                : await host.RunAsync(source, CancellationToken.None);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal($"<{value}>\n", host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.Content.ToArray());
+            Assert.Equal(effects, host.ReadFile("/events"));
+            Assert.Equal(0, host.OpenFileCount);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+        }
+    }
+
+    [Theory]
+    [InlineData("printf '<%s>\\n' \"$(( $(case x in (x) printf 3;; esac) + 1 ))\"\n", 5)]
+    [InlineData("cat <<EOF\n<$(( $(case x in x) printf 3;; esac) + 1 ))>\nEOF\n", 1)]
+    public async Task NestedCaseCommandLookupReportsReachedReaderLine(string source, int line)
+    {
+        await using var host = new TestHost();
+        host.AddFile("/unit", source);
+
+        var result = await host.RunAsync("bash ./unit", CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<>\n", host.StandardOutput.TextContent);
+        Assert.Equal($"./unit: line {line}: 3: command not found\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task ArithmeticOperandRetainsEarlierSelectorEffectsWhenExpansionStops()
     {
