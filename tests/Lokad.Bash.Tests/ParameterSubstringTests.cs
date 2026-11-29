@@ -77,6 +77,79 @@ public sealed class ParameterSubstringTests
         Assert.Empty(result.StdErr);
     }
 
+    [Fact]
+    public async Task CompoundValuesChooseTheirStarSliceJoinWithEmptyIfs()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            IFS=
+            items=(ab '' cd)
+            indexed=([7]=${items[*]:0:3} [8]="${items[*]:0:3}")
+            declare -A keyed=([plain]=${items[*]:0:3} [fallback]=${unset_value:-${items[*]:0:3}})
+            unset IFS
+            printf '<%s>' "${indexed[7]}" "${indexed[8]}" "${keyed[plain]}" "${keyed[fallback]}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<ab  cd><abcd><abcd><ab  cd>", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task IndexedSliceOperandAppliesIfsBeforeStoringOneElement()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            IFS=$': \t'
+            items=('a:b x' ' ' 'y z')
+            keyed=([7]=${unset_value:-${items[@]:0:3}})
+            plain=([7]=${items[@]:0:3})
+            IFS=
+            set -- ab '' cd
+            positional=([7]=${unset_value:-${*:1:3}})
+            unset IFS
+            printf '<%s>' "${keyed[7]}" "${#keyed[@]}" "${plain[7]}" "${positional[7]}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<a b x  y z><1><a:b x: :y z><ab cd>", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task IndexedNamerefSliceMeasuresTheJoinedScalarBeforeStoringIt()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            IFS=:
+            items=(ab '' cd)
+            declare -n reference='items[@]'
+            output=([7]=${reference:1:3} [8]="${reference:1:3}")
+            unset IFS
+            printf '<%s>' "${output[7]}" "${output[8]}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<b::><b:\u007f>", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task IndexedSliceInterpretsRawQuoteBytesBeforeStoringTheValue()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            IFS=$'\177'
+            items=($'a\001 b' $'\177' $'z\001')
+            plain=([7]=${items[@]:0:3})
+            quoted=([7]="${items[@]:0:3}")
+            IFS=$'\001'
+            escaped=([7]=${items[@]:0:3})
+            unset IFS
+            printf '<%s>' "${plain[7]}" "${quoted[7]}" "${escaped[7]}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<a\u0001 bz\u0001><a\u0001 b\u007fz\u0001><a b\u0001z>", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
     [Theory]
     [InlineData("@")]
     [InlineData("*")]

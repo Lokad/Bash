@@ -1638,6 +1638,7 @@ internal static partial class WordExpansion
             scope.Variables, scope.Effects.Memory, purpose, implicitEmptyPolicy, scope.Effects.CancellationToken)
         {
             AssigningHereDocumentOperand = assigningHereDocument,
+            IsParameterOperand = enclosingWord != null,
             CaseOperand = purpose != ExpansionPurpose.CasePattern ? CasePatternOperand.None
                 : enclosingWord?.PreservesCasePatternQuotedNulls == true ? CasePatternOperand.PreserveQuotedNulls
                 : CasePatternOperand.SelectFields,

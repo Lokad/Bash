@@ -1143,11 +1143,16 @@ internal static partial class WordExpansion
                         or BracedParameterOperatorKind.UseAlternate or BracedParameterOperatorKind.AssignDefault
                         or BracedParameterOperatorKind.ErrorIfUnset);
                     // Value operators in an unquoted assignment see Bash's protected scalar spelling.
-                    var encode = !readingLength && projectsValue && assignment && quoteContext == ExpansionQuoteContext.Unquoted;
                     var slice = parsed.Kind == BracedParameterOperatorKind.Substring;
+                    var indexedSlice = slice && (output.Purpose == ExpansionPurpose.IndexedCompound
+                        || output.Purpose == ExpansionPurpose.IndexedCompoundOperand
+                            && (!at || ifs.IsEmpty || ifs.Bytes.Span[0] == (byte)' '));
+                    var encode = !readingLength && projectsValue && assignment && !indexedSlice
+                        && quoteContext == ExpansionQuoteContext.Unquoted;
                     var separator = scope.Variables.FirstFieldJoin(ifs);
-                    if (at && (ifs.IsEmpty || assignment || hereDocument && !projectsValue)
-                        || !readingLength && ifs.IsEmpty && allowWordSplitting)
+                    if (at && (ifs.IsEmpty || assignment && !indexedSlice || hereDocument && !projectsValue)
+                        || !readingLength && ifs.IsEmpty && (allowWordSplitting || indexedSlice
+                            && quoteContext == ExpansionQuoteContext.Unquoted))
                         separator = SpaceSeparator;
                     var quotedScalar = quoteContext == ExpansionQuoteContext.DoubleQuoted && (!assignment || projectsValue)
                         || hereDocument && projectsValue;
@@ -1722,6 +1727,7 @@ internal static partial class WordExpansion
             ExpandedWordBuilder output, bool allowWordSplitting, bool globQuoted, ExpansionQuoteContext quoteContext,
             ExpansionPurpose arithmeticPurpose, PositionalStarSplit starSplit, bool extendedQuotesDisabledAtRead, bool indirect)
         {
+            var cancellationToken = scope.Effects.CancellationToken;
             var source = parameter.RangeSource;
             if (!parameter.IsSet && (indirect || source is not ParameterSource.Positional))
             {
@@ -1739,7 +1745,6 @@ internal static partial class WordExpansion
                 borrowedBinding = deferred.Binding;
                 source = null;
             }
-            var cancellationToken = scope.Effects.CancellationToken;
             var separator = -1;
             ShellScanContext? lengthScan = null;
             long start;
@@ -1948,9 +1953,12 @@ internal static partial class WordExpansion
             {
                 var join = parameter.FieldJoin;
                 var indirectPositional = indirect && source is ParameterSource.Positional;
+                var indexedCompound = output.Purpose is ExpansionPurpose.IndexedCompound or ExpansionPurpose.IndexedCompoundOperand;
+                var associativeCompound = output.Purpose == ExpansionPurpose.AssociativeCompound;
+                FieldSeparators? reachedIfs = null;
                 if (quoteContext == ExpansionQuoteContext.Unquoted)
                 {
-                    var ifs = FieldSeparators.FromVariables(scope.Variables);
+                    var ifs = reachedIfs = FieldSeparators.FromVariables(scope.Variables);
                     if (indirectPositional && ifs.IsEmpty && allowWordSplitting)
                     {
                         output.AppendRawSliceFields(fields, SpaceSeparator, SliceQuoteRemoval.SplitOnSpaces, protectedQuote: null);
@@ -1959,7 +1967,7 @@ internal static partial class WordExpansion
                     if (output.Purpose == ExpansionPurpose.Assignment)
                     {
                         var declaration = scope.InDeclarationAssignment;
-                        var removal = declaration ? SliceQuoteRemoval.Declaration : SliceQuoteRemoval.Assignment;
+                        var removal = declaration ? SliceQuoteRemoval.PrefixedAssignment : SliceQuoteRemoval.Assignment;
                         if (indirectPositional)
                         {
                             output.AppendRawSliceFields(fields, SpaceSeparator, removal, protectedQuote: null);
@@ -1979,20 +1987,63 @@ internal static partial class WordExpansion
                                 VariableReferenceKind.Star => scope.Variables.FirstFieldJoin(ifs),
                                 _ => ShellValue.Empty,
                             };
-                            byte? protectedQuote = delimiters switch
-                            {
-                                CaseQuoteBytes.Escape => CaseQuoting.CaseQuoteNull,
-                                CaseQuoteBytes.Null => CaseQuoting.CaseQuoteEscape,
-                                _ => null,
-                            };
-                            output.AppendRawSliceFields(fields, joinSeparator, removal, protectedQuote);
+                            output.AppendRawSliceFields(fields, joinSeparator, removal, ProtectQuoteByte(delimiters));
                             return;
+                        }
+                    }
+
+                    if (indexedCompound || associativeCompound)
+                    {
+                        // The indexed initializer keeps the [index]= prefix during quote removal.
+                        var removal = indexedCompound ? SliceQuoteRemoval.PrefixedAssignment : SliceQuoteRemoval.Assignment;
+                        var delimiters = ifs.CaseQuoteDelimiters;
+                        if (indirectPositional && ifs.IsEmpty)
+                        {
+                            output.AppendRawSliceFields(fields, SpaceSeparator, removal, protectedQuote: null);
+                            return;
+                        }
+                        if (associativeCompound && !output.IsParameterOperand && source != null && !indirectPositional
+                            && parameter.Kind == VariableReferenceKind.Star && (ifs.IsEmpty || delimiters != CaseQuoteBytes.None))
+                        {
+                            output.AppendRawSliceFields(fields, scope.Variables.FirstFieldJoin(ifs), removal, protectedQuote: null);
+                            return;
+                        }
+
+                        var splitOperand = indexedCompound && output.IsParameterOperand && !ifs.IsEmpty
+                            && ifs.Bytes.Span[0] != (byte)' '
+                            && (parameter.Kind == VariableReferenceKind.At
+                                || indirect && source is (ParameterSource.Indexed or ParameterSource.Associative));
+                        if (splitOperand && (delimiters & CaseQuoteBytes.Escape) == 0)
+                        {
+                            // The operand selects fields before the indexed value rejoins them.
+                            output.AppendSeparatedFields(fields, indirectPositional ? SpaceSeparator : ifs.First,
+                                allowWordSplitting: true, globQuoted: false);
+                            return;
+                        }
+
+                        if (!splitOperand && delimiters != CaseQuoteBytes.None
+                            && (parameter.AggregateNamerefProjection || indexedCompound && source != null
+                                || associativeCompound && parameter.Kind == VariableReferenceKind.Star
+                                    && source != null && !indirectPositional))
+                        {
+                            var separator = indirectPositional ? SpaceSeparator
+                                : source != null ? scope.Variables.FirstFieldJoin(ifs) : ShellValue.Empty;
+                            output.AppendRawSliceFields(fields, separator, removal, ProtectQuoteByte(delimiters));
+                            return;
+                        }
+
+                        if (ifs.IsEmpty && (indexedCompound || output.IsParameterOperand)
+                            && parameter.Kind == VariableReferenceKind.Star)
+                        {
+                            join = ParameterFieldJoin.Space;
+                            if (indexedCompound && output.IsParameterOperand && !indirect && source is ParameterSource.Positional)
+                                fields = OmitUnquotedEmptyFields(fields);
                         }
                     }
                 }
                 if (indirectPositional && quoteContext != ExpansionQuoteContext.HereDocument)
                 {
-                    var ifs = FieldSeparators.FromVariables(scope.Variables);
+                    var ifs = reachedIfs ?? FieldSeparators.FromVariables(scope.Variables);
                     join = quoteContext == ExpansionQuoteContext.Unquoted || parameter.Kind == VariableReferenceKind.Star
                         || !ifs.IsEmpty && !ifs.Bytes.Span.Contains((byte)' ')
                         ? ParameterFieldJoin.Space : ParameterFieldJoin.Default;
@@ -2003,10 +2054,20 @@ internal static partial class WordExpansion
                 else if (UsesDeclarationStarJoin(parameter.Kind, quoteContext, output, scope))
                     join = ParameterFieldJoin.Space;
 
-                if (quoteContext == ExpansionQuoteContext.DoubleQuoted && output.Purpose == ExpansionPurpose.Normal
-                    && (parameter.Kind == VariableReferenceKind.At && parameter.FieldJoin == ParameterFieldJoin.IfsOrSpace
+                if (quoteContext == ExpansionQuoteContext.DoubleQuoted && indexedCompound && !indirectPositional
+                    && parameter.Kind == VariableReferenceKind.At
+                    && scope.Variables.FirstFieldJoin(FieldSeparators.FromVariables(scope.Variables)).Bytes.Span is [CaseQuoting.CaseQuoteNull])
+                {
+                    output.AppendSeparatedFields(fields, ShellValue.Empty, allowWordSplitting, globQuoted);
+                    return;
+                }
+
+                if (quoteContext == ExpansionQuoteContext.DoubleQuoted
+                    && (output.Purpose == ExpansionPurpose.Normal && parameter.Kind == VariableReferenceKind.At
+                            && parameter.FieldJoin == ParameterFieldJoin.IfsOrSpace
                             && source is (ParameterSource.Indexed or ParameterSource.Associative)
-                        || indirectPositional && parameter.Kind == VariableReferenceKind.Star))
+                        || (output.Purpose == ExpansionPurpose.Normal || indexedCompound) && indirectPositional
+                            && parameter.Kind == VariableReferenceKind.Star))
                     fields = MarkJoinedEmptyFields(fields);
 
                 if (output.TryAppendSelectedFields(join, fields, allowWordSplitting, globQuoted, quoteContext))
@@ -2016,6 +2077,23 @@ internal static partial class WordExpansion
                 else
                     AppendParameterFields(parameter.Kind, fields, output, allowWordSplitting, globQuoted, quoteContext,
                         starSplit, AtFieldSource.Projected, preserveQuotedEmpty);
+            }
+
+            static byte? ProtectQuoteByte(CaseQuoteBytes delimiters) => delimiters switch
+            {
+                CaseQuoteBytes.Escape => CaseQuoting.CaseQuoteNull,
+                CaseQuoteBytes.Null => CaseQuoting.CaseQuoteEscape,
+                _ => null,
+            };
+
+            IEnumerable<ShellValue> OmitUnquotedEmptyFields(IEnumerable<ShellValue> fields)
+            {
+                foreach (var field in fields)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!field.IsEmpty)
+                        yield return field;
+                }
             }
 
             static IEnumerable<ShellValue> MarkJoinedEmptyFields(IEnumerable<ShellValue> fields)

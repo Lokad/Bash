@@ -56,7 +56,7 @@ internal static class CaseQuoting
 /// <summary>Controls whether an unquoted positional star selects spaces with empty IFS.</summary>
 internal enum PositionalStarSplit { Default, WhenPresent, EvenWhenEmpty }
 
-internal enum SliceQuoteRemoval { Assignment, Declaration, SplitOnSpaces }
+internal enum SliceQuoteRemoval { Assignment, PrefixedAssignment, SplitOnSpaces }
 
 /// <summary>Controls aggregate handling and operand syntax for values, diagnostics and arithmetic.</summary>
 internal enum ExpansionPurpose
@@ -175,6 +175,7 @@ internal sealed class ExpandedWordBuilder
     internal CasePatternOperand CaseOperand { get; init; }
     internal bool InheritsCaseDoubleQuotes { get; init; }
     internal ParameterOperandFields OperandFields { get; init; }
+    internal bool IsParameterOperand { get; init; }
     private bool LeavesCasePatternUnsplit => _casePatternStartsWithEmptyIfs && CaseOperand == CasePatternOperand.None;
     internal bool PreservesCasePatternQuotedNulls => LeavesCasePatternUnsplit || CaseOperand == CasePatternOperand.PreserveQuotedNulls;
 
@@ -768,7 +769,7 @@ internal sealed class ExpandedWordBuilder
             }
             Append(bytes);
         }
-        if (escaped && !fieldHasBytes && removal != SliceQuoteRemoval.Declaration)
+        if (escaped && !fieldHasBytes && removal != SliceQuoteRemoval.PrefixedAssignment)
             GetPart(PartOrigin.LoneSliceEscape, globQuoted: false).AppendValue(SliceQuoteEscape);
         _splitOnSpaces |= splitOnSpaces && !first;
 
