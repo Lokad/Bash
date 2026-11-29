@@ -179,18 +179,19 @@ $results = foreach ($sample in $catalog.cases) {
         $actual | Add-Member -NotePropertyName normalizedStderrHex -NotePropertyValue $comparedStderr
     }
     $passed = $actual.exitCode -eq $sample.exitCode -and $actual.stdoutHex -eq $sample.stdoutHex -and $comparedStderr -eq $sample.stderrHex
+    $observedEntries = Get-ObservedEntries $fixtureRoot
     foreach ($effect in $sample.fileEffects) {
         if ([System.IO.Path]::IsPathRooted($effect.path) -or '..' -in ($effect.path -split '/')) { throw 'Unsafe expected effect path.' }
         $effectPath = [System.IO.Path]::GetFullPath((Join-Path $fixtureRoot $effect.path))
         if (-not $effectPath.StartsWith($fixtureRoot + [System.IO.Path]::DirectorySeparatorChar, [StringComparison]::Ordinal)) {
             throw 'Expected effect must stay within its isolated directory.'
         }
-        if (-not [System.IO.File]::Exists($effectPath)) { $passed = $false; continue }
-        $actualHex = [Convert]::ToHexString([System.IO.File]::ReadAllBytes($effectPath)).ToLowerInvariant()
-        $passed = $passed -and $actualHex -eq $effect.contentHex
+        $relativeEffect = [System.IO.Path]::GetRelativePath($fixtureRoot, $effectPath).Replace('\', '/')
+        $entry = $null
+        if (-not $observedEntries.TryGetValue($relativeEffect, [ref]$entry)) { $passed = $false; continue }
+        $passed = $passed -and $entry.kind -eq 'file' -and $entry.contentHex -eq $effect.contentHex
     }
     $expectedEntries = Get-ExpectedEntries $sample
-    $observedEntries = Get-ObservedEntries $fixtureRoot
     $passed = $passed -and $expectedEntries.Count -eq $observedEntries.Count
     foreach ($entry in $expectedEntries.Values) {
         $observed = $null

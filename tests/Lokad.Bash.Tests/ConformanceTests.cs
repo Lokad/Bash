@@ -126,22 +126,26 @@ public sealed class ConformanceTests
             AssertFileState(host, files.RootElement, effects.RootElement, entries.RootElement));
     }
 
+    [Fact]
+    public async Task FileOracleChecksEffectsIndependentlyOfAnExplicitFinalTree()
+    {
+        await using var host = new TestHost();
+        host.AddFile("/out", new byte[] { 0xff, 0x00 });
+        using var files = JsonDocument.Parse("[]");
+        using var effects = JsonDocument.Parse("[{\"path\":\"out\",\"contentHex\":\"ff01\"}]");
+        using var entries = JsonDocument.Parse("[{\"path\":\"out\",\"kind\":\"file\",\"contentHex\":\"ff00\"}]");
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() =>
+            AssertFileState(host, files.RootElement, effects.RootElement, entries.RootElement));
+    }
+
     private static void AssertFileState(TestHost host, JsonElement files, JsonElement effects, JsonElement finalEntries)
     {
-        // Keep each declared byte-content assertion as well as checking the complete tree.
-        foreach (var effect in effects.EnumerateArray())
-        {
-            var path = effect.GetProperty("path").GetString() ?? throw new InvalidOperationException("Missing effect path.");
-            var content = Convert.FromHexString(effect.GetProperty("contentHex").GetString()
-                ?? throw new InvalidOperationException("Missing expected effect bytes."));
-            Assert.Equal(content, host.ReadFileBytes("/" + path));
-        }
-
+        var observed = host.CaptureEntries();
         var expected = new SortedDictionary<string, (FilePathKind Kind, string ContentHex)>(StringComparer.Ordinal);
-        if (finalEntries.ValueKind == JsonValueKind.Null)
+        var deriveTree = finalEntries.ValueKind == JsonValueKind.Null;
+        if (deriveTree)
         {
-            foreach (var file in files.EnumerateArray()) AddFile(file);
-            foreach (var file in effects.EnumerateArray()) AddFile(file);
+            foreach (var file in files.EnumerateArray()) AddFile(ReadPath(file), ReadContent(file));
         }
         else
         {
@@ -157,12 +161,19 @@ public sealed class ConformanceTests
                 expected.Add(path, (kind, kind == FilePathKind.File ? ReadContent(entry) : string.Empty));
             }
         }
-        Assert.Equal(expected.ToArray(), host.CaptureEntries().ToArray());
-
-        void AddFile(JsonElement file)
+        foreach (var effect in effects.EnumerateArray())
         {
-            var path = ReadPath(file);
-            expected[path] = (FilePathKind.File, ReadContent(file));
+            var path = ReadPath(effect);
+            var content = ReadContent(effect);
+            Assert.True(observed.TryGetValue(path, out var entry), $"Missing effect: {path}");
+            Assert.Equal((FilePathKind.File, content), entry);
+            if (deriveTree) AddFile(path, content);
+        }
+        Assert.Equal(expected.ToArray(), observed.ToArray());
+
+        void AddFile(string path, string content)
+        {
+            expected[path] = (FilePathKind.File, content);
             for (var separator = path.LastIndexOf('/'); separator >= 0; separator = path.LastIndexOf('/', separator - 1))
                 expected[path[..separator]] = (FilePathKind.Directory, string.Empty);
         }
