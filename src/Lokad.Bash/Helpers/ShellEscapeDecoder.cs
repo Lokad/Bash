@@ -62,9 +62,32 @@ public static class ShellEscapeDecoder
         while (read < bytes.Length)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (bytes[read] == QuoteEscape && read + 1 < bytes.Length && RemovesQuoteBefore(bytes[read + 1], removal))
+            if (bytes[read] == QuoteEscape)
+            {
                 read++;
-            bytes[write++] = bytes[read++];
+                if (read == bytes.Length)
+                {
+                    bytes[write++] = QuoteEscape;
+                    break;
+                }
+
+                // Every mode consumes an escaped quote marker, so the second byte cannot start another pair.
+                var next = bytes[read++];
+                if (!RemovesQuoteBefore(next, removal))
+                    bytes[write++] = QuoteEscape;
+                bytes[write++] = next;
+                continue;
+            }
+
+            const int ScanBytes = 4096;
+            var length = Math.Min(ScanBytes, bytes.Length - read);
+            var marker = bytes.Slice(read + 1, length - 1).IndexOf(QuoteEscape);
+            if (marker >= 0)
+                length = marker + 1;
+            if (write != read)
+                bytes.Slice(read, length).CopyTo(bytes[write..]);
+            write += length;
+            read += length;
         }
         return write;
     }

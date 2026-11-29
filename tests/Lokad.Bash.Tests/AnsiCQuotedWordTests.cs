@@ -371,6 +371,32 @@ public sealed class AnsiCQuotedWordTests
     }
 
     [Theory]
+    [InlineData(4095)]
+    [InlineData(4096)]
+    [InlineData(4097)]
+    public void QuoteRemovalCompactsOnlySelectedPairsAcrossLiteralRuns(int width)
+    {
+        var run = new byte[width];
+        run.AsSpan().Fill((byte)'x');
+        run[^2] = 0xff;
+        run[^1] = (byte)'\r';
+        byte[] input = [1, 1, .. run, 1, 127, 1, 32, 1, 128, 1];
+        (QuoteEscapeRemoval Mode, byte[] Expected)[] cases =
+        [
+            (QuoteEscapeRemoval.None, input),
+            (QuoteEscapeRemoval.EscapePairs, [1, .. run, 1, 127, 1, 32, 1, 128, 1]),
+            (QuoteEscapeRemoval.ControlBytes, [1, .. run, 127, 1, 32, 1, 128, 1]),
+            (QuoteEscapeRemoval.ControlBytesAndSpaces, [1, .. run, 127, 32, 1, 128, 1])
+        ];
+        foreach (var (mode, expected) in cases)
+        {
+            var buffer = (byte[])input.Clone();
+            var end = ShellEscapeDecoder.RemoveQuoteEscapes(buffer, mode, CancellationToken.None);
+            Assert.Equal(expected, buffer[..end]);
+        }
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("\\q\\xg\\")]
     public void UnchangedLiteralOwnsOneExactCopy(string suffix)
