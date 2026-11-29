@@ -89,6 +89,30 @@ public sealed class EvaluationTraceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task RegexTracePrefixFailurePreservesThePreviousCaptures(bool prepared)
+    {
+        const string script = """
+            [[ first =~ (fir)(st) ]]
+            dot=.
+            PS4='${missing:?required} '
+            trap 'printf "exit:%s:<%s><%s>\n" "$?" "${BASH_REMATCH[0]}" "${BASH_REMATCH[1]}"' EXIT
+            set -ex
+            [[ a.b =~ ^(a"$dot"b)$ ]]
+            printf later
+            """;
+
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+        Assert.Equal(1, await RunAsync(script, host, prepared));
+        Assert.Equal("exit:1:<first><fir>\n", host.StandardOutput.TextContent);
+        Assert.Equal("line 6: missing: required\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task NamedAttributeAssignmentsTraceOnceInsideBuiltinRedirections(bool prepared)
     {
         const string script = """

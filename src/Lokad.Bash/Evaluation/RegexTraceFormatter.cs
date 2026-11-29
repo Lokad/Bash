@@ -21,13 +21,14 @@ internal static class RegexTraceFormatter
         CollatingSymbol = 4
     }
 
-    /// <summary>Appends the rendered bytes if the operand contains quoted ERE punctuation.</summary>
-    public static bool TryAppendQuotedOperand(ByteMemoryBuilder record, IReadOnlyList<ExpandedWord> words,
+    /// <summary>Appends the rendered operand and returns its original joined value for matching.</summary>
+    /// <returns>Null when there is no quoted ERE punctuation and nothing was appended.</returns>
+    public static ShellValue? AppendQuotedOperand(ByteMemoryBuilder record, IReadOnlyList<ExpandedWord> words,
         EvaluationMemory memory)
     {
         var token = memory.CancellationToken;
         if (!HasQuotedSpecial(words, token))
-            return false;
+            return null;
 
         var (value, activity) = ExpandedWord.JoinPatternWithSpaces(words, memory);
         var bytes = value.Bytes.Span;
@@ -54,7 +55,7 @@ internal static class RegexTraceFormatter
                 index = end;
         }
         record.Append(bytes[start..]);
-        return true;
+        return value;
 
         static bool HasQuotedSpecial(IReadOnlyList<ExpandedWord> words, CancellationToken token)
         {

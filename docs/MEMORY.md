@@ -371,6 +371,9 @@ expanded bytes and separators into their admitted result. Shell-pattern
 consumers project bytes and quote masks directly from the fields. Joins for
 regex translation and case-pattern splicing admit the final segment array in
 the command workspace. The array borrows the already admitted bytes.
+Regex tracing passes its joined operand bytes to matching when trace formatting
+has already produced them. The operand remains admitted through trace prefix
+expansion and the reached match.
 Parameter case conversion passes unchanged values through to field expansion.
 Changed values join original byte ranges with the converted characters in an
 admitted buffer. Parameter replacement expands both operands before matching. It

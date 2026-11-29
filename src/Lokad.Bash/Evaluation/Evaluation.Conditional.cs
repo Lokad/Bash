@@ -155,14 +155,20 @@ public sealed partial class Evaluation
                     if (_state.HasPendingExpansionError)
                         return 1;
                     var left = ExpandedWord.JoinValuesWithSpaces(leftFields, Memory);
+                    ShellValue? tracedRegexOperand = null;
                     if (Tracing)
                     {
-                        await TraceBinaryConditionAsync(binary, left, rightFields, scope, traceNegated).ConfigureAwait(false);
+                        tracedRegexOperand = await TraceBinaryConditionAsync(binary, left, rightFields, scope, traceNegated)
+                            .ConfigureAwait(false);
                         if (_state.HasPendingExpansionError)
                             return 1;
                     }
                     if (predicate.Operator == BinaryPredicateKind.RegexMatch)
-                        return await MatchRegexAsync(left, ExpandedWord.JoinWithSpaces(rightFields, Memory)).ConfigureAwait(false);
+                    {
+                        var patternWord = ExpandedWord.JoinWithSpaces(rightFields, Memory);
+                        return await MatchRegexAsync(left, patternWord, tracedRegexOperand ?? patternWord.ToValue(Memory))
+                            .ConfigureAwait(false);
+                    }
                     if (predicate.Operator is BinaryPredicateKind.StringEqual or BinaryPredicateKind.StringNotEqual)
                     {
                         var matched = ShellPattern.MatchesWords(rightFields, left.Bytes.Span, Memory, _cancellationToken,
@@ -211,9 +217,8 @@ public sealed partial class Evaluation
             return await ExecuteFileTestsForEvaluationAsync([test], results => results[0]).ConfigureAwait(false);
         }
 
-        async Task<int> MatchRegexAsync(ShellValue input, ExpandedWord patternWord)
+        async Task<int> MatchRegexAsync(ShellValue input, ExpandedWord patternWord, ShellValue pattern)
         {
-            var pattern = patternWord.ToValue(Memory);
             // Include the capture binding's fixed overhead in the initial admission.
             Memory.Charge(checked(512L + 16L * (input.Bytes.Length + (long)pattern.Bytes.Length)));
             if (!input.TryGetUtf8Text(out var text) || !System.Text.Unicode.Utf8.IsValid(pattern.Bytes.Span))

@@ -158,7 +158,7 @@ public sealed partial class Evaluation
         await WriteTraceAsync(record, scope).ConfigureAwait(false);
     }
 
-    private async Task TraceBinaryConditionAsync(ConditionalExpression.Binary binary, ShellValue left,
+    private async ValueTask<ShellValue?> TraceBinaryConditionAsync(ConditionalExpression.Binary binary, ShellValue left,
         IReadOnlyList<ExpandedWord> right, ScopedEvaluation scope, bool negated)
     {
         using var record = new ByteMemoryBuilder(0, Memory.Budget);
@@ -169,11 +169,13 @@ public sealed partial class Evaluation
         record.Append((byte)' ');
 
         var start = record.Length;
-        var quotePattern = binary.Predicate.Operator is ShellPredicates.BinaryPredicateKind.StringEqual
-            or ShellPredicates.BinaryPredicateKind.StringNotEqual;
-        if (binary.Predicate.Operator != ShellPredicates.BinaryPredicateKind.RegexMatch
-            || !RegexTraceFormatter.TryAppendQuotedOperand(record, right, Memory))
+        var operation = binary.Predicate.Operator;
+        var regexOperand = operation == ShellPredicates.BinaryPredicateKind.RegexMatch
+            ? RegexTraceFormatter.AppendQuotedOperand(record, right, Memory) : null;
+        if (!regexOperand.HasValue)
         {
+            var quotePattern = operation is ShellPredicates.BinaryPredicateKind.StringEqual
+                or ShellPredicates.BinaryPredicateKind.StringNotEqual;
             for (var index = 0; index < right.Count; index++)
             {
                 if (index != 0)
@@ -186,6 +188,7 @@ public sealed partial class Evaluation
             record.Append("''"u8);
         record.Append(" ]]"u8);
         await WriteTraceAsync(record, scope).ConfigureAwait(false);
+        return regexOperand;
     }
 
     internal async Task TraceVariableElementAsync(ShellValue name, ShellValue subscript, ScopedEvaluation scope, bool negated)
