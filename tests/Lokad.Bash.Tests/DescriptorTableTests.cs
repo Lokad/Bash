@@ -79,4 +79,31 @@ public sealed class DescriptorTableTests
         Assert.True(child.TryFindAvailableDescriptor(out var childNumber));
         Assert.Equal(new LogicalDescriptor(12), childNumber);
     }
+
+    [Theory]
+    [InlineData(10)]
+    [InlineData(14)]
+    public void ClosingAnotherSlotLimitsTheOccupiedRangeIndependentlyInEachFork(int otherNumber)
+    {
+        var alias = new FileDescriptor(99);
+        var parent = new DescriptorTable();
+        for (var number = 10; number < 20; number++)
+            parent.Set(new LogicalDescriptor(number), alias);
+        var reopened = new LogicalDescriptor(11);
+        parent.Set(reopened, FileDescriptor.Closed);
+        var snapshot = parent.Capture();
+        var child = snapshot.WithStandardStreams(alias, FileDescriptor.StdOut, FileDescriptor.StdErr).Fork();
+
+        var another = new LogicalDescriptor(otherNumber);
+        parent.Set(another, FileDescriptor.Closed);
+        parent.Set(reopened, alias);
+        child.Set(reopened, alias);
+
+        Assert.True(parent.TryFindAvailableDescriptor(out var parentNumber));
+        Assert.Equal(another, parentNumber);
+        Assert.True(child.TryFindAvailableDescriptor(out var childNumber));
+        Assert.Equal(new LogicalDescriptor(20), childNumber);
+        Assert.Equal(alias, snapshot.Resolve(another));
+        Assert.Equal(FileDescriptor.Closed, snapshot.Resolve(reopened));
+    }
 }

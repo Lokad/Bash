@@ -603,8 +603,11 @@ and `exec` retain their caller-visible redirection effects.
 
 Allocated descriptor variables require adjacent unquoted `{name}` syntax and use
 the ordinary open, duplicate and here-input paths. In-process allocations persist
-up to an earlier temporary restoration boundary; external-command allocations and
-their selector effects stay in the command scope. `{name}>&-` and `{name}<&-` read
+up to an earlier temporary restoration boundary. With `varredir_close` enabled,
+the command's ordinary restoration releases its allocated mappings and keeps the
+variable assignments. `exec` can preserve the mappings through the same frame.
+External-command allocations and their selector effects stay in the command
+scope. `{name}>&-` and `{name}<&-` read
 the current binding without assignment, including readonly names and selected
 nameref elements. Their closes are temporary unless `exec` preserves them.
 Trailing subshell redirections expand within the child bindings. The child

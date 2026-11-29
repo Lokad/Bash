@@ -1,3 +1,4 @@
+using System;
 using Lokad.Bash.Memory;
 
 namespace Lokad.Bash.Evaluation;
@@ -13,6 +14,9 @@ internal sealed partial class DescriptorTable
     private const int FirstAllocatedDescriptorNumber = 10;
     private DescriptorBindings _bindings;
     private int _nextAllocationNumber;
+    // Slots strictly between the cursor and this exclusive end remain occupied after a lower close.
+    // Zero means the cursor has no known occupied range above it.
+    private int _occupiedAllocationEnd;
 
     internal long OwnedMemoryBytes => _bindings.OwnedMemoryBytes;
 
@@ -26,14 +30,16 @@ internal sealed partial class DescriptorTable
     }
 
     public DescriptorTable(FileDescriptor stdIn, FileDescriptor stdOut, FileDescriptor stdErr)
-        : this(new DescriptorBindings(stdIn, stdOut, stdErr), nextAllocationNumber: FirstAllocatedDescriptorNumber)
+        : this(new DescriptorBindings(stdIn, stdOut, stdErr), nextAllocationNumber: FirstAllocatedDescriptorNumber,
+            occupiedAllocationEnd: 0)
     {
     }
 
-    private DescriptorTable(DescriptorBindings bindings, int nextAllocationNumber)
+    private DescriptorTable(DescriptorBindings bindings, int nextAllocationNumber, int occupiedAllocationEnd)
     {
         _bindings = bindings;
         _nextAllocationNumber = nextAllocationNumber;
+        _occupiedAllocationEnd = occupiedAllocationEnd;
     }
 
     /// <summary>Captures stable bindings without copying mappings or transferring handle ownership.</summary>
@@ -55,12 +61,26 @@ internal sealed partial class DescriptorTable
 
     internal void Set(LogicalDescriptor descriptor, DescriptorBinding binding, EvaluationMemory? memory)
     {
-        if (!_bindings.Set(descriptor, binding, memory?.Workspace))
+        if (!_bindings.Set(descriptor, binding, memory?.Workspace) || descriptor.Number < FirstAllocatedDescriptorNumber)
             return;
-        if (binding.Handle.IsClosed && descriptor.Number >= FirstAllocatedDescriptorNumber && descriptor.Number < _nextAllocationNumber)
-            _nextAllocationNumber = descriptor.Number;
-        else if (descriptor.Number == _nextAllocationNumber)
+
+        var number = descriptor.Number;
+        if (binding.Handle.IsClosed)
+        {
+            if (number < _nextAllocationNumber)
+            {
+                _occupiedAllocationEnd = _nextAllocationNumber;
+                _nextAllocationNumber = number;
+            }
+            else if (number < _occupiedAllocationEnd)
+                _occupiedAllocationEnd = number;
+        }
+        else if (number == _nextAllocationNumber && number < int.MaxValue)
+        {
+            _nextAllocationNumber = Math.Max(number + 1, _occupiedAllocationEnd);
+            _occupiedAllocationEnd = 0;
             TryFindAvailableDescriptor(out _);
+        }
     }
 
     /// <summary>Admits backing before publication and returns the handle currently mapped to the descriptor.</summary>
