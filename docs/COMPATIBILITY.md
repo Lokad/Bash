@@ -1488,10 +1488,11 @@ including compound lists and function definitions. A later file, `eval`,
 `source`, or backtick reader unit uses the reached setting. Modern command
 substitutions keep bytes decoded by the enclosing reader. If that reader left
 the quote spelling intact, a later capture unit can decode it after enabling
-`extquote`. Modern captures first reached while expanding a here-document
-read their authored command units using the active setting. A change inside
-the capture takes effect at its next reader unit. Hosted startup accepts
-`+O extquote` and `-O extquote`.
+`extquote`. This also applies to captures in arithmetic expansions, arithmetic
+commands, loop clauses and substring bounds. Modern captures first reached while
+expanding a here-document read their authored command units using the active
+setting. A change inside the capture takes effect at its next reader unit.
+Hosted startup accepts `+O extquote` and `-O extquote`.
 Definition display uses the prepared spelling, including truncated operands
 in `[[` and conditional captures nested in ordinary words and other parameters.
 With brace expansion enabled, the argument word list checks damaged capture

@@ -933,7 +933,7 @@ public static class Parser
             {
                 case TokenKind.ArithmeticCommand:
                     tokenizer.NextTokenCore();
-                    command = new ArithmeticCommand(token.CommandExpression, tokenizer.ScanContext.SyntaxMemory);
+                    command = new ArithmeticCommand(token.CommandExpression, tokenizer.ScanContext);
                     break;
                 case TokenKind.OpenParen:
                     command = ParseSubshell(tokenizer);
@@ -1160,7 +1160,7 @@ public static class Parser
             var arithmeticBody = ParseBody(acceptsBraces: true);
             if (arithmeticBody == null)
                 return null;
-            if (!ArithmeticForSyntax.TryParse(nameToken.CommandExpression, separators, tokenizer.ScanContext.SyntaxMemory,
+            if (!ArithmeticForSyntax.TryParse(nameToken.CommandExpression, separators, tokenizer.ScanContext,
                     out var syntax, out var error))
             {
                 tokenizer.RecordArithmeticForHeaderFailure(nameToken, error, separators.HasExtra);

@@ -71,7 +71,7 @@ public sealed class SourceWordPart : WordPart
     internal int RenderedLineAdjustment { get; init; }
     internal ParameterSubscriptFailure ParameterSubscriptFailure { get; init; }
     internal bool HasExpandedParameterQuoteSyntax { get; init; }
-    internal bool ExtendedQuotesDisabled { get; init; }
+    internal bool ExtendedQuotesDisabled { get; }
     internal bool EndsAtDecodedNul { get; init; }
     internal IReadOnlyList<SpellingCapture>? SpellingCaptures { get; init; }
     internal int SourceOffset { get; }
@@ -79,18 +79,24 @@ public sealed class SourceWordPart : WordPart
     /// <summary>The selected lexical span and its reached arithmetic or adjacent subshell.</summary>
     internal readonly record struct ArithmeticExpansion(int End, int RequiredEnd, ArithmeticSource? Operand, bool Bracketed,
         CommandSubstitutionSyntax.AdjacentSubshell? Subshell);
-    internal SourceWordPart(WordPartKind kind, ShellSource source, MemoryCapacity? memory) : base(kind)
+    internal SourceWordPart(WordPartKind kind, ShellSource source, MemoryCapacity? memory)
+        : this(kind, source, memory, extendedQuotesDisabled: false) { }
+
+    internal SourceWordPart(WordPartKind kind, ShellSource source, MemoryCapacity? memory, bool extendedQuotesDisabled)
+        : base(kind)
     {
         Source = source;
-        _arithmetic = PrepareArithmetic(kind, source, memory);
+        ExtendedQuotesDisabled = extendedQuotesDisabled;
+        _arithmetic = PrepareArithmetic(kind, source, memory, extendedQuotesDisabled);
     }
 
     private SourceWordPart(WordPartKind kind, ShellSource source,
-        IReadOnlyDictionary<int, ArithmeticExpansion> arithmetic, int offset) : base(kind)
+        IReadOnlyDictionary<int, ArithmeticExpansion> arithmetic, int offset, bool extendedQuotesDisabled) : base(kind)
     {
         Source = source;
         _arithmetic = arithmetic;
         SourceOffset = offset;
+        ExtendedQuotesDisabled = extendedQuotesDisabled;
     }
 
     /// <summary>Assignment and descriptor punctuation borrow the same immutable lexical metadata.</summary>
@@ -102,14 +108,13 @@ public sealed class SourceWordPart : WordPart
             memory?.Grow(checked(32L + length));
             source = ShellSource.FromBytes(source.Bytes.ToArray());
         }
-        return new(Kind, source, _arithmetic, checked(SourceOffset + start))
+        return new(Kind, source, _arithmetic, checked(SourceOffset + start), ExtendedQuotesDisabled)
         {
             DoubleQuote = DoubleQuote,
             IsBraceExpanded = IsBraceExpanded,
             RenderedLineAdjustment = RenderedLineAdjustment,
             ParameterSubscriptFailure = ParameterSubscriptFailure,
             HasExpandedParameterQuoteSyntax = HasExpandedParameterQuoteSyntax,
-            ExtendedQuotesDisabled = ExtendedQuotesDisabled,
             EndsAtDecodedNul = EndsAtDecodedNul && start + length == Source.Length,
             SpellingCaptures = SpellingCaptures
         };
@@ -128,7 +133,7 @@ public sealed class SourceWordPart : WordPart
     }
 
     private static IReadOnlyDictionary<int, ArithmeticExpansion> PrepareArithmetic(
-        WordPartKind kind, ShellSource source, MemoryCapacity? memory)
+        WordPartKind kind, ShellSource source, MemoryCapacity? memory, bool extendedQuotesDisabled)
     {
         Dictionary<int, ArithmeticExpansion>? result = null;
         var bytes = source.AsSpan();
@@ -141,7 +146,7 @@ public sealed class SourceWordPart : WordPart
             cursor = index + 1;
             if (!ArithmeticExpansionScanner.HasPrefix(source, index))
                 continue;
-            var context = new ShellScanContext { SyntaxMemory = memory };
+            var context = new ShellScanContext { SyntaxMemory = memory, ExtendedQuotesDisabled = extendedQuotesDisabled };
             var status = ArithmeticExpansionScanner.Scan(context, source, index, out var end,
                 out var spelling, out _, out var bracketed, out _, out _);
             if (status != ShellScanStatus.Complete)
@@ -155,7 +160,7 @@ public sealed class SourceWordPart : WordPart
                     && !ArithmeticExpansionScanner.TryPrepareDoubleQuotedBracketOperand(context, ref expression)
                 : reached.Missing || reached.Subshell != null)
                 ? null
-                : new ArithmeticSource(expression, memory);
+                : new ArithmeticSource(expression, memory) { ExtendedQuotesDisabled = extendedQuotesDisabled };
             var requiredEnd = Math.Max(end, reached.End);
             (result ??= new Dictionary<int, ArithmeticExpansion>())
                 .Add(index, new ArithmeticExpansion(reached.End, requiredEnd, operand, bracketed, reached.Subshell));

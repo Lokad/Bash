@@ -190,6 +190,33 @@ public sealed class AnsiCQuotedWordTests
         return AssertPreparedAndStreamedAsync(script, 0, "<prefix B>", "");
     }
 
+    private const string ArithmeticQuoteModeCapture = """$(if test "${missing:-$'x'}" = x; then printf 3; else printf 4; fi)""";
+
+    [Theory]
+    [InlineData("printf '%s' \"$[ CAPTURE + 1 ]\"", "5")]
+    [InlineData("printf '%s' \"$(( CAPTURE + 1 ))\"", "5")]
+    [InlineData("printf '%s' $[ CAPTURE + 1 ]", "5")]
+    [InlineData("printf '%s' $(( CAPTURE + 1 ))", "5")]
+    [InlineData("(( picked=CAPTURE + 1 )); printf '%s' \"$picked\"", "5")]
+    [InlineData("for (( i=CAPTURE; i<5; i++ )); do printf '%s' \"$i\"; done", "4")]
+    [InlineData("printf '%s' \"${letters: CAPTURE}\"", "efg")]
+    [InlineData("printf '%s' \"${letters:0: CAPTURE}\"", "abcd")]
+    public Task ArithmeticOperandsKeepTheReadQuoteMode(string command, string expected) =>
+        AssertPreparedAndStreamedAsync("letters=abcdefg\nshopt -u extquote\n"
+            + command.Replace("CAPTURE", ArithmeticQuoteModeCapture, StringComparison.Ordinal) + "\n", 0, expected, "");
+
+    [Theory]
+    [InlineData("-s", "-s", "4")]
+    [InlineData("-s", "-u", "4")]
+    [InlineData("-u", "-s", "4")]
+    [InlineData("-u", "-u", "5")]
+    public Task ArithmeticCaptureInAFunctionUsesReadAndReachedQuoteModes(string read, string reached, string expected)
+    {
+        var script = $"shopt {read} extquote\nf() {{ printf '%s' \"$(( {ArithmeticQuoteModeCapture} + 1 ))\"; }}\n"
+            + $"shopt {reached} extquote; f\n";
+        return AssertPreparedAndStreamedAsync(script, 0, expected, "");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -171,7 +171,7 @@ internal static partial class WordExpansion
                 }
                 var nameLength = parsed.Name.Length + (parsed.Modifier == ParameterModifier.Indirect ? 1 : 0);
                 await ExpandSubstringAsync(parsed.Word, content[..nameLength].ToValue(), parameter, scope, output,
-                        allowWordSplitting, globQuoted, quoteContext, arithmeticPurpose, starSplit)
+                        allowWordSplitting, globQuoted, quoteContext, arithmeticPurpose, starSplit, scanContext.ExtendedQuotesDisabled)
                     .ConfigureAwait(false);
                 return;
             case BracedParameterOperatorKind.Replace:
@@ -1447,7 +1447,7 @@ internal static partial class WordExpansion
         static async Task ExpandSubstringAsync(
             ShellSource expression, ShellValue name, ParameterValue parameter, ScopedEvaluation scope,
             ExpandedWordBuilder output, bool allowWordSplitting, bool globQuoted, ExpansionQuoteContext quoteContext,
-            ExpansionPurpose arithmeticPurpose, PositionalStarSplit starSplit)
+            ExpansionPurpose arithmeticPurpose, PositionalStarSplit starSplit, bool extendedQuotesDisabledAtRead)
         {
             if (!parameter.IsSet && parameter.RangeSource is not ParameterSource.Positional)
             {
@@ -1476,7 +1476,11 @@ internal static partial class WordExpansion
             }
             else
             {
-                var boundsScan = new ShellScanContext { SyntaxMemory = scope.Effects.Memory.Workspace };
+                var boundsScan = new ShellScanContext
+                {
+                    SyntaxMemory = scope.Effects.Memory.Workspace,
+                    ExtendedQuotesDisabled = ExpansionDisablesExtendedQuotes(scope, extendedQuotesDisabledAtRead)
+                };
                 if (!TryFindSeparator(boundsScan, out separator))
                 {
                     if (boundsScan.HasCommandSubstitutionLookahead)
@@ -1494,7 +1498,8 @@ internal static partial class WordExpansion
 
                 var offsetSource = separator < 0 ? expression : expression[..separator];
                 DetachForBound(offsetSource, cancellationToken, ref borrowedBinding, ref source);
-                var offset = await ExpandArithmeticOperandAsync(offsetSource, scope, arithmeticPurpose, name, null)
+                var offsetScan = CreateExpansionScanContext(scope, extendedQuotesDisabledAtRead);
+                var offset = await ExpandArithmeticOperandAsync(offsetSource, scope, arithmeticPurpose, name, offsetScan)
                     .ConfigureAwait(false);
                 if (offset is not { } selectedOffset)
                     return;
@@ -1543,7 +1548,7 @@ internal static partial class WordExpansion
             {
                 var lengthSource = expression[(separator + 1)..];
                 DetachForBound(lengthSource, cancellationToken, ref borrowedBinding, ref source);
-                lengthScan = CreateExpansionScanContext(scope);
+                lengthScan = CreateExpansionScanContext(scope, extendedQuotesDisabledAtRead);
                 // A rejected bound renders the same parsed captures used during expansion.
                 lengthScan.PreserveDelimiterLookahead = true;
                 length = await ExpandArithmeticOperandAsync(lengthSource, scope, arithmeticPurpose, name, lengthScan)

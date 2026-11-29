@@ -1,6 +1,5 @@
 using System;
 using Lokad.Bash.Evaluation;
-using Lokad.Bash.Memory;
 
 namespace Lokad.Bash.Syntax;
 
@@ -14,12 +13,16 @@ public sealed record ArithmeticCommand : ICommand
     internal ArithmeticSource Syntax => _syntax;
 
     /// <summary>Retains source and prepares immutable lexical structure without executing it.</summary>
-    public ArithmeticCommand(ShellSource Expression) : this(Expression, null)
+    public ArithmeticCommand(ShellSource Expression)
     {
+        _syntax = new ArithmeticSource(Expression);
     }
 
-    internal ArithmeticCommand(ShellSource expression, MemoryCapacity? memory) =>
-        _syntax = new ArithmeticSource(expression, memory);
+    internal ArithmeticCommand(ShellSource expression, ShellScanContext context) =>
+        _syntax = new ArithmeticSource(expression, context.SyntaxMemory)
+        {
+            ExtendedQuotesDisabled = context.ExtendedQuotesDisabled
+        };
 
     public void Deconstruct(out ShellSource Expression) => Expression = this.Expression;
     public bool Equals(ArithmeticCommand? other) => other != null && Expression.Bytes.Equals(other.Expression.Bytes);

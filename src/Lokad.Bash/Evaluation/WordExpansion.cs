@@ -1072,7 +1072,11 @@ internal static partial class WordExpansion
             {
                 var context = quoteContext == ExpansionQuoteContext.HereDocument
                     ? CreateHereDocumentScanContext()
-                    : new ShellScanContext { SyntaxMemory = scope.Effects.Memory.Workspace };
+                    : new ShellScanContext
+                    {
+                        SyntaxMemory = scope.Effects.Memory.Workspace,
+                        ExtendedQuotesDisabled = syntax is { ExtendedQuotesDisabled: true }
+                    };
                 arithmeticStatus = ArithmeticExpansionScanner.Scan(context, content, index, out arithmeticEnd,
                     out var spelling, out _, out bracketed, out _, out arithmeticError);
                 expression = spelling.Source;
@@ -1131,7 +1135,8 @@ internal static partial class WordExpansion
                 else
                 {
                     result = await ExpandArithmeticOperandAsync(expression, operandScope, ExpansionPurpose.ArithmeticSource,
-                            ShellValue.Empty, null)
+                            ShellValue.Empty, syntax is { ExtendedQuotesDisabled: true }
+                                ? CreateExpansionScanContext(operandScope, extendedQuotesDisabledAtRead: true) : null)
                         .ConfigureAwait(false);
                 }
                 if (result is { } number)
@@ -1426,7 +1431,7 @@ internal static partial class WordExpansion
         {
             SyntaxMemory = scope.Effects.Memory.Workspace,
             LegacyOrigin = LegacySubstitutionOrigin.HereDocument,
-            ExtendedQuotesDisabled = HereDocumentCaptureDisablesExtendedQuotes(scope),
+            ExtendedQuotesDisabled = ExpansionDisablesExtendedQuotes(scope, extendedQuotesDisabledAtRead: false),
             ReadHereDocumentArithmeticDelimiters = true
         };
 
@@ -1546,15 +1551,17 @@ internal static partial class WordExpansion
         {
             SyntaxMemory = scope.Effects.Memory.Workspace,
             LegacyOrigin = scope.ExpansionOrigin,
-            ExtendedQuotesDisabled = HereDocumentCaptureDisablesExtendedQuotes(scope),
+            ExtendedQuotesDisabled = ExpansionDisablesExtendedQuotes(scope, extendedQuotesDisabledAtRead: false),
             ReadPromptSubstitution = readPromptSubstitution,
             RetainCaptureEofDelimiter = readPromptSubstitution
         };
         return CommandSubstitutionScanner.ScanParsed(context, content, startIndex, doubleQuoted: false, out endIndex, out script, out error);
     }
 
-    private static bool HereDocumentCaptureDisablesExtendedQuotes(ScopedEvaluation scope) =>
-        scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument && scope.Effects.ExtendedQuotesDisabled;
+    // A nested capture can reread preserved spelling when the reached setting enables extquote.
+    private static bool ExpansionDisablesExtendedQuotes(ScopedEvaluation scope, bool extendedQuotesDisabledAtRead) =>
+        (extendedQuotesDisabledAtRead || scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument)
+        && scope.Effects.ExtendedQuotesDisabled;
 
     internal static async Task<ExpandedWord> ExpandExpressionAsync(
         ShellSource expression,
@@ -1640,11 +1647,14 @@ internal static partial class WordExpansion
     };
 
     private static ShellScanContext CreateExpansionScanContext(ScopedEvaluation scope) =>
+        CreateExpansionScanContext(scope, extendedQuotesDisabledAtRead: false);
+
+    private static ShellScanContext CreateExpansionScanContext(ScopedEvaluation scope, bool extendedQuotesDisabledAtRead) =>
         new()
         {
             SyntaxMemory = scope.Effects.Memory.Workspace,
             LegacyOrigin = scope.ExpansionOrigin,
-            ExtendedQuotesDisabled = HereDocumentCaptureDisablesExtendedQuotes(scope)
+            ExtendedQuotesDisabled = ExpansionDisablesExtendedQuotes(scope, extendedQuotesDisabledAtRead)
         };
 
     private static ShellValue? TrySetWritableVariable(

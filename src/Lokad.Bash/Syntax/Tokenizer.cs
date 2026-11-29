@@ -1646,13 +1646,12 @@ internal sealed class Tokenizer
             var part = unquoted.TakeSource();
             AddPart(new SourceWordPart(
                 quotedOperand ? WordPartKind.DoubleQuoted : WordPartKind.Unquoted, part.Source,
-                _scanContext.SyntaxMemory)
+                _scanContext.SyntaxMemory, _scanContext.ExtendedQuotesDisabled)
             {
                 IsBraceExpanded = braceExpanded,
                 RenderedLineAdjustment = renderedLineAdjustment,
                 ParameterSubscriptFailure = subscriptFailure,
                 HasExpandedParameterQuoteSyntax = expandedParameterQuoteSyntax,
-                ExtendedQuotesDisabled = _scanContext.ExtendedQuotesDisabled,
                 EndsAtDecodedNul = part.EndsAtDecodedNul,
                 SpellingCaptures = part.Captures
             });
@@ -2086,12 +2085,12 @@ internal sealed class Tokenizer
             if (!TryReserveSyntax())
                 return;
             var part = content.TakeSource();
-            AddPart(new SourceWordPart(WordPartKind.DoubleQuoted, part.Source, _scanContext.SyntaxMemory)
+            AddPart(new SourceWordPart(WordPartKind.DoubleQuoted, part.Source,
+                _scanContext.SyntaxMemory, _scanContext.ExtendedQuotesDisabled)
             {
                 RenderedLineAdjustment = renderedLineAdjustment,
                 ParameterSubscriptFailure = subscriptFailure,
                 HasExpandedParameterQuoteSyntax = expandedParameterQuoteSyntax,
-                ExtendedQuotesDisabled = _scanContext.ExtendedQuotesDisabled,
                 EndsAtDecodedNul = part.EndsAtDecodedNul,
                 SpellingCaptures = part.Captures
             });

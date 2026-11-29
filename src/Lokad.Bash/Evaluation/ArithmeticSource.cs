@@ -11,6 +11,8 @@ internal sealed class ArithmeticSource
     public ShellSource Source { get; }
     public ArithmeticEvaluation.LexicalSyntax? Syntax { get; }
     public ArithmeticOperand? DirectOperand { get; }
+    // A later operand reader may decode authored spelling that this reader preserved.
+    internal bool ExtendedQuotesDisabled { get; init; }
 
     public ArithmeticSource(ShellSource source) : this(source, null)
     {
@@ -42,20 +44,22 @@ internal sealed class ArithmeticForSyntax
     public ArithmeticSource Update { get; }
 
     public ArithmeticForSyntax(ShellSource source)
-        : this(source, Split(source, ShellSourceCursor.FindArithmeticForSeparators(source), false), null)
+        : this(source, Split(source, ShellSourceCursor.FindArithmeticForSeparators(source), false), null,
+            extendedQuotesDisabled: false)
     {
     }
 
     private ArithmeticForSyntax(ShellSource source,
-        (ShellSource Initialization, ShellSource Condition, ShellSource Update) clauses, MemoryCapacity? memory)
+        (ShellSource Initialization, ShellSource Condition, ShellSource Update) clauses, MemoryCapacity? memory,
+        bool extendedQuotesDisabled)
     {
         Source = source;
-        Initialization = new ArithmeticSource(clauses.Initialization, memory);
-        Condition = new ArithmeticSource(clauses.Condition, memory);
-        Update = new ArithmeticSource(clauses.Update, memory);
+        Initialization = new ArithmeticSource(clauses.Initialization, memory) { ExtendedQuotesDisabled = extendedQuotesDisabled };
+        Condition = new ArithmeticSource(clauses.Condition, memory) { ExtendedQuotesDisabled = extendedQuotesDisabled };
+        Update = new ArithmeticSource(clauses.Update, memory) { ExtendedQuotesDisabled = extendedQuotesDisabled };
     }
 
-    internal static bool TryParse(ShellSource source, ArithmeticForSeparators separators, MemoryCapacity? memory,
+    internal static bool TryParse(ShellSource source, ArithmeticForSeparators separators, ShellScanContext context,
         [NotNullWhen(true)] out ArithmeticForSyntax? syntax, [NotNullWhen(false)] out string? error)
     {
         error = separators.Second == null ? "Arithmetic for header requires two semicolons."
@@ -65,7 +69,8 @@ internal sealed class ArithmeticForSyntax
             syntax = null;
             return false;
         }
-        syntax = new ArithmeticForSyntax(source, Split(source, separators, true), memory);
+        syntax = new ArithmeticForSyntax(source, Split(source, separators, true), context.SyntaxMemory,
+            context.ExtendedQuotesDisabled);
         return true;
     }
 
