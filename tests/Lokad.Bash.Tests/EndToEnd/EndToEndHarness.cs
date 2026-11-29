@@ -246,21 +246,37 @@ public class TestHost : MockFileSystem
         if (launch.Error != ShellLaunchError.None)
         {
             using var diagnostic = new ByteMemoryBuilder(0, childMemory);
-            diagnostic.Append(ShellValue.FromText(command.CommandName).Bytes).Append(": line 0: "u8)
-                .Append(launch.ErrorOperand.Bytes);
-            diagnostic.Append(launch.Error switch
+            var name = ShellValue.FromText(command.CommandName).Bytes;
+            diagnostic.Append(name).Append(": "u8);
+            switch (launch.Error)
             {
-                ShellLaunchError.InvalidOptionName => ": invalid shell option name\n"u8,
-                ShellLaunchError.InvalidSetOptionName => ": invalid option name\n"u8,
-                ShellLaunchError.InvalidFlag => ": invalid option\n"u8,
-                _ => ": option requires a name\n"u8
-            });
+                case ShellLaunchError.MissingCommandString:
+                    diagnostic.Append("-c: option requires an argument\n"u8);
+                    break;
+                case ShellLaunchError.InvalidFlag:
+                case ShellLaunchError.UnsupportedFlag:
+                    diagnostic.Append(launch.ErrorOperand.Bytes[..1]).Append(launch.ErrorFlag)
+                        .Append(launch.Error == ShellLaunchError.InvalidFlag ? ": invalid option\n"u8 : ": unsupported option\n"u8);
+                    if (launch.ErrorExitCode == 2)
+                        diagnostic.Append("Usage:\t"u8).Append(name).Append(" [option] -c command [argument ...]\n\t"u8)
+                            .Append(name).Append(" [option] script-file [argument ...]\n"u8);
+                    break;
+                case ShellLaunchError.InvalidSetOptionName:
+                    diagnostic.Append("line 0: "u8).Append(name).Append(": "u8).Append(launch.ErrorOperand.Bytes)
+                        .Append(": invalid option name\n"u8);
+                    break;
+                default:
+                    diagnostic.Append("line 0: "u8).Append(launch.ErrorOperand.Bytes)
+                        .Append(launch.Error == ShellLaunchError.InvalidOptionName
+                            ? ": invalid shell option name\n"u8 : ": option requires a name\n"u8);
+                    break;
+            }
             await WriteAsync(command.StdErr, diagnostic.ToMemory(), cancel).ConfigureAwait(false);
-            return new CommandExecutionResult.Completed(2);
+            return new CommandExecutionResult.Completed(launch.ErrorExitCode);
         }
         var reader = launch.ReaderIndex;
         if (reader >= arguments.Count)
-            return await ReportFailureAsync(launch.CommandString ? "-c: option requires an argument" : "expected -c or a script file", 2)
+            return await ReportFailureAsync("expected -c or a script file", 2)
                 .ConfigureAwait(false);
 
         ReadOnlyMemory<byte> source;

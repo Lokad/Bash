@@ -252,6 +252,44 @@ public sealed class ChildShellLaunchTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData("-z -c 'printf wrong'", 2, "bash: -z: invalid option\n", true)]
+    [InlineData("+fz -c 'printf wrong'", 2, "bash: +z: invalid option\n", true)]
+    [InlineData("-e +e -z -c 'printf wrong'", 2, "bash: -z: invalid option\n", true)]
+    [InlineData("-ez -c 'printf wrong'", 1, "bash: -z: invalid option\n", false)]
+    [InlineData("-Onullglob -c 'printf wrong'", 2, "bash: -g: invalid option\n", true)]
+    [InlineData("-eO missingopt -z -c 'printf wrong'", 1, "bash: -z: invalid option\n", false)]
+    [InlineData("-ecO missingopt", 1, "bash: -c: option requires an argument\n", false)]
+    [InlineData("-eO missingopt -o otheropt -c 'printf wrong'", 2, "bash: line 0: bash: otheropt: invalid option name\n", false)]
+    [InlineData("-OO missingopt otheropt -c 'printf wrong'", 2, "bash: line 0: missingopt: invalid shell option name\n", false)]
+    public async Task LaunchErrorsUseReachedOptionsAndPrecedeTheReader(
+        string arguments, int status, string diagnostic, bool showUsage)
+    {
+        await using var host = new TestHost();
+        const string usage = "Usage:\tbash [option] -c command [argument ...]\n\tbash [option] script-file [argument ...]\n";
+
+        var result = await host.RunAsync("bash " + arguments, CancellationToken.None);
+
+        Assert.Equal(status, result.ExitCode);
+        Assert.Empty(host.StandardOutput.Content.ToArray());
+        Assert.Equal(showUsage ? diagnostic + usage : diagnostic, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task EmptyPlusOptionGroupKeepsScanningBeforeTheFileOperand()
+    {
+        await using var host = new TestHost();
+        host.AddFile("/unit", "printf '%s:%s\\n' \"$0\" \"$1\"; false; printf wrong\n");
+
+        var result = await host.RunAsync("bash + -e ./unit -u", CancellationToken.None);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal("./unit:-u\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task SourceCallsProjectTheDefinitionPathAndCallLineThroughAFork()
     {

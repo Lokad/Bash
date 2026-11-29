@@ -9,11 +9,16 @@ internal readonly record struct ShellLaunchArguments(
     int ReaderIndex, bool CommandString, ShellOption EnabledOptions,
     ShellLaunchError Error, ShellValue ErrorOperand)
 {
+    internal int ErrorExitCode { get; init; }
+    internal byte ErrorFlag { get; init; }
+
     internal static ShellLaunchArguments Parse(IReadOnlyList<ShellValue> arguments)
     {
         var index = 0;
         var commandString = false;
         var enabledOptions = ShellOptions.Default;
+        ShellValue? invalidShoptName = null;
+        ShellLaunchArguments? unsupportedFlag = null;
         while (index < arguments.Count)
         {
             var group = arguments[index].Bytes.Span;
@@ -22,8 +27,7 @@ internal readonly record struct ShellLaunchArguments(
                 index++;
                 break;
             }
-            if (group.Length < 2 || group[0] is not ((byte)'-' or (byte)'+')
-                || group[1] is not ((byte)'o' or (byte)'O' or (byte)'c') && !ShellOptions.ShortSetFlags.Contains(group[1]))
+            if (group.IsEmpty || group[0] is not ((byte)'-' or (byte)'+') || group.StartsWith("--"u8))
                 break;
 
             var enable = group[0] == (byte)'-';
@@ -36,29 +40,57 @@ internal readonly record struct ShellLaunchArguments(
                     continue;
                 }
 
-                var option = ShellOptions.FindShortSetOption(flag);
+                ShellOption option;
                 if (flag is (byte)'o' or (byte)'O')
                 {
                     if (index == arguments.Count)
-                        return Failure(ShellLaunchError.MissingOptionName, spelling);
+                        return Failure(ShellLaunchError.MissingOptionName, spelling, 2);
                     var name = arguments[index++];
                     var setOptions = flag == (byte)'o';
                     option = ShellOptions.Find(name.Bytes.Span, setOptions);
                     if (option == ShellOption.None || !enable && (option & ShellOptions.Fixed) != 0)
-                        return Failure(setOptions ? ShellLaunchError.InvalidSetOptionName : ShellLaunchError.InvalidOptionName, name);
+                    {
+                        if (setOptions)
+                            return Failure(ShellLaunchError.InvalidSetOptionName, name, 2);
+                        // Bash checks collected shopt names after selecting its reader.
+                        invalidShoptName ??= name;
+                        continue;
+                    }
                 }
-                else if (option == ShellOption.None)
-                    return Failure(ShellLaunchError.InvalidFlag, spelling);
+                else
+                {
+                    option = ShellOptions.FindShortSetOption(flag);
+                    if (option == ShellOption.None)
+                    {
+                        // These Bash flags are outside the hosted profile. Keep reading so a
+                        // later malformed flag still gets the short-option diagnostic.
+                        if (!"hkmpsirlDCEHPT"u8.Contains(flag))
+                            return Failure(ShellLaunchError.InvalidFlag, spelling, EarlyErrorStatus()) with { ErrorFlag = flag };
+                        unsupportedFlag ??= Failure(ShellLaunchError.UnsupportedFlag, spelling, 2) with { ErrorFlag = flag };
+                        continue;
+                    }
+                }
 
                 enabledOptions = enable ? enabledOptions | option : enabledOptions & ~option;
             }
         }
 
+        if (commandString && index == arguments.Count)
+            return Failure(ShellLaunchError.MissingCommandString, ShellValue.Empty, EarlyErrorStatus());
+        if (invalidShoptName is { } invalid)
+            return Failure(ShellLaunchError.InvalidOptionName, invalid, 2);
+        if (unsupportedFlag is { } unavailable)
+            return unavailable;
         return new ShellLaunchArguments(index, commandString, enabledOptions, ShellLaunchError.None, ShellValue.Empty);
 
-        static ShellLaunchArguments Failure(ShellLaunchError error, ShellValue operand) =>
-            new(0, false, ShellOptions.Default, error, operand);
+        int EarlyErrorStatus() => (enabledOptions & ShellOption.Errexit) != 0 ? 1 : 2;
+
+        static ShellLaunchArguments Failure(ShellLaunchError error, ShellValue operand, int status) =>
+            new(0, false, ShellOptions.Default, error, operand) { ErrorExitCode = status };
     }
 }
 
-internal enum ShellLaunchError { None, MissingOptionName, InvalidOptionName, InvalidSetOptionName, InvalidFlag }
+internal enum ShellLaunchError
+{
+    None, MissingCommandString, MissingOptionName, InvalidOptionName, InvalidSetOptionName, InvalidFlag, UnsupportedFlag
+}

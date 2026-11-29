@@ -1184,8 +1184,12 @@ operand-free `set` and `declare -p` listings. They can
 be explicitly exported. An inherited list enables its recognized
 options in a fresh hosted launch after the leading launch options are
 applied. The supported `-a`, `+a`, `-e`, `+e`, `-f`, `+f`, `-n`, `+n`, `-t`, `+t`, `-u`, `+u`, `-v`, `+v`, `-B`, and `+B` flags and the
-`-o`/`+o` and `-O`/`+O` option-name pairs precede `-c` or a script operand. The
-application host supplies the selected source and positional parameters.
+`-o`/`+o` and `-O`/`+O` option-name pairs precede the command string or script
+operand. Short flags can be grouped, and each `o` or `O` in a group takes its
+name from the next argument. A bare `+` is an empty option group. A bare `-`
+or `--` ends option scanning. When `-c` or `+c` selects command-string mode,
+the next operand supplies the command text. The application host supplies the
+selected source and positional parameters.
 `$_` holds the last expanded argument of a completed simple command. A command
 without arguments records its name, and a command with only assignments or
 redirections records an empty value. Word and redirection expansion can read the
