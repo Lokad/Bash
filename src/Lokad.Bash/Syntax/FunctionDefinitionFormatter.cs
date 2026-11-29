@@ -10,8 +10,8 @@ namespace Lokad.Bash.Syntax;
 /// <summary>Renders retained syntax and its line layout without evaluation.</summary>
 internal static class FunctionDefinitionFormatter
 {
-    private enum Format { Display, Export, ImportValidation, ImportCoordinates, BraceSource, SubstitutionSource, SubstitutionWord, SubstitutionDisplay, SubstitutionDiagnostic, CaptureCoordinates, CaptureReader, BashCommand }
-    private enum CaptureSpelling { Source, Word, Display, Diagnostic }
+    private enum Format { Display, Export, ImportValidation, ImportCoordinates, BraceSource, SubstitutionSource, SubstitutionWord, SubstitutionDisplay, SubstitutionDiagnostic, Name, CaptureCoordinates, CaptureReader, BashCommand }
+    private enum CaptureSpelling { Source, Word, Display, Diagnostic, Name }
 
     /// <remarks>False leaves partial output; callers must discard it.</remarks>
     public static bool TryAppend(FunctionDefinition definition, ByteMemoryBuilder output) =>
@@ -44,6 +44,9 @@ internal static class FunctionDefinitionFormatter
     internal static bool TryAppendWordDisplay(Word word, IByteMemoryWriter output, IMemoryBudget? budget,
         CancellationToken cancellationToken) =>
         TryAppend(new Step.Word(word), output, budget, Format.SubstitutionDiagnostic, cancellationToken);
+
+    internal static bool TryAppendNameSpelling(Word word, IByteMemoryWriter output, IMemoryBudget? budget) =>
+        TryAppend(new Step.Word(word), output, budget, Format.Name, CancellationToken.None);
 
     internal static bool TryAppendBashCommand(ICommand command, ByteMemoryBuilder output, CancellationToken cancellationToken) =>
         TryAppend(new Step.Command(command, 0), output, output.Budget, Format.BashCommand, cancellationToken);
@@ -110,7 +113,7 @@ internal static class FunctionDefinitionFormatter
         IMemoryBudget? budget, CancellationToken cancellationToken, CaptureSpelling style)
     {
         if (substitution is CommandSubstitutionSyntax.Legacy legacy)
-            return style == CaptureSpelling.Word
+            return style is CaptureSpelling.Word or CaptureSpelling.Name
                 ? CommandSubstitutionScanner.TryAppendLegacyWordSpelling(legacy, output, cancellationToken)
                 : output.TryAppend(legacy.Spelling.AsSpan());
         var input = output as ISubstitutionSpellingWriter;
@@ -123,7 +126,7 @@ internal static class FunctionDefinitionFormatter
         bool AppendModern()
         {
             if (substitution is CommandSubstitutionSyntax.Parsed { AdjacentSpelling: { } spelling } adjacent
-                && (style is CaptureSpelling.Display or CaptureSpelling.Diagnostic || !adjacent.PreserveAdjacentOpening))
+                && (style is CaptureSpelling.Display or CaptureSpelling.Diagnostic or CaptureSpelling.Name || !adjacent.PreserveAdjacentOpening))
                 return output.TryAppend("$("u8) && AppendSpelling(spelling, 0, output, budget, cancellationToken, style)
                     && (spelling.EndsAtDecodedNul || output.TryAppend((byte)')'));
             if (substitution is CommandSubstitutionSyntax.Parsed parsed && CanRender(parsed, style))
@@ -134,6 +137,7 @@ internal static class FunctionDefinitionFormatter
                     {
                         CaptureSpelling.Display => Format.SubstitutionDisplay,
                         CaptureSpelling.Diagnostic => Format.SubstitutionDiagnostic,
+                        CaptureSpelling.Name => Format.Name,
                         CaptureSpelling.Word => Format.SubstitutionWord,
                         _ => Format.SubstitutionSource
                     }, cancellationToken)
@@ -165,7 +169,8 @@ internal static class FunctionDefinitionFormatter
 
     private static bool CanRender(CommandSubstitutionSyntax.Parsed parsed, CaptureSpelling style) =>
         style is CaptureSpelling.Source or CaptureSpelling.Word ? parsed.CanRenderBody
-            : parsed.CanDisplayBody || style == CaptureSpelling.Diagnostic && !parsed.PreserveAdjacentOpening && parsed.HasDiagnosticSpelling;
+            : parsed.CanDisplayBody || style is CaptureSpelling.Diagnostic or CaptureSpelling.Name
+                && !parsed.PreserveAdjacentOpening && parsed.HasDiagnosticSpelling;
 
     private static bool AppendSpelling(SourceSpelling spelling, int sourceOffset, IByteMemoryWriter output,
         IMemoryBudget? budget, CancellationToken cancellationToken, CaptureSpelling style)
@@ -204,13 +209,14 @@ internal static class FunctionDefinitionFormatter
         {
             Format.Display or Format.SubstitutionDisplay or Format.ImportValidation or Format.ImportCoordinates => CaptureSpelling.Display,
             Format.SubstitutionDiagnostic or Format.BashCommand => CaptureSpelling.Diagnostic,
+            Format.Name => CaptureSpelling.Name,
             Format.SubstitutionWord => CaptureSpelling.Word,
             _ => CaptureSpelling.Source
         };
         var substitutionSource = format is Format.SubstitutionSource or Format.SubstitutionWord or Format.SubstitutionDisplay
-            or Format.SubstitutionDiagnostic or Format.CaptureReader;
+            or Format.SubstitutionDiagnostic or Format.Name or Format.CaptureReader;
         var displayRedirections = display || substitutionSource || bashCommand;
-        var displayHereDocumentDelimiters = display || format is Format.SubstitutionDisplay or Format.SubstitutionDiagnostic;
+        var displayHereDocumentDelimiters = display || format is Format.SubstitutionDisplay or Format.SubstitutionDiagnostic or Format.Name;
         var inlineSource = format == Format.BraceSource || substitutionSource || bashCommand;
         var lines = output as LineCounter;
         var capture = format == Format.CaptureCoordinates;
@@ -654,7 +660,7 @@ internal static class FunctionDefinitionFormatter
                                 new Step.Redirections(redirected.Redirections, LeadingSpace: true, FirstElement: null));
                             break;
                         case NegatedCommand { Inner: TimedCommand { Inner: SimpleCommand { IsEmpty: true }, Spelling: TimingSpelling.AsEvaluated } timed }
-                            when captureSpelling == CaptureSpelling.Diagnostic:
+                            when captureSpelling is CaptureSpelling.Diagnostic or CaptureSpelling.Name:
                             if (!AppendTimingPrefix(timed.Portable, negated: true)) return false;
                             break;
                         case NegatedCommand negated when negated.Inner is TimedCommand { Spelling: not TimingSpelling.Omitted }

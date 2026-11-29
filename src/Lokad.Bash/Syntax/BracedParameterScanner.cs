@@ -303,15 +303,20 @@ internal static class BracedParameterScanner
                     }
                     if (nested.Kind == ShellNestedExpansionKind.Command
                         && (quotes != LexicalQuotes.Preserve || context.RetainSelectorQuoteDocuments && selectorDepth == 0)
-                        && context.TryGetCommandSubstitution(text, nestedStart, out var cached)
-                        && cached.Substitution is CommandSubstitutionSyntax.Parsed normalized)
+                        && context.TryGetCommandSubstitution(text, nestedStart, out var cached))
                     {
-                        if (quotes != LexicalQuotes.Preserve
-                            && (normalized.HasDiagnosticSpelling || selectorDepth == 0 && normalized.CanRenderBody))
-                            edits.AddCapture(context, nestedStart, cursor.Position, normalized);
-                        else if (quotes == LexicalQuotes.Preserve && context.RetainSelectorQuoteDocuments && capturePayload
-                            && normalized is { Script.HasHereDocuments: true, HasDecodedNulWord: false })
-                            edits.AddSelectorDocument(context, nestedStart, cursor.Position, normalized, CaptureDocumentRead.QuotedSelector);
+                        if (cached.Substitution is CommandSubstitutionSyntax.Parsed normalized)
+                        {
+                            if (quotes != LexicalQuotes.Preserve
+                                && (normalized.HasDiagnosticSpelling || selectorDepth == 0 && normalized.CanRenderBody))
+                                edits.AddCapture(context, nestedStart, cursor.Position, normalized);
+                            else if (quotes == LexicalQuotes.Preserve && context.RetainSelectorQuoteDocuments && capturePayload
+                                && normalized is { Script.HasHereDocuments: true, HasDecodedNulWord: false })
+                                edits.AddSelectorDocument(context, nestedStart, cursor.Position, normalized, CaptureDocumentRead.QuotedSelector);
+                        }
+                        else if (readsDollarQuotes && selectorDepth == 0
+                            && cached.Substitution is CommandSubstitutionSyntax.Legacy { RemovedLineContinuations: > 0 } legacy)
+                            edits.AddCapture(context, nestedStart, cursor.Position, legacy);
                     }
                     else if (quotes != LexicalQuotes.Preserve && (nested.Kind == ShellNestedExpansionKind.Arithmetic
                             || nested.Kind == ShellNestedExpansionKind.Parameter && selectorDepth != 0)

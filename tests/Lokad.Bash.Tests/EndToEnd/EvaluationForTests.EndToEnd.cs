@@ -184,6 +184,8 @@ public sealed class EvaluationForTestsEndToEnd
     [InlineData("prefix$({ printf x;   printf y; })", "prefix$({ printf x; printf y; })", 1)]
     [InlineData("prefix${hole:-${other:-$\\\n\"item\"}}", "prefix${hole:-${other:-\"item\"}}", 2)]
     [InlineData("prefix${hole:-'$\"item\"'}", "prefix${hole:-'$\"item\"'}", 1)]
+    [InlineData("prefix`printf a\\\nb`", "prefix`printf ab`", 2)]
+    [InlineData("prefix${hole:-`printf a\\\nb`}", "prefix${hole:-`printf ab`}", 2)]
     [InlineData("{", "{", 1)]
     public async Task InvalidLoopNamesReportUnexpandedSpelling(string token, string spelling, int line)
     {

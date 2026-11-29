@@ -690,23 +690,30 @@ internal sealed class Tokenizer
         name = null;
         var text = ShellSourceCursor.RemoveLineContinuations(_scanContext, _input[token.Token.Source]);
         var syntax = FunctionNameSyntax.Plain;
-        var cursor = new ShellSourceCursor(text, 0, new ShellScanContext { SyntaxMemory = _scanContext.SyntaxMemory });
-        while (!cursor.IsAtEnd)
+        var hasLegacyContinuation = false;
+        foreach (var part in token.Word.Parts)
         {
-            if (cursor.Current is (byte)'$' or (byte)'\'' or (byte)'"' or (byte)'\\')
+            switch (part)
             {
-                syntax |= FunctionNameSyntax.Invalid;
-                break;
+                case SourceWordPart { Kind: WordPartKind.Unquoted } source
+                    when !source.Source.AsSpan().ContainsAny("$'\"\\"u8):
+                    continue;
+                case CommandSubstitutionWordPart { Kind: WordPartKind.CommandSubstitution,
+                        Substitution: CommandSubstitutionSyntax.Legacy legacy }:
+                    hasLegacyContinuation |= legacy.RemovedLineContinuations > 0;
+                    continue;
+                default:
+                    syntax |= FunctionNameSyntax.Invalid;
+                    break;
             }
-            if (cursor.SkipNestedExpansion(BracedParameterRecognition.All) is not ShellNestedExpansionScan.Complete)
-                cursor.Advance();
+            break;
         }
 
         if (Parser.IsSupportedKeyword(text.AsSpan())
             || AssignmentWord.TrySplitOperand(text, _scanContext.SyntaxMemory, out var target, out _, out _)
                 && VariableReference.TryParseSource(target, _scanContext.SyntaxMemory, out _))
             syntax |= FunctionNameSyntax.KeywordOnly;
-        var canonical = syntax.HasFlag(FunctionNameSyntax.Invalid)
+        var canonical = hasLegacyContinuation || syntax.HasFlag(FunctionNameSyntax.Invalid)
             ? ReadNameSpelling(token, text, "Function name exceeds the output limit.")
             : text.ToValue();
         if (Error != null)
@@ -722,13 +729,12 @@ internal sealed class Tokenizer
 
     private ShellValue ReadNameSpelling(WordToken token, ShellSource text, string outputLimitError)
     {
-        if (!text.AsSpan().Contains((byte)'$')
+        if (!text.AsSpan().ContainsAny("$`"u8)
             || token.Word.Parts is [SourceWordPart { Kind: WordPartKind.Unquoted, SpellingCaptures: null } source]
                 && source.Source.Bytes.Equals(text.Bytes))
             return text.ToValue();
         var output = _scanContext.CreateBoundedByteBuilder(0, ByteMemoryBuilder.MaxMemoryBuilderBytes - 1);
-        if (FunctionDefinitionFormatter.TryAppendWordDisplay(token.Word, output, _scanContext.SyntaxMemory?.Budget,
-                CancellationToken.None))
+        if (FunctionDefinitionFormatter.TryAppendNameSpelling(token.Word, output, _scanContext.SyntaxMemory?.Budget))
             return ShellValue.FromBytes(output.ToMemory());
         RecordError(outputLimitError, token.Token.Source.Start.Value);
         return default;

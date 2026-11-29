@@ -33,6 +33,8 @@ public sealed class FunctionNameTestsEndToEnd
     [InlineData("shopt -u extquote\nfunction prefix\"${hole:-$\"part\"}\" { printf body; }\nprintf 'status=<%s>\\n' \"$?\"\n", "status=<1>\n", "line 2: `prefix\"${hole:-$\"part\"}\"': not a valid identifier\n", 0)]
     [InlineData("function prefix$(cat <<-'END'\n\t$\"part\"\n\tEND\n)suffix { printf body; }\nprintf 'status=<%s>\\n' \"$?\"\n", "status=<1>\n", "line 4: `prefix$(cat <<-'END'\n$\"part\"\nEND\n)suffix': not a valid identifier\n", 0)]
     [InlineData("a`printf effect`() { :; }; printf 'definition=%s\\n' \"$?\"; declare -F", "definition=0\ndeclare -f a`printf effect`\n", "", 0)]
+    [InlineData("function pre`printf a\\\nb`post { printf body; }\ndeclare -F\n'pre`printf ab`post'", "declare -f pre`printf ab`post\nbody", "", 0)]
+    [InlineData("function pre`printf a\\\\\nb`post { printf body; }\ndeclare -F", "declare -f pre`printf a\\\\\nb`post\n", "", 0)]
     [InlineData("1=x() { :; }; printf 'definition=%s\\n' \"$?\"; declare -F", "definition=0\ndeclare -f 1=x\n", "", 0)]
     [InlineData("a+b=c() { :; }; printf 'definition=%s\\n' \"$?\"; declare -F", "definition=0\ndeclare -f a+b=c\n", "", 0)]
     [InlineData("*() { :; }; printf 'definition=%s\\n' \"$?\"; declare -F", "definition=0\ndeclare -f *\n", "", 0)]
