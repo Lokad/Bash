@@ -266,6 +266,39 @@ public sealed class ByteHereDocumentTests
     }
 
     [Theory]
+    [InlineData("shopt -u extquote\n", "before $(printf '%s' \"${missing:-$'A\\nB'}\") after",
+        "before $'A\\nB' after\n")]
+    [InlineData("shopt -s extquote\n", "before $(shopt -u extquote\nprintf '%s' \"${missing:-$'A\\nB'}\") after",
+        "before $'A\\nB' after\n")]
+    [InlineData("shopt -u extquote\n", "before ${missing:-$(shopt -s extquote\nprintf '%s' \"${missing:-$'A\\nB'}\")} after",
+        "before A\nB after\n")]
+    [InlineData("shopt -s extquote\n", "$(shopt -u extquote; printf '%s' \"${missing:-$'A\\nB'}\")",
+        "A\nB\n")]
+    [InlineData("shopt -u extquote\n", "$(<\"${missing:-$'file'}\")", "authored\n")]
+    public async Task ModernHereDocumentCaptureUsesTheReachedQuoteMode(string prefix, string body, string expected)
+    {
+        var source = prefix + "cat <<END\n" + body + "\nEND\n";
+        foreach (var prepared in new[] { false, true })
+        {
+            var governor = new MemoryGovernor(1024 * 1024);
+            using var owner = governor.CreateScope();
+            await using var host = new TestHost { MemoryBudget = owner };
+            host.AddFile("/file", "plain\n");
+            host.AddFile("/$'file'", "authored\n");
+            var result = prepared
+                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+                : await host.RunAsync(source, CancellationToken.None);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(expected, host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.Content.ToArray());
+            Assert.Equal(0, host.OpenFileCount);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task EarlierOperandEffectsSurviveFailedHereDocumentSetup(bool prepared)

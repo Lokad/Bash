@@ -323,9 +323,9 @@ public sealed partial class Evaluation
         ShellSource source, ScopedEvaluation scope, ScriptExecutionKind kind, SyntaxDiagnosticOrigin diagnosticOrigin) =>
         EvaluateCommandUnitsAsync(source, scope, kind, diagnosticOrigin, 0);
 
-    // Bytes already decoded by the enclosing reader remain decoded in a modern capture.
+    // A modern capture without an authored reader keeps bytes already decoded by its enclosing reader.
     private bool MayNeedQuoteModeReread => _state.Script.ExtendedQuotesDisabled != ExtendedQuotesDisabled
-        && (_renderedCapture is not { } capture || _state.Script.ExtendedQuotesDisabled
+        && (_renderedCapture is not { } capture || capture.Script.Reader != null || _state.Script.ExtendedQuotesDisabled
             && (_captureMayNeedQuoteReread ??= capture.MayNeedExtendedQuoteReread(CancellationToken)));
 
     private bool AuthoredReaderMayNeedQuoteReread(ParsedScript.AuthoredReader reader, int start)
@@ -348,6 +348,10 @@ public sealed partial class Evaluation
         ScopedEvaluation scope) =>
         EvaluateAuthoredReaderAsync(input.DetachSource(owner.Budget), start,
             scope with { Context = scope.Context.WithSourceMemory(owner) });
+
+    private Task<EvaluationResult> RereadAuthoredReaderAsync(ParsedScript.AuthoredReader reader, int start,
+        ScopedEvaluation scope) =>
+        EvaluateAuthoredReaderAsync(reader.Source.Slice(0, reader.Content.End.Value), start, scope);
 
     private Task<EvaluationResult> EvaluateAuthoredReaderAsync(ShellSource source, int start, ScopedEvaluation scope)
     {

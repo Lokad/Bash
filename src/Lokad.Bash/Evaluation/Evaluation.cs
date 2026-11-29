@@ -689,7 +689,7 @@ public sealed partial class Evaluation : IFileTester
         }
         if (MayNeedQuoteModeReread)
         {
-            if (CaptureUsesRenderedReader)
+            if (CaptureUsesRenderedReader && authoredReader == null)
             {
                 var owner = CreateRenderedReaderOwner(scope);
                 try
@@ -701,7 +701,7 @@ public sealed partial class Evaluation : IFileTester
                 finally { owner.Release(); }
             }
             if (authoredReader != null && AuthoredReaderMayNeedQuoteReread(authoredReader, authoredReader.Content.Start.Value))
-                return await EvaluateAuthoredReaderAsync(authoredReader.Source, authoredReader.Content.Start.Value, scope)
+                return await RereadAuthoredReaderAsync(authoredReader, authoredReader.Content.Start.Value, scope)
                     .ConfigureAwait(false);
         }
         if (_state.CommandLaunchEnvironment != EvaluationState.LaunchEnvironment.Pipeline && script.Commands is [var unit]
@@ -719,8 +719,8 @@ public sealed partial class Evaluation : IFileTester
                 _state.CommandNumber++;
             var result = await EvaluateCommandAsync(command, scope, negated: false, authoredReader,
                 readerUnit: command is ListCommand ? -1 : 0,
-                renderedReader: CaptureUsesRenderedReader && command is ListCommand
-                    && (script.ExtendedQuotesDisabled || authoredReader == null && script.RenderedLineBreaks != 0) ? script : null)
+                renderedReader: CaptureUsesRenderedReader && authoredReader == null && command is ListCommand
+                    && (script.ExtendedQuotesDisabled || script.RenderedLineBreaks != 0) ? script : null)
                 .ConfigureAwait(false);
             var completedUnit = result.Flow == FlowControlKind.None;
 

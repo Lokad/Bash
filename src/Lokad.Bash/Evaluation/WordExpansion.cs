@@ -982,8 +982,7 @@ internal static partial class WordExpansion
             if (value == (byte)'`' && (reader != SegmentReader.TracePrefix || index + 1 < length)
                 && quoteContext is ExpansionQuoteContext.Unquoted or ExpansionQuoteContext.HereDocument)
             {
-                var legacyStatus = ScanCommandSubstitution(content, index, scope.Effects.Memory.Workspace,
-                    scope.ExpansionOrigin, readPromptSubstitution: false,
+                var legacyStatus = ScanCommandSubstitution(content, index, scope, readPromptSubstitution: false,
                     out var legacyScript, out var legacyEndIndex, out var legacyError);
                 if (legacyStatus == ShellScanStatus.Complete)
                 {
@@ -1145,8 +1144,8 @@ internal static partial class WordExpansion
             ParserFailure? commandError = null;
             var endIndex = index;
             var commandStatus = arithmeticStatus == ShellScanStatus.NotFound
-                ? ScanCommandSubstitution(content, index, scope.Effects.Memory.Workspace,
-                    scope.ExpansionOrigin, reader == SegmentReader.TracePrefix, out script, out endIndex, out commandError)
+                ? ScanCommandSubstitution(content, index, scope, reader == SegmentReader.TracePrefix,
+                    out script, out endIndex, out commandError)
                 : ShellScanStatus.NotFound;
             if (commandStatus == ShellScanStatus.Complete)
             {
@@ -1279,7 +1278,8 @@ internal static partial class WordExpansion
                 {
                     parameterScan = quoteContext == ExpansionQuoteContext.HereDocument
                         ? CreateHereDocumentScanContext() : CreateExpansionScanContext(scope);
-                    parameterScan.ExtendedQuotesDisabled = syntax is { ExtendedQuotesDisabled: true };
+                    if (syntax != null)
+                        parameterScan.ExtendedQuotesDisabled = syntax.ExtendedQuotesDisabled;
                     checkArithmeticComments = ArithmeticExpansionScanner.HasPossibleExpansionComment(content.AsSpan());
                 }
                 parameterScan.ReadArithmeticExpansionComments = checkArithmeticComments;
@@ -1426,6 +1426,7 @@ internal static partial class WordExpansion
         {
             SyntaxMemory = scope.Effects.Memory.Workspace,
             LegacyOrigin = LegacySubstitutionOrigin.HereDocument,
+            ExtendedQuotesDisabled = HereDocumentCaptureDisablesExtendedQuotes(scope),
             ReadHereDocumentArithmeticDelimiters = true
         };
 
@@ -1535,8 +1536,7 @@ internal static partial class WordExpansion
     private static ShellScanStatus ScanCommandSubstitution(
         ShellSource content,
         int startIndex,
-        MemoryCapacity memory,
-        LegacySubstitutionOrigin legacyOrigin,
+        ScopedEvaluation scope,
         bool readPromptSubstitution,
         out CommandSubstitutionSyntax? script,
         out int endIndex,
@@ -1544,13 +1544,17 @@ internal static partial class WordExpansion
     {
         var context = new ShellScanContext
         {
-            SyntaxMemory = memory,
-            LegacyOrigin = legacyOrigin,
+            SyntaxMemory = scope.Effects.Memory.Workspace,
+            LegacyOrigin = scope.ExpansionOrigin,
+            ExtendedQuotesDisabled = HereDocumentCaptureDisablesExtendedQuotes(scope),
             ReadPromptSubstitution = readPromptSubstitution,
             RetainCaptureEofDelimiter = readPromptSubstitution
         };
         return CommandSubstitutionScanner.ScanParsed(context, content, startIndex, doubleQuoted: false, out endIndex, out script, out error);
     }
+
+    private static bool HereDocumentCaptureDisablesExtendedQuotes(ScopedEvaluation scope) =>
+        scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument && scope.Effects.ExtendedQuotesDisabled;
 
     internal static async Task<ExpandedWord> ExpandExpressionAsync(
         ShellSource expression,

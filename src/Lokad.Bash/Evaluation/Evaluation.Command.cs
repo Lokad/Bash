@@ -336,7 +336,7 @@ public sealed partial class Evaluation
                                 var start = unitReader.Unit(nextReaderUnit).Start.Value;
                                 if (AuthoredReaderMayNeedQuoteReread(unitReader, start))
                                 {
-                                    var remaining = await EvaluateAuthoredReaderAsync(unitReader.Source, start, listScope)
+                                    var remaining = await RereadAuthoredReaderAsync(unitReader, start, listScope)
                                         .ConfigureAwait(false);
                                     return ApplyNegation(remaining, listNegated);
                                 }
