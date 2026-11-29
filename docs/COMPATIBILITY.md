@@ -992,7 +992,10 @@ body's physical lines. The echo includes the string reader's synthetic
 byte when it escapes EOF. Modern capture expansion can echo a document
 again during brace scanning, quote extraction and reached parameter or
 capture reads. A parameter branch can echo a document while leaving the
-capture unexecuted.
+capture unexecuted. In an expanding here-document, a selected parameter
+operand echoes its authored capture documents during preparation.
+Parenthesized arithmetic also echoes during the reached operand read.
+Each echo uses the stderr mapping active at that point.
 
 `set -x` and `set -o xtrace` trace subsequent reached commands. The trace
 includes expanded arguments, assignment records and reached structured

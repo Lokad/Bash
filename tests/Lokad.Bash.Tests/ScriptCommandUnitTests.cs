@@ -404,6 +404,65 @@ public sealed class ScriptCommandUnitTests
             Assert.Empty(host.CaptureEntries());
     }
 
+    [Theory]
+    [InlineData("${missing:-CAPTURE}", 3, "1", true)]
+    [InlineData("${missing:-${inner:-\"CAPTURE\"}}", 5, "1", true)]
+    [InlineData("${tag:+CAPTURE}", 3, "1", true)]
+    [InlineData("${missing:=CAPTURE}", 3, "1", true)]
+    [InlineData("${tag:-CAPTURE}", 1, "kept", false)]
+    [InlineData("$(( CAPTURE + 1 ))", 2, "2", true)]
+    [InlineData("$[ CAPTURE + 1 ]", 1, "2", true)]
+    [InlineData("${missing:-$(( CAPTURE + 1 ))}", 4, "2", true)]
+    public async Task VerboseHereDocumentReadsFollowEachReachedOperand(
+        string word, int copies, string expected, bool runs)
+    {
+        const string Capture = "$(printf 'ran\\n' >&2; printf A >>events; read -r item <<-INNER\n\t1\n\tINNER\nprintf '%s' \"$item\")";
+        const string DocumentEcho = "\t1\n\tINNER\n";
+        var script = "tag=kept\nset -v; read -r line <<OUTER; set +v\n"
+            + word.Replace("CAPTURE", Capture, StringComparison.Ordinal)
+            + "\nOUTER\nprintf '%s' \"$line\"\n";
+        foreach (var prepared in new[] { false, true })
+        {
+            await using var host = new TestHost();
+            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+            Assert.Equal(0, status);
+            Assert.Equal(expected, host.StandardOutput.TextContent);
+            Assert.Equal(string.Concat(Enumerable.Repeat(DocumentEcho, copies)) + (runs ? "ran\n" : ""),
+                host.StandardError.TextContent);
+            if (runs)
+                Assert.Equal("A", host.ReadFile("/events"));
+            else
+                Assert.Empty(host.CaptureEntries());
+            Assert.Equal(0, host.OpenFileCount);
+        }
+    }
+
+    [Fact]
+    public async Task VerboseSelectedHereDocumentOperandEchoesItsCapturesInSourceOrder()
+    {
+        const string Left = "$(printf 'left\\n' >&2; printf A >>events; cat <<ONE\nleft body\nONE\n)";
+        const string Right = "$(printf 'right\\n' >&2; printf B >>events; cat <<TWO\nright body\nTWO\n)";
+        const string First = "left body\nONE\n";
+        const string Second = "right body\nTWO\n";
+        const string Script = "set -v; read -r line 2>report <<OUTER; set +v\n"
+            + "${missing:-" + Left + "-" + Right + "}\nOUTER\nprintf '%s' \"$line\"\n";
+        foreach (var prepared in new[] { false, true })
+        {
+            await using var host = new TestHost();
+            var status = prepared ? (await EndToEndHarness.RunScriptAsync(Script, host)).ExitCode
+                : (await host.RunAsync(Script, CancellationToken.None)).ExitCode;
+
+            Assert.Equal(0, status);
+            Assert.Equal("left body-right body", host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.TextContent);
+            Assert.Equal(First + Second + First + Second + First + "left\n" + Second + "right\n", host.ReadFile("/report"));
+            Assert.Equal("AB", host.ReadFile("/events"));
+            Assert.Equal(0, host.OpenFileCount);
+        }
+    }
+
     [Fact]
     public async Task VerboseReadsTheFullOffendingLineBeforeReportingSyntax()
     {

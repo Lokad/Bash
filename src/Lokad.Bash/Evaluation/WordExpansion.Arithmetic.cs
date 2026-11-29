@@ -11,15 +11,15 @@ internal static partial class WordExpansion
     /// <summary>Expands direct selectors before numeric writes, retaining their source and literal result.</summary>
     internal static Task<ArithmeticOperand?> PrepareArithmeticAsync(
         ShellSource source, ScopedEvaluation scope, ExpansionPurpose purpose) =>
-        PrepareArithmeticAsync(source, null, scope, purpose, null);
+        PrepareArithmeticAsync(source, null, scope, purpose, null, echoCaptureRead: false);
 
     internal static Task<ArithmeticOperand?> PrepareArithmeticAsync(
         ArithmeticSource syntax, ScopedEvaluation scope, ExpansionPurpose purpose) =>
-        PrepareArithmeticAsync(syntax.Source, syntax, scope, purpose, null);
+        PrepareArithmeticAsync(syntax.Source, syntax, scope, purpose, null, echoCaptureRead: false);
 
     private static async Task<ArithmeticOperand?> PrepareArithmeticAsync(
         ShellSource source, ArithmeticSource? syntax, ScopedEvaluation scope, ExpansionPurpose purpose,
-        ShellScanContext? scanContext)
+        ShellScanContext? scanContext, bool echoCaptureRead)
     {
         scope.Effects.CancellationToken.ThrowIfCancellationRequested();
         if (!scope.CanExpand)
@@ -32,7 +32,11 @@ internal static partial class WordExpansion
         // Bash expands the whole arithmetic word if any of these bytes require expansion.
         var expandSubscripts = source.AsSpan().IndexOfAny("$`~\u0001"u8) >= 0;
         scanContext ??= CreateExpansionScanContext(scope, syntax is { ExtendedQuotesDisabled: true });
+        if (echoCaptureRead)
+            scanContext.PreserveDelimiterLookahead = true;
         var word = Tokenizer.ReadArithmeticWord(source, GetOperandSyntax(purpose), scanContext);
+        if (echoCaptureRead)
+            await EchoScannedCaptureDocumentsAsync(source, scanContext, scope).ConfigureAwait(false);
         using var bytes = new ByteMemoryBuilder(0, budget.Workspace);
         Dictionary<int, ArithmeticOperand.Subscript>? subscripts = null;
         var firstPart = 0;

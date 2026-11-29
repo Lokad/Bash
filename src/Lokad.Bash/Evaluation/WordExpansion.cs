@@ -1114,11 +1114,12 @@ internal static partial class WordExpansion
                     return null;
                 }
                 var arithmetic = prepared?.Operand;
+                var arithmeticSource = arithmetic?.Source ?? expression;
                 if (arithmetic is not { DirectOperand: not null }
-                    && ArithmeticExpansionScanner.HasMissingCloserInOperandQuotes(arithmetic?.Source ?? expression,
+                    && ArithmeticExpansionScanner.HasMissingCloserInOperandQuotes(arithmeticSource,
                         skipLegacyCaptures: bracketed, scope.Effects.Memory.Workspace))
                 {
-                    var spelling = bracketed ? content : arithmetic?.Source ?? expression;
+                    var spelling = bracketed ? content : arithmeticSource;
                     await ReportWordSyntaxAsync(spelling.ToValue(), WordSyntaxFailure.MissingArithmeticParenthesis, scope,
                             hereDocument: quoteContext == ExpansionQuoteContext.HereDocument).ConfigureAwait(false);
                     return null;
@@ -1129,16 +1130,12 @@ internal static partial class WordExpansion
                     PreserveCommandSubstitutionSpelling = false,
                     ExpansionWord = bracketed && quoteContext != ExpansionQuoteContext.DoubleQuoted ? null : scope.ExpansionWord
                 };
-                long? result;
-                if (arithmetic != null)
-                    result = await ExpandArithmeticOperandAsync(arithmetic, operandScope, ExpansionPurpose.ArithmeticSource).ConfigureAwait(false);
-                else
-                {
-                    result = await ExpandArithmeticOperandAsync(expression, operandScope, ExpansionPurpose.ArithmeticSource,
-                            ShellValue.Empty, syntax is { ExtendedQuotesDisabled: true }
-                                ? CreateExpansionScanContext(operandScope, extendedQuotesDisabledAtRead: true) : null)
-                        .ConfigureAwait(false);
-                }
+                var arithmeticScan = arithmetic == null && syntax is { ExtendedQuotesDisabled: true }
+                    ? CreateExpansionScanContext(operandScope, extendedQuotesDisabledAtRead: true) : null;
+                var echoCaptureRead = !bracketed && scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument
+                    && !scope.PreserveCommandSubstitutionSpelling && scope.Effects.CanEchoCaptureSource;
+                var result = await ExpandArithmeticOperandAsync(arithmeticSource, arithmetic, operandScope,
+                    ExpansionPurpose.ArithmeticSource, ShellValue.Empty, arithmeticScan, echoCaptureRead).ConfigureAwait(false);
                 if (result is { } number)
                     output.AppendIntegerExpansion(number, allowWordSplitting, globQuoted);
                 index = arithmeticEnd;
@@ -1476,22 +1473,20 @@ internal static partial class WordExpansion
     }
 
     /// <summary>Expands an arithmetic operand once, preserving its writes and first failure.</summary>
-    private static async Task<long?> ExpandArithmeticOperandAsync(
+    private static Task<long?> ExpandArithmeticOperandAsync(
         ShellSource expression, ScopedEvaluation scope, ExpansionPurpose purpose, ShellValue command,
-        ShellScanContext? scanContext)
-    {
-        var preparation = scope with { InTraceOperand = scope.InTracePrefix };
-        var operand = await PrepareArithmeticAsync(expression, null, preparation, purpose, scanContext).ConfigureAwait(false);
-        return operand == null ? null : await EvaluateArithmeticAsync(operand, scope, ArithmeticFailureMode.Expansion, command)
-            .ConfigureAwait(false);
-    }
+        ShellScanContext? scanContext) =>
+        ExpandArithmeticOperandAsync(expression, null, scope, purpose, command, scanContext, echoCaptureRead: false);
 
     private static async Task<long?> ExpandArithmeticOperandAsync(
-        ArithmeticSource expression, ScopedEvaluation scope, ExpansionPurpose purpose)
+        ShellSource expression, ArithmeticSource? syntax, ScopedEvaluation scope, ExpansionPurpose purpose,
+        ShellValue command, ShellScanContext? scanContext, bool echoCaptureRead)
     {
         var preparation = scope with { InTraceOperand = scope.InTracePrefix };
-        var operand = await PrepareArithmeticAsync(expression, preparation, purpose).ConfigureAwait(false);
-        return operand == null ? null : await EvaluateArithmeticAsync(operand, scope, ArithmeticFailureMode.Expansion).ConfigureAwait(false);
+        var operand = await PrepareArithmeticAsync(expression, syntax, preparation, purpose, scanContext, echoCaptureRead)
+            .ConfigureAwait(false);
+        return operand == null ? null : await EvaluateArithmeticAsync(operand, scope, ArithmeticFailureMode.Expansion, command)
+            .ConfigureAwait(false);
     }
 
     private static async Task ExpandCommandSubstitutionAsync(
@@ -1596,13 +1591,15 @@ internal static partial class WordExpansion
         if (expression.Length == 0)
             return null;
 
+        var hereDocument = quoteContext == ExpansionQuoteContext.HereDocument;
         var inheritedQuotes = quoteContext != ExpansionQuoteContext.Unquoted;
-        if (inheritedQuotes && !scope.PreserveCommandSubstitutionSpelling && scope.Effects.CanEchoCaptureSource)
+        if (inheritedQuotes && (!hereDocument || scope.ExpansionOrigin != LegacySubstitutionOrigin.HereDocument)
+            && !scope.PreserveCommandSubstitutionSpelling && scope.Effects.CanEchoCaptureSource)
             await EchoScannedCaptureDocumentsAsync(expression, scanContext, scope).ConfigureAwait(false);
-        var word = quoteContext == ExpansionQuoteContext.HereDocument ? null
+        var word = hereDocument ? null
             : Tokenizer.ReadExpansionWord(expression, GetOperandSyntax(purpose),
                 quoteContext == ExpansionQuoteContext.Unquoted ? ShellQuoteKind.None : ShellQuoteKind.Double, scanContext);
-        var assigningHereDocument = quoteContext == ExpansionQuoteContext.HereDocument && enclosingWord != null;
+        var assigningHereDocument = hereDocument && enclosingWord != null;
         var builder = new ExpandedWordBuilder(
             scope.Variables, scope.Effects.Memory, purpose, implicitEmptyPolicy, scope.Effects.CancellationToken)
         {
@@ -1634,15 +1631,20 @@ internal static partial class WordExpansion
         return builder;
     }
 
-    private static Task ExpandHereDocumentOperandAsync(ShellSource expression, ShellScanContext scanContext,
+    private static async Task ExpandHereDocumentOperandAsync(ShellSource expression, ShellScanContext scanContext,
         ScopedEvaluation scope, ExpandedWordBuilder builder)
     {
-        if (scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument && expression.AsSpan().Contains((byte)'"')
-            && expression.AsSpan().ContainsAny("$\\"u8))
-            expression = RemoveQuotes(expression, scanContext, scope);
-        return ExpandSegmentAsync(expression, syntax: null, scope with { InTraceOperand = scope.InTracePrefix }, builder,
+        if (scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument)
+        {
+            if (!scope.PreserveCommandSubstitutionSpelling && scope.Effects.CanEchoCaptureSource)
+                await EchoScannedCaptureDocumentsAsync(expression, scanContext, scope).ConfigureAwait(false);
+            if (expression.AsSpan().Contains((byte)'"') && expression.AsSpan().ContainsAny("$\\"u8))
+                expression = RemoveQuotes(expression, scanContext, scope);
+        }
+        await ExpandSegmentAsync(expression, syntax: null, scope with { InTraceOperand = scope.InTracePrefix }, builder,
             allowWordSplitting: false, globQuoted: true, ExpansionQuoteContext.HereDocument, new WordPosition(0, 0),
-            assignment: null, originalWord: null, SegmentReader.HereDocumentOperand, inheritAssignmentTildes: false);
+            assignment: null, originalWord: null, SegmentReader.HereDocumentOperand, inheritAssignmentTildes: false)
+            .ConfigureAwait(false);
 
         static ShellSource RemoveQuotes(ShellSource source, ShellScanContext scanned, ScopedEvaluation scope)
         {
