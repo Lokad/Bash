@@ -104,17 +104,19 @@ public sealed class ErrexitTests
     [Fact]
     public async Task ShoptListingRetainsItsBytesWhenBatchAdmissionIsRefused()
     {
-        const string expected = "shopt -u cdable_vars\nshopt -u dotglob\nshopt -u failglob\n"
-            + "shopt -s globskipdots\nshopt -u globstar\nshopt -u inherit_errexit\nshopt -u localvar_inherit\n"
-            + "shopt -u nocaseglob\nshopt -u nocasematch\nshopt -u nullglob\nshopt -s patsub_replacement\n"
-            + "shopt -s promptvars\nshopt -u shift_verbose\nshopt -s sourcepath\nshopt -u xpg_echo\n";
+        var entries = ShellOptions.Names(setOptions: false);
+        var expected = string.Concat(entries.Select(static entry =>
+        {
+            var flag = (ShellOptions.Default & entry.Option) == 0 ? "-u" : "-s";
+            return $"shopt {flag} {entry.Name.ToUtf8String()}\n";
+        }));
         var expectedBytes = ShellValue.FromText(expected).Bytes.ToArray();
         var batch = await ReadListingAsync(1024 * 1024);
         Assert.Equal(expectedBytes, Assert.Single(batch.Writes));
 
         // Leave room for an individual row and its buffer growth below the listing's full size.
         var limited = await ReadListingAsync(batch.FirstWriteBytes - expectedBytes.Length + 96);
-        Assert.Equal(15, limited.Writes.Count);
+        Assert.Equal(entries.Count, limited.Writes.Count);
         Assert.Equal(expectedBytes, limited.Writes.SelectMany(static bytes => bytes).ToArray());
 
         static async Task<(List<byte[]> Writes, long FirstWriteBytes)> ReadListingAsync(long limit)

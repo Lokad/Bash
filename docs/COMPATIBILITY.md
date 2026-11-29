@@ -931,7 +931,7 @@ followed by usage. It returns status 2 during validation or status 1
 during application, preserving any changes already applied. After `-`,
 `--`, or the first positional operand, `--help` is a positional argument.
 
-`shopt` inspects and changes `cdable_vars`, `dotglob`, `failglob`, `globskipdots`, `globstar`,
+`shopt` inspects and changes `cdable_vars`, `dotglob`, `execfail`, `failglob`, `globskipdots`, `globstar`,
 `inherit_errexit`, `localvar_inherit`, `nocaseglob`, `nocasematch`, `nullglob`,
 `patsub_replacement`, `promptvars`, `shift_verbose`, `sourcepath`, and `xpg_echo`.
 `-p` prints reusable settings and `-q` suppresses listing output.
@@ -1308,6 +1308,13 @@ During option scanning, `--help` writes the builtin synopsis and returns 2.
 It returns 2 silently with closed stdout. After `--` or the first name,
 `--help` is an ordinary name.
 
+With `shopt -s execfail`, a failed host launch through `exec` returns its
+launch status to the current shell. Ordinary tested-command and errexit rules
+apply. A completed host command still replaces the shell, and a failed launch
+in a subshell, command substitution or pipeline stage ends that shell.
+Redirections on direct `exec` and `command exec` remain in effect after a
+failed launch returns. `builtin exec` restores its command redirections.
+
 `help` reports the reached line and any active source filename for an invalid
 option, an unmatched topic, or a failed topic write.
 
@@ -1551,10 +1558,10 @@ keyword such as `then`, `do`, `fi`, `done` or `esac`. The last command in a list
 or pipeline supplies that boundary. A simple command or a trailing redirection
 needs a separator before these tokens.
 
-Out of scope: interactive prompts/history/completion, aliases, background execution,
-job/process-group control, OS signal handling, process substitution, `coproc`,
-`select`, network redirection devices, `ulimit`, `umask` and shell option toggles
-other than errexit.
+Interactive prompts, history, completion, aliases, background execution,
+job and process-group control, OS signal handling, process substitution,
+`coproc`, `select`, network redirection devices, `ulimit` and `umask` are
+outside the supported profile.
 The runtime does not import process environment variables or startup files.
 
 Both function-definition forms require a compound command body. In `function name`,

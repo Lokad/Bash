@@ -36,7 +36,8 @@ internal enum ShellOption
     NoCaseMatch = 2097152,
     GlobSkipDots = 4194304,
     PromptVariables = 8388608,
-    CdableVariables = 16777216
+    CdableVariables = 16777216,
+    ExecFail = 33554432
 }
 
 internal static class ShellOptions
@@ -71,6 +72,7 @@ internal static class ShellOptions
     [
         new(ShellValue.FromText("cdable_vars"), ShellOption.CdableVariables),
         new(ShellValue.FromText("dotglob"), ShellOption.Dotglob),
+        new(ShellValue.FromText("execfail"), ShellOption.ExecFail),
         new(ShellValue.FromText("failglob"), ShellOption.Failglob),
         new(ShellValue.FromText("globskipdots"), ShellOption.GlobSkipDots),
         new(ShellValue.FromText("globstar"), ShellOption.Globstar),

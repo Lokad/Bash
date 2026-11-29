@@ -2071,15 +2071,20 @@ public sealed partial class Evaluation : IFileTester
                     EvaluationResult.FromExitCode(execution.ShellExitCode),
                     false)
                 .ConfigureAwait(false);
-            // Name lookup fails before exec resets traps; explicit paths reach the exec attempt with traps reset.
-            if (executable.Completion == CommandCompletion.ExitEvaluation && !commandName.Contains('/')
+            if (executable.Completion == CommandCompletion.ExitEvaluation
                 && execution is CommandExecutionResult.NotFound or CommandExecutionResult.NotExecutable)
             {
-                using var bindings = prefixNames == null ? null
-                    : new Variables.CommandBindings(scope.Variables, commandVars, prefixNames,
-                        _state.SuppressTemporaryLookup, Memory, _cancellationToken);
-                bindings?.ActivateGlobIgnorePrefix();
-                commandResult = await RunExitTrapAsync(scope, EvaluationResult.Exit(commandResult.ExitCode)).ConfigureAwait(false);
+                if (ReturnsFromFailedExec)
+                    return commandResult;
+                // Name lookup fails before exec resets traps; explicit paths reach the exec attempt with traps reset.
+                if (!commandName.Contains('/'))
+                {
+                    using var bindings = prefixNames == null ? null
+                        : new Variables.CommandBindings(scope.Variables, commandVars, prefixNames,
+                            _state.SuppressTemporaryLookup, Memory, _cancellationToken);
+                    bindings?.ActivateGlobIgnorePrefix();
+                    commandResult = await RunExitTrapAsync(scope, EvaluationResult.Exit(commandResult.ExitCode)).ConfigureAwait(false);
+                }
             }
             return CompleteCommandResult(commandResult, executable.Completion, commandInvoked: true);
         }

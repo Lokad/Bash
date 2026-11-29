@@ -177,6 +177,45 @@ public sealed class EvaluationCommandResolutionTestsEndToEnd
     }
 
     [Theory]
+    [InlineData("exec missing", "<127:127>", 0, "line 3: exec: missing: not found\n")]
+    [InlineData("exec ./dir", "<126:126>", 0,
+        "line 3: /dir: Is a directory\nline 3: exec: /dir: cannot execute: Is a directory\n")]
+    [InlineData("exec sh -c 'exit 127'", "", 127, "")]
+    [InlineData("(exec missing; printf inner)", "<127:127>", 0, "line 3: exec: missing: not found\n")]
+    [InlineData("! exec missing", "<0:127>", 0, "line 3: exec: missing: not found\n")]
+    [InlineData("set -e; exec missing", "<127>", 127, "line 3: exec: missing: not found\n")]
+    public async Task Evaluation_ExecfailReturnsOnlyFromFailedLaunchesInTheCurrentShell(
+        string command, string output, int status, string error)
+    {
+        await using var host = EndToEndHarness.BuildTree(["/dir"], []);
+        var result = await host.RunAsync("shopt -s execfail\ntrap 'printf \"<%s>\" \"$?\"' EXIT\n" + command
+            + "\nprintf '<%s:%s>' \"$?\" \"${PIPESTATUS[*]}\"\ntrap - EXIT", CancellationToken.None);
+
+        Assert.Equal(status, result.ExitCode);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(error, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("exec", "", "<127>")]
+    [InlineData("command exec", "", "<127>")]
+    [InlineData("builtin exec", "<127>", "")]
+    public async Task Evaluation_ExecfailHonorsEachWrapperRedirectionLifetime(string invocation, string output, string recorded)
+    {
+        await using var host = new TestHost();
+        var result = await host.RunAsync("shopt -s execfail\n" + invocation
+            + " missing >record 2>reason\nprintf '<%s>' \"$?\"", CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(recorded, host.ReadFile("/record"));
+        Assert.Equal("line 2: exec: missing: not found\n", host.ReadFile("/reason"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Evaluation_DirectExecUsesTheWorkingDirectoryAndRedirectedStderr(bool prepared)

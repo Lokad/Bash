@@ -278,7 +278,9 @@ public sealed partial class Evaluation
             selected,
             executionOptions,
             completion,
-            RedirectionLifetime.Command);
+            completion == CommandCompletion.ExitEvaluation && allowsPersistentRedirections
+                && selected is CommandResolution.Host && ReturnsFromFailedExec
+                ? RedirectionLifetime.Evaluation : RedirectionLifetime.Command);
 
         PreparedCommand.Terminal InvalidOption(BuiltinKind kind, byte option) =>
             OptionFailure(kind, ShellValue.FromBytes(new[] { (byte)'-', option }), "invalid option");
@@ -327,4 +329,5 @@ public sealed partial class Evaluation
         }
     }
 
+    private bool ReturnsFromFailedExec => _state.ForkKind == null && _state.HasOption(ShellOption.ExecFail);
 }
