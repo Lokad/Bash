@@ -102,11 +102,11 @@ internal readonly struct RegexOperandQuoting
 
     /// <summary>Appends the operand, creating a matching buffer only when its bytes need editing.</summary>
     internal void Append(ref ByteMemoryBuilder? output, EvaluationMemory memory, bool forMatching,
-        out List<int>? quotedClosers)
+        out List<int>? bracketBackslashes)
     {
         var bytes = Value.Bytes.Span;
         var token = memory.CancellationToken;
-        quotedClosers = null;
+        bracketBackslashes = null;
         var copied = 0;
         for (var offset = 0; offset < bytes.Length;)
         {
@@ -121,33 +121,29 @@ internal readonly struct RegexOperandQuoting
                     if (!Punctuation.Contains(value))
                         continue;
                     var activity = _activity == null ? Quoted : _activity[index];
-                    var escape = activity == Quoted && value is not ((byte)']' or (byte)'}')
-                        || forMatching && activity == QuotedBracketMember && value == (byte)'\\';
-                    // .NET can consume an active backslash together with the next member.
-                    // Preserve the member when quote projection removes the next escape.
-                    var preserveBackslash = forMatching && _activity != null
-                        && (activity == QuotedBracketMember || activity == Quoted && value == (byte)']')
-                        && HasUnpairedBackslash(bytes, _activity, index, token);
-                    if (preserveBackslash && value == (byte)']')
+                    if (forMatching && _activity != null && _firstOpen >= 0 && _firstOpen < index
+                        && (activity == QuotedBracketMember || activity == Quoted && value == (byte)']'))
                     {
-                        // The rendered regex decides whether the backslash is inside a bracket.
-                        if (_firstOpen >= 0 && _firstOpen < index)
+                        var literalBackslash = activity == QuotedBracketMember && value == (byte)'\\';
+                        var precedingBackslash = HasUnpairedBackslash(bytes, _activity, index, token);
+                        if (literalBackslash || precedingBackslash)
                         {
+                            // Keep atom text intact until the rendered pattern's bracket walk.
                             var offsetInPattern = (output?.Length ?? 0) + (long)(index - copied);
                             if (offsetInPattern >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
                                 throw new ByteMemoryBuilder.LimitExceededException();
-                            quotedClosers ??= new List<int>();
-                            memory.PrepareListCapacity(quotedClosers, 1);
-                            quotedClosers.Add((int)offsetInPattern);
+                            bracketBackslashes ??= new List<int>();
+                            memory.PrepareListCapacity(bracketBackslashes, literalBackslash && precedingBackslash ? 2 : 1);
+                            if (precedingBackslash)
+                                bracketBackslashes.Add((int)offsetInPattern - 1);
+                            if (literalBackslash)
+                                bracketBackslashes.Add((int)offsetInPattern);
                         }
-                        continue;
                     }
-                    if (!escape && !preserveBackslash)
+                    if (activity != Quoted || value is (byte)']' or (byte)'}')
                         continue;
                     var destination = output ??= new ByteMemoryBuilder(0, memory.Budget);
                     destination.Append(bytes[copied..index]).Append((byte)'\\');
-                    if (escape && preserveBackslash)
-                        destination.Append((byte)'\\');
                     copied = index;
                 }
             offset = end;

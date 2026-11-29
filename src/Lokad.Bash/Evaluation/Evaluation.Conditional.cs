@@ -324,11 +324,11 @@ public sealed partial class Evaluation
                 expression = string.Empty;
                 try
                 {
-                    List<int>? quotedClosers = null;
+                    List<int>? bracketBackslashes = null;
                     if (quotedOperand is { } quoting)
-                        quoting.Append(ref escaped, Memory, forMatching: true, out quotedClosers);
+                        quoting.Append(ref escaped, Memory, forMatching: true, out bracketBackslashes);
                     var rendered = escaped?.ToMemory() ?? patternBytes;
-                    if (!TranslatePattern(rendered.Span, quotedClosers, ref translated))
+                    if (!TranslatePattern(rendered.Span, bracketBackslashes, ref translated))
                         return false;
 
                     _cancellationToken.ThrowIfCancellationRequested();
@@ -342,7 +342,7 @@ public sealed partial class Evaluation
                 }
             }
 
-            bool TranslatePattern(ReadOnlySpan<byte> source, List<int>? quotedClosers, ref ByteMemoryBuilder? output)
+            bool TranslatePattern(ReadOnlySpan<byte> source, List<int>? bracketBackslashes, ref ByteMemoryBuilder? output)
             {
                 // .NET's default end anchor also accepts the position before a final LF.
                 var projectAnchors = hasFinalLf && source.Contains((byte)'$');
@@ -350,17 +350,17 @@ public sealed partial class Evaluation
                     return true;
                 // Preserve the existing semantics of .NET extensions such as inline options.
                 if (projectAnchors && (source.IndexOf("(?"u8) >= 0 || source.IndexOf("-["u8) >= 0))
-                    projectAnchors = WalkPattern(source, quotedClosers, RegexPatternPass.DetectExtensions, ref output);
-                return WalkPattern(source, quotedClosers, projectAnchors ? RegexPatternPass.ClassesAndEndAnchors
+                    projectAnchors = WalkPattern(source, bracketBackslashes, RegexPatternPass.DetectExtensions, ref output);
+                return WalkPattern(source, bracketBackslashes, projectAnchors ? RegexPatternPass.ClassesAndEndAnchors
                     : RegexPatternPass.Classes, ref output);
             }
 
-            bool WalkPattern(ReadOnlySpan<byte> source, List<int>? quotedClosers, RegexPatternPass pass,
+            bool WalkPattern(ReadOnlySpan<byte> source, List<int>? bracketBackslashes, RegexPatternPass pass,
                 ref ByteMemoryBuilder? output)
             {
                 var copyStart = 0;
                 var firstMember = -1;
-                var closer = 0;
+                var backslash = 0;
                 var afterRangeSeparator = false;
                 var afterEquivalence = false;
                 for (var index = 0; index < source.Length; index++)
@@ -369,15 +369,16 @@ public sealed partial class Evaluation
                     var ch = source[index];
                     if (ch == (byte)'\\' && index + 1 < source.Length)
                     {
-                        if (firstMember >= 0 && quotedClosers != null && source[index + 1] == (byte)']')
+                        if (firstMember >= 0 && bracketBackslashes != null)
                         {
-                            while (closer < quotedClosers.Count && quotedClosers[closer] < index + 1)
+                            while (backslash < bracketBackslashes.Count && bracketBackslashes[backslash] < index)
                             {
                                 _cancellationToken.ThrowIfCancellationRequested();
-                                closer++;
+                                backslash++;
                             }
-                            if (closer < quotedClosers.Count && quotedClosers[closer] == index + 1)
+                            if (backslash < bracketBackslashes.Count && bracketBackslashes[backslash] == index)
                             {
+                                backslash++;
                                 if (pass != RegexPatternPass.DetectExtensions)
                                 {
                                     (output ??= new ByteMemoryBuilder(0, Memory.Budget))

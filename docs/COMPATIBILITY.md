@@ -1577,9 +1577,11 @@ Publication replaces prior binding kind and attributes, without following namere
 a function-local shadow remains local while matching updates the global binding.
 
 Alternation uses .NET ordering. Quoted members inside a complete active bracket
-expression follow its bracket grammar. A quoted `]` can close a bracket, even
-after a literal backslash member. Outside brackets, shell quoting protects ERE
-punctuation and the regex treats an active backslash before `]` as an escape.
+expression follow its bracket grammar. The atom matcher reads a quoted backslash
+as one byte in a collating symbol or equivalence element. A quoted `]` can close
+a bracket, even after a literal backslash member. Outside brackets, shell
+quoting protects ERE punctuation and the regex treats an active backslash
+before `]` as an escape.
 Matching uses UTF-16 code units. A capture splitting a supplementary character
 returns status 2. Each match has a 250 ms backtracking
 timeout, also returning status 2. Caller cancellation is checked around compilation,

@@ -295,6 +295,37 @@ public sealed class RegexCaptureTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task QuotedBackslashesKeepTheirPosixAtomMembership(bool prepared)
+    {
+        const string script = """
+            slash='\'
+            equivalent='[=\=]'
+            collating='^[[.'
+            second='.]]['
+            [[ '\' =~ ^[[.'\'.]]$ ]]
+            printf '<%s,%s>' "$?" "${BASH_REMATCH[0]-unset}"
+            [[ '\' =~ ^["$equivalent"]$ ]]
+            printf '<%s,%s>' "$?" "${BASH_REMATCH[0]-unset}"
+            [[ ']' =~ ^[[."$slash".]-[.^.]]$ ]]
+            printf '<%s,%s>' "$?" "${BASH_REMATCH[0]-unset}"
+            [[ '\\' =~ $collating"$slash"$second"$slash"]$ ]]
+            printf '<%s,%s>' "$?" "${BASH_REMATCH[0]-unset}"
+            """;
+
+        await using var host = new TestHost();
+        using var owner = host.MemoryBudget.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<0,\\><0,\\><0,]><0,\\\\>", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task OrdinaryEndAnchorsRequireTheEndOfTheSubject(bool prepared)
     {
         const string script = """
