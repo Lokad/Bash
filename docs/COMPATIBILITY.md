@@ -2154,6 +2154,13 @@ unsets affect the scalar. Subshells inherit the current binding, while a
 fresh hosted script or command string initializes its own. `PS4` version
 escapes use the fixed profile independently of scalar assignments.
 
+`BASH_VERSINFO` is a readonly indexed array with the fixed reference build's
+major, minor, patch, build, release status, and machine type. Its values are
+`5`, `2`, `21`, `1`, `release` and `x86_64-pc-linux-gnu` on all platforms.
+A fresh hosted launch initializes the array and discards a supplied scalar
+environment entry of the same name. Assignments to `BASH_VERSION` leave the
+array values unaffected.
+
 `SHLVL` is an exported scalar initialized to one on a fresh launch. An
 inherited launch increments the incoming decimal value, treating a missing
 or invalid value as zero. Negative results become zero. A level of 1000

@@ -568,7 +568,7 @@ public sealed class CommandInvocationTests
         Assert.Equal(1, state.LastExitCode);
         Assert.True(refuse == (step is WriteOperation),
             $"Observed {step?.GetType().Name} with {workspace} B logical workspace and {reserved} B root reservation.");
-        Assert.InRange(budget.ReservedBytes, 1, 4096);
+        Assert.InRange(budget.ReservedBytes, 1, 4096 + TestMemoryBudget.BashVersionInfoBindingBytes);
         owner.Dispose();
         Assert.Equal(0, budget.ReservedBytes);
     }
@@ -616,7 +616,7 @@ public sealed class CommandInvocationTests
             Assert.Equal(0, state.LastExitCode);
             Assert.True(workspace >= backingBytes, $"Operand backing held {backingBytes} B with only {workspace} B of workspace.");
         }
-        Assert.InRange(budget.ReservedBytes, 1, 4096);
+        Assert.InRange(budget.ReservedBytes, 1, 4096 + TestMemoryBudget.BashVersionInfoBindingBytes);
         owner.Dispose();
         Assert.Equal(0, budget.ReservedBytes);
     }

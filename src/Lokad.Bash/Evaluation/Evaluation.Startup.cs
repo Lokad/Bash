@@ -15,10 +15,21 @@ public sealed partial class Evaluation
     private static readonly BindingName ExecutionStringName = "BASH_EXECUTION_STRING";
     private static readonly BindingName ShellLevelName = "SHLVL";
     private static readonly BindingName BashVersionName = "BASH_VERSION";
-    // Use one GNU Bash compatibility version for both startup and prompt rendering.
-    private const string BashMajorMinorVersion = "5.2";
-    private const string BashPatchVersion = BashMajorMinorVersion + ".21";
-    private static readonly ShellValue DefaultBashVersion = ShellValue.FromText(BashPatchVersion + "(1)-release");
+    private static readonly BindingName BashVersionInfoName = "BASH_VERSINFO";
+    // The Ubuntu reference build supplies the version fields and prompt escapes on every platform.
+    private const string BashMajor = "5";
+    private const string BashMinor = "2";
+    private const string BashPatch = "21";
+    private const string BashBuild = "1";
+    private const string BashRelease = "release";
+    private const string BashMajorMinorVersion = BashMajor + "." + BashMinor;
+    private const string BashPatchVersion = BashMajorMinorVersion + "." + BashPatch;
+    private static readonly ShellValue DefaultBashVersion = ShellValue.FromText(BashPatchVersion + "(" + BashBuild + ")-" + BashRelease);
+    private static readonly IndexedArray DefaultBashVersionInfo = new(
+    [
+        ShellValue.FromText(BashMajor), ShellValue.FromText(BashMinor), ShellValue.FromText(BashPatch),
+        ShellValue.FromText(BashBuild), ShellValue.FromText(BashRelease), ShellValue.FromText("x86_64-pc-linux-gnu")
+    ]);
     private static readonly ShellValue WarningPrefix = ShellValue.FromText("warning: ");
     private static readonly ShellValue ShellLevelReset = ShellValue.FromText(") too high, resetting to 1");
     private static readonly ShellValue WarningSubject = ShellValue.FromText("warning");
@@ -48,6 +59,9 @@ public sealed partial class Evaluation
         ShellValue? setOptions = null;
         foreach (var variable in environment)
         {
+            // This initialized array supersedes an incoming scalar and its export attribute.
+            if (variable.Name == BashVersionInfoName)
+                continue;
             if (variable.Name == ShellLevelName)
                 inheritedLevel = variable.Value;
             else if (variable.Name == ShellOptions.BashOptionsName)

@@ -20,6 +20,9 @@ Approximate sizes and coverage; preserve correct admission, ownership and refund
 for tracked storage. Refine estimates only for measured material gaps, without
 per-object reservations or reference-graph tracking.
 
+The fixed `BASH_VERSINFO` cells are process-wide immutable data. Each shell
+namespace admits its own binding slot and attributes and borrows the cells.
+
 ## Contract
 
 The [`Lokad.Bash.Memory` interfaces][memory-interfaces] define these responsibilities.

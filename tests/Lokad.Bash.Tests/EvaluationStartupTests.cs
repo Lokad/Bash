@@ -9,6 +9,8 @@ namespace Lokad.Bash.Tests;
 
 public sealed class EvaluationStartupTests
 {
+    private const string VersionInfoDeclaration = "declare -ar BASH_VERSINFO=([0]=\"5\" [1]=\"2\" [2]=\"21\" [3]=\"1\" [4]=\"release\" [5]=\"x86_64-pc-linux-gnu\")\n";
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -83,6 +85,74 @@ public sealed class EvaluationStartupTests
             host.StandardOutput.TextContent);
         Assert.Equal(inherited != null, evaluation.ExportedVariables.Contains("BASH_VERSION"));
         Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task VersionInfoUsesTheFixedReferenceBuildAcrossForks(bool prepared)
+    {
+        const string source = """
+            declare -p BASH_VERSINFO
+            printf '<%s>' "${!BASH_VERSINFO[@]}"
+            printf '\n'
+            BASH_VERSION=custom
+            (printf '%s:%s\n' "${#BASH_VERSINFO[@]}" "${BASH_VERSINFO[-1]}")
+            version=$(printf '%s' "${BASH_VERSINFO[2]}")
+            printf '%s:%s\n' "$BASH_VERSION" "$version"
+            : | printf 'pipeline:%s\n' "${BASH_VERSINFO[4]}"
+            """;
+        var script = prepared ? Parser.Parse(source) : new ParsedScript([new ScriptCommand(ShellSource.FromText(source))]);
+        var evaluation = new ShellEvaluation(script);
+        await using var host = new TestHost();
+
+        var result = await new Engine().RunAsync(evaluation, host, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(VersionInfoDeclaration + "<0><1><2><3><4><5>\n6:x86_64-pc-linux-gnu\ncustom:21\npipeline:release\n",
+            host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Contains("BASH_VERSINFO", evaluation.ReadonlyVariables);
+    }
+
+    [Theory]
+    [InlineData("BASH_VERSINFO[0]=other", "BASH_VERSINFO: readonly variable")]
+    [InlineData("BASH_VERSINFO=(other)", "BASH_VERSINFO: readonly variable")]
+    [InlineData("unset 'BASH_VERSINFO[0]'", "unset: BASH_VERSINFO: cannot unset: readonly variable")]
+    [InlineData("f(){ local BASH_VERSINFO=other; }; f", "local: BASH_VERSINFO: readonly variable")]
+    public async Task VersionInfoRetainsItsBindingsWhenWritesFail(string command, string diagnostic)
+    {
+        await using var host = new TestHost();
+        var source = command + "\nprintf '%s:%s\\n' \"$?\" \"${BASH_VERSINFO[0]}\"";
+
+        var result = await host.RunAsync(source, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("1:5\n", host.StandardOutput.TextContent);
+        Assert.Equal($"line 1: {diagnostic}\n", host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false, "supplied")]
+    [InlineData(true, "supplied")]
+    [InlineData(false, "")]
+    [InlineData(true, "")]
+    public async Task InheritedVersionInfoDiscardsTheScalarAndExportAttribute(bool prepared, string inherited)
+    {
+        const string source = "declare -p BASH_VERSINFO";
+        var label = ShellValue.FromText("fixture");
+        var invocation = new CommandInvocation("bash", [ShellValue.FromText("-c"), ShellValue.FromText(source), label],
+            ShellPath.Root, [new("BASH_VERSINFO", ShellValue.FromText(inherited))], null, null, null);
+        var script = prepared ? Parser.Parse(source) : new ParsedScript([new ScriptCommand(ShellSource.FromText(source))]);
+        var evaluation = ShellEvaluationStartup.CreateInherited(invocation, script, label, []);
+        await using var host = new TestHost();
+
+        var result = await new Engine().RunAsync(evaluation, host, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(VersionInfoDeclaration, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.DoesNotContain("BASH_VERSINFO", evaluation.ExportedVariables);
     }
 
     [Theory]

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Initialize the readonly `BASH_VERSINFO` array from the fixed Bash 5.2.21 profile.
 - Support `set -k` and `set -o keyword` for trailing command assignments.
 - Release temporary descriptor collection storage when nested execution
   receives its borrowed handles.

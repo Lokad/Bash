@@ -89,6 +89,7 @@ internal sealed class IndexedArray
     private SortedSet<long> _positions;
     // A live directory view uses the stack's dense positions and retained value bytes.
     internal EvaluationState? DirectoryStack { get; private set; }
+    private readonly IReadOnlyList<ShellValue>? _fixedValues;
     private readonly Variables? _callerOwner;
     private readonly CallerArrayKind _callerKind;
     private bool _editedCallerNames;
@@ -97,7 +98,7 @@ internal sealed class IndexedArray
     internal bool IsFunctionNames => _callerOwner != null && _callerKind == CallerArrayKind.FunctionName;
     internal bool UsesSparseCallerNames => !IsCallerArray || _editedCallerNames;
     private bool NamesAreVisible => !IsFunctionNames || _callerOwner?.CallerNamesVisible == true;
-    private int? DenseCount => DirectoryStack?.DirectoryStackCount
+    private int? DenseCount => _fixedValues?.Count ?? DirectoryStack?.DirectoryStackCount
         ?? (!NamesAreVisible ? 0 : _editedCallerNames ? null : _callerOwner?.GetCallerArrayCount(_callerKind));
     private long? _maximumIndex;
     private long _valueBytes;
@@ -120,6 +121,15 @@ internal sealed class IndexedArray
     {
         DirectoryStack = directoryStack;
         // Projected operations never modify the shared empty sparse storage.
+        _elements = EmptyRecoveryPipelineStatus._elements;
+        _positions = EmptyRecoveryPipelineStatus._positions;
+        IsInitialized = true;
+    }
+
+    /// <summary>Borrows process-wide immutable values for a fixed shell-profile array.</summary>
+    internal IndexedArray(IReadOnlyList<ShellValue> fixedValues)
+    {
+        _fixedValues = fixedValues;
         _elements = EmptyRecoveryPipelineStatus._elements;
         _positions = EmptyRecoveryPipelineStatus._positions;
         IsInitialized = true;
@@ -172,6 +182,7 @@ internal sealed class IndexedArray
         private set => _initialized = value;
     }
     internal bool IsRecoveryPipelineStatus => ReferenceEquals(this, EmptyRecoveryPipelineStatus);
+    private bool HasFixedStorage => _fixedValues != null || IsRecoveryPipelineStatus;
     internal int CallerNameCount => IsFunctionNames && !_editedCallerNames ? _callerOwner?.CallerCount ?? 0 : _elements.Count;
 
     internal bool TryReadCallerName(IndexedArrayIndex index, out ShellValue value)
@@ -223,8 +234,8 @@ internal sealed class IndexedArray
     /// <summary>Gets the number of visible entries, excluding holes.</summary>
     public int Count => DenseCount ?? (IsInitialized ? _elements.Count : 0);
 
-    private ShellValue ReadDense(int position) => DirectoryStack is { } stack
-        ? stack.GetDirectoryStackEntry(position).Value
+    private ShellValue ReadDense(int position) => _fixedValues is { } values ? values[position]
+        : DirectoryStack is { } stack ? stack.GetDirectoryStackEntry(position).Value
         : (_callerOwner ?? throw new InvalidOperationException("Expected a dense array owner.")).GetCallerEntry(position, _callerKind);
 
     /// <summary>Enumerates at most count present entries starting at an index, without materializing holes.</summary>
@@ -313,7 +324,7 @@ internal sealed class IndexedArray
 
     private void Set(long position, ShellValue? value, EvaluationMemory? memory, long prepaidBytes)
     {
-        if (IsRecoveryPipelineStatus || DirectoryStack != null)
+        if (HasFixedStorage || DirectoryStack != null)
             return;
         var present = _elements.TryGetValue(position, out var previous);
         var valueDelta = Variables.EstimateValueBytes(value.GetValueOrDefault())
@@ -347,7 +358,7 @@ internal sealed class IndexedArray
     /// <summary>Removes one position, updating the maximum only when its entry was removed.</summary>
     public void Remove(IndexedArrayIndex index)
     {
-        if (IsRecoveryPipelineStatus || DirectoryStack != null || IsCallerArray)
+        if (HasFixedStorage || DirectoryStack != null || IsCallerArray)
             return;
         RemovePosition(index.Value - _positionOffset);
     }
@@ -454,7 +465,7 @@ internal sealed class IndexedArray
             stack.SetSavedDirectories(origin, values, memory, cancellationToken);
             return;
         }
-        if (IsRecoveryPipelineStatus || IsCallerArray)
+        if (HasFixedStorage || IsCallerArray)
             return;
         var count = values.Count;
         var capacity = _elements.EnsureCapacity(0);
@@ -574,7 +585,7 @@ internal sealed class IndexedArray
     {
         if (_callerOwner != null)
             return _editedCallerNames ? ForCallerOwner(_callerOwner) : this;
-        if (IsRecoveryPipelineStatus || DirectoryStack != null)
+        if (HasFixedStorage || DirectoryStack != null)
             return this;
         return new IndexedArray(new Dictionary<long, ShellValue?>(_elements),
             new SortedSet<long>(_positions), _maximumIndex, IsInitialized)
