@@ -1640,7 +1640,12 @@ internal static partial class WordExpansion
     };
 
     private static ShellScanContext CreateExpansionScanContext(ScopedEvaluation scope) =>
-        new() { SyntaxMemory = scope.Effects.Memory.Workspace, LegacyOrigin = scope.ExpansionOrigin };
+        new()
+        {
+            SyntaxMemory = scope.Effects.Memory.Workspace,
+            LegacyOrigin = scope.ExpansionOrigin,
+            ExtendedQuotesDisabled = HereDocumentCaptureDisablesExtendedQuotes(scope)
+        };
 
     private static ShellValue? TrySetWritableVariable(
         BindingName name,

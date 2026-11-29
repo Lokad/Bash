@@ -299,6 +299,30 @@ public sealed class ByteHereDocumentTests
     }
 
     [Theory]
+    [InlineData("$[ ", " ]", "-s", "4\n")]
+    [InlineData("$[ ", " ]", "-u", "5\n")]
+    [InlineData("$(( ", " ))", "-s", "4\n")]
+    [InlineData("$(( ", " ))", "-u", "5\n")]
+    public async Task HereDocumentArithmeticCaptureUsesTheReachedQuoteMode(
+        string opening, string closing, string option, string expected)
+    {
+        const string Operand = "$(if test \"${missing:-$'x'}\" = x; then printf 3; else printf 4; fi) + 1";
+        var source = "shopt " + option + " extquote\ncat <<END\n" + opening + Operand + closing + "\nEND\n";
+        foreach (var prepared in new[] { false, true })
+        {
+            await using var host = new TestHost();
+            var result = prepared
+                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, CancellationToken.None)
+                : await host.RunAsync(source, CancellationToken.None);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(expected, host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.Content.ToArray());
+            Assert.Equal(0, host.OpenFileCount);
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task EarlierOperandEffectsSurviveFailedHereDocumentSetup(bool prepared)
