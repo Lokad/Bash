@@ -33,6 +33,32 @@ public struct DescriptorHandleCollector
 
     public IReadOnlyList<FileDescriptor> Descriptors => _descriptors;
 
+    /// <summary>Hands off the ordered list and refunds the temporary membership index.</summary>
+    internal IReadOnlyList<FileDescriptor> TakeList()
+    {
+        var descriptors = _descriptors;
+        ReturnScratch(_indexMemoryBytes);
+        this = default;
+        return descriptors;
+    }
+
+    /// <summary>Hands off the membership index and refunds the temporary ordered list.</summary>
+    internal HashSet<FileDescriptor> TakeIndex()
+    {
+        var index = GetIndex();
+        ReturnScratch(_listMemoryBytes);
+        this = default;
+        return index;
+    }
+
+    private void ReturnScratch(long bytes)
+    {
+        if (bytes == 0 || _memory is not { } memory)
+            return;
+        memory.Resize(memory.Bytes - bytes);
+        memory.ReleaseUnusedCapacityOnPublication();
+    }
+
     public void Add(FileDescriptor descriptor)
     {
         if (_seen is null)

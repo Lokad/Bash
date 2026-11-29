@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Release temporary descriptor collection storage when nested execution
+  receives its borrowed handles.
 - Support `assoc_expand_once` for associative-array operands in `let`,
   `test -v`, `unset`, `printf -v` and `read`.
 - Select the associative key again when `let` writes a compound update.

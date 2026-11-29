@@ -274,6 +274,11 @@ handlers admitted through restoration. Directory output encodes directly into
 one admitted byte array that survives the host's write. Descriptor snapshots
 use the map writer's admitted capture headroom.
 
+Borrowed descriptor collection can use both an ordered list and a membership
+index during preparation. Pipelines, captures and hosted invocations retain
+the list across dispatch. Inline subshells retain the index through cleanup.
+The workspace releases the temporary backing at each handoff.
+
 Local declaration checks for binding presence, attributes and nameref targets
 read visible slots in their existing owner. Local declarations admit mutable
 containers copied for inheritance or restoration. Unset can expose a saved

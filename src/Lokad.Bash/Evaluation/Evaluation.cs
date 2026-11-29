@@ -957,7 +957,7 @@ public sealed partial class Evaluation : IFileTester
         var parentState = _state;
         var parentVars = _vars;
         var available = CollectDescriptorsAvailable();
-        var borrowedDescriptors = available.GetIndex();
+        var borrowedDescriptors = available.TakeIndex();
         var scopeCapacity = _subshellBorrowedDescriptorScopes.EnsureCapacity(0);
         if (_subshellBorrowedDescriptorScopes.Count == scopeCapacity)
         {
@@ -5513,7 +5513,7 @@ public sealed partial class Evaluation : IFileTester
     internal void ResumeTemporaryLookup() => _state.SuppressTemporaryLookup = false;
 
     internal IReadOnlyList<FileDescriptor> CollectDescriptorsAvailableToNestedEvaluation() =>
-        CollectDescriptorsAvailable().Descriptors;
+        CollectDescriptorsAvailable().TakeList();
 
     private DescriptorHandleCollector CollectDescriptorsAvailable()
     {
@@ -5556,7 +5556,7 @@ public sealed partial class Evaluation : IFileTester
 
         var borrowedDescriptors = CollectDescriptorsAvailable();
         bindings.AddReferencedHandlesTo(ref borrowedDescriptors);
-        return new EvaluationDescriptorSetup(bindings, borrowedDescriptors.Descriptors);
+        return new EvaluationDescriptorSetup(bindings, borrowedDescriptors.TakeList());
     }
 
     private FileDescriptor ResolveEffectiveStdIn(FileDescriptor? descriptor) =>

@@ -57,6 +57,44 @@ public sealed class DescriptorHandleCollectorTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HandoffKeepsTheChargeForThePublishedBackingOnly(bool publishList)
+    {
+        const int PriorUsage = 100;
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        using var memory = new MemoryCapacity(owner, PriorUsage);
+        var handles = new List<FileDescriptor>();
+        var collector = new DescriptorHandleCollector(handles, memory);
+        var values = Enumerable.Range(10, 1024).Select(id => new FileDescriptor(id)).ToArray();
+        collector.AddRange(values);
+        var index = collector.GetIndex();
+        var listBytes = MemoryCapacity.ArrayBackingBytes<FileDescriptor>(handles.Capacity);
+        var indexBytes = 128L + 16L * index.EnsureCapacity(0);
+        Assert.Equal(PriorUsage + listBytes + indexBytes, memory.Bytes);
+
+        if (publishList)
+        {
+            var published = collector.TakeList();
+            Assert.Same(handles, published);
+            Assert.Equal(values, published);
+        }
+        else
+        {
+            var published = collector.TakeIndex();
+            Assert.Same(index, published);
+            Assert.True(published.SetEquals(values));
+        }
+
+        var retained = PriorUsage + (publishList ? listBytes : indexBytes);
+        Assert.Equal(retained, memory.Bytes);
+        Assert.Equal(retained, governor.ReservedBytes);
+        memory.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(3)]
     [InlineData(256)]
     public void MultipleSourcesPreserveEncounterOrderAndDeduplicateHandles(int count)

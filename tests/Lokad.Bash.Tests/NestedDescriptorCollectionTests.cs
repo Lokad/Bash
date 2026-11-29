@@ -84,6 +84,73 @@ public sealed class NestedDescriptorCollectionTests
     }
 
     [Theory]
+    [InlineData("pipeline", ": | :")]
+    [InlineData("capture", "selected=$(:)")]
+    [InlineData("launch", "synthetic")]
+    public async Task ListConsumersKeepOnlyTheOrderedBackingAtDispatch(string route, string script)
+    {
+        Assert.Equal(await MeasureAsync(dense: false), await MeasureAsync(dense: true));
+
+        async Task<long> MeasureAsync(bool dense)
+        {
+            var borrowed = Enumerable.Range(0, 1024).Select(i => new FileDescriptor(10000 + (dense ? i : 0))).ToArray();
+            var governor = new MemoryGovernor(1024 * 1024);
+            using var owner = governor.CreateScope();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var evaluation = new Eval(Parser.Parse(script),
+                new EvaluationDescriptorSetup(DescriptorTable.Snapshot.Standard, borrowed), null, null,
+                EvaluationOptions.Default, owner, null);
+
+            var step = await evaluation.GetNextStep(deadline.Token);
+            if (route != "launch")
+            {
+                Assert.IsType<CreatePipeOperation>(step).SetResult(PipeCreationResult.Created(new PipeDescriptors(100, 101)));
+                step = await evaluation.GetNextStep(deadline.Token);
+            }
+            var handles = route switch
+            {
+                "pipeline" => ReadBorrowed(Assert.IsType<RunPipelineEvaluations>(step).Stages[0].Evaluation),
+                "capture" => ReadBorrowed(Assert.IsType<RunCapturedEvaluation>(step).Stage.Evaluation),
+                "launch" => Assert.IsType<List<FileDescriptor>>(Assert.IsType<RunCommand>(step).Command.BorrowedDescriptors),
+                _ => throw new ArgumentOutOfRangeException(nameof(route))
+            };
+            var expected = new[] { 0, 1, 2 }.Concat(borrowed.Select(fd => fd.Id).Distinct());
+            if (route == "capture")
+                expected = expected.Append(101);
+            Assert.Equal(expected, handles.Select(fd => fd.Id));
+            var nonListBytes = evaluation.Memory.Workspace.Bytes - MemoryCapacity.ArrayBackingBytes<FileDescriptor>(handles.Capacity);
+
+            switch (step)
+            {
+                case RunPipelineEvaluations pipeline:
+                    Assert.Same(handles, ReadBorrowed(pipeline.Stages[1].Evaluation));
+                    pipeline.SetResult([0, 0]);
+                    break;
+                case RunCapturedEvaluation capture:
+                    capture.SetResult(new CapturedEvaluationResult(new BoundedReadResult.Complete(ReadOnlyMemory<byte>.Empty), 0));
+                    var close = Assert.IsType<CloseDescriptorOperation>(await evaluation.GetNextStep(deadline.Token));
+                    Assert.Equal(100, close.Descriptor.Id);
+                    close.SetResult(null);
+                    break;
+                case RunCommand launch:
+                    launch.SetResult(new CommandExecutionResult.Completed(0));
+                    break;
+            }
+
+            Assert.Null(await evaluation.GetNextStep(deadline.Token));
+            await evaluation.Completion;
+            Assert.Equal(0, evaluation.LastExitCode);
+            Assert.Empty(evaluation.GetDescriptorsForCleanup());
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return nonListBytes;
+        }
+
+        static List<FileDescriptor> ReadBorrowed(Eval stage) => Assert.IsType<List<FileDescriptor>>(typeof(Eval)
+            .GetField("_borrowedDescriptors", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(stage));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task SubshellEntryIndexStaysChargedThroughDelayedCleanup(bool cancel)

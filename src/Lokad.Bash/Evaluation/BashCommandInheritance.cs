@@ -35,7 +35,7 @@ internal readonly record struct BashCommandInheritance(DescriptorBindings.Snapsh
         var owned = CommandContext.BuildDescriptorsToClose(stdIn, stdOut, stdErr, borrowedDescriptors.Descriptors);
         bindings.AddReferencedHandlesTo(ref borrowedDescriptors);
         return new CommandInvocation(commandName, arguments, currentDirectory, environment, stdIn, stdOut, stdErr,
-            new CommandContext<BashCommandInheritance>(owned, borrowedDescriptors.Descriptors,
+            new CommandContext<BashCommandInheritance>(owned, borrowedDescriptors.TakeList(),
                 new BashCommandInheritance(bindings, imports)))
         { ArgumentZeroOverride = argumentZero, Functions = functions };
     }
