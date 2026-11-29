@@ -124,4 +124,9 @@ internal readonly record struct SourceSpelling(ShellSource Source, IReadOnlyList
     }
 }
 
-internal readonly record struct SpellingCapture(int Offset, int Length, CommandSubstitutionSyntax Syntax);
+internal readonly record struct SpellingCapture(int Offset, int Length, CommandSubstitutionSyntax Syntax)
+{
+    internal CaptureDocumentRead DocumentRead { get; init; }
+}
+
+internal enum CaptureDocumentRead : byte { Ordinary, Selector, LengthSelector }

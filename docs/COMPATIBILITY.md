@@ -992,8 +992,10 @@ body's physical lines. The echo includes the string reader's synthetic
 byte when it escapes EOF. Modern capture expansion can echo a document
 again during brace scanning, quote extraction and reached parameter or
 capture reads. A parameter branch can echo a document while leaving the
-capture unexecuted. In an expanding here-document, a selected parameter
-operand echoes its authored capture documents during preparation.
+capture unexecuted. Brace scanning of ordinary arguments reads bare array
+selectors in source order. A double-quoted length query can also echo the
+selector's document even when the array is absent. In an expanding here-document,
+a selected parameter operand echoes its authored capture documents during preparation.
 Parenthesized arithmetic also echoes during the reached operand read.
 Each echo uses the stderr mapping active at that point.
 Direct captures in bare array selectors echo through the reached

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
 
@@ -144,7 +145,7 @@ internal static class BracedParameterScanner
         out ParserFailure? error,
         out ParameterSubscriptFailure subscriptFailure,
         out RejectedSelectorCapture rejectedSelector,
-        out Range? selectorRange)
+        out Range? directDocumentSelector)
     {
         var edits = new ParameterSpellingEdits();
         var status = ScanCore(context, text, startIndex, out endIndex, out _, out payload, out _, out _, out error,
@@ -152,7 +153,7 @@ internal static class BracedParameterScanner
             doubleQuoted && context.ExtendedQuotesDisabled ? LexicalQuotes.RuntimeDoubleQuoted : LexicalQuotes.Preserve,
             ref edits);
         rejectedSelector = edits.RejectedSelector;
-        selectorRange = edits.SelectorRange;
+        directDocumentSelector = edits.DirectDocumentSelector;
         return status;
     }
 
@@ -221,6 +222,8 @@ internal static class BracedParameterScanner
                 && text[nameEnd] == (byte)'[' ? nameEnd : -1;
             var selectorDepth = 0;
             var selectorEnd = -1;
+            var selectorHasDocuments = false;
+            var selectorHasWrapper = false;
             var doubleQuoted = quotes is LexicalQuotes.DoubleQuoted or LexicalQuotes.RuntimeDoubleQuoted;
             var quotePattern = doubleQuoted &&
                 IsPatternOperator(text, nameEnd == nameStart ? ReadSpecialNameEnd(text, start) : nameEnd);
@@ -249,7 +252,10 @@ internal static class BracedParameterScanner
                     continue;
                 }
                 if (cursor.TryConsumeQuoteOrEscape(quotes != LexicalQuotes.RuntimeDoubleQuoted || quotePattern || selectorDepth != 0))
+                {
+                    selectorHasWrapper |= selectorDepth != 0;
                     continue;
+                }
 
                 var nestedStart = cursor.Position;
                 var previousFailure = context.SubstitutionFailure;
@@ -257,6 +263,9 @@ internal static class BracedParameterScanner
                     selectorDepth == 0 ? quotes : LexicalQuotes.Preserve, ref edits);
                 if (nestedResult is ShellNestedExpansionScan.Complete nested)
                 {
+                    if (selectorDepth != 0
+                        && (nested.Kind != ShellNestedExpansionKind.Command || text[nestedStart] != (byte)'$'))
+                        selectorHasWrapper = true;
                     containsCommandSubstitution |= nested.ContainsCommandSubstitution;
                     renderedLineAdjustment += nested.RenderedLineAdjustment;
                     hasLateSubscript |= nested.HasLateSubscript;
@@ -279,21 +288,23 @@ internal static class BracedParameterScanner
                                     && !HasParameterNameTerminator(text.AsSpan(openingBracket + 1, nestedStart - openingBracket - 1))
                             };
                     }
-                    if (quotes != LexicalQuotes.Preserve)
+                    if (nested.Kind == ShellNestedExpansionKind.Command
+                        && (quotes != LexicalQuotes.Preserve || selectorDepth != 0 && !selectorHasWrapper && !selectorHasDocuments)
+                        && context.TryGetCommandSubstitution(text, nestedStart, out var cached)
+                        && cached.Substitution is CommandSubstitutionSyntax.Parsed normalized)
                     {
-                        if (nested.Kind == ShellNestedExpansionKind.Command
-                            && context.TryGetCommandSubstitution(text, nestedStart, out var cached)
-                            && cached.Substitution is CommandSubstitutionSyntax.Parsed normalized
+                        selectorHasDocuments |= selectorDepth != 0 && normalized.Script.HasHereDocuments;
+                        if (quotes != LexicalQuotes.Preserve
                             && (normalized.HasDiagnosticSpelling || selectorDepth == 0 && normalized.CanRenderBody))
                             edits.AddCapture(context, nestedStart, cursor.Position, normalized);
-                        else if ((nested.Kind == ShellNestedExpansionKind.Arithmetic
-                                || nested.Kind == ShellNestedExpansionKind.Parameter && selectorDepth != 0)
-                            && nested.ContainsCommandSubstitution
-                            && (context.SubstitutionFailure is SubstitutionSyntaxFailure.HereDocumentSeparator
-                                or SubstitutionSyntaxFailure.NestedHereDocumentSeparator or SubstitutionSyntaxFailure.MissingPipelinePrefixCommand
-                                or SubstitutionSyntaxFailure.NestedPipelinePrefixCommand))
-                            FunctionDefinitionFormatter.AddDiagnosticCaptureEdits(text, nestedStart, cursor.Position, context, ref edits);
                     }
+                    else if (quotes != LexicalQuotes.Preserve && (nested.Kind == ShellNestedExpansionKind.Arithmetic
+                            || nested.Kind == ShellNestedExpansionKind.Parameter && selectorDepth != 0)
+                        && nested.ContainsCommandSubstitution
+                        && (context.SubstitutionFailure is SubstitutionSyntaxFailure.HereDocumentSeparator
+                            or SubstitutionSyntaxFailure.NestedHereDocumentSeparator or SubstitutionSyntaxFailure.MissingPipelinePrefixCommand
+                            or SubstitutionSyntaxFailure.NestedPipelinePrefixCommand))
+                        FunctionDefinitionFormatter.AddDiagnosticCaptureEdits(text, nestedStart, cursor.Position, context, ref edits);
                     continue;
                 }
 
@@ -351,10 +362,9 @@ internal static class BracedParameterScanner
                     }
 
                     endIndex = cursor.Position;
-                    if (phase == ScanPhase.Expansion && context.LegacyOrigin == LegacySubstitutionOrigin.HereDocument
-                        && openingBracket >= 0 && selectorEnd > openingBracket
+                    if (phase == ScanPhase.Expansion && selectorHasDocuments && !selectorHasWrapper && selectorDepth == 0
                         && lateSelectorEnd < 0)
-                        edits.SelectorRange = (openingBracket + 1)..(selectorEnd - 1);
+                        edits.DirectDocumentSelector = (openingBracket + 1)..(selectorEnd - 1);
                     if (selectorDepth != 0)
                         subscriptFailure = lengthForm ? ParameterSubscriptFailure.Length : ParameterSubscriptFailure.Direct;
                     if (capturePayload)
@@ -364,6 +374,10 @@ internal static class BracedParameterScanner
 
                 if (cursor.Position == openingBracket || selectorDepth != 0 && !cursor.IsQuoted)
                 {
+                    // A bracketed arithmetic opener can be left for the here-document operand reader.
+                    if (selectorDepth != 0 && cursor.Current == (byte)'$'
+                        && ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), cursor.Position, "$[", out _))
+                        selectorHasWrapper = true;
                     if (cursor.Current == (byte)'[')
                         selectorDepth++;
                     else if (cursor.Current == (byte)']')
@@ -378,6 +392,11 @@ internal static class BracedParameterScanner
                         if (selectorDepth == 0)
                         {
                             selectorEnd = cursor.Position + 1;
+                            if (phase != ScanPhase.Expansion && capturePayload && quotes != LexicalQuotes.Preserve
+                                && selectorHasDocuments && !selectorHasWrapper && lateSelectorEnd < 0
+                                && context.SubstitutionFailure == SubstitutionSyntaxFailure.None)
+                                KeepSelectorDocuments(text[(openingBracket + 1)..cursor.Position], openingBracket + 1,
+                                    context, lengthForm, ref edits);
                             if (doubleQuoted)
                                 quotePattern = IsPatternOperator(text, selectorEnd);
                         }
@@ -429,6 +448,25 @@ internal static class BracedParameterScanner
         }
     }
 
+    private static void KeepSelectorDocuments(ShellSource source, int offset, ShellScanContext scan, bool lengthForm,
+        ref ParameterSpellingEdits edits)
+    {
+        // A brace scan visits the complete selector. Double-quote discovery also
+        // reads captures in a length expression, where the leading '#' starts an operator.
+        var read = lengthForm ? CaptureDocumentRead.LengthSelector : CaptureDocumentRead.Selector;
+        var next = 0;
+        while (true)
+        {
+            var position = FunctionDefinitionFormatter.FindNextCapture(source, scan, next, readAheadOnly: false,
+                CancellationToken.None, out var capture);
+            if (position < 0)
+                return;
+            next = position + capture.Length;
+            if (capture.Substitution is CommandSubstitutionSyntax.Parsed { Script.HasHereDocuments: true, HasDecodedNulWord: false })
+                edits.AddSelectorDocument(scan, offset + position, offset + next, capture.Substitution, read);
+        }
+    }
+
     private static bool IsPatternOperator(ShellSource text, int position)
     {
         position = ShellSourceCursor.SkipLineContinuations(text.AsSpan(), position);
@@ -472,7 +510,7 @@ internal static class BracedParameterScanner
 
         internal readonly bool HasEdits => _edits != null;
         internal RejectedSelectorCapture RejectedSelector { get; set; }
-        internal Range? SelectorRange { get; set; }
+        internal Range? DirectDocumentSelector { get; set; }
         internal bool HasUnprotectedEdits { get; private set; }
         internal bool EndsAtDecodedNul { get; private set; }
         internal readonly IReadOnlyList<SpellingCapture>? Captures => _captures;
@@ -493,6 +531,11 @@ internal static class BracedParameterScanner
             PrepareEdit(context).Add(new Edit(start, end, default, Protect: false, capture, endsAtNul));
             _endsAtCapture |= endsAtNul;
         }
+
+        internal void AddSelectorDocument(ShellScanContext context, int start, int end, CommandSubstitutionSyntax capture,
+            CaptureDocumentRead read) =>
+            PrepareEdit(context).Add(new Edit(start, end, default, Protect: false, capture, EndsAtDecodedNul: false)
+                { DocumentRead = read });
 
         private List<Edit> PrepareEdit(ShellScanContext context)
         {
@@ -520,7 +563,7 @@ internal static class BracedParameterScanner
                 // Display-only edits can retain the operand bytes and the capture offsets.
                 foreach (var edit in _edits)
                     if (edit.Capture is { } capture)
-                        KeepCapture(context.SyntaxMemory, edit.Start - start, edit.End - edit.Start, capture);
+                        KeepCapture(context.SyntaxMemory, edit.Start - start, edit.End - edit.Start, capture, edit.DocumentRead);
                 return payload;
             }
             using var output = _scratch is { } scratch ? new ByteMemoryBuilder(0, scratch)
@@ -532,7 +575,7 @@ internal static class BracedParameterScanner
                 {
                     var offset = output.Length;
                     AppendSource(output, context, source.Slice(edit.Start, edit.End - edit.Start), ref adjustment);
-                    KeepCapture(context.SyntaxMemory, offset, output.Length - offset, capture);
+                    KeepCapture(context.SyntaxMemory, offset, output.Length - offset, capture, edit.DocumentRead);
                 }
                 else if (edit.Protect)
                 {
@@ -558,7 +601,8 @@ internal static class BracedParameterScanner
             }
         }
 
-        private void KeepCapture(MemoryCapacity? memory, int offset, int length, CommandSubstitutionSyntax capture)
+        private void KeepCapture(MemoryCapacity? memory, int offset, int length, CommandSubstitutionSyntax capture,
+            CaptureDocumentRead read)
         {
             if (_captures == null)
             {
@@ -566,13 +610,16 @@ internal static class BracedParameterScanner
                 _captures = [];
             }
             memory?.PrepareListCapacity(_captures, 1);
-            _captures.Add(new SpellingCapture(offset, length, capture));
+            _captures.Add(new SpellingCapture(offset, length, capture) { DocumentRead = read });
         }
 
         internal readonly void Dispose() => _scratch?.Dispose();
 
         private readonly record struct Edit(int Start, int End, ShellValue Value, bool Protect,
-            CommandSubstitutionSyntax? Capture, bool EndsAtDecodedNul);
+            CommandSubstitutionSyntax? Capture, bool EndsAtDecodedNul)
+        {
+            internal CaptureDocumentRead DocumentRead { get; init; }
+        }
     }
 
     private static int ReadSimpleNameEnd(ReadOnlySpan<byte> text, int start)

@@ -492,6 +492,39 @@ public sealed class ScriptCommandUnitTests
         }
     }
 
+    [Theory]
+    [InlineData(true, "printf '<%s>\\n' \"${array[FIRST]}:SECOND\"", "<one:2>\n",
+        "1\nI\n2\nJ\n2\nJ\n1\nI\nranA\n2\nJ\nranB\n", "AB")]
+    [InlineData(false, "printf '<%s>\\n' ${array[FIRST]}:SECOND", "<one:2>\n",
+        "1\nI\nranA\n2\nJ\nranB\n", "AB")]
+    [InlineData(true, "result=${array[FIRST-1]:-SECOND}; printf '<%s>\\n' \"$result\"", "<2>\n",
+        "1\nI\nranA\n2\nJ\n2\nJ\nranB\n", "AB")]
+    [InlineData(true, "read -r result <<<\"${#unknown[FIRST]}:SECOND\"; printf '<%s>\\n' \"$result\"", "<0:2>\n",
+        "1\nI\n2\nJ\n2\nJ\nranB\n", "B")]
+    [InlineData(false, "read -r result <<<${array[FIRST+SECOND]}; printf '<%s>\\n' \"$result\"", "<three>\n",
+        "1\nI\nranA\n2\nJ\nranB\n", "AB")]
+    public async Task VerboseBareSelectorsFollowTheWordReaders(
+        bool braceExpansion, string command, string output, string echo, string events)
+    {
+        const string First = "$(printf 'ranA\\n' >&2; printf A >>events; read -r item <<-I\n\t1\n\tI\nprintf '%s' \"$item\")";
+        const string Second = "$(printf 'ranB\\n' >&2; printf B >>events; read -r item <<-J\n\t2\n\tJ\nprintf '%s' \"$item\")";
+        var script = "array=([1]=one [3]=three)\n" + (braceExpansion ? "" : "set +B\n") + "set -v; "
+            + command.Replace("FIRST", First, StringComparison.Ordinal).Replace("SECOND", Second, StringComparison.Ordinal)
+            + "; set +v\n";
+        foreach (var prepared in new[] { false, true })
+        {
+            await using var host = new TestHost();
+            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+            Assert.Equal(0, status);
+            Assert.Equal(output, host.StandardOutput.TextContent);
+            Assert.Equal(echo, host.StandardError.TextContent);
+            Assert.Equal(events, host.ReadFile("/events"));
+            Assert.Equal(0, host.OpenFileCount);
+        }
+    }
+
     [Fact]
     public async Task VerboseReadsTheFullOffendingLineBeforeReportingSyntax()
     {

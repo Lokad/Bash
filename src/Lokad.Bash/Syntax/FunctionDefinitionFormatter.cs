@@ -175,6 +175,8 @@ internal static class FunctionDefinitionFormatter
         if (spelling.Captures is { } nested)
             foreach (var substitution in nested)
             {
+                if (substitution.DocumentRead != CaptureDocumentRead.Ordinary)
+                    continue;
                 var offset = substitution.Offset - sourceOffset;
                 if (offset < 0 || offset + substitution.Length > source.Length)
                     continue;
@@ -936,6 +938,8 @@ internal static class FunctionDefinitionFormatter
             var line = counter.Line;
             foreach (var capture in captures)
             {
+                if (capture.DocumentRead != CaptureDocumentRead.Ordinary)
+                    continue;
                 var offset = capture.Offset - word.SourceOffset;
                 if (offset < written || offset + capture.Length > source.Length)
                     continue;

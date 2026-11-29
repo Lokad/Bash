@@ -1294,8 +1294,7 @@ internal static partial class WordExpansion
                 if (parameterStatus == BracedParameterScanStatus.Found
                     && !scope.PreserveCommandSubstitutionSpelling && scope.Effects.CanEchoCaptureSource)
                 {
-                    if (scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument && selectorRange is { } selector
-                        && HasDirectSelectorDocuments(content[selector], parameterScan, scope.Effects.CancellationToken))
+                    if (selectorRange is { } selector && reader != SegmentReader.TracePrefix)
                         // The selector reads its captures before the rest of the parameter is prepared.
                         deferredDocumentEcho = content[selector.End.Value..(closingIndex + 1)];
                     else
