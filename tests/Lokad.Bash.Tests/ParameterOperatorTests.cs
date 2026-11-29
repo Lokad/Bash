@@ -787,18 +787,6 @@ public sealed class ParameterOperatorTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Theory]
-    [InlineData("$")]
-    public async Task Evaluation_UnsupportedSpecialParametersFailWithoutThrowing(string parameter)
-    {
-        var result = await EndToEndHarness.RunScriptAsync(
-            "printf '%s' \"${" + parameter + "}\"; printf after", EndToEndHarness.BuildTree([]));
-
-        Assert.Equal(1, result.ExitCode);
-        Assert.Empty(result.StdOut);
-        Assert.Equal("${" + parameter + "}: unsupported special parameter\n", result.StdErr);
-    }
-
     [Fact]
     public async Task Evaluation_UnreachedUnsupportedParameterOperatorsRemainLazy()
     {

@@ -1260,7 +1260,7 @@ internal static partial class WordExpansion
         ArithmeticAssign,
     }
 
-    private enum SpecialParameterKind { None, Status, Count, At, Star, Positional, BackgroundProcess, Flags }
+    private enum SpecialParameterKind { None, Status, Count, At, Star, Positional, BackgroundProcess, Flags, ShellIdentity }
 
     private static bool HasAssignedBase(ResolvedVariableReference target, Variables variables)
     {
@@ -1281,6 +1281,7 @@ internal static partial class WordExpansion
             [(byte)'*'] => SpecialParameterKind.Star,
             [(byte)'!'] => SpecialParameterKind.BackgroundProcess,
             [(byte)'-'] => SpecialParameterKind.Flags,
+            [(byte)'$'] => SpecialParameterKind.ShellIdentity,
             _ => SpecialParameterKind.None,
         };
     }

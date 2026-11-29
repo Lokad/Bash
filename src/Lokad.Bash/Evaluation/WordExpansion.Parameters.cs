@@ -1107,6 +1107,9 @@ internal static partial class WordExpansion
                         case SpecialParameterKind.Flags:
                             value = scope.Effects.ShellOptionFlags;
                             break;
+                        case SpecialParameterKind.ShellIdentity:
+                            value = ShellValue.FromInteger(scope.Effects.ShellIdentity);
+                            break;
                         case SpecialParameterKind.BackgroundProcess:
                             // Background execution is not supported, so no shell-owned job can set this parameter.
                             isSet = false;

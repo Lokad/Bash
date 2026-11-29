@@ -38,6 +38,8 @@ public static class ShellEvaluationStartup
             new EvaluationDescriptorSetup(DescriptorTable.Snapshot.FromInheritedBindings(bindings), command.BorrowedDescriptors),
             command.CommandName, command.Environment, argumentZero, positionalParameters, launch.EnabledOptions,
             launch.CommandString);
+        if (inherited.ReplacementShellIdentity is { } identity)
+            evaluation.ShellIdentity = identity;
         evaluation.SetInheritedFunctions(command.CommandName, command.Functions, inherited.Imports);
         if (launch.Error == ShellLaunchError.None && launch.ReaderIndex < command.Arguments.Count)
         {

@@ -1177,6 +1177,12 @@ For an external command with isolated redirection, this fails the command
 in the enclosing reader. Fresh hosted command strings with `nounset` use
 status 127 for a terminal unbound read, or 1 when errexit is active.
 
+`$$` and `${$}` expand to the interpreter's positive decimal shell identity.
+Functions, loaded readers, subshells, pipeline stages and command substitutions
+keep the original shell's identity. A new hosted Bash evaluation gets its own
+identity. A hosted Bash started by `exec` keeps the identity when replacing the
+original shell and gets a distinct one when replacing a descendant subshell.
+
 The background parameter `$!` starts unset. Its length `${#!}` is zero
 even under `nounset`, and `${!-}` selects an empty default. An indirect
 read that selects `!` with `nounset` enabled diagnoses the unbound

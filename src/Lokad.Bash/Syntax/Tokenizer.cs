@@ -1631,6 +1631,7 @@ internal sealed class Tokenizer
         var subscriptFailure = ParameterSubscriptFailure.None;
         var expandedParameterQuoteSyntax = false;
         var endsAtDecodedNul = false;
+        var literalQuotesEnd = 0;
         var quoteBounds = quotedOperand ? new QuotedWordBounds(Position, delimiterStart) : default;
 
         void AddPart(WordPart part)
@@ -1683,6 +1684,16 @@ internal sealed class Tokenizer
                 continue;
             }
             var current = span[Position];
+            if (current == (byte)'$' && TryReadShellIdentity(ref unquoted, quotedOperand, out var insideQuotesEnd))
+            {
+                literalQuotesEnd = Math.Max(literalQuotesEnd, insideQuotesEnd);
+                continue;
+            }
+            if (current == (byte)'"' && Position < literalQuotesEnd)
+            {
+                unquoted.AppendSource(Position++, 1);
+                continue;
+            }
             if (TryReadArithmeticSubscript(out var subscript))
             {
                 FlushUnquoted();
@@ -2067,6 +2078,7 @@ internal sealed class Tokenizer
         var subscriptFailure = ParameterSubscriptFailure.None;
         var expandedParameterQuoteSyntax = false;
         var endsAtDecodedNul = false;
+        var literalQuotesEnd = 0;
         var content = new WordPartBuffer(_input, _scanContext);
         if (leadingDollar >= 0)
             content.AppendSource(leadingDollar, 1);
@@ -2116,6 +2128,11 @@ internal sealed class Tokenizer
             if (SkipCollectedHereDocuments())
                 continue;
             var current = span[Position];
+            if (current == (byte)'$' && TryReadShellIdentity(ref content, quoted: true, out var insideQuotesEnd))
+            {
+                literalQuotesEnd = Math.Max(literalQuotesEnd, insideQuotesEnd);
+                continue;
+            }
             if (TryReadArithmeticSubscript(out var subscript))
             {
                 Flush(allowEmpty: false);
@@ -2124,6 +2141,11 @@ internal sealed class Tokenizer
             }
             if (current == (byte)'"')
             {
+                if (Position < literalQuotesEnd)
+                {
+                    content.AppendSource(Position++, 1);
+                    continue;
+                }
                 Position++;
                 Flush(allowEmpty: true);
                 return parts;
@@ -2210,6 +2232,31 @@ internal sealed class Tokenizer
         internal bool IsActive { get; } = true;
         internal int Start { get; } = start;
         internal int End { get; set; } = end;
+    }
+
+    /// <summary>Keeps the two bytes of the shell identity reference in the same word part.</summary>
+    private bool TryReadShellIdentity(ref WordPartBuffer word, bool quoted, out int literalQuotesEnd)
+    {
+        literalQuotesEnd = 0;
+        if (!ShellSourceCursor.TryMatchLogicalText(_input, _scanContext, Position, "$$", out var end))
+            return false;
+        var secondDollar = end - 1;
+        // The existing readers keep the authored spelling and report unfinished delimiters.
+        if (BracedParameterScanner.HasPrefix(_input, secondDollar)
+            || ArithmeticExpansionScanner.HasPrefix(_input, secondDollar))
+            return false;
+        if (quoted && CommandSubstitutionScanner.HasPrefix(_input, secondDollar))
+        {
+            if (CommandSubstitutionScanner.ScanParsedForLaterReuse(_scanContext, _input, secondDollar, doubleQuoted: true,
+                    out var close, out _, out _) != ShellScanStatus.Complete)
+                return false;
+            literalQuotesEnd = close + 1;
+        }
+        // Consume both dollars before the next byte can start another expansion.
+        word.AppendSource(Position, 1);
+        word.AppendSource(secondDollar, 1);
+        Position = end;
+        return true;
     }
 
     /// <summary>Tracks a contiguous source part until an edit requires independent assembly.</summary>

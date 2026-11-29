@@ -1,12 +1,71 @@
 using Lokad.Bash.Tests.EndToEnd;
 using Lokad.Bash.Files;
 using Lokad.Bash.Helpers;
+using Lokad.Bash.Syntax;
 using Lokad.Bash.Tree;
 namespace Lokad.Bash.Tests.EndToEnd;
 
 public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
 {
     private const string ReportForegroundStatus = "printf '<%s|%s>' \"$?\" \"${PIPESTATUS[*]-unset}\"";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ShellIdentityExpandsInForksAndGeneratedDocumentOperands(bool prepared)
+    {
+        const string script = """
+            parent=$$
+            [[ $parent =~ ^[1-9][0-9]*$ && "${$}" == "$parent" && ${#$} == ${#parent} ]] || exit 11
+            IFS= read -r document <<DOC
+            ${missing:-"$"${ignored}}
+            DOC
+            [[ $document == "${parent}{ignored}" ]] || exit 12
+            [[ "$(printf %s "$(( $$ + 0 ))")" == "$parent" ]] || exit 13
+            ( [[ $$ == "$parent" ]] ) || exit 14
+            printf '%s\n' "$parent" | { IFS= read -r observed; [[ $$ == "$observed" ]]; } || exit 15
+            result=$(eval 'printf "%s" "${$}"')
+            [[ $result == "$parent" ]] || exit 16
+            quoted="${missing:-$$(printf "%s" "A B")}"
+            [[ $quoted == "$parent"'(printf "%s" "A B")' ]]
+            """;
+
+        await using var host = new TestHost();
+        using var owner = host.MemoryBudget.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.True(host.StandardOutput.Content.IsEmpty);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HostedShellIdentityFollowsTheReplacedShell(bool prepared)
+    {
+        const string script = """
+            parent=$$
+            verify='[[ $$ == "$1" && $$ != "$2" && $$ =~ ^[1-9][0-9]*$ ]]'
+            bash -c 'before=$$; [[ $before != "$2" ]] || exit 20; exec bash -c "$1" _ "$before" "$2"' _ "$verify" "$parent" || exit 21
+            (exec bash -c '[[ $$ != "$1" && $$ =~ ^[1-9][0-9]*$ ]]' _ "$parent") || exit 22
+            exec bash -c '[[ $$ == "$1" && $$ =~ ^[1-9][0-9]*$ ]]' _ "$parent"
+            """;
+
+        await using var host = new TestHost();
+        using var owner = host.MemoryBudget.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.True(host.StandardOutput.Content.IsEmpty);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal(0, host.OpenFileCount);
+    }
 
     [Theory]
     [InlineData("printf '[%s]' \"$value\"", "[temporary][caller]")]

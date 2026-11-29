@@ -373,6 +373,11 @@ internal sealed partial class EvaluationState
 
     internal long EstimatedFunctionMemoryBytes => EstimateFunctionMemoryBytes(_functionCapacity, _functions.Count);
 
+    private static long _lastShellIdentity;
+
+    // The original shell's identity is inherited by in-process forks for $$.
+    internal long ShellIdentity { get; set; }
+
     private static long EstimateFunctionMemoryBytes(int capacity, int count) =>
         FunctionCapacityBytesPerSlot * capacity + FunctionBindingBytes * count;
 
@@ -383,6 +388,7 @@ internal sealed partial class EvaluationState
         : this(script, new RedirectionState(inheritedDescriptorTable), new List<DirectoryStackEntry>(1) { DirectoryStackEntry.Resolved(currentDirectory) })
     {
         _ownedDirectoryPathBytes = _directoryStack[^1].OwnedBytes;
+        ShellIdentity = Interlocked.Increment(ref _lastShellIdentity);
     }
 
     private EvaluationState(ParsedScript script, RedirectionState redirections, List<DirectoryStackEntry> directoryStack)
@@ -955,6 +961,7 @@ internal sealed partial class EvaluationState
         var clone = new EvaluationState(script, redirections, childStack)
         {
             LastExitCode = LastExitCode,
+            ShellIdentity = ShellIdentity,
             // The parent command remains alive through the child's execution and cleanup.
             PreparationDiagnosticName = PreparationDiagnosticName,
             FunctionBraceLine = FunctionBraceLine,

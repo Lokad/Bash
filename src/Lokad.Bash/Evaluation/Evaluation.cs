@@ -286,6 +286,7 @@ public sealed partial class Evaluation : IFileTester
     public EvaluationOptions Options { get; }
 
     internal ShellValue ShellOptionFlags => ShellOptions.Flags(_state.EnabledOptions);
+    internal long ShellIdentity { get => _state.ShellIdentity; set => _state.ShellIdentity = value; }
     internal bool ExtendedQuotesDisabled => !_state.HasOption(ShellOption.ExtendedQuotes);
     internal bool BraceExpansionEnabled => _state.HasOption(ShellOption.BraceExpand);
     internal bool NounsetEnabled => _state.HasOption(ShellOption.Nounset);
@@ -2132,7 +2133,9 @@ public sealed partial class Evaluation : IFileTester
                 ref inheritedDescriptors,
                 CaptureDescriptorBindings().Bindings,
                 functions,
-                functionImports);
+                functionImports,
+                executable.Completion == CommandCompletion.ExitEvaluation && _state.ForkKind == null
+                    ? _state.ShellIdentity : null);
             var execution = await ExecuteRunCommandAsync(commandInvocation, invocationScope,
                 executable.Completion == CommandCompletion.ExitEvaluation,
                 deferredLevel?.Diagnostic ?? adjustment.Diagnostic, deferredLevel?.Descriptor).ConfigureAwait(false);

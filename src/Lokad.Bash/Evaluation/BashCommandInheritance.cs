@@ -5,10 +5,10 @@ using Lokad.Bash.Syntax;
 
 namespace Lokad.Bash.Evaluation;
 
-/// <summary>Immutable Bash descriptor inheritance carried independently of command ownership.</summary>
+/// <summary>Immutable state passed to a hosted Bash launch.</summary>
 /// <remarks>The bindings are immutable snapshots; tools never receive mutable evaluator state.</remarks>
 internal readonly record struct BashCommandInheritance(DescriptorBindings.Snapshot Bindings,
-    BashCommandInheritance.FunctionImports? Imports)
+    BashCommandInheritance.FunctionImports? Imports, long? ReplacementShellIdentity)
 {
     /// <summary>Associates import order and damage with the original serialized function list.</summary>
     internal sealed record FunctionImports(IReadOnlyList<ExportedFunction> Functions, ImportEntry[] Entries);
@@ -28,7 +28,8 @@ internal readonly record struct BashCommandInheritance(DescriptorBindings.Snapsh
         ref DescriptorHandleCollector borrowedDescriptors,
         DescriptorBindings.Snapshot inheritedBindings,
         IReadOnlyList<ExportedFunction> functions,
-        FunctionImports? imports)
+        FunctionImports? imports,
+        long? replacementShellIdentity)
     {
         var bindings = inheritedBindings.WithStandardStreams(stdIn, stdOut, stdErr);
         // Select command-owned streams before adding handles that only the nested interpreter borrows.
@@ -36,7 +37,7 @@ internal readonly record struct BashCommandInheritance(DescriptorBindings.Snapsh
         bindings.AddReferencedHandlesTo(ref borrowedDescriptors);
         return new CommandInvocation(commandName, arguments, currentDirectory, environment, stdIn, stdOut, stdErr,
             new CommandContext<BashCommandInheritance>(owned, borrowedDescriptors.TakeList(),
-                new BashCommandInheritance(bindings, imports)))
+                new BashCommandInheritance(bindings, imports, replacementShellIdentity)))
         { ArgumentZeroOverride = argumentZero, Functions = functions };
     }
 }
