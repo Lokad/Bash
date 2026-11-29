@@ -42,7 +42,7 @@ internal sealed class ShellPattern
         CancellationToken cancellationToken, bool ignoreAsciiCase)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var literal = mask == null || IsLiteral(value.Bytes.Span, mask.AsSpan(), cancellationToken);
+        var literal = mask == null || mask.AsSpan().IsLiteral(value.Bytes.Span, cancellationToken);
         if (literal && ignoreAsciiCase)
             value = FoldAscii(value, memory.Workspace, cancellationToken);
         memory.Charge(256);
@@ -69,8 +69,8 @@ internal sealed class ShellPattern
             return false;
         var bytes = value.Bytes.Span;
         var mask = activity == null ? default : activity.AsSpan();
-        if (activity == null || IsLiteral(bytes, mask, cancellationToken))
-            return ignoreAsciiCase ? EqualIgnoringAsciiCase(bytes, text, cancellationToken) : text.SequenceEqual(bytes);
+        if (activity == null || mask.IsLiteral(bytes, cancellationToken))
+            return ignoreAsciiCase ? AsciiByte.EqualsIgnoringAsciiCase(bytes, text, cancellationToken) : text.SequenceEqual(bytes);
 
         var byteCharacters = !System.Text.Unicode.Utf8.IsValid(bytes);
         if (!byteCharacters)
@@ -80,19 +80,6 @@ internal sealed class ShellPattern
         }
         return TextGlobMatcher.MatchUtf8(bytes, in mask, text,
             requireEnd: true, byteCharacters, ignoreAsciiCase, memory.Workspace, cancellationToken, out _) == GlobMatchResult.Match;
-
-        static bool EqualIgnoringAsciiCase(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right, CancellationToken cancellationToken)
-        {
-            if (left.Length != right.Length)
-                return false;
-            for (var index = 0; index < left.Length; index++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (AsciiByte.ToLowerAscii(left[index]) != AsciiByte.ToLowerAscii(right[index]))
-                    return false;
-            }
-            return true;
-        }
     }
 
     private static bool TryPrepareWords(IReadOnlyList<ExpandedWord> words, EvaluationMemory memory,
@@ -124,9 +111,6 @@ internal sealed class ShellPattern
         // A terminal escape inside an incomplete bracket makes the pattern fail.
         return !TextGlobMatcher.HasIncompleteBracket(bytes, in activity, cancellationToken);
     }
-
-    private static bool IsLiteral(ReadOnlySpan<byte> bytes, GlobMaskSpan mask, CancellationToken cancellationToken) =>
-        mask.IndexOfActiveByte(bytes, "*?["u8, cancellationToken) < 0;
 
     /// <summary>Selects byte traversal for a glob with malformed pattern or subject bytes.</summary>
     public bool UsesByteCharacters(ReadOnlySpan<byte> text) =>

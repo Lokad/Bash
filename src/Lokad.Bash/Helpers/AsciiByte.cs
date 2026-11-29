@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 
 namespace Lokad.Bash.Helpers;
 
@@ -12,6 +13,21 @@ public static class AsciiByte
         for (var index = 0; index < bytes.Length; index++)
             if (text[index] > 127 || bytes[index] != text[index])
                 return false;
+        return true;
+    }
+
+    /// <summary>Compares byte strings while folding only the ASCII letters.</summary>
+    internal static bool EqualsIgnoringAsciiCase(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right,
+        CancellationToken cancellationToken)
+    {
+        if (left.Length != right.Length)
+            return false;
+        for (var index = 0; index < left.Length; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (ToLowerAscii(left[index]) != ToLowerAscii(right[index]))
+                return false;
+        }
         return true;
     }
 

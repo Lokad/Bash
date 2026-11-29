@@ -517,6 +517,28 @@ public sealed class GlobPatternTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData(@"dir/a\*", "dir/a*", "dir/ab", false)]
+    [InlineData(@"dir/a\?", "dir/a?", "dir/ab", false)]
+    [InlineData(@"dir/a\[", "dir/a[", "dir/a", false)]
+    [InlineData("dir/Aé", "dir/aé", "dir/aÉ", true)]
+    [InlineData("dir/item", "dir/item", "dir/item/", false)]
+    [InlineData("dir/item/", "dir/item/", "dir/item", false)]
+    public void GlobIgnoreLiteralComparisonsKeepEscapesAndPathSpelling(
+        string pattern, string excluded, string retained, bool ignoreAsciiCase)
+    {
+        var governor = new MemoryGovernor(TestMemoryBudget.EvaluationBytes);
+        using var scope = governor.CreateScope();
+        var memory = new EvaluationMemory(scope);
+        using (var ignore = new GlobIgnorePatterns(ShellValue.FromText(pattern), ignoreAsciiCase, memory))
+        {
+            Assert.True(ignore.Excludes(excluded, CancellationToken.None));
+            Assert.False(ignore.Excludes(retained, CancellationToken.None));
+        }
+        memory.Finish(retainVariables: false);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Fact]
     public void GlobIgnoreCachedBracketsRespectMemberOrderAtSeparators()
     {

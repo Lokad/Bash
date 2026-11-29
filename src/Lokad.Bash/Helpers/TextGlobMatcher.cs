@@ -212,17 +212,31 @@ public static class TextGlobMatcher
         public void Dispose() => _brackets.Release(memory);
     }
 
-    /// <summary>Reuses bracket decisions across valid UTF-8 subjects owned by one pathname expansion.</summary>
+    /// <summary>Matches a prepared path pattern against valid UTF-8 subjects and reuses bracket decisions.</summary>
     internal struct Utf8PathMatcher(
-        ReadOnlyMemory<byte> pattern, GlobMask mask, MemoryCapacity memory, bool ignoreAsciiCase)
+        ReadOnlyMemory<byte> pattern, GlobMask mask, MemoryCapacity memory, bool ignoreAsciiCase, CancellationToken cancellationToken)
     {
-        private readonly bool _byteCharacters = !System.Text.Unicode.Utf8.IsValid(pattern.Span);
+        private enum PatternKind : byte { Literal, Scalar, Byte }
+
+        private readonly PatternKind _kind = mask.AsSpan().IsLiteral(pattern.Span, cancellationToken)
+            ? PatternKind.Literal : System.Text.Unicode.Utf8.IsValid(pattern.Span) ? PatternKind.Scalar : PatternKind.Byte;
         private PatternBrackets _brackets;
 
-        public bool Matches(ReadOnlySpan<byte> subject, CancellationToken cancellationToken) =>
-            MatchRepeated(new GlobInput(pattern.Span, _byteCharacters, reverse: false), mask.AsSpan(),
-                new GlobInput(subject, _byteCharacters, reverse: false), memory, ignoreAsciiCase, pathname: true, ref _brackets,
+        public bool Matches(ReadOnlySpan<byte> subject, CancellationToken cancellationToken)
+        {
+            if (_kind == PatternKind.Literal)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return ignoreAsciiCase
+                    ? AsciiByte.EqualsIgnoringAsciiCase(pattern.Span, subject, cancellationToken)
+                    : pattern.Span.SequenceEqual(subject);
+            }
+
+            var byteCharacters = _kind == PatternKind.Byte;
+            return MatchRepeated(new GlobInput(pattern.Span, byteCharacters, reverse: false), mask.AsSpan(),
+                new GlobInput(subject, byteCharacters, reverse: false), memory, ignoreAsciiCase, pathname: true, ref _brackets,
                 cancellationToken);
+        }
     }
 
     private static bool MatchRepeated(GlobInput pattern, GlobMaskSpan mask, GlobInput text, MemoryCapacity memory,

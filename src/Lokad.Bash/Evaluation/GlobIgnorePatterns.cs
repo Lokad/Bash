@@ -88,7 +88,7 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
                     cancellationToken, out var pattern, out var mask))
             {
                 memory.PrepareListCapacity(owner, patterns, 1);
-                patterns.Add(new TextGlobMatcher.Utf8PathMatcher(pattern.Bytes, mask, owner, ignoreAsciiCase));
+                patterns.Add(new TextGlobMatcher.Utf8PathMatcher(pattern.Bytes, mask, owner, ignoreAsciiCase, cancellationToken));
             }
         }
     }

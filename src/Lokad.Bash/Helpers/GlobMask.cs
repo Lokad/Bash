@@ -90,6 +90,9 @@ public readonly ref struct GlobMaskSpan(ReadOnlySpan<byte> mask)
 
     public byte this[int index] => _mask.IsEmpty ? GlobMask.Active : _mask[index];
 
+    internal bool IsLiteral(ReadOnlySpan<byte> pattern, CancellationToken cancellationToken) =>
+        IndexOfActiveByte(pattern, "*?["u8, cancellationToken) < 0;
+
     internal int IndexOfActiveByte(ReadOnlySpan<byte> bytes, ReadOnlySpan<byte> candidates,
         CancellationToken cancellationToken)
     {
