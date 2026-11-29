@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace Lokad.Bash.Evaluation;
@@ -559,24 +560,33 @@ internal sealed class IndexedArray
     /// </remarks>
     public List<ShellValue> CaptureDenseValues()
     {
-        if (DenseCount.HasValue)
-            return new List<ShellValue>(PresentValues);
-        if (!IsInitialized || MaxIndex is not { } maximum)
-            return [];
-        if (maximum >= int.MaxValue)
+        var denseCount = DenseCount;
+        int count;
+        if (denseCount is { } length)
+            count = length;
+        else
         {
-            throw new InvalidOperationException(
-                "A sparse indexed array is too large for the legacy dense view.");
+            if (!IsInitialized || MaxIndex is not { } maximum)
+                return [];
+            if (maximum >= int.MaxValue)
+                throw new InvalidOperationException("A sparse indexed array is too large for the legacy dense view.");
+            count = checked((int)maximum + 1);
         }
 
-        var count = checked((int)maximum + 1);
         var values = new List<ShellValue>(count);
-        for (var index = 0; index < count; index++)
-            values.Add(ShellValue.Empty);
-
-        foreach (var entry in _elements)
-            values[checked((int)(entry.Key + _positionOffset))] = entry.Value.GetValueOrDefault();
-
+        // The new backing array already contains ShellValue.Empty in each slot.
+        CollectionsMarshal.SetCount(values, count);
+        var destination = CollectionsMarshal.AsSpan(values);
+        if (denseCount.HasValue)
+        {
+            for (var index = 0; index < destination.Length; index++)
+                destination[index] = ReadDense(index);
+        }
+        else
+        {
+            foreach (var entry in _elements)
+                destination[checked((int)(entry.Key + _positionOffset))] = entry.Value.GetValueOrDefault();
+        }
         return values;
     }
 

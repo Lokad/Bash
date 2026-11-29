@@ -55,6 +55,43 @@ public sealed class ShellVariableValueTests
     }
 
     [Fact]
+    public void ProjectedIndexedSnapshotUsesItsKnownSizeAndIsDetached()
+    {
+        var backing = Enumerable.Range(1, 65).Select(static value => ShellValue.FromInteger(value)).ToArray();
+        var array = new IndexedArray(backing);
+
+        var snapshot = array.CaptureDenseValues();
+
+        Assert.Equal(backing, snapshot);
+        Assert.Equal(backing.Length, snapshot.Capacity);
+        snapshot.Clear();
+        Assert.Equal(backing, array.CaptureDenseValues());
+    }
+
+    [Fact]
+    public void PublicIndexedSnapshotPreservesHolesAndByteValuesAcrossEdits()
+    {
+        var variables = Variables.CreateEmpty();
+        var value = ShellValue.FromByte(0xff);
+        var position = ShellValue.FromText("4095");
+        Assert.True(variables.TrySetArrayElement("items", position, value, ArrayKind.Indexed));
+
+        Assert.True(variables.TryGetArray("items", out var array));
+        var snapshot = Assert.IsType<List<ShellValue>>(array.Indexed);
+        Assert.Equal(4096, snapshot.Count);
+        Assert.All(snapshot.Take(4095), item => Assert.Equal(ShellValue.Empty, item));
+        Assert.Equal(value, snapshot[4095]);
+
+        snapshot[0] = ShellValue.FromText("changed");
+        Assert.True(variables.TrySetArrayElement("items", position, ShellValue.FromText("next"), ArrayKind.Indexed));
+        Assert.True(variables.TryGetArray("items", out var next));
+        var current = Assert.IsType<List<ShellValue>>(next.Indexed);
+        Assert.Equal(ShellValue.Empty, current[0]);
+        Assert.Equal(ShellValue.FromText("next"), current[4095]);
+        Assert.Equal(value, snapshot[4095]);
+    }
+
+    [Fact]
     public void IndexedNullEntriesPreservePresenceAcrossCloningAndReplacement()
     {
         Assert.True(IndexedArrayIndex.TryCreate(7, out var seven));
