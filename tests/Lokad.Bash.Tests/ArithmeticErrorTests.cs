@@ -119,9 +119,33 @@ public sealed class ArithmeticErrorTests
     }
 
     [Theory]
+    [InlineData("0 && base ** -2", "2")]
+    [InlineData("1 || 2 ** ~0", "0")]
+    [InlineData("0 ? 2 ** -1 : 7", ": 7")]
+    [InlineData("1 ? 7 : 2 ** -1", "1")]
+    [InlineData("1 || 2 ** (1 ? -!0 : 2)", ")")]
+    [InlineData("1 || 2 ** (i = -1)", ")")]
+    [InlineData("1 || 2 ** (i -= 1)", ")")]
+    [InlineData("1 || 2 ** --i", "i")]
+    [InlineData("1 || 2 ** (-1 / 0)", ")")]
+    [InlineData("1 || 2 ** (1 - 2**3)", ")")]
+    public void TryEvaluate_UnselectedOperandsStillValidateExponents(string expression, string token)
+    {
+        Assert.False(ArithmeticEvaluation.TryEvaluate(ShellValue.FromText(expression),
+            _ => throw new InvalidOperationException("Unselected read"),
+            (_, _) => throw new InvalidOperationException("Unselected write"), out _, out var error));
+        Assert.Equal(ArithmeticErrorKind.NegativeExponent, error.Kind);
+        Assert.Equal(ShellValue.FromText(token), error.Token);
+    }
+
+    [Theory]
     [InlineData("1 || (locked=(x=30))", 1L)]
     [InlineData("0 && (locked=(x=30))", 0L)]
     [InlineData("1 ? 7 : (locked=(x=30))", 7L)]
+    [InlineData("1 || 2 ** (1 ? 2 : -1)", 1L)]
+    [InlineData("1 || 2 ** i--", 1L)]
+    [InlineData("1 || 2 ** (-1 % 0)", 1L)]
+    [InlineData("1 || 2 ** (i /= 0)", 1L)]
     public void TryEvaluate_UnselectedOperandsDoNotReadOrWrite(string expression, long expected)
     {
         Assert.True(ArithmeticEvaluation.TryEvaluate(ShellValue.FromText(expression),

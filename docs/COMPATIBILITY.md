@@ -2143,6 +2143,11 @@ once. The indexed selector's brackets, apostrophes, and tildes remain escaped
 for its numeric evaluation. An expansion elsewhere in the same arithmetic word
 can select this path. Associative array keys retain their literal bytes.
 
+Short-circuited arithmetic operands still compute intermediate values.
+Variable reads contribute zero and assignments have no effect in that
+pass. Division and remainder by zero use a divisor of one within a
+skipped operand. A negative exponent still reports an arithmetic error.
+
 `LINENO` follows the active parsed command. A simple command beginning with a
 word uses the line reached while reading the next token for function-definition
 lookahead. An initial assignment or redirection uses the line where that first

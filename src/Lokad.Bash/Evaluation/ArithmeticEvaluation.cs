@@ -548,27 +548,10 @@ public static partial class ArithmeticEvaluation
                 _parsed = default;
                 yield break;
             }
-            if (IsSuppressed)
-            {
-                _parsed = new ParseResult(true, 0);
-                yield break;
-            }
-
-            if (op == AssignmentOperator.Assign)
-            {
-                yield return Bind(reference, ArithmeticReferenceUse.Assign);
-                binding = _bound;
-            }
-            if (binding == null)
-            {
-                _parsed = default;
-                yield break;
-            }
-
             var value = rhs;
             if (op != AssignmentOperator.Assign)
             {
-                var current = binding.Value;
+                var current = binding?.Value ?? 0;
                 var applied = op switch
                 {
                     AssignmentOperator.Add => TryApplyBinary(BinaryOperator.Add, current, rhs, out value),
@@ -590,6 +573,23 @@ public static partial class ArithmeticEvaluation
                     _parsed = default;
                     yield break;
                 }
+            }
+
+            if (IsSuppressed)
+            {
+                _parsed = new ParseResult(true, value);
+                yield break;
+            }
+
+            if (op == AssignmentOperator.Assign)
+            {
+                yield return Bind(reference, ArithmeticReferenceUse.Assign);
+                binding = _bound;
+            }
+            if (binding == null)
+            {
+                _parsed = default;
+                yield break;
             }
             yield return Write(reference, binding, value);
             _parsed = Error == null ? new ParseResult(true, value) : default;
@@ -617,7 +617,7 @@ public static partial class ArithmeticEvaluation
                 yield break;
             }
 
-            if (condition != 0 && !IsSuppressed)
+            if (condition != 0)
             {
                 yield return Call(TryParseNested(ParseProduction.Expression));
                 if (!_parsed.TryGet(out value))
@@ -758,7 +758,7 @@ public static partial class ArithmeticEvaluation
             {
                 var valid = TryReadNumberToken(token, out var number);
                 ConsumeToken(token.Length);
-                _parsed = valid ? new ParseResult(true, IsSuppressed ? 0 : number) : default;
+                _parsed = valid ? new ParseResult(true, number) : default;
                 return valid ? PrepareTrailingReference() : null;
             }
             return Parse(this);
@@ -783,7 +783,7 @@ public static partial class ArithmeticEvaluation
                             yield break;
                         if (parser.IsSuppressed)
                         {
-                            parser.CompletePrefixMutation(0);
+                            parser.CompletePrefixMutation(op == BinaryOperator.Add ? 1 : -1);
                             yield break;
                         }
                         yield return parser.Bind(reference, ArithmeticReferenceUse.Read);
@@ -821,9 +821,7 @@ public static partial class ArithmeticEvaluation
                     yield return parser.Call(parser.TryParseNested(ParseProduction.Unary));
                     if (!parser._parsed.TryGet(out var operand))
                         yield break;
-                    parser._parsed = parser.TryApplyBinary(BinaryOperator.Subtract, 0, operand, out var value)
-                        ? new ParseResult(true, value)
-                        : default;
+                    parser._parsed = new ParseResult(true, unchecked(-operand));
                     yield break;
                 }
 
@@ -832,7 +830,7 @@ public static partial class ArithmeticEvaluation
                     yield return parser.Call(parser.TryParseNested(ParseProduction.Unary));
                     if (!parser._parsed.TryGet(out var operand))
                         yield break;
-                    parser._parsed = new ParseResult(true, !parser.IsSuppressed && operand == 0 ? 1 : 0);
+                    parser._parsed = new ParseResult(true, operand == 0 ? 1 : 0);
                     yield break;
                 }
 
@@ -841,7 +839,7 @@ public static partial class ArithmeticEvaluation
                     yield return parser.Call(parser.TryParseNested(ParseProduction.Unary));
                     if (!parser._parsed.TryGet(out var operand))
                         yield break;
-                    parser._parsed = new ParseResult(true, parser.IsSuppressed ? 0 : ~operand);
+                    parser._parsed = new ParseResult(true, ~operand);
                     yield break;
                 }
 
@@ -1071,12 +1069,6 @@ public static partial class ArithmeticEvaluation
 
         private bool TryApplyBinary(BinaryOperator op, long left, long right, out long value)
         {
-            if (IsSuppressed)
-            {
-                value = 0;
-                return true;
-            }
-
             if (op == BinaryOperator.Power)
             {
                 if (right < 0)
@@ -1103,8 +1095,14 @@ public static partial class ArithmeticEvaluation
 
             if (op is BinaryOperator.Divide or BinaryOperator.Remainder && right == 0)
             {
-                value = 0;
-                return false;
+                // Skipped branches still compute values for exponent validation.
+                // Bash substitutes a divisor of one without reporting an error here.
+                if (!IsSuppressed)
+                {
+                    value = 0;
+                    return false;
+                }
+                right = 1;
             }
 
             // CLR division traps on MinValue / -1 even unchecked; Bash wraps.
