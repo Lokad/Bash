@@ -87,6 +87,12 @@ The word builder admits bytes it copies or retains before advancing a transforme
 parameter field. The projection then releases the consumed field's logical
 charge and can reuse its prepaid capacity for the next transform.
 
+Pathname expansion owns decoded pattern text and quote masks through the current
+match and its host queries. Once matching settles, the original joined bytes
+remain charged through a literal fallback or a pending diagnostic. Matched and
+discarded patterns return that charge to the command workspace. Match output
+bytes are admitted before copying while the directory results are still live.
+
 Supply a caller-owned scope to standalone `printf` and timing formatters and to
 whole-input readers that materialize results under a supplied budget. Keep the
 scope alive through the last consumer, including any pending host write, then

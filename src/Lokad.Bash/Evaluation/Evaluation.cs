@@ -6085,19 +6085,28 @@ public sealed partial class Evaluation : IFileTester
                 continue;
             }
 
-            if (!GlobPattern.TryFromExpandedWord(expandedWord, Memory, out var pattern))
+            var beforeJoining = Memory.Workspace.Bytes;
+            using var patternMemory = new MemoryCapacity(Memory.Budget, 0);
+            if (!GlobPattern.TryFromExpandedWord(expandedWord, Memory, patternMemory, out var pattern))
             {
+                patternMemory.Dispose();
+                ReleaseJoinedPathname(Memory.Workspace.Bytes - beforeJoining);
                 await ReportFatalExpansionAsync(ShellValue.FromText("shell"),
                     ShellValue.FromText("pathname pattern must be valid UTF-8"), ExpansionFailureKind.Parameter)
                     .ConfigureAwait(false);
                 return false;
             }
+            // The command workspace only grew for a joined original. The pattern owner holds the text and mask.
+            var joinedBytes = Memory.Workspace.Bytes - beforeJoining;
+            var original = pattern.Original;
             using var globMemory = new MemoryCapacity(Memory.Budget, 0);
             var glob = new GlobEvaluation(pattern, _state.CurrentDirectory,
                 globMemory, _cancellationToken, _state.ExpansionOptions);
             var matches = await glob.EvaluateAsync(this, ignorePatterns).ConfigureAwait(false);
+            patternMemory.Dispose();
             if (matches.Count != 0)
             {
+                ReleaseJoinedPathname(joinedBytes);
                 Memory.PrepareListCapacity(backingOwner, results, matches.Count);
                 foreach (var match in matches)
                 {
@@ -6110,18 +6119,29 @@ public sealed partial class Evaluation : IFileTester
             }
             if (rejectUnmatched)
             {
-                await ReportUnitExpansionFailureAsync([ShellValue.FromText("no match")], [pattern.Original], scope,
+                await ReportUnitExpansionFailureAsync([ShellValue.FromText("no match")], [original], scope,
                     ExpansionFailureKind.PathnameNoMatch, GetBuiltinDiagnosticPrefix(scope.Context)).ConfigureAwait(false);
+                ReleaseJoinedPathname(joinedBytes);
                 return false;
             }
             if (!skipUnmatched)
             {
                 Memory.PrepareListCapacity(backingOwner, results, 1);
-                results.Add(createItem(pattern.Original));
+                results.Add(createItem(original));
             }
+            else
+                ReleaseJoinedPathname(joinedBytes);
         }
 
         return true;
+
+        void ReleaseJoinedPathname(long bytes)
+        {
+            if (bytes == 0)
+                return;
+            Memory.Workspace.Resize(Memory.Workspace.Bytes - bytes);
+            Memory.Workspace.TrimExcess();
+        }
     }
 
     /// <summary>

@@ -10,6 +10,73 @@ namespace Lokad.Bash.Tests;
 
 public partial class EvaluationTests
 {
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task GlobRetiresPatternStorageBetweenOperands(bool matched, bool nullglob)
+    {
+        var stars = new string('*', 2048);
+        var raw = "q" + stars;
+        var script = (nullglob ? "shopt -s nullglob\n" : "") + $"cmd \"q\"{stars} \"q\"{stars}";
+        var state = new Eval(Parser.Parse(script));
+        var budget = new MemoryGovernor(128 * 1024);
+        using var owner = budget.CreateScope();
+        state.Memory.Budget = owner;
+        var listingResult = DirectoryListingResult.Success(matched
+            ? [new DirectoryEntry("queen", FilePathKind.File)] : []);
+
+        var first = Assert.IsType<ListDirectoryOperation>(await NextStepAsync(state));
+        var firstWorkspace = state.Memory.Workspace.Bytes;
+        first.SetResult(listingResult);
+        var second = Assert.IsType<ListDirectoryOperation>(await NextStepAsync(state));
+        var growth = state.Memory.Workspace.Bytes - firstWorkspace;
+        second.SetResult(listingResult);
+
+        var command = await NextCommandAsync(state, "cmd");
+        var want = matched ? new[] { "queen", "queen" } : nullglob ? [] : new[] { raw, raw };
+        Assert.Equal(want, command.Command.Arguments.Select(argument => argument.ToUtf8String()));
+        command.SetResult(new CommandExecutionResult.Completed(0));
+        Assert.Null(await NextStepAsync(state));
+        Assert.Equal(0, state.LastExitCode);
+        owner.Dispose();
+        Assert.Equal(0, budget.ReservedBytes);
+
+        var joinedBytes = 4L * raw.Length;
+        var keptBytes = matched || nullglob ? 0 : joinedBytes;
+        Assert.InRange(growth, keptBytes, keptBytes + joinedBytes - 1);
+    }
+
+    [Fact]
+    public async Task FailglobKeepsTheOriginalBytesThroughTheDiagnostic()
+    {
+        var stars = new string('*', 2048);
+        var raw = "q" + stars;
+        var state = new Eval(Parser.Parse($"shopt -s failglob\ncmd \"q\"{stars}"));
+        var budget = new MemoryGovernor(128 * 1024);
+        using var owner = budget.CreateScope();
+        state.Memory.Budget = owner;
+
+        var listing = Assert.IsType<ListDirectoryOperation>(await NextStepAsync(state));
+        var atLookup = budget.ReservedBytes;
+        var lookupWorkspace = state.Memory.Workspace.Bytes;
+        listing.SetResult(DirectoryListingResult.Success([]));
+        var diagnostic = Assert.IsType<WriteOperation>(await NextStepAsync(state));
+        var atDiagnostic = budget.ReservedBytes;
+        var diagnosticWorkspace = state.Memory.Workspace.Bytes;
+        Assert.Equal(FileDescriptor.StdErr, diagnostic.FileDescriptor);
+        Assert.Equal($"line 2: no match: {raw}\n", ShellValue.FromBytes(diagnostic.Content).ToUtf8String());
+        diagnostic.SetResult(DescriptorWriteResult.Open);
+
+        Assert.Null(await NextStepAsync(state));
+        Assert.Equal(1, state.LastExitCode);
+        owner.Dispose();
+        Assert.Equal(0, budget.ReservedBytes);
+        var joinedBytes = 4L * raw.Length;
+        Assert.InRange(diagnosticWorkspace - lookupWorkspace, 0, joinedBytes - 1);
+        Assert.True(atLookup - atDiagnostic >= joinedBytes);
+    }
+
     [Fact]
     public async Task UnmatchedLiteralNullglobRedirectListsTheDirectoryOnce()
     {

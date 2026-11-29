@@ -4,6 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using Lokad.Bash.Commands;
 using Lokad.Bash.Helpers;
+using Lokad.Bash.Memory;
 
 namespace Lokad.Bash.Evaluation;
 
@@ -113,7 +114,12 @@ internal sealed class GlobPattern
     /// Builds a text glob with quoting metadata, rejecting non-UTF-8 input without throwing.
     /// </summary>
     public static bool TryFromExpandedWord(
-        ExpandedWord word, EvaluationMemory memory, [NotNullWhen(true)] out GlobPattern? result)
+        ExpandedWord word, EvaluationMemory memory, [NotNullWhen(true)] out GlobPattern? result) =>
+        TryFromExpandedWord(word, memory, memory.Workspace, out result);
+
+    /// <summary>Owns the decoded pattern and mask separately from the bytes returned on a literal fallback.</summary>
+    internal static bool TryFromExpandedWord(
+        ExpandedWord word, EvaluationMemory memory, MemoryCapacity patternMemory, [NotNullWhen(true)] out GlobPattern? result)
     {
         if (word.Segments.Count == 0)
         {
@@ -122,7 +128,7 @@ internal sealed class GlobPattern
         }
 
         var value = word.ToValue(memory);
-        memory.Charge(checked(4L * value.Bytes.Length));
+        memory.Charge(patternMemory, checked(4L * value.Bytes.Length));
         if (!value.TryGetUtf8Text(out var pattern))
         {
             result = null;
@@ -141,7 +147,7 @@ internal sealed class GlobPattern
             return true;
         }
 
-        memory.Charge(checked(4L * pattern.Length));
+        memory.Charge(patternMemory, checked(4L * pattern.Length));
         var maskBytes = new byte[pattern.Length];
         // In valid UTF-8, equal byte and UTF-16 lengths mean every byte is ASCII.
         if (pattern.Length == value.Bytes.Length)
