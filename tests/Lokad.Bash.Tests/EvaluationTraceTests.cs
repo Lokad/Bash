@@ -166,6 +166,32 @@ public sealed class EvaluationTraceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task TerminalCompoundTraceLeavesTheGlobalAssociativeBindingIntact(bool prepared)
+    {
+        const string script = """
+            declare -A a=([key]=old)
+            count=0
+            rows=(ready)
+            PS4='${rows[count++]:?stop} '
+            trap 'declare -p a' EXIT
+            f() {
+                set -e
+                set -x
+                : before
+                declare -g a=(new)
+            }
+            f
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(1, await RunAsync(script, host, prepared));
+        Assert.Equal("declare -A a=([key]=\"old\" )\n", host.StandardOutput.TextContent);
+        Assert.Equal("ready : before\nline 10: rows[count++]: stop\n", host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task TracePrefixUsesPriorStatusAndExpandsWithClosedStderr(bool prepared)
     {
         const string script = """

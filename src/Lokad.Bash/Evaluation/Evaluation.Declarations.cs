@@ -62,10 +62,11 @@ public sealed partial class Evaluation
                     var resolved = SelectTarget(out var name, out var targetVariables, out var targetLocal, out var targetReference);
                     var kind = SelectKind();
                     var initializerContext = compoundGlobal && kind == ArrayKind.Indexed && targetVariables.AssociativeArrays.ContainsKey(name)
+                        && (compoundArrayKind != ArrayAssignmentKind.Auto || targetReference.Kind != VariableReferenceKind.Name)
                         ? AssignmentContext.QuotedIndexedDeclaration : AssignmentContext.Declaration;
                     using var itemMemory = items.Count == 0 ? null : new MemoryCapacity(Memory.Budget, 0);
                     IReadOnlyList<ExpandedArrayItem> expanded = [];
-                    var groupAssociativeWords = false;
+                    var itemApplication = CompoundItemApplication.AsPrepared;
                     if (itemMemory != null)
                     {
                         if (!await AwaitWordExpansionAsync(ValidateCompoundInitializerCapturesAsync(items, scope)).ConfigureAwait(false))
@@ -81,7 +82,8 @@ public sealed partial class Evaluation
                         // RHS defaults can initialize a nameref. Bind after expansion without replaying its effects.
                         resolved = SelectTarget(out name, out targetVariables, out targetLocal, out targetReference);
                         kind = SelectKind();
-                        groupAssociativeWords = expansionKind != kind && kind == ArrayKind.Associative;
+                        if (expansionKind != kind && kind == ArrayKind.Associative)
+                            itemApplication = CompoundItemApplication.GroupAssociativeWords;
                         expanded = expandedItems;
                     }
 
@@ -267,9 +269,31 @@ public sealed partial class Evaluation
                         await ReportAssignmentTargetFailureAsync(declaredValue, "readonly variable", scope).ConfigureAwait(false);
                         break;
                     }
+                    if (globalInFunction && compoundArrayKind == ArrayAssignmentKind.Auto && !writesLiteralGlobal
+                        && targetVariables.AssociativeArrays.ContainsKey(name))
+                    {
+                        kind = ArrayKind.Indexed;
+                        itemApplication = CompoundItemApplication.ConvertAssociativeToIndexed;
+                        if (expanded is List<ExpandedArrayItem> staged && initializerContext == AssignmentContext.Declaration)
+                        {
+                            // The converted array receives the quoted words from preparation.
+                            for (var itemIndex = 0; itemIndex < staged.Count; itemIndex++)
+                            {
+                                CheckCancellation();
+                                var item = staged[itemIndex];
+                                staged[itemIndex] = item with
+                                {
+                                    ExpandedSubscript = item.Subscript.HasValue
+                                        ? QuoteCompoundOperand(item.ExpandedSubscript, escapeLoneApostrophe: true) : ShellValue.Empty,
+                                    Value = QuoteCompoundOperand(item.Value, escapeLoneApostrophe: true),
+                                    PrefixWithElementZero = false
+                                };
+                            }
+                        }
+                    }
                     var appliedItems = await AwaitWordExpansionAsync(ApplyCompoundArrayItemsAsync(
                             name, assignment.Operator, kind, expanded, scope, scope, targetVariables, declaredName,
-                            initializeReadonly: initializesReadonlyNameref, retainArrayNameref: retainsArrayNameref, groupAssociativeWords))
+                            initializeReadonly: initializesReadonlyNameref, retainArrayNameref: retainsArrayNameref, itemApplication))
                         .ConfigureAwait(false);
                     if (initializesLocalNameref && !_state.LocalVariableInheritance && targetVariables.GetArrayMetadata(name) != null)
                     {

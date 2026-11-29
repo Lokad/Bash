@@ -8,6 +8,53 @@ namespace Lokad.Bash.Tests.EndToEnd;
 public sealed class CompoundArrayAssignmentTestsEndToEnd
 {
     [Fact]
+    public Task GlobalCompoundDeclarationConvertsTheGlobalAndPreservesQuotedValues()
+    {
+        const string script = """
+            declare -A a=([key]=old)
+            seed='first second'
+            f() {
+                local -a a=(local)
+                declare -g a=($seed 'two words')
+                printf 'local=<%s>\n' "${a[0]}"
+            }
+            f
+            declare -p a
+            """;
+        return AssertBothEntryPointsAsync(script, 0,
+            "local=<local>\ndeclare -a a=([0]=\"'first'\" [1]=\"'second'\" [2]=\"'two words'\")\n", "");
+    }
+
+    [Theory]
+    [InlineData("", "")]
+    [InlineData(" [0]=zero", "zero")]
+    public Task AppendingDuringGlobalConversionKeepsTheLogicalZeroSlot(string zeroBinding, string zero)
+    {
+        var script = $"declare -A a=([key]=old{zeroBinding})\n" + """
+            f() { declare -g a+=(new 'two words'); }
+            f
+            printf '<%s>' "${!a[@]}"
+            printf '<%s>' "${a[@]}"
+            """;
+        return AssertBothEntryPointsAsync(script, 0, $"<0><1><2><{zero}><'new'><'two words'>", "");
+    }
+
+    [Fact]
+    public Task GlobalConversionKeepsEarlierIndexedWritesWhenAQuotedSelectorFails()
+    {
+        const string script = """
+            declare -A a=([key]=old)
+            i=0
+            f() { declare -g a=(first [i++]=second); }
+            f
+            printf '<%s><%s>\n' "$?" "$i"
+            declare -p a
+            """;
+        return AssertBothEntryPointsAsync(script, 0, "<1><0>\ndeclare -a a=([0]=\"'first'\")\n",
+            "line 3: 'i++': syntax error: operand expected (error token is \"'i++'\")\n");
+    }
+
+    [Fact]
     public Task InferredAssociativeDeclarationGroupsTheSurvivingExpandedFields()
     {
         const string script = """

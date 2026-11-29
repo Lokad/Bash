@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Convert a reached associative binding to indexed for inferred compound
+  `declare -g` inside a function, preserving the prepared quote bytes.
 - Trace expanded compound declaration operands and preserve their
   associative field grouping and assignment diagnostics.
 - Trace reached scalar assignments inside `export` and `readonly`, including

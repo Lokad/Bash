@@ -1303,6 +1303,14 @@ receive that write. A new literal belongs to the global scope. Preparation
 applies source attributes to the reached global binding. Builtin dispatch
 applies the expanded options to the binding it subsequently resolves.
 
+Inside a function, a parsed compound `declare -g` with an inferred array
+kind converts a selected associative binding to indexed. Its prepared
+quote bytes become part of the assigned values and the selector's
+arithmetic input. The trace precedes conversion, and a rejected selector
+leaves earlier indexed writes visible. During append, indexed slot zero
+holds the former associative key `0` value or an empty value when that key
+was absent. Appended fields start at index one.
+
 `type -p` prints the host's reported path when the selected name resolves to an
 external command. Builtins, keywords and functions resolve successfully in this
 mode and produce no output. `type -f` skips functions during lookup and combines

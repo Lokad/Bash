@@ -25,7 +25,7 @@ public sealed partial class Evaluation
                 .ConfigureAwait(false);
         return expanded != null && await ApplyCompoundArrayItemsAsync(target.Name, operation, kind, expanded,
             scope, publicationScope, target.Owner, sourceName, initializeReadonly,
-            retainArrayNameref: false, groupAssociativeWords: false).ConfigureAwait(false);
+            retainArrayNameref: false, CompoundItemApplication.AsPrepared).ConfigureAwait(false);
     }
 
     /// <summary>Expands compound operands against the old binding, before replacement starts.</summary>
@@ -76,8 +76,8 @@ public sealed partial class Evaluation
                         return null;
                     if (retainQuotes)
                     {
-                        selector = QuoteLiteral(selector);
-                        value = QuoteLiteral(value);
+                        selector = QuoteCompoundOperand(selector, escapeLoneApostrophe: false);
+                        value = QuoteCompoundOperand(value, escapeLoneApostrophe: false);
                     }
                     AddItem(retainQuotes
                         ? new ExpandedArrayItem(element.Subscript, selector, value,
@@ -93,7 +93,7 @@ public sealed partial class Evaluation
                             var value = await ExpandValueAsync(word).ConfigureAwait(false);
                             if (_state.HasPendingExpansionError)
                                 return null;
-                            AddItem(new ExpandedArrayItem(null, ShellValue.Empty, QuoteLiteral(value),
+                            AddItem(new ExpandedArrayItem(null, ShellValue.Empty, QuoteCompoundOperand(value, escapeLoneApostrophe: false),
                                 AssignmentOperator.Replace, PrefixWithElementZero: false));
                             continue;
                         }
@@ -129,18 +129,6 @@ public sealed partial class Evaluation
 
         Task<ShellValue> ExpandValueAsync(Word word) => WordExpansion.ExpandCompoundValueAsync(
             word, scope, retainQuotes ? ArrayKind.Associative : kind);
-
-        ShellValue QuoteLiteral(ShellValue value)
-        {
-            var length = ShellArgumentEscaping.GetLiteralSingleQuotedLength(value.Bytes.Span);
-            if (length >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
-                throw new ByteMemoryBuilder.LimitExceededException();
-            Memory.Charge(checked(4L * length));
-            var quoted = BoundedByteMemoryBuilder.CreateUnaccounted((int)length, (int)length);
-            if (!ShellArgumentEscaping.TryAppendLiteralSingleQuoted(quoted, value.Bytes.Span, length))
-                throw new InvalidOperationException("Precomputed literal quoting length was too small.");
-            return ShellValue.FromBytes(quoted.ToMemory());
-        }
 
         ExpandedArrayItem ClassifyIndexedItem(CompoundArrayElement element, ShellValue selector, ShellValue value)
         {
@@ -357,11 +345,31 @@ public sealed partial class Evaluation
             .Append((byte)'[').Append(selector.Bytes.Span).Append(separator).Append(value.Bytes.Span).ToMemory());
     }
 
+    private ShellValue QuoteCompoundOperand(ShellValue value, bool escapeLoneApostrophe)
+    {
+        var bytes = value.Bytes.Span;
+        var length = escapeLoneApostrophe
+            ? ShellArgumentEscaping.GetBashSingleQuotedLength(bytes)
+            : ShellArgumentEscaping.GetLiteralSingleQuotedLength(bytes);
+        if (length >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
+            throw new ByteMemoryBuilder.LimitExceededException();
+        Memory.Charge(checked(4L * length));
+        var quoted = BoundedByteMemoryBuilder.CreateUnaccounted((int)length, (int)length);
+        var appended = escapeLoneApostrophe
+            ? ShellArgumentEscaping.TryAppendBashSingleQuoted(quoted, bytes, length)
+            : ShellArgumentEscaping.TryAppendLiteralSingleQuoted(quoted, bytes, length);
+        if (!appended)
+            throw new InvalidOperationException("Precomputed literal quoting length was too small.");
+        return ShellValue.FromBytes(quoted.ToMemory());
+    }
+
+    private enum CompoundItemApplication { AsPrepared, GroupAssociativeWords, ConvertAssociativeToIndexed }
+
     /// <summary>Applies expanded items in order; selector effects observe earlier writes.</summary>
     private async Task<bool> ApplyCompoundArrayItemsAsync(
         BindingName name, AssignmentOperator operation, ArrayKind kind, IReadOnlyList<ExpandedArrayItem> expanded,
         ScopedEvaluation scope, ScopedEvaluation publicationScope, Variables targetVariables, BindingName sourceName,
-        bool initializeReadonly, bool retainArrayNameref, bool groupAssociativeWords)
+        bool initializeReadonly, bool retainArrayNameref, CompoundItemApplication application)
     {
         if (kind == ArrayKind.Associative)
         {
@@ -378,6 +386,12 @@ public sealed partial class Evaluation
             IReadOnlyList<ShellValue> initial = append && targetVariables.Scalars.TryGetValue(name, out var scalar)
                 ? [scalar]
                 : [];
+            if (append && application == CompoundItemApplication.ConvertAssociativeToIndexed
+                && targetVariables.AssociativeArrays.TryGetValue(name, out var previous))
+            {
+                // The converted array reserves index zero, using only the shell's logical value.
+                initial = [previous.TryGet(AssociativeArrayKey.Zero, out var zero) ? zero : ShellValue.Empty];
+            }
             if (!targetVariables.TryAssignResolvedArray(name, initial, kind, initializeReadonly, retainArrayNameref))
                 return false;
         }
@@ -432,6 +446,7 @@ public sealed partial class Evaluation
         async Task<bool> VisitPreparedItemsAsync(Func<ExpandedArrayItem, ValueTask<bool>> accept)
         {
             // Inferred associative bindings classify the first surviving word after indexed expansion.
+            var groupAssociativeWords = application == CompoundItemApplication.GroupAssociativeWords;
             var pairs = groupAssociativeWords && expanded.Count != 0 && expanded[0].Subscript == null;
             for (var index = 0; index < expanded.Count; index += pairs ? 2 : 1)
             {
