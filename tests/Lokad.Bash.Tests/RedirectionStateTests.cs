@@ -7,6 +7,18 @@ namespace Lokad.Bash.Tests;
 public sealed class RedirectionStateTests
 {
     [Fact]
+    public void ReplacementTrackingStartsWithTheSharedEmptyView()
+    {
+        var tracked = new RedirectionEvaluation([], new DescriptorTable(), RedirectionOrigin.Command,
+            trackReplacedHandles: true, reportMoveRestorationFailure: false);
+        var temporary = new RedirectionEvaluation([], new DescriptorTable(), RedirectionOrigin.Command,
+            trackReplacedHandles: false, reportMoveRestorationFailure: false);
+
+        Assert.Empty(tracked.ReplacedHandles);
+        Assert.Same(temporary.ReplacedHandles, tracked.ReplacedHandles);
+    }
+
+    [Fact]
     public void PersistentPublicationUsesTheBoundaryFoundDuringAdmission()
     {
         var descriptor = LogicalDescriptor.StdOut;

@@ -26,10 +26,11 @@ internal sealed class RedirectionEvaluation
     private readonly bool _reportMoveRestorationFailure;
     /// <summary> Stores descriptors opened during redirection evaluation, in open order. </summary>
     private readonly DescriptorHandleOwner _openedDescriptors = new();
-    /// <summary>Stores replaced handles in encounter order when the scope may be preserved.</summary>
-    private readonly OrderedDescriptorSet? _replacedHandles;
+    private readonly bool _trackReplacedHandles;
     /// <summary> Stores logical descriptors explicitly targeted by the redirections. </summary>
     private readonly HashSet<LogicalDescriptor> _touchedDescriptors = new();
+    /// <summary>Stores displaced handles in encounter order when the scope may be preserved.</summary>
+    private OrderedDescriptorSet? _replacedHandles;
     private OrderedDescriptorSet? _consumedSources;
 
     /// <summary>
@@ -46,7 +47,7 @@ internal sealed class RedirectionEvaluation
         _descriptorTable = descriptorTable;
         _origin = origin;
         _reportMoveRestorationFailure = reportMoveRestorationFailure;
-        _replacedHandles = trackReplacedHandles ? new OrderedDescriptorSet() : null;
+        _trackReplacedHandles = trackReplacedHandles;
     }
 
     /// <summary>
@@ -467,18 +468,19 @@ internal sealed class RedirectionEvaluation
     private void SetDescriptor(ScopedEvaluation scope, LogicalDescriptor logicalDescriptor, DescriptorBinding binding)
     {
         AddDescriptorToSet(_touchedDescriptors, logicalDescriptor, scope.Effects.Memory);
-        var replaced = _replacedHandles;
-        var previousDescriptor = replaced != null ? _descriptorTable.Resolve(logicalDescriptor) : FileDescriptor.Closed;
+        var previousDescriptor = _trackReplacedHandles ? _descriptorTable.Resolve(logicalDescriptor) : FileDescriptor.Closed;
         _descriptorTable.Set(logicalDescriptor, binding, scope.Effects.Memory);
-        if (replaced == null)
+        if (!_trackReplacedHandles)
             return;
         var resolvedDescriptor = binding.Handle;
-        replaced.Remove(resolvedDescriptor);
+        _replacedHandles?.Remove(resolvedDescriptor);
         if (previousDescriptor != resolvedDescriptor
             && !previousDescriptor.IsClosed
-            && !_descriptorTable.References(previousDescriptor)
-            && !replaced.Contains(previousDescriptor))
+            && !_descriptorTable.References(previousDescriptor))
         {
+            var replaced = _replacedHandles ??= new OrderedDescriptorSet();
+            if (replaced.Contains(previousDescriptor))
+                return;
             replaced.PrepareAdditional(1, scope.Effects.Memory.Workspace);
             replaced.AddPrepared(previousDescriptor);
         }

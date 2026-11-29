@@ -15,11 +15,7 @@ internal sealed class DescriptorHandleOwner
     private HashSet<FileDescriptor>? _unsettled;
     private bool _shared;
 
-    public DescriptorHandleOwner()
-    {
-        _owned = new OrderedDescriptorSet();
-        _handles = _owned;
-    }
+    public DescriptorHandleOwner() : this(Array.Empty<FileDescriptor>()) { }
 
     public DescriptorHandleOwner(IReadOnlyCollection<FileDescriptor> borrowed) => _handles = borrowed;
 

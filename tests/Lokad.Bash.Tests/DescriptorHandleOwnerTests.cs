@@ -5,6 +5,34 @@ namespace Lokad.Bash.Tests;
 
 public sealed class DescriptorHandleOwnerTests
 {
+    [Fact]
+    public void EmptyOwnersShareTheirViewUntilAnAdmittedAcquisition()
+    {
+        var parent = new DescriptorHandleOwner();
+        var child = parent.Capture();
+        var empty = new DescriptorHandleOwner().Handles;
+        Assert.Empty(empty);
+        Assert.Same(empty, parent.Handles);
+        Assert.Same(empty, child.Handles);
+
+        var governor = new MemoryGovernor(1024);
+        using var owner = governor.CreateScope();
+        using var capacity = new MemoryCapacity(owner, 0);
+        parent.PrepareAdditional(0, capacity);
+        Assert.Equal(0, governor.ReservedBytes);
+        using (governor.Reserve(governor.LimitBytes))
+            Assert.Throws<MemoryBudgetExceededException>(() => parent.PrepareAdditional(1, capacity));
+        Assert.Same(empty, parent.Handles);
+
+        parent.PrepareAdditional(1, capacity);
+        var descriptor = new FileDescriptor(40);
+        parent.AddPrepared(descriptor);
+
+        Assert.Equal(descriptor, Assert.Single(parent.Handles));
+        Assert.Same(empty, child.Handles);
+        Assert.Empty(child.Handles);
+    }
+
     [Theory]
     [InlineData(2)]
     [InlineData(128)]
