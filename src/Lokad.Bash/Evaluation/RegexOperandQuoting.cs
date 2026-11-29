@@ -15,12 +15,14 @@ internal readonly struct RegexOperandQuoting
     private const byte QuotedBracketMember = 2;
     private const int ScanSize = 4096;
 
+    private readonly IReadOnlyList<ExpandedWord> _words;
     private readonly byte[]? _activity;
     private readonly int _firstOpen;
 
-    private RegexOperandQuoting(ShellValue value, byte[]? activity, int firstOpen)
+    private RegexOperandQuoting(ShellValue value, IReadOnlyList<ExpandedWord> words, byte[]? activity, int firstOpen)
     {
         Value = value;
+        _words = words;
         _activity = activity;
         _firstOpen = firstOpen;
     }
@@ -45,14 +47,15 @@ internal readonly struct RegexOperandQuoting
 
         var value = ExpandedWord.JoinValuesWithSpaces(words, memory);
         var bytes = value.Bytes.Span;
+        var firstOpen = bytes.IndexOf((byte)'[');
+        var lastClose = firstOpen < 0 ? -1 : bytes.LastIndexOf((byte)']');
+        // Quote ranges suffice unless the bracket reader needs byte-level activity.
+        if (firstOpen < 0 || firstOpen >= lastClose)
+            return new RegexOperandQuoting(value, words, null, -1);
+
         var activity = ExpandedWord.CreateGlobActivity(words, bytes.Length, memory, out _);
         if (activity == null)
-            return new RegexOperandQuoting(value, activity, -1);
-
-        var firstOpen = bytes.IndexOf((byte)'[');
-        var lastClose = bytes.LastIndexOf((byte)']');
-        if (firstOpen < 0 || firstOpen >= lastClose)
-            return new RegexOperandQuoting(value, activity, firstOpen);
+            return new RegexOperandQuoting(value, words, null, -1);
 
         var mask = new GlobMaskSpan(activity);
         var elements = BracketElement.None;
@@ -74,7 +77,7 @@ internal readonly struct RegexOperandQuoting
             }
             index = end;
         }
-        return new RegexOperandQuoting(value, activity, firstOpen);
+        return new RegexOperandQuoting(value, words, activity, firstOpen);
 
         static bool HasQuotedPunctuation(IReadOnlyList<ExpandedWord> words, CancellationToken token)
         {
@@ -107,48 +110,71 @@ internal readonly struct RegexOperandQuoting
         var bytes = Value.Bytes.Span;
         var token = memory.CancellationToken;
         bracketBackslashes = null;
+        var mask = _activity;
+        var firstOpen = _firstOpen;
         var copied = 0;
-        for (var offset = 0; offset < bytes.Length;)
+        var offset = 0;
+        for (var field = 0; field < _words.Count; field++)
         {
-            token.ThrowIfCancellationRequested();
-            var length = Math.Min(ScanSize, bytes.Length - offset);
-            var first = bytes.Slice(offset, length).IndexOfAny(Punctuation);
-            var end = offset + length;
-            if (first >= 0)
-                for (var index = offset + first; index < end; index++)
-                {
-                    var value = bytes[index];
-                    if (!Punctuation.Contains(value))
-                        continue;
-                    var activity = _activity == null ? Quoted : _activity[index];
-                    if (forMatching && _activity != null && _firstOpen >= 0 && _firstOpen < index
-                        && (activity == QuotedBracketMember || activity == Quoted && value == (byte)']'))
-                    {
-                        var literalBackslash = activity == QuotedBracketMember && value == (byte)'\\';
-                        var precedingBackslash = HasUnpairedBackslash(bytes, _activity, index, token);
-                        if (literalBackslash || precedingBackslash)
-                        {
-                            // Keep atom text intact until the rendered pattern's bracket walk.
-                            var offsetInPattern = (output?.Length ?? 0) + (long)(index - copied);
-                            if (offsetInPattern >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
-                                throw new ByteMemoryBuilder.LimitExceededException();
-                            bracketBackslashes ??= new List<int>();
-                            memory.PrepareListCapacity(bracketBackslashes, literalBackslash && precedingBackslash ? 2 : 1);
-                            if (precedingBackslash)
-                                bracketBackslashes.Add((int)offsetInPattern - 1);
-                            if (literalBackslash)
-                                bracketBackslashes.Add((int)offsetInPattern);
-                        }
-                    }
-                    if (activity != Quoted || value is (byte)']' or (byte)'}')
-                        continue;
-                    var destination = output ??= new ByteMemoryBuilder(0, memory.Budget);
-                    destination.Append(bytes[copied..index]).Append((byte)'\\');
-                    copied = index;
-                }
-            offset = end;
+            if (field > 0)
+                offset++;
+            var segments = _words[field].Segments;
+            for (var part = 0; part < segments.Count; part++)
+            {
+                token.ThrowIfCancellationRequested();
+                var segment = segments[part];
+                var end = offset + segment.Content.Bytes.Length;
+                if (segment.IsGlobQuoted)
+                    AppendQuotedSegment(bytes, offset, end, ref output, ref bracketBackslashes);
+                offset = end;
+            }
         }
         output?.Append(bytes[copied..]);
+
+        void AppendQuotedSegment(ReadOnlySpan<byte> source, int start, int end,
+            ref ByteMemoryBuilder? buffer, ref List<int>? positions)
+        {
+            for (var chunk = start; chunk < end;)
+            {
+                token.ThrowIfCancellationRequested();
+                var length = Math.Min(ScanSize, end - chunk);
+                var first = source.Slice(chunk, length).IndexOfAny(Punctuation);
+                var limit = chunk + length;
+                if (first >= 0)
+                    for (var index = chunk + first; index < limit; index++)
+                    {
+                        var value = source[index];
+                        if (!Punctuation.Contains(value))
+                            continue;
+                        var activity = mask == null ? Quoted : mask[index];
+                        if (forMatching && mask != null && firstOpen < index
+                            && (activity == QuotedBracketMember || value == (byte)']'))
+                        {
+                            var literalBackslash = activity == QuotedBracketMember && value == (byte)'\\';
+                            var precedingBackslash = HasUnpairedBackslash(source, mask, index, token);
+                            if (literalBackslash || precedingBackslash)
+                            {
+                                // Keep atom text intact until the rendered pattern's bracket walk.
+                                var offsetInPattern = (buffer?.Length ?? 0) + (long)(index - copied);
+                                if (offsetInPattern >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
+                                    throw new ByteMemoryBuilder.LimitExceededException();
+                                positions ??= new List<int>();
+                                memory.PrepareListCapacity(positions, literalBackslash && precedingBackslash ? 2 : 1);
+                                if (precedingBackslash)
+                                    positions.Add((int)offsetInPattern - 1);
+                                if (literalBackslash)
+                                    positions.Add((int)offsetInPattern);
+                            }
+                        }
+                        if (activity != Quoted || value is (byte)']' or (byte)'}')
+                            continue;
+                        (buffer ??= new ByteMemoryBuilder(0, memory.Budget))
+                            .Append(source[copied..index]).Append((byte)'\\');
+                        copied = index;
+                    }
+                chunk = limit;
+            }
+        }
 
         static bool HasUnpairedBackslash(ReadOnlySpan<byte> bytes, ReadOnlySpan<byte> activity, int index,
             CancellationToken token)
