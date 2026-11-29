@@ -24,6 +24,61 @@ public sealed class PatternTraversalTests
         Assert.Equal(0, result.ExitCode);
     }
 
+    [Theory]
+    [InlineData(4095)]
+    [InlineData(4096)]
+    [InlineData(4097)]
+    public void LiteralCaseComparisonKeepsHighBytesAtBlockBoundaries(int highByteOffset)
+    {
+        var pattern = new byte[8195];
+        var subject = new byte[pattern.Length];
+        pattern.AsSpan().Fill((byte)'A');
+        subject.AsSpan().Fill((byte)'a');
+        Assert.True(AsciiByte.EqualsIgnoringAsciiCase(pattern, subject, CancellationToken.None));
+
+        pattern[highByteOffset] = subject[highByteOffset] = 0xc1;
+        Assert.True(AsciiByte.EqualsIgnoringAsciiCase(pattern, subject, CancellationToken.None));
+        subject[highByteOffset] = 0xe1;
+        Assert.False(AsciiByte.EqualsIgnoringAsciiCase(pattern, subject, CancellationToken.None));
+        subject[highByteOffset] = pattern[highByteOffset];
+        subject[^1] = (byte)'b';
+        Assert.False(AsciiByte.EqualsIgnoringAsciiCase(pattern, subject, CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(4095)]
+    [InlineData(4096)]
+    [InlineData(4097)]
+    public void PreparedLiteralFoldingKeepsNonAsciiBytesAndSearchOffsets(int highByteOffset)
+    {
+        var bytes = new byte[8195];
+        bytes.AsSpan().Fill((byte)'A');
+        bytes[highByteOffset] = 0xff;
+        bytes[^1] = (byte)'Z';
+
+        var governor = new MemoryGovernor(TestMemoryBudget.EvaluationBytes);
+        using var scope = governor.CreateScope();
+        var memory = new EvaluationMemory(scope);
+        try
+        {
+            var needle = ShellValue.FromBytes(bytes);
+            var pattern = ShellPattern.FromUnescaped(needle, null, memory, CancellationToken.None, ignoreAsciiCase: true);
+            using var scratch = new MemoryCapacity(scope, 0);
+            byte[] withPrefix = [(byte)'.', .. bytes];
+            var subject = pattern.GetMatchBytes(ShellValue.FromBytes(withPrefix), scratch, CancellationToken.None);
+            Assert.Equal((byte)'a', subject[1]);
+            Assert.Equal((byte)0xff, subject[highByteOffset + 1]);
+            Assert.Equal((byte)'z', subject[^1]);
+            Assert.Equal((byte)'A', withPrefix[1]);
+            Assert.Equal((byte)'Z', bytes[^1]);
+            Assert.True(pattern.TryFind(subject, byteCharacters: false, CancellationToken.None, out var offset, out var length));
+            Assert.Equal(1, offset);
+            Assert.Equal(bytes.Length, length);
+        }
+        finally { memory.Finish(retainVariables: false); }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Fact]
     public void TerminalEscapeKeepsPreviouslyDecodedBytesAndActivity()
     {

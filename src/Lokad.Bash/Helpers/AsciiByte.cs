@@ -1,10 +1,13 @@
 using System;
+using System.Text;
 using System.Threading;
 
 namespace Lokad.Bash.Helpers;
 
 public static class AsciiByte
 {
+    internal const int CaseBlockBytes = 4096;
+
     /// <summary>Compares borrowed source bytes with fixed ASCII grammar without decoding a word.</summary>
     internal static bool EqualsAscii(ReadOnlySpan<byte> bytes, ReadOnlySpan<char> text)
     {
@@ -22,11 +25,20 @@ public static class AsciiByte
     {
         if (left.Length != right.Length)
             return false;
-        for (var index = 0; index < left.Length; index++)
+        for (var offset = 0; offset < left.Length;)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (ToLowerAscii(left[index]) != ToLowerAscii(right[index]))
-                return false;
+            var length = Math.Min(CaseBlockBytes, left.Length - offset);
+            var leftBlock = left.Slice(offset, length);
+            var rightBlock = right.Slice(offset, length);
+            if (!leftBlock.SequenceEqual(rightBlock) && !Ascii.EqualsIgnoreCase(leftBlock, rightBlock))
+            {
+                // The ASCII routine rejects blocks containing high bytes. Those bytes compare verbatim.
+                for (var index = 0; index < length; index++)
+                    if (ToLowerAscii(leftBlock[index]) != ToLowerAscii(rightBlock[index]))
+                        return false;
+            }
+            offset += length;
         }
         return true;
     }

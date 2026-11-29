@@ -1,3 +1,4 @@
+using System.Text;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
 
@@ -130,10 +131,17 @@ internal sealed class ShellPattern
         owner.Grow(MemoryCapacity.ArrayBackingBytes<byte>(source.Length));
         var folded = new byte[source.Length];
         source[..first].CopyTo(folded);
-        for (var index = first; index < folded.Length; index++)
+        for (var offset = first; offset < folded.Length;)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            folded[index] = AsciiByte.ToLowerAscii(source[index]);
+            var length = Math.Min(AsciiByte.CaseBlockBytes, folded.Length - offset);
+            var block = source.Slice(offset, length);
+            var output = folded.AsSpan(offset, length);
+            // The span routine leaves the suffix starting at its first non-ASCII byte to the byte-preserving path.
+            Ascii.ToLower(block, output, out var written);
+            for (var index = written; index < length; index++)
+                output[index] = AsciiByte.ToLowerAscii(block[index]);
+            offset += length;
         }
         return ShellValue.FromBytes(folded);
     }
