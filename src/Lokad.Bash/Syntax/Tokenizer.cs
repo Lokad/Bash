@@ -835,6 +835,46 @@ internal sealed class Tokenizer
         return true;
     }
 
+    /// <summary>Retains the spelling needed when a reached keyword option selects an ordinary array word.</summary>
+    internal bool TryGetKeywordArraySource(WordToken token, out ShellSource source)
+    {
+        source = default;
+        if (token.Word.Parts is not [SourceWordPart { Kind: WordPartKind.Unquoted } first, _, ..])
+            return false;
+        if (!HasKeywordArrayPrefix(first))
+            return false;
+        var start = token.Token.Source.Start.Value;
+        var spelling = _input.Slice(start, token.Token.Source.End.Value - start);
+        if (!spelling.AsSpan().Contains((byte)'='))
+            return false;
+        source = spelling;
+        return true;
+    }
+
+    internal static bool TryReadKeywordArrayAssignment(Word word, IReadOnlyDictionary<Word, ShellSource>? sources,
+        MemoryCapacity memory, bool extendedQuotesDisabled, out AssignmentWord assignment)
+    {
+        assignment = default;
+        if (sources?.TryGetValue(word, out var source) != true)
+        {
+            if (word.Parts is not [SourceWordPart { Kind: WordPartKind.Unquoted } first] || !HasKeywordArrayPrefix(first)
+                || !first.Source.AsSpan().Contains((byte)'='))
+                return false;
+            source = first.Source;
+        }
+        var context = new ShellScanContext { SyntaxMemory = memory, ExtendedQuotesDisabled = extendedQuotesDisabled };
+        var tokenizer = new Tokenizer(source, source.Length, context);
+        var token = Token.FromWord(word) with { Source = 0..source.Length };
+        return tokenizer.TryReadArrayAssignment(new WordToken(token, word), groupSubscript: false, out assignment);
+    }
+
+    private static bool HasKeywordArrayPrefix(SourceWordPart leading)
+    {
+        var spelling = leading.Source.AsSpan();
+        var opening = spelling.IndexOf((byte)'[');
+        return opening > 0 && VariableNames.IsValidVariableName(spelling[..opening]);
+    }
+
     /// <summary>Reads compound items, retaining whitespace inside an unquoted bracket prefix.</summary>
     internal bool TryReadCompoundArrayItem(WordToken token, bool declaration,
         [NotNullWhen(true)] out CompoundArrayItem? item, [NotNullWhen(false)] out SyntaxError? error)

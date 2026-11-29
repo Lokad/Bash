@@ -1384,8 +1384,12 @@ public sealed partial class Evaluation : IFileTester
             return PublishStatus(await FinalizeResultAsync(EvaluationResult.FromExitCode(1), false).ConfigureAwait(false));
 
         using var trace = Tracing ? new ByteMemoryBuilder(0, Memory.Budget) : null;
+        var assignments = simpleCommand.Assignments;
+        var wordsBeforeExpansion = simpleCommand.Words;
+        if (_state.HasOption(ShellOption.Keyword))
+            (wordsBeforeExpansion, assignments) = SelectKeywordAssignments();
         PreparedDeclaration? declaration = null;
-        if (simpleCommand.DeclarationAssignments.Count > 0)
+        if (simpleCommand.DeclarationAssignments.Count > 0 && ReferenceEquals(wordsBeforeExpansion, simpleCommand.Words))
         {
             // Parser-staged assignments use the authored declaration even if a function later shadows it.
             var authoredName = simpleCommand.Words[0].Parts[0].GetUtf8Text();
@@ -1396,8 +1400,9 @@ public sealed partial class Evaluation : IFileTester
                 simpleCommand, new CommandWords(simpleCommand.Words), scope, authoredBuiltin, captureCommandWords: true, trace))
                 .ConfigureAwait(false);
             simpleCommand = declaration.Command;
+            wordsBeforeExpansion = simpleCommand.Words;
         }
-        var commandWords = await ExpandCommandNameAsync(simpleCommand.Words).ConfigureAwait(false);
+        var commandWords = await ExpandCommandNameAsync(wordsBeforeExpansion).ConfigureAwait(false);
         if (_state.HasPendingExpansionError)
             return PublishStatus(await FinalizeResultAsync(EvaluationResult.FromExitCode(1), false).ConfigureAwait(false));
 
@@ -1406,7 +1411,7 @@ public sealed partial class Evaluation : IFileTester
             _state.PreparationDiagnosticName = default;
             // Assignments run in the enclosing descriptor scope, before any command-local redirections.
             var exitCode = 0;
-            foreach (var assignment in simpleCommand.Assignments)
+            foreach (var assignment in assignments)
             {
                 var applied = await AwaitWordExpansionAsync(ApplyAssignmentAsync(assignment)).ConfigureAwait(false);
                 await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
@@ -1569,11 +1574,11 @@ public sealed partial class Evaluation : IFileTester
 
         var commandVars = scope.Variables;
         var commandAssignmentsSuccessful = true;
-        var prefixNames = simpleCommand.Assignments.Count == 0 ? null : new HashSet<BindingName>();
+        var prefixNames = assignments.Count == 0 ? null : new HashSet<BindingName>();
         using var prefixCollections = prefixNames == null ? null : new MemoryCapacity(Memory.Budget, 0);
         var mayDeferPrefixPromotion = prefixNames != null && scope.Context.FunctionContext == null
             && declaration is { Options.PromotesTemporaryBindings: true };
-        List<BindingName>? declarationPrefixOrder = mayDeferPrefixPromotion && simpleCommand.Assignments.Count > 1 ? [] : null;
+        List<BindingName>? declarationPrefixOrder = mayDeferPrefixPromotion && assignments.Count > 1 ? [] : null;
         var assignmentError = await AwaitWordExpansionAsync(PrepareAssignmentsAsync()).ConfigureAwait(false);
         if (prefixCollections != null)
         {
@@ -2153,6 +2158,44 @@ public sealed partial class Evaluation : IFileTester
             return CompleteCommandResult(commandResult, executable.Completion, commandInvoked: true);
         }
 
+        (IReadOnlyList<Word> Words, IReadOnlyList<AssignmentWord> Assignments) SelectKeywordAssignments()
+        {
+            var source = simpleCommand.Words;
+            var prefixes = simpleCommand.Assignments;
+            List<Word>? operands = null;
+            List<AssignmentWord>? selected = null;
+            for (var index = 1; index < source.Count; index++)
+            {
+                CheckCancellation();
+                var word = source[index];
+                if (simpleCommand.DeclarationAssignments.TryGetValue(word, out var assignment)
+                    || AssignmentWord.TrySplitScalar(word, Memory.Workspace, out assignment)
+                    || Tokenizer.TryReadKeywordArrayAssignment(word, simpleCommand.KeywordArraySources, Memory.Workspace,
+                        ExtendedQuotesDisabled, out assignment))
+                {
+                    if (selected == null)
+                    {
+                        selected = [];
+                        Memory.PrepareListCapacity(selected, checked(prefixes.Count + 1));
+                        selected.AddRange(prefixes);
+                        operands = [];
+                        Memory.PrepareListCapacity(operands, index);
+                        for (var before = 0; before < index; before++)
+                            operands.Add(source[before]);
+                    }
+                    else
+                        Memory.PrepareListCapacity(selected, 1);
+                    selected.Add(assignment);
+                }
+                else if (operands != null)
+                {
+                    Memory.PrepareListCapacity(operands, 1);
+                    operands.Add(word);
+                }
+            }
+            return (operands ?? source, selected ?? prefixes);
+        }
+
         // Capture the first surviving command field, retaining other fields without replaying their expansion.
         async Task<CommandWords> ExpandCommandNameAsync(IReadOnlyList<Word> source)
         {
@@ -2271,7 +2314,7 @@ public sealed partial class Evaluation : IFileTester
                 ExpansionWriteTarget = new ScopedEvaluation.ExpansionBindings(scope.Variables, prefixNames)
                     { PreparingPrefixes = true, CapturesPreparedPrefixes = true }
             };
-            foreach (var assignment in simpleCommand.Assignments)
+            foreach (var assignment in assignments)
             {
                 // Element prefixes are invalid identifiers, even before expanding their operands.
                 if (assignment.Target.AsSpan().Contains((byte)'['))

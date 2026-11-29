@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Support `set -k` and `set -o keyword` for trailing command assignments.
 - Release temporary descriptor collection storage when nested execution
   receives its borrowed handles.
 - Support `assoc_expand_once` for associative-array operands in `let`,

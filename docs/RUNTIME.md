@@ -511,7 +511,10 @@ substitutions and escapes. Function display and export preserve those boundaries
 when the definition is evaluated again.
 
 Prefix assignment preparation borrows caller state for the surrounding command.
-It admits each detached binding once, retaining independent array containers
+The reached `keyword` option selects authored assignment words before command
+name and argument expansion, then uses the same binding preparation in source
+order. Commands without selected trailing words use their original word list.
+Preparation admits each detached binding once, retaining independent array containers
 and attributes. Read-only presence, attribute and nameref queries inspect
 the visible binding in its existing owner. Assignment preparation reads
 the conversion flags there and the element writer takes ownership when

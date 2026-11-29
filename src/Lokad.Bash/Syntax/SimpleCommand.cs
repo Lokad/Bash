@@ -26,6 +26,9 @@ public sealed record SimpleCommand(
     /// <summary>An empty command explicitly reached through a pipeline prefix.</summary>
     internal bool IsBarePipelinePrefix { get; init; }
 
+    // Only ordinary words with a possible indexed assignment need the authored selector spelling.
+    internal IReadOnlyDictionary<Word, ShellSource>? KeywordArraySources { get; init; }
+
     internal static IReadOnlyDictionary<Word, AssignmentWord> NoDeclarationAssignments { get; } =
         new Dictionary<Word, AssignmentWord>();
 }

@@ -41,7 +41,8 @@ internal enum ShellOption
     ExtendedQuotes = 67108864,
     VarRedirClose = 134217728,
     LastPipe = 268435456,
-    AssocExpandOnce = 536870912
+    AssocExpandOnce = 536870912,
+    Keyword = 1073741824
 }
 
 internal static class ShellOptions
@@ -63,6 +64,7 @@ internal static class ShellOptions
         new(ShellValue.FromText("allexport"), ShellOption.Allexport, (byte)'a'),
         new(ShellValue.FromText("braceexpand"), ShellOption.BraceExpand, (byte)'B'),
         new(ShellValue.FromText("errexit"), ShellOption.Errexit, (byte)'e'),
+        new(ShellValue.FromText("keyword"), ShellOption.Keyword, (byte)'k'),
         new(ShellValue.FromText("noexec"), ShellOption.NoExec, (byte)'n'),
         new(ShellValue.FromText("noglob"), ShellOption.Noglob, (byte)'f'),
         new(ShellValue.FromText("nounset"), ShellOption.Nounset, (byte)'u'),
@@ -156,23 +158,29 @@ internal static class ShellOptions
     private enum ProjectionKind { Binding, Flags, Listing, Commands }
     private sealed record Projection(ShellValue Value);
     private const int ProjectionCapacity = 512;
-    private static Projection?[]? _setBindings, _shortFlags, _setListings, _setCommands;
+    private struct ProjectionBanks
+    {
+        public Projection?[]? Default;
+        public Projection?[]? Keyword;
+    }
+
+    private static ProjectionBanks _setBindings, _shortFlags, _setListings, _setCommands;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ShellValue ReadProjection(ref Projection?[]? slots, ShellOption enabled, ProjectionKind kind)
+    private static ShellValue ReadProjection(ref ProjectionBanks banks, ShellOption enabled, ProjectionKind kind)
     {
         enabled &= MutableSet;
-        var index = (int)enabled;
+        ref var slots = ref ((enabled & ShellOption.Keyword) == 0 ? ref banks.Default : ref banks.Keyword);
+        var index = (int)(enabled & ~ShellOption.Keyword);
         var cache = Volatile.Read(ref slots);
         if (cache != null && (uint)index < ProjectionCapacity && Volatile.Read(ref cache[index]) is { } found)
             return found.Value;
-        return PublishProjection(ref slots, cache, enabled, kind);
+        return PublishProjection(ref slots, cache, index, enabled, kind);
     }
 
     private static ShellValue PublishProjection(ref Projection?[]? slots, Projection?[]? cache,
-        ShellOption enabled, ProjectionKind kind)
+        int index, ShellOption enabled, ProjectionKind kind)
     {
-        var index = (int)enabled;
         // Any additional bits outside the fixed cache use the same formatter on demand.
         if ((uint)index >= ProjectionCapacity)
             return RenderProjection(enabled, kind);

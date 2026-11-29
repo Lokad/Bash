@@ -1542,35 +1542,10 @@ public static class Parser
     /// </summary>
     private static SimpleCommand? ParseSimpleCommand(Tokenizer tokenizer, int startLine)
     {
-        bool TrySplitScalarAssignment(Word word, out AssignmentWord assignment)
-        {
-            assignment = default;
-            // The tokenizer keeps the leading unquoted run in one part, including across backslash-LF.
-            if (word.Parts is not [SourceWordPart { Kind: WordPartKind.Unquoted } part, ..])
-                return false;
-            var source = part.Source;
-            var equals = source.AsSpan().IndexOf((byte)'=');
-            if (equals < 0)
-                return false;
-
-            var append = equals > 0 && source[equals - 1] == (byte)'+';
-            var name = source.AsSpan(0, append ? equals - 1 : equals);
-            if (!VariableNames.IsValidVariableName(name))
-                return false;
-
-            var memory = tokenizer.ScanContext.SyntaxMemory;
-            // Keep the retained name independent of the original assignment word's value bytes.
-            memory?.Grow(MemoryCapacity.ArrayBackingBytes<byte>(name.Length));
-            var target = ShellSource.FromBytes(name.ToArray());
-
-            var operation = append ? AssignmentOperator.Append : AssignmentOperator.Replace;
-            assignment = new AssignmentWord(target, word.AfterSourcePrefix(part, equals + 1, memory), operation);
-            return true;
-        }
-
         List<AssignmentWord>? assignments = null;
         List<Word>? words = null;
         Dictionary<Word, AssignmentWord>? declarationAssignments = null;
+        Dictionary<Word, ShellSource>? keywordArraySources = null;
         List<Redirection>? redirections = null;
         var allowAssignments = true;
         var allowDeclarationAssignments = false;
@@ -1681,7 +1656,8 @@ public static class Parser
                         return null;
                     if (arrayAssignment)
                         token = token with { Source = token.Source.Start..tokenizer.Position };
-                    if (assignmentPosition && (arrayAssignment || TrySplitScalarAssignment(wordToken.Word, out assignment)))
+                    if (assignmentPosition && (arrayAssignment
+                        || AssignmentWord.TrySplitScalar(wordToken.Word, tokenizer.ScanContext.SyntaxMemory, out assignment)))
                     {
                         if (assignment.Value.Parts.Count == 0 && tokenizer.HasArrayAssignmentOpener(token))
                         {
@@ -1740,6 +1716,12 @@ public static class Parser
                             allowDeclarationAssignments = BuiltinClassification.TryResolve(commandName.AsSpan(), out var kind)
                                 && kind is BuiltinKind.Export or BuiltinKind.Readonly or BuiltinKind.Declare or BuiltinKind.Local;
                     }
+                    else if (tokenizer.TryGetKeywordArraySource(wordToken, out var keywordSource))
+                    {
+                        keywordArraySources ??= [];
+                        tokenizer.ScanContext.SyntaxMemory?.PrepareDictionaryCapacity(keywordArraySources, bytesPerEntry: 48);
+                        keywordArraySources.Add(wordToken.Word, keywordSource);
+                    }
                     allowAssignments = false;
                     AddWord(wordToken.Word);
                     continue;
@@ -1787,7 +1769,8 @@ public static class Parser
                 assignments is null ? Array.Empty<AssignmentWord>() : assignments,
                 words is null ? Array.Empty<Word>() : words,
                 redirections is null ? Array.Empty<Redirection>() : redirections,
-                declarationAssignments ?? SimpleCommand.NoDeclarationAssignments);
+                declarationAssignments ?? SimpleCommand.NoDeclarationAssignments)
+            { KeywordArraySources = keywordArraySources };
             if (redirections != null && lastWordEnd != 0 && lastWordLine == 0)
                 lastWordLine = tokenizer.GetLine(lastWordEnd);
             tokenizer.RecordLocation(command, startLine, commandLine, redirectionDiagnosticLine, redirectionOpenLine, lastWordLine);

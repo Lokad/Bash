@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
 
 namespace Lokad.Bash.Syntax;
@@ -27,6 +28,31 @@ public readonly struct AssignmentWord
         Value = EmptyWord;
         Operator = operation;
         ArrayValues = arrayValues;
+    }
+
+    /// <summary>Splits an authored scalar assignment without interpreting quoted or expanded names.</summary>
+    internal static bool TrySplitScalar(Word word, MemoryCapacity? memory, out AssignmentWord assignment)
+    {
+        assignment = default;
+        // The tokenizer keeps the leading unquoted run in one part, including across backslash-LF.
+        if (word.Parts is not [SourceWordPart { Kind: WordPartKind.Unquoted } part, ..])
+            return false;
+        var source = part.Source;
+        var equals = source.AsSpan().IndexOf((byte)'=');
+        if (equals < 0)
+            return false;
+
+        var append = equals > 0 && source[equals - 1] == (byte)'+';
+        var name = source.AsSpan(0, append ? equals - 1 : equals);
+        if (!VariableNames.IsValidVariableName(name))
+            return false;
+
+        // Keep the retained name independent of the original assignment word's value bytes.
+        memory?.Grow(MemoryCapacity.ArrayBackingBytes<byte>(name.Length));
+        var target = ShellSource.FromBytes(name.ToArray());
+        var operation = append ? AssignmentOperator.Append : AssignmentOperator.Replace;
+        assignment = new AssignmentWord(target, word.AfterSourcePrefix(part, equals + 1, memory), operation);
+        return true;
     }
 
     /// <summary>Finds assignment punctuation outside selectors without validating or expanding the target.</summary>
