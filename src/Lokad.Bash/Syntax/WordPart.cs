@@ -285,12 +285,11 @@ public sealed class SourceWordPart : WordPart
 internal enum DoubleQuoteBoundary : byte { None, Start, Continuation }
 
 /// <summary>A failed expansion check to report before entering its double-quoted section.</summary>
-internal sealed class QuotedExpansionFailureWordPart(ShellSource source, ParserFailure? failure, bool braced)
+internal sealed class QuotedExpansionFailureWordPart(ShellSource source, ExpansionDelimiterFailure failure)
     : WordPart(WordPartKind.Unquoted)
 {
     internal ShellSource Source { get; } = source;
-    internal ParserFailure? Failure { get; } = failure;
-    internal bool Braced { get; } = braced;
+    internal ExpansionDelimiterFailure Failure { get; } = failure;
     public override string GetUtf8Text() => string.Empty;
     public override ShellValue GetUnexpandedValue() => ShellValue.Empty;
 }

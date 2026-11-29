@@ -213,6 +213,11 @@ A failure belongs to that double-quoted section. Earlier sections and
 arguments keep their effects. Expansion reports the failure before the
 first capture in the affected section. Function display keeps the word's
 spelling so the next reader can make the same check.
+The lexical brace reader consumes a shell identity pair before looking
+for nested openers. When expansion reaches a braced parameter, it
+checks its nested syntax before choosing a default operand. The
+quoted check applies to the containing quote. A bare check applies
+at the braced parameter after any preceding word parts have expanded.
 For modern arithmetic expansions, the reached word reader checks parentheses
 with comment handling before expanding the arithmetic operand. A missing
 closer uses the word-syntax failure path. During value expansion, effects from

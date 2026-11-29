@@ -131,7 +131,11 @@ internal static class BracedParameterScanner
                 resolveLateSubscripts ? ScanPhase.Operand : ScanPhase.Lexical, quotes, ref edits);
             hasSpellingEdits = edits.HasEdits;
             expandedQuoteSyntax = edits.HasUnprotectedEdits;
-            spelling = new SourceSpelling(payload, edits.Captures) { EndsAtDecodedNul = edits.EndsAtDecodedNul };
+            spelling = new SourceSpelling(payload, edits.Captures)
+            {
+                EndsAtDecodedNul = edits.EndsAtDecodedNul,
+                HasShellIdentityOpener = edits.HasShellIdentityOpener
+            };
             return status;
         }
         finally { edits.Dispose(); }
@@ -150,7 +154,8 @@ internal static class BracedParameterScanner
         out ParserFailure? error,
         out ParameterSubscriptFailure subscriptFailure,
         out RejectedSelectorCapture rejectedSelector,
-        out SelectorDocumentSpelling? selectorDocuments)
+        out SelectorDocumentSpelling? selectorDocuments,
+        out ExpansionDelimiterFailure? identityFailure)
     {
         var edits = new ParameterSpellingEdits { RetainSelectorDocuments = retainSelectorDocuments };
         var status = ScanCore(context, text, startIndex, out endIndex, out _, out payload, out _, out _, out _, out error,
@@ -159,6 +164,7 @@ internal static class BracedParameterScanner
             ref edits);
         rejectedSelector = edits.RejectedSelector;
         selectorDocuments = edits.SelectorDocuments;
+        identityFailure = edits.IdentityFailure;
         return status;
     }
 
@@ -244,10 +250,23 @@ internal static class BracedParameterScanner
             var rejectedSelectorDepth = 0;
             var resolveLateSubscripts = phase != ScanPhase.Lexical;
             ParserFailure? incompleteFailure = null;
+            var identityOpener = -1;
+            var consumedIdentityBrace = -1;
             while (!cursor.IsAtEnd)
             {
                 if (cursor.TrySkipReadAheadBodies())
                     continue;
+                if (phase == ScanPhase.Lexical && cursor.TryConsumeShellIdentity())
+                {
+                    var second = cursor.Position - 1;
+                    edits.HasShellIdentityOpener |= HasPrefix(text, second) || CommandSubstitutionScanner.HasPrefix(text, second);
+                    continue;
+                }
+                if (phase != ScanPhase.Lexical && context.LegacyOrigin != LegacySubstitutionOrigin.HereDocument
+                    && cursor.Position != identityOpener && (!cursor.IsQuoted || cursor.IsDoubleQuoted) && cursor.Current == (byte)'$'
+                    && ShellSourceCursor.TryMatchLogicalText(text, context, cursor.Position, "$$", out var pairEnd)
+                    && (HasPrefix(text, pairEnd - 1) || CommandSubstitutionScanner.HasPrefix(text, pairEnd - 1)))
+                    identityOpener = pairEnd - 1;
                 if (readsDollarQuotes && selectorDepth == 0 && !cursor.IsQuoted && cursor.Current == (byte)'$')
                 {
                     var literalStart = cursor.Position;
@@ -275,6 +294,8 @@ internal static class BracedParameterScanner
                     selectorDepth == 0 ? quotes : LexicalQuotes.Preserve, ref edits, ref delimiters);
                 if (nestedResult is ShellNestedExpansionScan.Complete nested)
                 {
+                    if (nestedStart == identityOpener && nested.Kind == ShellNestedExpansionKind.Parameter)
+                        consumedIdentityBrace = nestedStart;
                     containsCommandSubstitution |= nested.ContainsCommandSubstitution;
                     // A surrounding brace reader visits operand captures but skips a bare array selector.
                     if (nested.DocumentReads != SubscriptDocumentReads.None)
@@ -338,6 +359,14 @@ internal static class BracedParameterScanner
 
                 if (nestedResult is ShellNestedExpansionScan.Incomplete incomplete)
                 {
+                    if (nestedStart == identityOpener)
+                    {
+                        var diagnostic = incomplete.Failure;
+                        if (diagnostic == null && incomplete.Kind == ShellNestedExpansionKind.Command)
+                            diagnostic = new ParserFailure(new SyntaxError("Unterminated command substitution.", text.Length), ParserFailureKind.Delimiter)
+                            { UnclosedDelimiter = new UnclosedDelimiter(')', text.Length) };
+                        edits.RecordIdentityFailure(text, nestedStart, incomplete.Kind, diagnostic);
+                    }
                     errorIndex = cursor.Position;
                     if (phase != ScanPhase.Expansion)
                         incompleteFailure = incomplete.Failure;
@@ -356,6 +385,8 @@ internal static class BracedParameterScanner
 
                 if (nestedResult is ShellNestedExpansionScan.Invalid invalid)
                 {
+                    if (nestedStart == identityOpener)
+                        edits.RecordIdentityFailure(text, nestedStart, invalid.Kind, invalid.Failure);
                     errorIndex = cursor.Position;
                     error = invalid.Failure;
                     return BracedParameterScanStatus.InvalidNestedSyntax;
@@ -447,6 +478,8 @@ internal static class BracedParameterScanner
             }
             if (hasLateSubscript)
                 subscriptFailure = ParameterSubscriptFailure.Nested;
+            if (consumedIdentityBrace >= 0)
+                edits.IdentityFailure ??= new ExpansionDelimiterFailure(ShellNestedExpansionKind.Parameter, consumedIdentityBrace, null);
             if (phase == ScanPhase.Expansion && context.LegacyOrigin == LegacySubstitutionOrigin.HereDocument)
             {
                 var operandStart = openingBracket >= 0 ? selectorEnd
@@ -552,6 +585,16 @@ internal static class BracedParameterScanner
         internal bool ProjectNameArithmetic { get; init; }
         internal SelectorDocumentSpelling? SelectorDocuments { get; set; }
         internal bool HasUnprotectedEdits { get; private set; }
+        internal bool HasShellIdentityOpener { get; set; }
+        internal ExpansionDelimiterFailure? IdentityFailure { get; set; }
+
+        internal void RecordIdentityFailure(ShellSource source, int opener, ShellNestedExpansionKind kind, ParserFailure? diagnostic)
+        {
+            if (kind == ShellNestedExpansionKind.Command && diagnostic?.UnexpectedToken == null
+                && ShellSourceCursor.TryMatchLogicalText(source.AsSpan(), opener, "$((", out _))
+                kind = ShellNestedExpansionKind.Arithmetic;
+            IdentityFailure ??= new ExpansionDelimiterFailure(kind, opener, diagnostic);
+        }
         internal bool EndsAtDecodedNul { get; private set; }
         internal readonly IReadOnlyList<SpellingCapture>? Captures => _captures;
 
@@ -728,3 +771,6 @@ internal enum BracedParameterScanStatus
     /// <summary>A nested expansion has a closing delimiter candidate but invalid syntax.</summary>
     InvalidNestedSyntax,
 }
+
+internal readonly record struct ExpansionDelimiterFailure(
+    ShellNestedExpansionKind Kind, int Opener, ParserFailure? Diagnostic);

@@ -12,6 +12,35 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task ShellIdentityInBracedOperandsFailsAtTheReachedBoundary(bool prepared)
+    {
+        const string script = """
+            value=old
+            value="$(printf quiet >&2)${value:-$$(open}"
+            printf '<%s|%s>' "$?" "$value"
+            value=$(printf kept >&2)${value:-$(printf quiet >&2)$${open}
+            printf '<%s|%s>' "$?" "$value"
+            true || value="${value:-$${skipped}"
+            printf '<%s|%s>' "$?" "$value"
+            """;
+
+        await using var host = new TestHost();
+        using var owner = host.MemoryBudget.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<1|old><1|old><0|old>", host.StandardOutput.TextContent);
+        Assert.Equal("command substitution: line 3: unexpected EOF while looking for matching `\"'\n"
+            + "keptline 4: bad substitution: no closing `}' in $(printf kept 1>&2)${value:-$(printf quiet 1>&2)$${open}\n",
+            host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task QuotedShellIdentityFailurePrecedesEffectsInItsOwnQuote(bool prepared)
     {
         const string script = """

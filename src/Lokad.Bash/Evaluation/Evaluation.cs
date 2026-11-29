@@ -6548,30 +6548,31 @@ public sealed partial class Evaluation : IFileTester
             SyntaxDiagnosticOrigin.CommandSubstitution, SyntaxDiagnosticDetail.PrimaryOnly);
     }
 
-    internal Task ReportQuotedCaptureFailureAsync(ParserFailure? failure, ShellSource source, ScopedEvaluation scope)
+    internal Task ReportExpansionCaptureFailureAsync(ExpansionDelimiterFailure failure, ShellSource source, ScopedEvaluation scope)
     {
-        if (failure?.UnclosedDelimiter is { } delimiter)
+        if (failure.Diagnostic?.UnclosedDelimiter is { } delimiter)
         {
-            var lines = 0;
-            if (ShellSourceCursor.TryMatchLogicalText(source.AsSpan(), 0, "$(", out var payloadStart)
+            // An unmatched capture reaches the synthetic input terminator.
+            var lines = delimiter.Delimiter == ')' ? 1 : 0;
+            if (ShellSourceCursor.TryMatchLogicalText(source.AsSpan(), failure.Opener, "$(", out var payloadStart)
                 && delimiter.ReadPosition >= payloadStart && delimiter.ReadPosition <= source.Length)
             {
                 var payload = source.Slice(payloadStart, delimiter.ReadPosition - payloadStart);
                 var spelling = ShellSourceCursor.RemoveLineContinuations(payload, Memory.Workspace, LegacySubstitutionOrigin.Temporary);
-                lines = spelling.AsSpan().Count((byte)'\n');
+                lines += spelling.AsSpan().Count((byte)'\n');
             }
             return ReportReachedCaptureEofAsync(delimiter, lines, scope);
         }
         if (!TrySetReachedCaptureSyntaxFailure())
             return Task.CompletedTask;
-        if (failure?.UnexpectedToken is { } token)
+        if (failure.Diagnostic?.UnexpectedToken is { } token)
         {
             var line = GetCaptureDiagnosticLine(token, source.Bytes, scope.Context.Coordinates.Line);
             var detail = _state.ErrexitEnabled ? SyntaxDiagnosticDetail.WithoutSourceLine : SyntaxDiagnosticDetail.Complete;
             return ReportUnexpectedSyntaxAsync(TrimCaptureDiagnosticLine(token, source.Bytes), scope.Context.DiagnosticName,
                 SyntaxDiagnosticOrigin.CommandSubstitution, line, detail);
         }
-        return ReportSyntaxErrorAsync(failure?.Error ?? new SyntaxError("Unterminated command substitution.", 0));
+        return ReportSyntaxErrorAsync(failure.Diagnostic?.Error ?? new SyntaxError("Unterminated command substitution.", 0));
     }
 
     private bool TrySetReachedCaptureSyntaxFailure()

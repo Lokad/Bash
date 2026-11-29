@@ -1702,7 +1702,7 @@ internal sealed class Tokenizer
                 continue;
             }
             if (TryReadBracedParameterExpansion(ref unquoted, quotedOperand, syntax, spelling, ref renderedLineAdjustment,
-                    ref subscriptFailure, ref expandedParameterQuoteSyntax, ref quoteBounds))
+                    ref subscriptFailure, ref expandedParameterQuoteSyntax, ref quoteBounds, out _))
             {
                 continue;
             }
@@ -1989,8 +1989,9 @@ internal sealed class Tokenizer
     /// </summary>
     private bool TryReadBracedParameterExpansion(ref WordPartBuffer content, bool quoted, ExpansionWordSyntax syntax,
         ConditionalParser.OperandSpelling spelling, ref int renderedLineAdjustment, ref ParameterSubscriptFailure subscriptFailure,
-        ref bool expandedParameterQuoteSyntax, ref QuotedWordBounds quoteBounds)
+        ref bool expandedParameterQuoteSyntax, ref QuotedWordBounds quoteBounds, out bool hasShellIdentityOpener)
     {
+        hasShellIdentityOpener = false;
         if (!BracedParameterScanner.HasPrefix(_input, Position))
         {
             return false;
@@ -2016,6 +2017,7 @@ internal sealed class Tokenizer
             out var expandedQuotes);
         if (status == BracedParameterScanStatus.Found)
         {
+            hasShellIdentityOpener = payload.HasShellIdentityOpener;
             if (incompleteSubscript is ParameterSubscriptFailure.Direct or ParameterSubscriptFailure.Nested
                 && quoteBounds.IsActive)
             {
@@ -2144,13 +2146,9 @@ internal sealed class Tokenizer
                     if (end >= pairEnd)
                     {
                         var source = _input.Slice(second, end - second);
-                        var extract = new ShellSourceCursor(source, 0, _scanContext);
-                        var preceding = (_scanContext.SubstitutionFailure, _scanContext.RejectedCaptureReads,
-                            _scanContext.LastRejectedCaptureRead);
-                        var nested = extract.SkipNestedExpansion(BracedParameterRecognition.All);
-                        (_scanContext.SubstitutionFailure, _scanContext.RejectedCaptureReads, _scanContext.LastRejectedCaptureRead) = preceding;
+                        var nested = InspectQuotedExpansion(source, withinParameter: false, out var relativeEnd, out _);
                         if (nested is ShellNestedExpansionScan.Complete)
-                            literalQuotesEnd = Math.Max(literalQuotesEnd, second + extract.Position);
+                            literalQuotesEnd = Math.Max(literalQuotesEnd, second + relativeEnd);
                         else
                         {
                             if (!TryReserveSyntax())
@@ -2161,7 +2159,8 @@ internal sealed class Tokenizer
                                 ShellNestedExpansionScan.Invalid invalid => invalid.Failure,
                                 _ => null,
                             };
-                            deferredFailure = new QuotedExpansionFailureWordPart(source, failure, braced);
+                            var kind = braced ? ShellNestedExpansionKind.Parameter : ShellNestedExpansionKind.Command;
+                            deferredFailure = new QuotedExpansionFailureWordPart(source, new ExpansionDelimiterFailure(kind, 0, failure));
                         }
                     }
                 }
@@ -2229,9 +2228,25 @@ internal sealed class Tokenizer
                 continue;
             }
 
+            var parameterStart = Position;
             if (TryReadBracedParameterExpansion(ref content, quoted: true, syntax, spelling, ref renderedLineAdjustment,
-                    ref subscriptFailure, ref expandedParameterQuoteSyntax, ref quoteBounds))
+                    ref subscriptFailure, ref expandedParameterQuoteSyntax, ref quoteBounds, out var hasIdentityOpener))
             {
+                if (authoredQuote && hasIdentityOpener && deferredFailure == null)
+                {
+                    var end = wordEnd ??= ShellSourceCursor.FindWordEndInDoubleQuote(_scanContext, _input, Position, delimiterStart);
+                    if (end >= Position)
+                    {
+                        var source = _input.Slice(parameterStart, end - parameterStart);
+                        if (InspectQuotedExpansion(source, withinParameter: true, out _, out var failure)
+                            is not ShellNestedExpansionScan.Complete && failure is { } rejected)
+                        {
+                            if (!TryReserveSyntax())
+                                return parts;
+                            deferredFailure = new QuotedExpansionFailureWordPart(source, rejected);
+                        }
+                    }
+                }
                 continue;
             }
 
@@ -2267,6 +2282,27 @@ internal sealed class Tokenizer
         }
         RecordUnclosedDelimiter('"', quoteStart, "Unterminated double-quoted string.", Position);
         return parts;
+    }
+
+    private ShellNestedExpansionScan InspectQuotedExpansion(ShellSource source, bool withinParameter, out int end,
+        out ExpansionDelimiterFailure? failure)
+    {
+        var extract = new ShellSourceCursor(source, 0, _scanContext);
+        var preceding = (_scanContext.SubstitutionFailure, _scanContext.RejectedCaptureReads, _scanContext.LastRejectedCaptureRead);
+        var edits = new BracedParameterScanner.ParameterSpellingEdits();
+        try
+        {
+            var nested = extract.SkipNestedExpansion(BracedParameterRecognition.All, trackRenderedLines: false,
+                resolveLateSubscripts: withinParameter, BracedParameterScanner.LexicalQuotes.Preserve, ref edits);
+            end = extract.Position;
+            failure = edits.IdentityFailure;
+            return nested;
+        }
+        finally
+        {
+            edits.Dispose();
+            (_scanContext.SubstitutionFailure, _scanContext.RejectedCaptureReads, _scanContext.LastRejectedCaptureRead) = preceding;
+        }
     }
 
     private struct QuotedWordBounds(int start, int end)

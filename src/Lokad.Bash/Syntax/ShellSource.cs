@@ -108,6 +108,7 @@ internal readonly record struct SourceSpelling(ShellSource Source, IReadOnlyList
 {
     // The physical delimiters were read, but they do not belong to the normalized word.
     internal bool EndsAtDecodedNul { get; init; }
+    internal bool HasShellIdentityOpener { get; init; }
 
     internal void CopyCaptures(int offset, ref List<SpellingCapture>? destination, MemoryCapacity? memory)
     {

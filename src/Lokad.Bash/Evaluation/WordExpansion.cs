@@ -587,7 +587,7 @@ internal static partial class WordExpansion
             {
                 var status = BracedParameterScanner.ScanExpansion(context, source, cursor.Position,
                     doubleQuoted: true, capturePayload: false, retainSelectorDocuments: false,
-                    out var end, out _, out _, out var failure, out _, out _);
+                    out var end, out _, out _, out var failure, out _, out _, out _);
                 if (failure is ParameterSubscriptFailure.Direct or ParameterSubscriptFailure.Nested)
                     return failure;
                 if (status == BracedParameterScanStatus.Found)
@@ -703,10 +703,8 @@ internal static partial class WordExpansion
         }
         if (part is QuotedExpansionFailureWordPart rejected)
         {
-            if (rejected.Braced && rejected.Failure?.UnexpectedToken == null)
-                await ReportParameterWordSyntaxAsync(word, rejected.Source, missingBrace: true, scope).ConfigureAwait(false);
-            else
-                await scope.Effects.ReportQuotedCaptureFailureAsync(rejected.Failure, rejected.Source, scope).ConfigureAwait(false);
+            await ReportExpansionDelimiterFailureAsync(rejected.Failure, rejected.Source, word, quoted: true, scope, captures: null)
+                .ConfigureAwait(false);
             return;
         }
 
@@ -776,6 +774,14 @@ internal static partial class WordExpansion
                 throw new NotSupportedException($"Unsupported word part kind '{part.Kind}'.");
         }
     }
+
+    private static Task ReportExpansionDelimiterFailureAsync(ExpansionDelimiterFailure failure, ShellSource source, Word? word,
+        bool quoted, ScopedEvaluation scope, ShellScanContext? captures) =>
+        failure.Diagnostic?.UnexpectedToken != null || failure.Kind == ShellNestedExpansionKind.Command
+            ? scope.Effects.ReportExpansionCaptureFailureAsync(failure, source, scope)
+            : ReportWordSyntaxAsync(word, source,
+                failure.Kind == ShellNestedExpansionKind.Arithmetic ? WordSyntaxFailure.MissingArithmeticParenthesis : WordSyntaxFailure.MissingBrace,
+                scope, captures, quoteSegment: quoted);
 
     private static bool TryAppendTildeValue(byte sign, int? ordinal, ScopedEvaluation scope, ExpandedWordBuilder output)
     {
@@ -1427,8 +1433,14 @@ internal static partial class WordExpansion
                     quoteContext == ExpansionQuoteContext.DoubleQuoted, capturePayload: true,
                     retainSelectorDocuments: echoParameter && reader != SegmentReader.TracePrefix,
                     out var closingIndex, out var payload, out var parameterError, out var subscriptFailure,
-                    out var rejectedSelector, out var selectorSpelling);
+                    out var rejectedSelector, out var selectorSpelling, out var identityFailure);
                 parameterScan.ReadArithmeticExpansionComments = false;
+                if (parameterStatus != BracedParameterScanStatus.Found && identityFailure is { } rejectedIdentity)
+                {
+                    await ReportExpansionDelimiterFailureAsync(rejectedIdentity, content, originalWord,
+                        quoteContext == ExpansionQuoteContext.DoubleQuoted, scope, parameterScan).ConfigureAwait(false);
+                    return null;
+                }
                 var deferredDocumentEcho = ShellSource.Empty;
                 IReadOnlyList<Range>? selectorDelimiters = null;
                 if (parameterStatus == BracedParameterScanStatus.Found && echoParameter)
