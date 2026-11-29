@@ -5827,8 +5827,8 @@ public sealed partial class Evaluation : IFileTester
             if (!scope.CanExpand)
                 return true;
 
-            if (word.Parts is [SourceWordPart { Kind: WordPartKind.DoubleQuoted } part]
-                && (part.Source.AsSpan().SequenceEqual("$@"u8) || part.Source.AsSpan().SequenceEqual("${@}"u8)))
+            if (WordExpansion.TryGetStandaloneQuotedAt(word, out var braced)
+                && (!braced || !FieldSeparators.FromVariables(scope.Variables).UsesQuoteBytesInAggregateJoin(scope.Variables)))
             {
                 CheckCancellation();
                 var arguments = scope.Variables.PositionalParameters;

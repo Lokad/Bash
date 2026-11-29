@@ -99,6 +99,11 @@ internal sealed class FieldSeparators
         }
     }
 
+    /// <summary>Checks the current delimiters and the saved first separator for indexed IFS.</summary>
+    internal bool UsesQuoteBytesInAggregateJoin(Variables variables) =>
+        CaseQuoteDelimiters != CaseQuoteBytes.None || UsesIndexedBinding
+        && variables.FirstFieldJoin(this).Bytes.Span is [CaseQuoting.CaseQuoteEscape or CaseQuoting.CaseQuoteNull];
+
     /// <summary>
     /// Returns the current <c>IFS</c> value, or the shell default when it is unset.
     /// </summary>

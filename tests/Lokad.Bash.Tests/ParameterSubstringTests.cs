@@ -150,6 +150,75 @@ public sealed class ParameterSubstringTests
         Assert.Empty(result.StdErr);
     }
 
+    [Fact]
+    public async Task StandaloneQuotedPositionalsKeepTheirSpellingThroughFieldSelection()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            set -- ab '' xy
+            IFS=$'\177'
+            short=("$@")
+            braced=("${@}")
+            set -- "${@}"
+            unset IFS
+            printf '<%s>' "${#short[@]}" "${#braced[@]}" "$#"
+            printf '[%s]' "$@"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<3><6><6>[ab][][][][][xy]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task QuotedAtSliceKeepsItsOperandFieldsAndUsesTheFinalIfs()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            items=(ab '' xy)
+            IFS=$'\177'
+            selected=("${unset_value:-${items[@]:0:3}}")
+            set -- "${items[@]:0:3}"$((IFS=2))
+            unset IFS
+            printf '<%s>' "${#selected[@]}" "$#"
+            printf '[%s]' "${selected[0]}" "${selected[9]}" "$1"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<10><1>[ab][xy][abxy]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task QuotedStarSliceRemovesEscapesAfterTheSuffixIsAppended()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            items=($'a\001 b' $'\177' $'\001')
+            IFS=$'\001'
+            set -- "P${items[*]:0:3}-S"
+            unset IFS
+            printf '<%s>[%s]' "$#" "$1"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<1>[Pa\u0001 b\u0001\u007f\u0001\u0001-S]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task IndexedQuotedAtSliceStoresOneRejoinedValue()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            items=(ab '' cd)
+            IFS=$'\001'
+            dest=([7]="${items[@]:0:3}")
+            unset IFS
+            printf '<%s>[%s]' "${#dest[@]}" "${dest[7]}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<1>[\u0001a\u0001b\u007f\u007f\u0001c\u0001d]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
     [Theory]
     [InlineData("@")]
     [InlineData("*")]

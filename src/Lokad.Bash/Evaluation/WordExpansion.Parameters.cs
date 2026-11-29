@@ -1157,6 +1157,9 @@ internal static partial class WordExpansion
                     var quotedScalar = quoteContext == ExpansionQuoteContext.DoubleQuoted && (!assignment || projectsValue)
                         || hereDocument && projectsValue;
                     var markEmpty = at && !readingLength && (encode || quotedScalar && fields.FieldCount > 1);
+                    var quoteFields = at && !readingLength && quotedScalar && quoteContext == ExpansionQuoteContext.DoubleQuoted
+                        && (slice || parsed.Kind == BracedParameterOperatorKind.None)
+                        && separator.Bytes.Span is [CaseQuoting.CaseQuoteEscape];
                     var memory = scope.Effects.Memory;
                     using var joined = new ByteMemoryBuilder(0, memory.Budget);
                     var first = true;
@@ -1175,8 +1178,31 @@ internal static partial class WordExpansion
                             joined.Append(CaseQuoting.CaseQuoteNull);
                         else if (encode)
                             AppendEncoded(field.Bytes.Span);
+                        else if (quoteFields)
+                            AppendQuoted(field.Bytes.Span);
                         else
                             joined.Append(field.Bytes);
+                    }
+                    if (quoteFields && joined.Length > 1)
+                    {
+                        // The aggregate is read as one scalar before an operator selects its bounds.
+                        var bytes = joined.WrittenSpan;
+                        var written = 0;
+                        for (var read = 0; read < bytes.Length;)
+                        {
+                            scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+                            if (bytes[read] == CaseQuoting.CaseQuoteEscape)
+                            {
+                                read++;
+                                if (read == bytes.Length)
+                                    break;
+                            }
+                            var length = Utf8Text.FirstCharacterLength(bytes[read..]);
+                            bytes.Slice(read, length).CopyTo(bytes[written..]);
+                            written += length;
+                            read += length;
+                        }
+                        joined.Truncate(written);
                     }
                     if (readingLength)
                         return ShellValue.FromInteger(CountParameterCharacters(ShellValue.FromBytes(joined.ToMemory()), scope));
@@ -1186,6 +1212,18 @@ internal static partial class WordExpansion
                         return ShellValue.Empty;
                     memory.Charge(32L + joined.Capacity);
                     return ShellValue.FromBytes(joined.ToMemory());
+
+                    void AppendQuoted(ReadOnlySpan<byte> bytes)
+                    {
+                        while (!bytes.IsEmpty)
+                        {
+                            scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+                            var length = Utf8Text.FirstCharacterLength(bytes);
+                            joined.Append(CaseQuoting.CaseQuoteEscape);
+                            joined.Append(bytes[..length]);
+                            bytes = bytes[length..];
+                        }
+                    }
 
                     void AppendEncoded(ReadOnlySpan<byte> bytes)
                     {
@@ -1274,6 +1312,11 @@ internal static partial class WordExpansion
                 && parameter.Kind == VariableReferenceKind.At
                 && (projected || parameter.RangeSource is ParameterSource.Keys && quoteContext == ExpansionQuoteContext.DoubleQuoted))
                 fieldJoin = ParameterFieldJoin.IfsOrSpace;
+            if (!projected && parsed.Kind == BracedParameterOperatorKind.None && parameter.Kind == VariableReferenceKind.At
+                && fieldJoin != ParameterFieldJoin.Default && quoteContext == ExpansionQuoteContext.DoubleQuoted
+                && output.TryAppendQuotedAtWithControlIfs(fields, quoteContext,
+                    FieldSeparators.FromVariables(scope.Variables), fieldJoin, markSingleEmpty: false))
+                return;
             if (output.TryAppendSelectedFields(fieldJoin, fields, allowWordSplitting, globQuoted, quoteContext))
                 return;
             if (output.Purpose == ExpansionPurpose.ConditionalPattern && quoteContext == ExpansionQuoteContext.Unquoted
@@ -2054,12 +2097,21 @@ internal static partial class WordExpansion
                 else if (UsesDeclarationStarJoin(parameter.Kind, quoteContext, output, scope))
                     join = ParameterFieldJoin.Space;
 
-                if (quoteContext == ExpansionQuoteContext.DoubleQuoted && indexedCompound && !indirectPositional
-                    && parameter.Kind == VariableReferenceKind.At
-                    && scope.Variables.FirstFieldJoin(FieldSeparators.FromVariables(scope.Variables)).Bytes.Span is [CaseQuoting.CaseQuoteNull])
+                if (quoteContext == ExpansionQuoteContext.DoubleQuoted && source != null)
                 {
-                    output.AppendSeparatedFields(fields, ShellValue.Empty, allowWordSplitting, globQuoted);
-                    return;
+                    if (parameter.Kind == VariableReferenceKind.At && (join != ParameterFieldJoin.Default || indirectPositional)
+                        && output.TryAppendQuotedAtWithControlIfs(fields, quoteContext,
+                            reachedIfs ?? FieldSeparators.FromVariables(scope.Variables),
+                            indirectPositional ? ParameterFieldJoin.Space : join, markSingleEmpty: true))
+                        return;
+                    if (parameter.Kind == VariableReferenceKind.Star && !indirectPositional
+                        && output.Purpose is (ExpansionPurpose.Normal or ExpansionPurpose.IndexedCompound
+                            or ExpansionPurpose.IndexedCompoundOperand or ExpansionPurpose.AssociativeCompound))
+                    {
+                        var starSeparator = scope.Variables.FirstFieldJoin(FieldSeparators.FromVariables(scope.Variables));
+                        if (output.TryAppendQuotedStarSlice(fields, starSeparator))
+                            return;
+                    }
                 }
 
                 if (quoteContext == ExpansionQuoteContext.DoubleQuoted

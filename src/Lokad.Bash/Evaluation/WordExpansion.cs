@@ -21,6 +21,16 @@ internal static partial class WordExpansion
     private static readonly SearchValues<byte> LiteralRunBoundaries = SearchValues.Create("$`\\"u8);
     private static readonly SearchValues<byte> AssignmentLiteralRunBoundaries = SearchValues.Create("$`\\=:"u8);
 
+    internal static bool TryGetStandaloneQuotedAt(Word word, out bool braced)
+    {
+        braced = false;
+        if (word.Parts is not [SourceWordPart { Kind: WordPartKind.DoubleQuoted } part])
+            return false;
+        var spelling = part.Source.AsSpan();
+        braced = spelling.SequenceEqual("${@}"u8);
+        return braced || spelling.SequenceEqual("$@"u8);
+    }
+
     internal static Task<ShellValue> ExpandAssignmentValueAsync(Word word, ScopedEvaluation scope) =>
         ExpandUnsplitValueAsync(word, scope, ExpansionPurpose.Assignment, TildeExpansion.Assignment);
 
@@ -349,7 +359,10 @@ internal static partial class WordExpansion
 
         var builder = new ExpandedWordBuilder(
             scope.Variables, scope.Effects.Memory, purpose, ImplicitEmptyPolicy.Preserve, scope.Effects.CancellationToken,
-            storage);
+            storage)
+        {
+            IsUnbracedQuotedAt = purpose == ExpansionPurpose.Normal && TryGetStandaloneQuotedAt(word, out var braced) && !braced,
+        };
         await ExpandWordPartsAsync(word, scope, builder, allowWordSplitting, tildeExpansion)
             .ConfigureAwait(false);
 
@@ -1642,7 +1655,7 @@ internal static partial class WordExpansion
             CaseOperand = purpose != ExpansionPurpose.CasePattern ? CasePatternOperand.None
                 : enclosingWord?.PreservesCasePatternQuotedNulls == true ? CasePatternOperand.PreserveQuotedNulls
                 : CasePatternOperand.SelectFields,
-            InheritsCaseDoubleQuotes = purpose == ExpansionPurpose.CasePattern && quoteContext == ExpansionQuoteContext.DoubleQuoted,
+            InheritsDoubleQuotes = quoteContext == ExpansionQuoteContext.DoubleQuoted,
             OperandFields = purpose == ExpansionPurpose.Normal && quoteContext == ExpansionQuoteContext.Unquoted
                 ? FieldSeparators.FromVariables(scope.Variables).IsEmpty
                     ? ParameterOperandFields.UnquotedWithEmptyIfs : ParameterOperandFields.Unquoted
