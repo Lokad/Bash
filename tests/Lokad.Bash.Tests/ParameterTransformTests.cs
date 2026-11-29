@@ -458,6 +458,18 @@ public sealed class ParameterTransformTests
         "<0>\n<0>\n<2>[declare -x v][x]\n")]
     [InlineData("""v=; p='v[@]'; show "${!p@a}"; show "${!p@A}"; p='v[*]'; show "${!p@a}" """,
         "<0>\n<1>[v='']\n<1>[]\n")]
+    [InlineData("""a=([2]=word [4]=''); declare -n r='a[@]'; p='a[@]'; show "${!r@k}"; show "${!p@k}" """,
+        "<1>[2 word 4 \u007f]\n<4>[2][word][4][]\n")]
+    [InlineData("""a=([2]=''); declare -n r='a[@]'; IFS=:; show "pre${!r@k}post"; x="${!r@k}"; show "$x" """,
+        "<1>[pre2:\u007fpost]\n<1>[2:]\n")]
+    [InlineData("""a=(); declare -a b; declare -n r='a[@]' s='b[@]'; p='a[@]'; show "${!r@K}"; show "${!s@K}"; show "${!p@K}" """,
+        "<1>[()]\n<1>[]\n<0>\n")]
+    [InlineData("""declare -A a=(); declare -n r='a[*]'; show "${!r@K}" """,
+        "<1>[()]\n")]
+    [InlineData("""v='two words'; declare -n r='v[@]'; p='v[@]'; show "${!p@K}" "${!r@K}"; v=; show "${!p@k}" """,
+        "<2>['two words']['v[@]']\n<1>['']\n")]
+    [InlineData("""declare -n r='a[@]'; p='a[@]'; set -u; show "${!r@k}"; show "${!r@K}"; show "${!p@k}" """,
+        "<1>[]\n<1>[]\n<0>\n")]
     public async Task InspectionTransformsRetainSupportedFields(string script, string expected)
     {
         const string Show = """show(){ printf '<%s>' "$#"; for arg; do printf '[%s]' "$arg"; done; printf '\n'; }; """;
@@ -466,6 +478,21 @@ public sealed class ParameterTransformTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
         Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("k")]
+    [InlineData("K")]
+    public async Task AnIndirectStarInspectionOfAnEmptyArrayReportsAnUnboundVariable(string transform)
+    {
+        await using var host = new TestHost();
+        var script = "a=()\np='a[*]'\nset -u\nprintf '%s' \"${!p@" + transform + "}\"\nprintf reached";
+
+        var result = await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Empty(host.StandardOutput.Content.ToArray());
+        Assert.Equal("line 4: !p: unbound variable\n", host.StandardError.TextContent);
     }
 
     [Fact]

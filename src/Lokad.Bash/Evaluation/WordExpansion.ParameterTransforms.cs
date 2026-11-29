@@ -13,6 +13,7 @@ internal static partial class WordExpansion
     private static readonly ShellValue EndOptionsWord = ShellValue.FromText("--");
     private static readonly ShellValue PositionalAssignmentPrefix = ShellValue.FromText("set -- ");
     private static readonly ShellValue SpaceSeparator = ShellValue.FromText(" ");
+    private static readonly ShellValue EmptyArraySpelling = ShellValue.FromText("()");
 
     private static ShellValue QuoteParameterField(ShellValue field, MemoryCapacity memory)
     {
@@ -78,7 +79,8 @@ internal static partial class WordExpansion
                         ParameterSource.Indexed indexed => indexed.Array.Entries,
                         ParameterSource.Associative associative => associative.Array.Entries,
                         _ => throw new InvalidOperationException("Expected an array parameter.")
-                    }));
+                    }, quoteContext == ExpansionQuoteContext.DoubleQuoted && !assignmentContext
+                        && parameter.FieldJoin == ParameterFieldJoin.IfsOrSpace));
             }
             else
                 EmitValues(QuoteFields(parameter.SelectedFields));
@@ -156,12 +158,13 @@ internal static partial class WordExpansion
                 yield return attributes;
         }
 
-        static IEnumerable<ShellValue> PairFields(IEnumerable<KeyValuePair<ShellValue, ShellValue?>> pairs)
+        static IEnumerable<ShellValue> PairFields(IEnumerable<KeyValuePair<ShellValue, ShellValue?>> pairs, bool preserveJoinedEmpty)
         {
             foreach (var (key, value) in pairs)
             {
                 yield return key;
-                yield return value.GetValueOrDefault();
+                var field = value.GetValueOrDefault();
+                yield return preserveJoinedEmpty && field.IsEmpty ? ShellValue.FromByte(CaseQuoting.CaseQuoteNull) : field;
             }
         }
 
@@ -170,6 +173,11 @@ internal static partial class WordExpansion
 
         void EmitSerializedPairs()
         {
+            if (parameter.FieldCount == 0)
+            {
+                output.AppendExpansion(EmptyArraySpelling, allowWordSplitting, globQuoted);
+                return;
+            }
             using var rendered = new ByteMemoryBuilder(0, budget);
             switch (parameter.RangeSource)
             {

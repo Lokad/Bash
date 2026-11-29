@@ -2355,6 +2355,14 @@ inspect its attributes. A selected `[@]` on a scalar can report declaration
 attributes even without an assigned value. With no attributes, `@a` in that
 form emits zero fields.
 
+A quoted indirect `@k` through a nameref to `[@]` joins the pairs and
+can expose byte 0x7f for an empty value. Ordinary assignments join
+those values without the marker. An indirect `@K` through a nameref
+serializes an initialized empty array as `()`. A plain indirect
+pointer selecting a scalar through `[@]` uses reusable scalar quoting.
+A plain pointer selecting an empty `[*]` reports an unbound variable
+when nounset is active.
+
 A nameref with a stored `[@]` or `[*]` selector reads the reached binding
 as an aggregate. In double quotes, the short `"$ref"` expansion preserves
 the at fields or joins the star fields. The braced form produces a scalar

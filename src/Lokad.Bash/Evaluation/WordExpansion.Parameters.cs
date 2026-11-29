@@ -783,6 +783,9 @@ internal static partial class WordExpansion
                     await ReportBadSubstitutionAsync(renderCaptures: true).ConfigureAwait(false);
                 return value;
             }
+            // An empty star selected by a plain indirect pointer uses scalar nounset handling.
+            if (transform is (byte)'k' or (byte)'K' && !value.IsSet && value.Kind == VariableReferenceKind.Star)
+                return new ParameterValue(VariableReferenceKind.Name, [ShellValue.Empty], false, value.Source, value.Target);
             if (!scope.CanExpand || !ReachesOperatorSelection(value))
                 return value;
 
@@ -875,6 +878,13 @@ internal static partial class WordExpansion
                     {
                         if (fromNameref)
                         {
+                            if (transform is (byte)'k' or (byte)'K' && inspected.IsAggregate && selectedBinding == null)
+                            {
+                                var fieldJoin = inspected.Kind == VariableReferenceKind.At
+                                    ? ParameterFieldJoin.IfsOrSpace : ParameterFieldJoin.Default;
+                                return new ParameterValue(inspected.Kind, [ShellValue.Empty], false, null, null)
+                                    { FieldJoin = fieldJoin };
+                            }
                             // The spelling remains available even when the selected declaration has no value.
                             declarationOnly = transform == 'A' && selectedBinding is { } variable
                                 && variable.Owner.IsUnassignedScalar(variable.Name);
@@ -883,7 +893,7 @@ internal static partial class WordExpansion
                         {
                             fieldKind = VariableReferenceKind.At;
                             // An absent attribute list contributes no field for a selected @.
-                            isSet = transform == 'A' && isSet;
+                            isSet = transform != 'a' && isSet;
                         }
                         else if (inspected.Kind == VariableReferenceKind.Name && !isSet)
                             selectedBinding = null;
@@ -907,10 +917,13 @@ internal static partial class WordExpansion
                 else if (value.Kind == VariableReferenceKind.At && initial.Kind != VariableReferenceKind.At)
                     join = ParameterFieldJoin.IfsOrSpace;
                 // Pattern and arithmetic operands are reached according to the first read.
+                var emptySerialization = fromNameref && transform == 'K'
+                    && value.RangeSource is (ParameterSource.Indexed { Array.IsInitialized: true, Array.Count: 0 }
+                        or ParameterSource.Associative { Array.IsInitialized: true, Array.Count: 0 });
                 return value with
                 {
                     FieldJoin = join,
-                    IsSet = parsed.Kind == BracedParameterOperatorKind.Transform ? value.IsSet : initial.IsSet
+                    IsSet = parsed.Kind == BracedParameterOperatorKind.Transform ? value.IsSet || emptySerialization : initial.IsSet
                 };
             }
 
