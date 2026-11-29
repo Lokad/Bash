@@ -369,7 +369,10 @@ public sealed class RegexCaptureTests
     [InlineData("[[ abc =~ (a) ]]; [[ x =~ [[:unknown:]] ]]; printf '%s:<%s>' \"$?\" \"${BASH_REMATCH[*]}\"")]
     [InlineData("[[ abc =~ (a) ]]; [[ x =~ [[:ascii:]] ]]; printf '%s:<%s>' \"$?\" \"${BASH_REMATCH[*]}\"")]
     [InlineData("[[ abc =~ (a) ]]; [[ x =~ [[:word:]] ]]; printf '%s:<%s>' \"$?\" \"${BASH_REMATCH[*]}\"")]
-    [InlineData("[[ abc =~ (a) ]]; [[ x =~ [[.x.]] ]]; printf '%s:<%s>' \"$?\" \"${BASH_REMATCH[*]}\"")]
+    [InlineData("[[ abc =~ (a) ]]; [[ x =~ [[.xx.]] ]]; printf '%s:<%s>' \"$?\" \"${BASH_REMATCH[*]}\"")]
+    [InlineData("[[ abc =~ (a) ]]; [[ x =~ [a-[=c=]] ]]; printf '%s:<%s>' \"$?\" \"${BASH_REMATCH[*]}\"")]
+    [InlineData("[[ abc =~ (a) ]]; [[ x =~ [[=a=]-c] ]]; printf '%s:<%s>' \"$?\" \"${BASH_REMATCH[*]}\"")]
+    [InlineData("[[ abc =~ (a) ]]; p='[-\\-[=a=]]'; [[ x =~ $p ]]; printf '%s:<%s>' \"$?\" \"${BASH_REMATCH[*]}\"")]
     [InlineData("[[ abc =~ (a) ]]; [[ '😀' =~ . ]]; printf '%s:<%s>' \"$?\" \"${BASH_REMATCH[*]}\"")]
     [InlineData("[[ abc =~ (a) ]]; [[ 'é😀' =~ ^(é)(.)(.)$ ]]; printf '%s:<%s>' \"$?\" \"${BASH_REMATCH[*]}\"")]
     public async Task UnsupportedOrInvalidMatchingPreservesPriorCaptures(string script)
@@ -379,6 +382,35 @@ public sealed class RegexCaptureTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("2:<a a>", host.StandardOutput.TextContent);
         Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AsciiCollatingAndEquivalenceAtomsPreserveTheirBracketRoles(bool prepared)
+    {
+        const string script = """
+            [[ b =~ ^([[.a.]-[.c.]])$ ]]
+            printf '%s:<%s>\n' "$?" "${BASH_REMATCH[1]}"
+            [[ ']' =~ ^[[=]=]]$ ]]
+            printf '%s:<%s>\n' "$?" "${BASH_REMATCH[0]}"
+            [[ '-' =~ ^[[.-.]]$ ]]
+            printf '%s:<%s>\n' "$?" "${BASH_REMATCH[0]}"
+            [[ 7 =~ ^[[=a=][:digit:]]$ ]]
+            printf '%s:<%s>\n' "$?" "${BASH_REMATCH[0]}"
+            [[ $'a\n' =~ ^[[=a=]]$ ]]
+            printf '%s:%s\n' "$?" "${#BASH_REMATCH[@]}"
+            """;
+
+        await using var host = new TestHost();
+        using var owner = host.MemoryBudget.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("0:<b>\n0:<]>\n0:<->\n0:<7>\n1:0\n", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
     }
 
     [Theory]

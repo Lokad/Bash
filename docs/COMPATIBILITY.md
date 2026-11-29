@@ -1565,7 +1565,10 @@ Patterns with .NET group extensions or character-class subtraction retain .NET
 anchor semantics. Named bracket classes
 `alnum`, `alpha`, `blank`, `cntrl`, `digit`, `graph`, `lower`, `print`, `punct`,
 `space`, `upper` and `xdigit` use ASCII/C membership, including in direct pattern
-syntax. Unknown classes and collating/equivalence elements return status 2.
+syntax. Collating symbols and equivalence elements each select a single
+non-NUL ASCII byte in this fixed C profile. Collating symbols can be range
+endpoints, and equivalence elements occupy set positions. Invalid elements
+and unknown classes return status 2.
 
 Successful matches replace global indexed `BASH_REMATCH` with the complete match
 and numbered captures; unmatched groups contain empty values. A nonmatch clears

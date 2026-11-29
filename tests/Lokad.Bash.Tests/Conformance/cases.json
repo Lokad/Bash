@@ -4689,9 +4689,9 @@
       }
     },
     {
-      "id": "regex-deviation-collating",
-      "classification": "deviation",
-      "reason": "POSIX collating and equivalence elements are unsupported and return status 2.",
+      "id": "regex-single-ascii-collating",
+      "classification": "supported",
+      "reason": "",
       "locale": "C",
       "script": "[[ a =~ [[.a.]] ]]; printf \"%s\" \"$?\"",
       "scriptSha256": "5a092f78b4f6e9d5680535855f7473408ca043e9bfa0596e38fefc350822f123",
@@ -4700,13 +4700,7 @@
       "exitCode": 0,
       "stdoutHex": "30",
       "stderrHex": "",
-      "fileEffects": [],
-      "managedExpectation": {
-        "exitCode": 0,
-        "stdoutHex": "32",
-        "stderrHex": "",
-        "fileEffects": []
-      }
+      "fileEffects": []
     },
     {
       "id": "regex-deviation-quoted-bracket",

@@ -425,8 +425,9 @@ public sealed partial class Evaluation
             bool WalkPattern(ReadOnlySpan<byte> source, RegexPatternPass pass, ref ByteMemoryBuilder? output)
             {
                 var copyStart = 0;
-                var bracket = false;
-                var first = false;
+                var firstMember = -1;
+                var afterRangeSeparator = false;
+                var afterEquivalence = false;
                 for (var index = 0; index < source.Length; index++)
                 {
                     _cancellationToken.ThrowIfCancellationRequested();
@@ -434,44 +435,55 @@ public sealed partial class Evaluation
                     if (ch == (byte)'\\' && index + 1 < source.Length)
                     {
                         index++;
-                        if (bracket) first = false;
+                        // In the POSIX atom grammar a backslash in a bracket is
+                        // a member before the hyphen, even when .NET escapes it.
+                        afterRangeSeparator = firstMember >= 0 && IsRangeSeparator(source, index, firstMember);
+                        afterEquivalence = false;
                         continue;
                     }
-                    if (bracket)
+                    if (firstMember >= 0)
                     {
+                        var first = index == firstMember;
                         if (pass == RegexPatternPass.DetectExtensions && !first && ch == (byte)'-'
                             && index + 1 < source.Length && source[index + 1] == (byte)'['
                             && (index + 2 == source.Length || source[index + 2] is not ((byte)':' or (byte)'=' or (byte)'.')))
                             return false;
                         if (ch == (byte)'[' && index + 1 < source.Length && source[index + 1] is (byte)':' or (byte)'=' or (byte)'.')
                         {
-                            // Named C classes are supported. Collating/equivalence elements
-                            // require a locale-aware POSIX matcher and remain explicit exclusions.
-                            if (source[index + 1] != (byte)':')
+                            var marker = source[index + 1];
+                            if (marker == (byte)'=' && afterRangeSeparator)
                                 return false;
-                            var end = source[(index + 2)..].IndexOf(":]"u8);
-                            if (end < 0)
-                                return false;
-                            if (pass != RegexPatternPass.DetectExtensions)
+                            var endMarker = marker switch
                             {
-                                var members = ShellCharacterClass.TryParse(source.Slice(index + 2, end), out var kind)
-                                    ? ShellCharacterClass.RegexMembers(kind) : default;
-                                if (members.IsEmpty)
-                                    return false;
-                                (output ??= new ByteMemoryBuilder(0, Memory.Budget)).Append(source[copyStart..index]).Append(members);
-                            }
-                            index += end + 3;
+                                (byte)':' => ":]"u8,
+                                (byte)'=' => "=]"u8,
+                                _ => ".]"u8
+                            };
+                            var rest = source[(index + 2)..];
+                            var length = rest.IndexOf(endMarker);
+                            if (length < 0)
+                                return false;
+                            if (pass != RegexPatternPass.DetectExtensions
+                                && !TryAppendBracketAtom(source[copyStart..index], rest[..length], marker, ref output))
+                                return false;
+                            index += length + 3;
                             copyStart = index + 1;
-                            first = false;
+                            afterEquivalence = marker == (byte)'=';
+                            afterRangeSeparator = false;
                             continue;
                         }
-                        if (ch == (byte)']' && !first) bracket = false;
-                        else if (!(first && ch == (byte)'^')) first = false;
+                        if (ch == (byte)']' && !first)
+                            firstMember = -1;
+                        afterRangeSeparator = firstMember >= 0 && IsRangeSeparator(source, index, firstMember);
+                        if (afterEquivalence && afterRangeSeparator)
+                            return false;
+                        afterEquivalence = false;
                     }
                     else if (ch == (byte)'[')
                     {
-                        bracket = true;
-                        first = true;
+                        if (index + 1 < source.Length && source[index + 1] == (byte)'^')
+                            index++;
+                        firstMember = index + 1;
                     }
                     else if (pass == RegexPatternPass.DetectExtensions && ch == (byte)'('
                         && index + 1 < source.Length && source[index + 1] == (byte)'?')
@@ -485,6 +497,33 @@ public sealed partial class Evaluation
                     }
                 }
                 output?.Append(source[copyStart..]);
+                return true;
+
+                static bool IsRangeSeparator(ReadOnlySpan<byte> bytes, int index, int firstMember) =>
+                    bytes[index] == (byte)'-' && index != firstMember
+                    && index + 1 < bytes.Length && bytes[index + 1] != (byte)']';
+            }
+
+            bool TryAppendBracketAtom(ReadOnlySpan<byte> prefix, ReadOnlySpan<byte> content, byte marker,
+                ref ByteMemoryBuilder? output)
+            {
+                if (marker == (byte)':')
+                {
+                    var members = ShellCharacterClass.TryParse(content, out var kind)
+                        ? ShellCharacterClass.RegexMembers(kind) : default;
+                    if (members.IsEmpty)
+                        return false;
+                    (output ??= new ByteMemoryBuilder(0, Memory.Budget)).Append(prefix).Append(members);
+                    return true;
+                }
+
+                // The fixed C profile has one byte per supported collating symbol or equivalence member.
+                if (content.Length != 1 || content[0] is 0 or > 127)
+                    return false;
+                var value = content[0];
+                var hex = "0123456789abcdef"u8;
+                Span<byte> escaped = [(byte)'\\', (byte)'x', hex[value >> 4], hex[value & 15]];
+                (output ??= new ByteMemoryBuilder(0, Memory.Budget)).Append(prefix).Append(escaped);
                 return true;
             }
         }
