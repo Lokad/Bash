@@ -3,6 +3,7 @@ using System.Buffers;
 using System.Buffers.Text;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.Bash.Commands;
@@ -48,6 +49,7 @@ internal static class BraceExpansion
         public int ExpansionCount { get; set; }
 
         public int AlternativeCount => (Commas?.Count ?? 0) + 1;
+        public int ChoiceCount => Sequence?.Count ?? AlternativeCount;
 
         public FragmentRange Alternative(int index)
         {
@@ -59,10 +61,10 @@ internal static class BraceExpansion
         }
     }
 
-    // A branch borrows its prefix and continuation until its complete word can be materialized.
-    private sealed record Continuation(FragmentRange Range, Continuation? Next);
-    private sealed record Fragment(ShellSource Source, WordPart? Opaque, Fragment? Previous, int Count, bool GeneratedPunctuation);
-    private readonly record struct Branch(Continuation? Continuation, Fragment? Prefix);
+    private readonly record struct Continuation(FragmentRange Range, int Next);
+    private readonly record struct Fragment(ShellSource Source, WordPart? Opaque, bool GeneratedPunctuation);
+    // Counts mark the shared prefix and suffix links to restore before taking a sibling.
+    private readonly record struct Choice(Brace Brace, int Suffix, int FragmentCount, int ContinuationCount, int NextIndex);
 
     /// <summary>Expands brace expressions across existing lexical parts in encounter order.</summary>
     public static IReadOnlyList<Word> Expand(Word word, EvaluationMemory memory, CancellationToken cancellationToken) =>
@@ -218,61 +220,70 @@ internal static class BraceExpansion
 
         memory.Charge(checked(256L * total));
         var result = new List<Word>(total);
-        var pending = new List<Branch>();
-        var fragments = Array.Empty<Fragment>();
-        scratch.PrepareListCapacity(pending, 1);
-        scratch.Grow(64);
-        pending.Add(new Branch(new Continuation(wholeWord, null), null));
-        while (pending.Count != 0)
+        var choices = new List<Choice>();
+        var fragments = new List<Fragment>();
+        var continuations = new List<Continuation>();
+        const int End = -1;
+        var continuation = Continue(wholeWord, End);
+        while (true)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var (continuation, prefix) = pending[^1];
-            pending.RemoveAt(pending.Count - 1);
-            while (continuation is { Range: var range, Next: var remainder })
+            while (continuation != End)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                var (range, remainder) = continuations[continuation];
                 var index = nextBrace[range.Start.BraceIndex];
                 if (index >= range.End.BraceIndex)
                 {
-                    prefix = AppendRange(range.Start.Position, range.End.Position, prefix);
+                    AppendRange(range.Start.Position, range.End.Position);
                     continuation = remainder;
                     continue;
                 }
 
                 var brace = braces[index];
-                prefix = AppendRange(range.Start.Position, brace.Opening.Position, prefix);
+                AppendRange(range.Start.Position, brace.Opening.Position);
                 var suffix = Continue(new(brace.Closing.AfterDelimiter(), range.End), remainder);
-                if (brace.Sequence is { } sequence)
+                if (brace.ChoiceCount > 1)
                 {
-                    var values = brace.SequenceValues ??= MaterializeSequence(sequence, memory, scratch, cancellationToken);
-                    scratch.PrepareListCapacity(pending, sequence.Count);
-                    for (var value = sequence.Count - 1; value >= 0; value--)
-                        pending.Add(new Branch(suffix, Append(values[value], null, prefix,
-                            sequence.IsCharacter && values[value][0] is (byte)'\\' or (byte)'`')));
+                    scratch.PrepareListCapacity(choices, 1);
+                    choices.Add(new Choice(brace, suffix, fragments.Count, continuations.Count, NextIndex: 1));
                 }
-                else
-                {
-                    scratch.PrepareListCapacity(pending, brace.AlternativeCount);
-                    for (var alternative = brace.AlternativeCount - 1; alternative >= 0; alternative--)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        pending.Add(new Branch(Continue(brace.Alternative(alternative), suffix), prefix));
-                    }
-                }
-                break;
+                continuation = Select(brace, 0, suffix);
             }
 
-            if (continuation == null)
-                result.Add(Materialize(prefix, memory, scratch, ref fragments, cancellationToken));
-        }
-        return result;
+            cancellationToken.ThrowIfCancellationRequested();
+            result.Add(Materialize(CollectionsMarshal.AsSpan(fragments), memory, cancellationToken));
+            if (choices.Count == 0)
+                return result;
 
-        Continuation? Continue(FragmentRange range, Continuation? next)
+            var choice = choices[^1];
+            fragments.RemoveRange(choice.FragmentCount, fragments.Count - choice.FragmentCount);
+            continuations.RemoveRange(choice.ContinuationCount, continuations.Count - choice.ContinuationCount);
+            if (choice.NextIndex + 1 == choice.Brace.ChoiceCount)
+                choices.RemoveAt(choices.Count - 1);
+            else
+                choices[^1] = choice with { NextIndex = choice.NextIndex + 1 };
+            continuation = Select(choice.Brace, choice.NextIndex, choice.Suffix);
+        }
+
+        int Select(Brace brace, int index, int suffix)
+        {
+            if (brace.Sequence is not { } sequence)
+                return Continue(brace.Alternative(index), suffix);
+
+            var values = brace.SequenceValues ??= MaterializeSequence(sequence, memory, scratch, cancellationToken);
+            var value = values[index];
+            Append(value, null, sequence.IsCharacter && value[0] is (byte)'\\' or (byte)'`');
+            return suffix;
+        }
+
+        int Continue(FragmentRange range, int next)
         {
             if (range.Start.Position == range.End.Position)
                 return next;
-            scratch.Grow(64);
-            return new Continuation(range, next);
+            var index = continuations.Count;
+            scratch.PrepareListCapacity(continuations, 1);
+            continuations.Add(new Continuation(range, next));
+            return index;
         }
 
         int Count(FragmentRange range)
@@ -290,7 +301,7 @@ internal static class BraceExpansion
             return (int)count;
         }
 
-        Fragment? AppendRange(Position start, Position end, Fragment? prefix)
+        void AppendRange(Position start, Position end)
         {
             for (var partIndex = start.Part; partIndex < word.Parts.Count && partIndex <= end.Part; partIndex++)
             {
@@ -303,19 +314,18 @@ internal static class BraceExpansion
                     var begin = partIndex == start.Part ? start.Offset : 0;
                     var limit = partIndex == end.Part ? end.Offset : source.Source.Length;
                     if (begin < limit)
-                        prefix = Append(source.Source.Slice(begin, limit - begin), null, prefix, generatedPunctuation: false);
+                        Append(source.Source.Slice(begin, limit - begin), null, generatedPunctuation: false);
                 }
                 else
-                    prefix = Append(default, part, prefix, generatedPunctuation: false);
+                    Append(default, part, generatedPunctuation: false);
             }
-            return prefix;
         }
 
-        Fragment Append(ShellSource source, WordPart? opaque, Fragment? prefix, bool generatedPunctuation)
+        void Append(ShellSource source, WordPart? opaque, bool generatedPunctuation)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            scratch.Grow(64);
-            return new Fragment(source, opaque, prefix, (prefix?.Count ?? 0) + 1, generatedPunctuation);
+            scratch.PrepareListCapacity(fragments, 1);
+            fragments.Add(new Fragment(source, opaque, generatedPunctuation));
         }
     }
 
@@ -599,29 +609,18 @@ internal static class BraceExpansion
         }
     }
 
-    private static Word Materialize(Fragment? prefix, EvaluationMemory memory, MemoryCapacity scratch,
-        ref Fragment[] fragmentBuffer, CancellationToken cancellationToken)
+    private static Word Materialize(ReadOnlySpan<Fragment> fragments, EvaluationMemory memory, CancellationToken cancellationToken)
     {
-        if (prefix == null)
+        if (fragments.IsEmpty)
             return new Word([]);
 
-        if (prefix.Count > fragmentBuffer.Length)
-        {
-            var previous = fragmentBuffer.Length;
-            var capacity = (int)Math.Max(prefix.Count, Math.Min(Array.MaxLength, 2L * previous));
-            scratch.Grow(MemoryCapacity.ArrayBackingBytes<Fragment>(capacity));
-            fragmentBuffer = new Fragment[capacity];
-            scratch.Resize(scratch.Bytes - MemoryCapacity.ArrayBackingBytes<Fragment>(previous));
-        }
-        var fragments = fragmentBuffer.AsSpan(0, prefix.Count);
         var partCount = 0;
         var adjoiningSource = false;
-        for (var current = prefix; current != null; current = current.Previous)
+        foreach (ref readonly var fragment in fragments)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            fragments[current.Count - 1] = current;
             // Adjacent source fragments become one part. Each opaque part breaks the run.
-            var isSource = current.Opaque == null;
+            var isSource = fragment.Opaque == null;
             if (!isSource || !adjoiningSource)
                 partCount++;
             adjoiningSource = isSource;
@@ -677,7 +676,6 @@ internal static class BraceExpansion
             index = end;
         }
 
-        fragments.Clear();
         if (rebuildFrom >= 0)
         {
             // A generated escape or backtick can reinterpret an adjacent lexical part.

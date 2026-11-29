@@ -1,3 +1,4 @@
+using System.Globalization;
 using Lokad.Bash.Tests.EndToEnd;
 using Lokad.Bash.Files;
 using Lokad.Bash.Helpers;
@@ -462,6 +463,41 @@ public sealed class EvaluationBraceExpansionTests
         Assert.Equal("64", Assert.Single(expanded[^1].Parts).GetUtf8Text());
         Assert.True(governor.ReservedBytes > 4096);
         Assert.True(governor.ReservedBytes < governor.PeakBytes);
+    }
+
+    [Theory]
+    [InlineData("list")]
+    [InlineData("range")]
+    [InlineData("product")]
+    [InlineData("nested")]
+    public void WideChoicesReuseTraversalStorageWithinTheAllowance(string shape)
+    {
+        const int Width = 1024;
+        var governor = new MemoryGovernor(560 * 1024);
+        using var owner = governor.CreateScope();
+        var memory = new EvaluationMemory(owner);
+        var spelling = shape switch
+        {
+            "list" => "p{" + string.Join(',', Enumerable.Range(1, Width).Select(Label)) + "}q",
+            "range" => "p{0001..1024}q",
+            "product" => "p{a,b}{0001..0512}q",
+            "nested" => "p{a{0001..0512},b{0001..0512}}q",
+            _ => throw new ArgumentOutOfRangeException(nameof(shape))
+        };
+        var word = new Word([WordPart.FromText(WordPartKind.Unquoted, spelling)]);
+
+        var expanded = BraceExpansion.Expand(word, memory, CancellationToken.None);
+
+        var grouped = shape is "product" or "nested";
+        var expected = Enumerable.Range(0, Width).Select(index => grouped
+            ? $"p{(index < Width / 2 ? 'a' : 'b')}{Label(index % (Width / 2) + 1)}q"
+            : $"p{Label(index + 1)}q");
+        Assert.Equal(expected, expanded.Select(result => Assert.Single(result.Parts).GetUtf8Text()));
+        Assert.True(governor.ReservedBytes < governor.PeakBytes);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+
+        static string Label(int index) => index.ToString("D4", CultureInfo.InvariantCulture);
     }
 
     [Theory]

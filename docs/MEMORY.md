@@ -414,9 +414,11 @@ reused scratch before publishing fields. Positional serialization publishes
 a separate admitted snapshot for each quoted field. Non-scalar brace expansion
 appends directly to the word's result. Brace scanning reuses a closed literal
 group's entry when it has no retained descendants. The scan lists keep their
-charged backing for reuse. Brace scanning and branch materialization release
-temporary storage at brace expansion return. Generated word
-parts and sequence bytes remain admitted through the caller's expansion and use.
+charged backing for reuse. Brace generation visits one alternative at a time.
+Each sibling restores the preceding fragment and continuation lengths and
+reuses their admitted backing. The traversal releases its temporary storage at
+brace expansion return. Generated word parts and sequence bytes remain admitted
+through the caller's expansion and use.
 Caller-prepared syntax remains
 caller-owned. Runtime parsing supplies coarse admission to source copies, command-unit
 tokens/parts and payload buffers, arithmetic/conditional metadata and reached deferred
