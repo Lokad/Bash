@@ -1005,6 +1005,8 @@ record before item assignment and before the builtin invocation record.
 It contains the expanded operand spellings, including unevaluated indexed
 selector expressions and the distinction between omitted and empty
 associative pair values.
+A conditional trace includes the negation authored on its reached
+predicate. Negation outside parentheses applies to the group's status.
 `BASH_XTRACEFD` selects a logical descriptor instead. Invalid selections
 report a diagnostic and keep the previous selection. Unsetting the binding
 closes the selected descriptor and restores default routing.

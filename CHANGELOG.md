@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Trace conditional predicate negation at its authored scope.
 - Convert a reached associative binding to indexed for inferred compound
   `declare -g` inside a function, preserving the prepared quote bytes.
 - Trace expanded compound declaration operands and preserve their

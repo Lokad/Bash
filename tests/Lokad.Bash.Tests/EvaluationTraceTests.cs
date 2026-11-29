@@ -32,6 +32,31 @@ public sealed class EvaluationTraceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task ConditionalTraceKeepsOnlyTheNegationAuthoredOnItsPredicate(bool prepared)
+    {
+        const string script = """
+            items=(value)
+            i=0
+            set -x
+            [[ ! ( -v items[i++] ) ]]
+            printf '<%s><%s>' "$?" "$i"
+            [[ ! ( ! word ) ]]
+            printf '<%s>' "$?"
+            [[ ! word ]]
+            printf '<%s>' "$?"
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("<1><1><0><1>", host.StandardOutput.TextContent);
+        Assert.Equal("+ [[ -v items[i++] ]]\n+ printf '<%s><%s>' 1 1\n"
+            + "+ [[ ! -n word ]]\n+ printf '<%s>' 0\n+ [[ ! -n word ]]\n+ printf '<%s>' 1\n",
+            host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task NamedAttributeAssignmentsTraceOnceInsideBuiltinRedirections(bool prepared)
     {
         const string script = """

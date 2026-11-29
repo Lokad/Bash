@@ -148,7 +148,8 @@ internal sealed class ConditionalParser : IDisposable
             SkipNewlines();
         }
         ConditionalExpression? expression;
-        if (Peek().Kind == TokenKind.Open)
+        var grouped = Peek().Kind == TokenKind.Open;
+        if (grouped)
         {
             var open = Take();
             RecordSpacing(open, termStart, negated, implicitPredicate: false);
@@ -222,7 +223,7 @@ internal sealed class ConditionalParser : IDisposable
         // Looking beyond a reached argument failure can collect bodies from an unread line.
         if (!HasReaderFailure)
             SkipNewlines();
-        return negated && expression != null ? new ConditionalExpression.Negated(expression) : expression;
+        return negated && expression != null ? new ConditionalExpression.Negated(expression, grouped) : expression;
 
         // Predicate tokens are at most three ASCII bytes; preserve physical operand slices.
         static int ReadOperator(Token token, Span<byte> output)

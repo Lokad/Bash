@@ -79,7 +79,8 @@ public sealed partial class Evaluation
                         break;
                     case ConditionalExpression.Negated not:
                         Push(not, true, false);
-                        Push(not.Inner, false, !frame.TraceNegated);
+                        // Negation outside parentheses affects the group's result and stays off the inner trace.
+                        Push(not.Inner, false, !not.GroupsOperand && !frame.TraceNegated);
                         break;
                     default:
                         status = await AwaitWordExpansionAsync(EvaluatePredicateAsync(frame.Expression, frame.TraceNegated))
