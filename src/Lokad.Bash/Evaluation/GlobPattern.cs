@@ -143,6 +143,22 @@ internal sealed class GlobPattern
 
         memory.Charge(checked(4L * pattern.Length));
         var maskBytes = new byte[pattern.Length];
+        // In valid UTF-8, equal byte and UTF-16 lengths mean every byte is ASCII.
+        if (pattern.Length == value.Bytes.Length)
+        {
+            var offset = 0;
+            for (var index = 0; index < word.Segments.Count; index++)
+            {
+                var segment = word.Segments[index];
+                var length = segment.Content.Bytes.Length;
+                if (!segment.IsGlobQuoted)
+                    maskBytes.AsSpan(offset, length).Fill(GlobMask.Active);
+                offset += length;
+            }
+            result = new GlobPattern(pattern, new GlobMask(maskBytes), value);
+            return true;
+        }
+
         var segmentIndex = 0;
         var segmentEnd = word.Segments[0].Content.Bytes.Length;
         var byteOffset = 0;

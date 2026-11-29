@@ -10,6 +10,54 @@ namespace Lokad.Bash.Tests;
 public sealed class GlobPatternTests
 {
     [Fact]
+    public void AsciiPathnameMaskKeepsAlternatingQuoteRuns()
+    {
+        var word = new ExpandedWord([
+            new ExpandedSegment(ShellValue.FromText("dir/"), isGlobQuoted: false),
+            new ExpandedSegment(ShellValue.FromText("[x]"), isGlobQuoted: true),
+            new ExpandedSegment(ShellValue.Empty, isGlobQuoted: false),
+            new ExpandedSegment(ShellValue.FromText("*/"), isGlobQuoted: false),
+            new ExpandedSegment(ShellValue.FromText("?"), isGlobQuoted: true),
+            new ExpandedSegment(ShellValue.FromText(".txt"), isGlobQuoted: false)]);
+        var memory = new EvaluationMemory(new MemoryGovernor(TestMemoryBudget.EvaluationBytes));
+
+        Assert.True(GlobPattern.TryFromExpandedWord(word, memory, out var pattern));
+        Assert.Equal("dir/[x]*/?.txt", pattern.Pattern);
+        var active = GlobMask.Active;
+        Assert.Equal(
+            [active, active, active, active, 0, 0, 0, active, active, 0, active, active, active, active],
+            pattern.GetMaskMemory(0..pattern.Pattern.Length).ToArray());
+        Assert.True(pattern.IsMatch("dir/[x]more/?.txt"));
+        Assert.False(pattern.IsMatch("dir/[x]more/a.txt"));
+        memory.Finish(retainVariables: false);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PathnameMaskUsesTheSegmentThatStartsASplitScalar(bool leadingQuoted)
+    {
+        var word = new ExpandedWord([
+            new ExpandedSegment(ShellValue.FromText("dir/"), isGlobQuoted: false),
+            new ExpandedSegment(ShellValue.FromBytes(new byte[] { 0xf0, 0x9f }), leadingQuoted),
+            new ExpandedSegment(ShellValue.Empty, isGlobQuoted: true),
+            new ExpandedSegment(ShellValue.FromBytes(new byte[] { 0x99, 0x82, (byte)'*' }), !leadingQuoted),
+            new ExpandedSegment(ShellValue.FromText("?"), isGlobQuoted: true)]);
+        var memory = new EvaluationMemory(new MemoryGovernor(TestMemoryBudget.EvaluationBytes));
+
+        Assert.True(GlobPattern.TryFromExpandedWord(word, memory, out var pattern));
+        Assert.Equal("dir/🙂*?", pattern.Pattern);
+        var active = GlobMask.Active;
+        var scalar = leadingQuoted ? (byte)0 : active;
+        var star = leadingQuoted ? active : (byte)0;
+        Assert.Equal([active, active, active, active, scalar, scalar, star, 0],
+            pattern.GetMaskMemory(0..pattern.Pattern.Length).ToArray());
+        Assert.True(pattern.IsMatch("dir/🙂*?"));
+        Assert.Equal(leadingQuoted, pattern.IsMatch("dir/🙂tail?"));
+        memory.Finish(retainVariables: false);
+    }
+
+    [Fact]
     public void TryFromExpandedWordRejectsNonUtf8()
     {
         var word = new ExpandedWord([new ExpandedSegment(ShellValue.FromBytes(new byte[] { 0xff }), false)]);
