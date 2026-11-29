@@ -1122,6 +1122,13 @@ For an external command with isolated redirection, this fails the command
 in the enclosing reader. Fresh hosted command strings with `nounset` use
 status 127 for a terminal unbound read, or 1 when errexit is active.
 
+The background parameter `$!` starts unset. Its length `${#!}` is zero
+even under `nounset`, and `${!-}` selects an empty default. An indirect
+read that selects `!` with `nounset` enabled diagnoses the unbound
+parameter before an outer operator can read its operand. When errexit
+is inactive for the reader, the following bad-substitution diagnostic
+rejects the current unit. Active errexit makes the unbound read terminal.
+
 `braceexpand` is enabled by default. `set +B` preserves authored braces
 as fields proceed through the remaining expansion stages. The setting
 also controls the brace pass over damaged capture spelling.

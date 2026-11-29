@@ -102,7 +102,7 @@ internal static partial class WordExpansion
             if (parsed.Kind == BracedParameterOperatorKind.IncompleteSubscript && quoteContext == ExpansionQuoteContext.Unquoted)
                 await ReportParameterWordSyntaxAsync(originalWord, segment, missingBrace: false, scope).ConfigureAwait(false);
             else
-                await ReportBadSubstitutionAsync().ConfigureAwait(false);
+                await ReportBadSubstitutionAsync(renderCaptures: false).ConfigureAwait(false);
             return;
         }
         var transform = parsed.Kind == BracedParameterOperatorKind.Transform && parsed.Word.Length == 1 ? parsed.Word[0] : (byte)0;
@@ -193,7 +193,7 @@ internal static partial class WordExpansion
             case BracedParameterOperatorKind.Substring:
                 if (parsed.Word.IsEmpty)
                 {
-                    await ReportBadSubstitutionAsync().ConfigureAwait(false);
+                    await ReportBadSubstitutionAsync(renderCaptures: false).ConfigureAwait(false);
                     return;
                 }
                 var nameLength = parsed.Name.Length + (parsed.Modifier == ParameterModifier.Indirect ? 1 : 0);
@@ -511,7 +511,8 @@ internal static partial class WordExpansion
             var modifier = ParameterModifier.None;
             var start = 0;
             if (content.Length > 1 && content[0] is (byte)'#' or (byte)'!'
-                && (VariableNames.IsNamePart((char)content[1]) || content.Length == 2 && IsSpecial(content[1])
+                && (VariableNames.IsNamePart((char)content[1])
+                    || content.Length == 2 && IsSpecial(content[1]) && (content[0] == (byte)'#' || content[1] != (byte)'-')
                     || content[0] == (byte)'!' && content[1] is (byte)'@' or (byte)'*' or (byte)'#' or (byte)'?'))
             {
                 modifier = content[0] == (byte)'#' ? ParameterModifier.Length : ParameterModifier.Indirect;
@@ -772,6 +773,15 @@ internal static partial class WordExpansion
 
             var targetSyntax = ReadSyntax(targetSource, special);
             var value = await ReadValueAsync(targetSyntax, ParameterModifier.None).ConfigureAwait(false);
+            if (special == SpecialParameterKind.BackgroundProcess && scope.Effects.NounsetEnabled)
+            {
+                // Indirection expands the selected spelling before reaching the outer operator.
+                await scope.Effects.ReportIndirectUnboundParameterAsync(ShellValue.FromText("$!"), scope,
+                    quoteContext == ExpansionQuoteContext.HereDocument).ConfigureAwait(false);
+                if (scope.CanExpand)
+                    await ReportBadSubstitutionAsync(renderCaptures: true).ConfigureAwait(false);
+                return value;
+            }
             if (!scope.CanExpand || !ReachesOperatorSelection(value))
                 return value;
 
@@ -894,7 +904,8 @@ internal static partial class WordExpansion
                     var length = special.Kind is VariableReferenceKind.At or VariableReferenceKind.Star
                         ? special.Fields.Count : CountParameterCharacters(special.Fields[0], scope);
                     return new ParameterValue(VariableReferenceKind.Name,
-                        [ShellValue.FromInteger(length)], special.IsSet || special.RangeSource is ParameterSource.Positional,
+                        [ShellValue.FromInteger(length)], special.IsSet || special.RangeSource is ParameterSource.Positional
+                            || syntax.Special == SpecialParameterKind.BackgroundProcess,
                         null, null);
                 }
                 if (syntax.Reference is not { } reference)
@@ -906,7 +917,7 @@ internal static partial class WordExpansion
 
                 if (reference.Kind == VariableReferenceKind.Element && reference.Subscript.Length == 0)
                 {
-                    await ReportBadSubstitutionAsync().ConfigureAwait(false);
+                    await ReportBadSubstitutionAsync(renderCaptures: false).ConfigureAwait(false);
                     return new ParameterValue(reference.Kind, [], false, reference, null);
                 }
 
@@ -1049,13 +1060,30 @@ internal static partial class WordExpansion
                 [ShellValue.FromText("${"), ShellValue.FromBytes(content.Bytes), ShellValue.FromText("}")],
                 [ShellValue.FromText(message)], kind);
 
-        Task ReportBadSubstitutionAsync()
+        async Task ReportBadSubstitutionAsync(bool renderCaptures)
         {
             if (quoteContext == ExpansionQuoteContext.HereDocument)
-                return ReportParameterSyntaxAsync(segment.ToValue(), missingBrace: false, scope, hereDocument: true);
-            ReadOnlySpan<ShellValue> subject = [ShellValue.FromText("${"), content.ToValue(), ShellValue.FromText("}")];
+            {
+                await ReportParameterSyntaxAsync(segment.ToValue(), missingBrace: false, scope, hereDocument: true)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            var budget = scope.Effects.Memory.Budget;
+            using var rendered = renderCaptures && scanContext.HasCommandSubstitutionLookahead
+                ? new ByteMemoryBuilder(0, budget) : null;
+            var spelling = content.ToValue();
+            if (rendered != null)
+            {
+                if (!FunctionDefinitionFormatter.TryAppendSourceWithCaptures(content, scanContext, rendered,
+                        budget, scope.Effects.CancellationToken))
+                    throw new ByteMemoryBuilder.LimitExceededException();
+                spelling = ShellValue.FromBytes(rendered.ToMemory());
+            }
+            ReadOnlySpan<ShellValue> subject = [ShellValue.FromText("${"), spelling, ShellValue.FromText("}")];
             ReadOnlySpan<ShellValue> message = [ShellValue.FromText("bad substitution")];
-            return scope.Effects.ReportParameterExpansionFailureAsync(subject, message, scope, ExpansionFailureKind.WordSyntax);
+            await scope.Effects.ReportParameterExpansionFailureAsync(subject, message, scope, ExpansionFailureKind.WordSyntax)
+                .ConfigureAwait(false);
         }
 
         Task ReportParameterTargetFailureAsync(ReadOnlySpan<ShellValue> subject, string message) =>

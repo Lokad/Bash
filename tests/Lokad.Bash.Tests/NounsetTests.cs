@@ -42,6 +42,77 @@ public sealed class NounsetTests
     }
 
     [Theory]
+    [InlineData("${#!}", "<0>")]
+    [InlineData("${!-}", "<>")]
+    public async Task MissingBackgroundParameterAllowsLengthAndEmptyDefault(string expansion, string output)
+    {
+        var result = await EvaluationTestHelper.RunAsync("set -u\nprintf '<%s>' \"" + expansion + "\"\n");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(output, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task IndirectBackgroundParameterFailsBeforeTheDefaultOperand(bool prepared, bool errexit)
+    {
+        var source = (errexit ? "set -eu\n" : "set -u\n") + """
+            name='!'
+            printf "%s" "${!name:-$(printf skipped >effect; printf fallback)}"
+            printf 'after:%s:%s' "$?" "${PIPESTATUS[*]}"
+            """;
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(source, host)).ExitCode
+            : (await host.RunAsync(source, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(errexit ? 1 : 0, status);
+        Assert.Equal(errexit ? "" : "after:1:1", host.StandardOutput.TextContent);
+        const string unbound = "line 3: $!: unbound variable\n";
+        const string badSubstitution = "line 3: ${!name:-$(printf skipped > effect; printf fallback)}: bad substitution\n";
+        Assert.Equal(errexit ? unbound : unbound + badSubstitution, host.StandardError.TextContent);
+        Assert.False(host.FileExists("/effect"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task IndirectBackgroundParameterUsesTheHereDocumentDiagnostic()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            set -u
+            name='!'
+            read -r received <<EOF
+            [${!name}]
+            EOF
+            printf 'after:%s:%s' "$?" "${PIPESTATUS[*]}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("after:1:1", result.StdOut);
+        Assert.Equal("line 3: $!: unbound variable\nline 3: [${!name}]\n: bad substitution\n", result.StdErr);
+        Assert.Equal(0, result.Host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task IndirectBackgroundParameterUsesTheErrexitSettingOfTestedEval()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            set -eu
+            ref='!'
+            if eval 'printf "%s" "${!ref}"'; then printf unexpected; fi
+            printf after
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("after", result.StdOut);
+        Assert.Equal("line 3: $!: unbound variable\nline 3: ${!ref}: bad substitution\n", result.StdErr);
+    }
+
+    [Theory]
     [InlineData("read -r value <<EOF\n$missing\nEOF", 1, "exit=1:1")]
     [InlineData("cat <<EOF\n$missing\nEOF", 0, "status=1:1;exit=0:0")]
     [InlineData("read -r value <<EOF\n${#missing[0]}\nEOF", 0, "status=1:1;exit=0:0")]

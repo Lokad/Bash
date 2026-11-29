@@ -6216,6 +6216,14 @@ public sealed partial class Evaluation : IFileTester
     internal Task ReportUnboundParameterAsync(ReadOnlySpan<ShellValue> subject, ScopedEvaluation scope, bool hereDocument) =>
         ReportUnboundParameterAsync(subject, scope, hereDocument, ExpansionFailureKind.UnboundParameter);
 
+    internal Task ReportIndirectUnboundParameterAsync(ShellValue subject, ScopedEvaluation scope, bool hereDocument)
+    {
+        if (ReaderErrexitEnabled(scope))
+            return ReportUnboundParameterAsync([subject], scope, hereDocument);
+        return WriteDiagnosticAsync([subject], [ShellValue.FromText("unbound variable")],
+            _builtinDiagnostics, ClosedStderrHandling.AttemptWrite, GetParameterExpansionDiagnosticPrefix(scope));
+    }
+
     internal Task ReportUnboundArrayLengthAsync(ShellValue name, ScopedEvaluation scope, bool hereDocument)
     {
         var recoverable = !ReaderErrexitEnabled(scope) && (_state.ForkKind == null || hereDocument);
