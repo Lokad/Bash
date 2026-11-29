@@ -2357,6 +2357,23 @@ order.
 An in-range associative value slice with length zero emits its selected entry.
 Zero-length indexed-array and positional slices emit no entries.
 
+In scalar assignments, an unquoted at slice joins with spaces. A quoted
+at slice uses the first IFS character, with a space for unset or empty IFS.
+Indirect positional at slices join with spaces in assignments. Unquoted
+star slices in declaration assignments use spaces when IFS is empty.
+The join uses the IFS reached after evaluating the bounds.
+
+In a quoted argument, a joined indirect array at slice or indirect
+positional star slice can expose byte 0x7f for an empty field among
+multiple selected fields. A quoted indirect positional at slice of an
+empty range supplies zero fields. With empty IFS, unquoted indirect
+positional slices split on spaces. An unquoted slice through a nameref
+to an array star keeps one space-joined field.
+
+With no positional arguments, a direct positional slice can still
+select the shell name at offset zero. An indirect slice through a pointer
+to the empty positional list skips its bounds and supplies no value.
+
 Prefix and suffix removal apply the expanded pattern to the array's current
 entries. The pattern can change or add entries before matching. Scalar values
 are selected before the pattern expands. Empty scalars and aggregates with

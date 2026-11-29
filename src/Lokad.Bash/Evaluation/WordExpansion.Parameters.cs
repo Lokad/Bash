@@ -197,7 +197,8 @@ internal static partial class WordExpansion
                 }
                 var nameLength = parsed.Name.Length + (parsed.Modifier == ParameterModifier.Indirect ? 1 : 0);
                 await ExpandSubstringAsync(parsed.Word, content[..nameLength].ToValue(), parameter, scope, output,
-                        allowWordSplitting, globQuoted, quoteContext, arithmeticPurpose, starSplit, scanContext.ExtendedQuotesDisabled)
+                        allowWordSplitting, globQuoted, quoteContext, arithmeticPurpose, starSplit, scanContext.ExtendedQuotesDisabled,
+                        parsed.Modifier == ParameterModifier.Indirect)
                     .ConfigureAwait(false);
                 return;
             case BracedParameterOperatorKind.Replace:
@@ -884,6 +885,9 @@ internal static partial class WordExpansion
                     var fieldKind = VariableReferenceKind.Name;
                     var isSet = initial.IsSet;
                     var declarationOnly = false;
+                    if (!fromNameref && parsed.Kind == BracedParameterOperatorKind.Substring
+                        && selected.Reference is { Kind: VariableReferenceKind.At })
+                        fieldKind = VariableReferenceKind.At;
                     if (inspection && selected.Reference is { } inspected)
                     {
                         if (fromNameref)
@@ -922,10 +926,16 @@ internal static partial class WordExpansion
                 else if (value.Kind == VariableReferenceKind.At && initial.Kind != VariableReferenceKind.At)
                     join = ParameterFieldJoin.IfsOrSpace;
                 else if (fromNameref && value.Kind == VariableReferenceKind.Star && allowWordSplitting
-                    && quoteContext == ExpansionQuoteContext.Unquoted && (projectsWithPattern || transformsValue || transform == 'k')
-                    && value.RangeSource is (ParameterSource.Indexed or ParameterSource.Associative)
-                    && FieldSeparators.FromVariables(scope.Variables).IsEmpty)
-                    join = ParameterFieldJoin.Space;
+                    && quoteContext == ExpansionQuoteContext.Unquoted
+                    && value.RangeSource is (ParameterSource.Indexed or ParameterSource.Associative
+                        or ParameterSource.LiteralSlice { Source: ParameterSource.Indexed or ParameterSource.Associative }))
+                {
+                    if (parsed.Kind == BracedParameterOperatorKind.Substring)
+                        join = ParameterFieldJoin.SpaceWithEmptyIfs;
+                    else if ((projectsWithPattern || transformsValue || transform == 'k')
+                        && FieldSeparators.FromVariables(scope.Variables).IsEmpty)
+                        join = ParameterFieldJoin.Space;
+                }
                 // Pattern and arithmetic operands are reached according to the first read.
                 var emptySerialization = fromNameref && transform == 'K'
                     && value.RangeSource is (ParameterSource.Indexed { Array.IsInitialized: true, Array.Count: 0 }
@@ -1704,16 +1714,19 @@ internal static partial class WordExpansion
         static async Task ExpandSubstringAsync(
             ShellSource expression, ShellValue name, ParameterValue parameter, ScopedEvaluation scope,
             ExpandedWordBuilder output, bool allowWordSplitting, bool globQuoted, ExpansionQuoteContext quoteContext,
-            ExpansionPurpose arithmeticPurpose, PositionalStarSplit starSplit, bool extendedQuotesDisabledAtRead)
+            ExpansionPurpose arithmeticPurpose, PositionalStarSplit starSplit, bool extendedQuotesDisabledAtRead, bool indirect)
         {
-            if (!parameter.IsSet && parameter.RangeSource is not ParameterSource.Positional)
+            var source = parameter.RangeSource;
+            if (!parameter.IsSet && (indirect || source is not ParameterSource.Positional))
             {
-                Emit(parameter.Kind is VariableReferenceKind.At or VariableReferenceKind.Star ? parameter.Fields : [parameter.Value],
-                    preserveQuotedEmpty: false);
+                if (source is ParameterSource.Positional)
+                    EmitEmptyRange();
+                else
+                    Emit(parameter.Kind is VariableReferenceKind.At or VariableReferenceKind.Star ? parameter.Fields : [parameter.Value],
+                        preserveQuotedEmpty: false);
                 return;
             }
 
-            var source = parameter.RangeSource;
             VariableBinding? borrowedBinding = null;
             if (source is ParameterSource.DeferredSlice deferred)
             {
@@ -1772,8 +1785,10 @@ internal static partial class WordExpansion
             {
                 if (FindScalarBoundary(value.Span, start) is not { } position)
                 {
-                    Emit(parameter.Kind is VariableReferenceKind.At or VariableReferenceKind.Star ? [] : [ShellValue.Empty],
-                        preserveQuotedEmpty: false);
+                    if (parameter.Kind is VariableReferenceKind.At or VariableReferenceKind.Star)
+                        EmitEmptyRange();
+                    else
+                        Emit([ShellValue.Empty], preserveQuotedEmpty: false);
                     return;
                 }
                 scalarStart = position;
@@ -1797,7 +1812,7 @@ internal static partial class WordExpansion
                     };
                 if (start < 0 || start > maximum)
                 {
-                    Emit([], preserveQuotedEmpty: false);
+                    EmitEmptyRange();
                     return;
                 }
             }
@@ -1835,7 +1850,10 @@ internal static partial class WordExpansion
                         Emit(associative.Array.ValuesFrom((int)Math.Max(0, start - 1), Math.Max(1, count)), preserveQuotedEmpty: false);
                         return;
                     case ParameterSource.Positional positional:
-                        Emit(positional.ValuesFrom(start, count), preserveQuotedEmpty: false);
+                        if (count == 0 || start > positional.Arguments.Count)
+                            EmitEmptyRange();
+                        else
+                            Emit(positional.ValuesFrom(start, count), preserveQuotedEmpty: false);
                         return;
                 }
             }
@@ -1910,16 +1928,70 @@ internal static partial class WordExpansion
                 return position;
             }
 
-            // Enumerate into the budgeted builder; never copy the full array or allocate its holes.
+            void EmitEmptyRange()
+            {
+                if (source is (null or ParameterSource.Positional) && indirect && parameter.Kind == VariableReferenceKind.At
+                    && quoteContext == ExpansionQuoteContext.DoubleQuoted && output.Purpose == ExpansionPurpose.Normal)
+                    output.AppendFields([], allowWordSplitting, globQuoted, quoteContext);
+                else
+                    Emit([], preserveQuotedEmpty: false);
+            }
+
+            // Use the IFS reached after evaluating the bounds and enumerate the selected fields once.
             void Emit(IEnumerable<ShellValue> fields, bool preserveQuotedEmpty)
             {
-                if (output.TryAppendSelectedFields(parameter.FieldJoin, fields, allowWordSplitting, globQuoted, quoteContext))
+                var join = parameter.FieldJoin;
+                var indirectPositional = indirect && source is ParameterSource.Positional;
+                if (indirectPositional && quoteContext != ExpansionQuoteContext.HereDocument)
+                {
+                    var ifs = FieldSeparators.FromVariables(scope.Variables);
+                    if (ifs.IsEmpty && allowWordSplitting && quoteContext == ExpansionQuoteContext.Unquoted)
+                    {
+                        output.AppendFieldsSplitOnSpaces(fields);
+                        return;
+                    }
+                    join = quoteContext == ExpansionQuoteContext.Unquoted || parameter.Kind == VariableReferenceKind.Star
+                        || !ifs.IsEmpty && !ifs.Bytes.Span.Contains((byte)' ')
+                        ? ParameterFieldJoin.Space : ParameterFieldJoin.Default;
+                }
+                if (parameter.Kind == VariableReferenceKind.At && output.Purpose == ExpansionPurpose.Assignment
+                    && quoteContext != ExpansionQuoteContext.HereDocument && !indirectPositional)
+                    join = quoteContext == ExpansionQuoteContext.DoubleQuoted ? ParameterFieldJoin.IfsOrSpace : ParameterFieldJoin.Space;
+                else if (UsesDeclarationStarJoin(parameter.Kind, quoteContext, output, scope))
+                    join = ParameterFieldJoin.Space;
+
+                if (quoteContext == ExpansionQuoteContext.DoubleQuoted && output.Purpose == ExpansionPurpose.Normal
+                    && (parameter.Kind == VariableReferenceKind.At && parameter.FieldJoin == ParameterFieldJoin.IfsOrSpace
+                            && source is (ParameterSource.Indexed or ParameterSource.Associative)
+                        || indirectPositional && parameter.Kind == VariableReferenceKind.Star))
+                    fields = MarkJoinedEmptyFields(fields);
+
+                if (output.TryAppendSelectedFields(join, fields, allowWordSplitting, globQuoted, quoteContext))
                     return;
                 if (quoteContext == ExpansionQuoteContext.HereDocument && parameter.Kind == VariableReferenceKind.Star)
                     output.AppendHereDocumentFields(fields, HereDocumentJoin.SpaceBetweenProtectedValues);
                 else
                     AppendParameterFields(parameter.Kind, fields, output, allowWordSplitting, globQuoted, quoteContext,
                         starSplit, AtFieldSource.Projected, preserveQuotedEmpty);
+            }
+
+            static IEnumerable<ShellValue> MarkJoinedEmptyFields(IEnumerable<ShellValue> fields)
+            {
+                using var iterator = fields.GetEnumerator();
+                if (!iterator.MoveNext())
+                    yield break;
+                var first = iterator.Current;
+                if (!iterator.MoveNext())
+                {
+                    yield return first;
+                    yield break;
+                }
+                yield return Mark(first);
+                do
+                    yield return Mark(iterator.Current);
+                while (iterator.MoveNext());
+
+                static ShellValue Mark(ShellValue field) => field.IsEmpty ? ShellValue.FromByte(CaseQuoting.CaseQuoteNull) : field;
             }
 
             async Task ReportInvalidLengthAsync()

@@ -38,6 +38,128 @@ public sealed class ParameterSubstringTests
         }
     }
 
+    [Theory]
+    [InlineData("items[@]")]
+    [InlineData("!ref")]
+    [InlineData("@")]
+    public async Task AtSliceAssignmentUsesTheReachedQuoteContext(string parameter)
+    {
+        var slice = "${" + parameter + ":1}";
+        var result = await EvaluationTestHelper.RunAsync($$"""
+            IFS=:
+            items=([1]='left X' [3]='' [5]='right Y')
+            declare -n ref='items[@]'
+            set -- 'left X' '' 'right Y'
+            joined={{slice}}
+            declare quoted="{{slice}}"
+            printf '<%s>' "$joined" "$quoted"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<left X  right Y><left X::right Y>", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task UnquotedStarSliceInADeclarationUsesSpacesWithEmptyIfs()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            IFS=
+            items=(left '' 'right Y')
+            declare joined=${items[*]:0}
+            ordinary=${items[*]:0}
+            declare quoted="${items[*]:0}"
+            printf '<%s>' "$joined" "$ordinary" "$quoted"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<left  right Y><leftright Y><leftright Y>", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("@")]
+    [InlineData("*")]
+    public async Task IndirectPositionalSliceSplitsSpacesInArgumentsAndCompoundElements(string selection)
+    {
+        var result = await EvaluationTestHelper.RunAsync($$"""
+            IFS=
+            set -- 'a b' '' 'c d'
+            pointer='{{selection}}'
+            printf '[%s]' ${!pointer:1:3}
+            items=(${!pointer:1:3})
+            printf '|%s|' "${items[@]}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[a][b][c][d]|a||b||c||d|", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task IndirectAtSliceSeparatesAnEmptyRangeFromASelectedEmptyField()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            IFS=:
+            set -- one '' two
+            pointer='@'
+            show() { printf '<%s>' "$#"; for arg; do printf '[%s]' "$arg"; done; }
+            show "${!pointer:2:0}"
+            show "${!pointer:2:1}"
+            items=([2]='' [4]=two)
+            declare -n ref='items[@]'
+            show "${!ref:2:1}" "${!ref:2:2}"
+            scalar=''
+            pointer='scalar[@]'
+            show "${!pointer:0:1}" "${!pointer:1:1}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<0><1>[]<2>[][\u007f:two]<1>[]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task IndirectSliceSelectsTheSeparatorAfterTheBoundChangesIfs()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            IFS=
+            set -- 'a2b x' '' tail
+            pointer='@'
+            show() { printf '<%s>' "$#"; for arg; do printf '[%s]' "$arg"; done; }
+            show "${!pointer:(IFS=2,1):2}"
+            printf 'ifs=[%s]' "$IFS"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<1>[a2b x ]ifs=[2]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("@", "<0>")]
+    [InlineData("*", "<1>[]")]
+    public async Task AnIndirectPositionalSliceWithNoArgumentsSkipsItsBounds(string selection, string indirect)
+    {
+        await using var host = new TestHost();
+        var result = await EndToEndHarness.RunScriptAsync($$"""
+            BASH_ARGV0=entry
+            set --
+            IFS=:
+            pointer='{{selection}}'
+            show() { printf '<%s>' "$#"; for arg; do printf '[%s]' "$arg"; done; }
+            show "${!pointer:$(printf offset >indirect; printf 0):1}"
+            show "${@:$(printf direct >seen; printf 0):1}"
+            """, host);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(indirect + "<1>[entry]", result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.False(host.FileExists("/indirect"));
+        Assert.Equal("direct", host.ReadFile("/seen"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task ScalarLengthAndSlicesKeepCharacterBoundariesAcrossAsciiBlocks()
     {

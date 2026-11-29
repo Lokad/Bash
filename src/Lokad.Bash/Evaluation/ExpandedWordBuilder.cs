@@ -27,7 +27,7 @@ internal enum HereDocumentJoin
     IfsBetweenProtectedValues,
 }
 
-internal enum ParameterFieldJoin { Default, IfsOrSpace, Space, AssignmentSpace }
+internal enum ParameterFieldJoin { Default, IfsOrSpace, Space, AssignmentSpace, SpaceWithEmptyIfs }
 
 internal enum AtFieldSource { Other, Array, Positional, Projected }
 
@@ -736,6 +736,9 @@ internal sealed class ExpandedWordBuilder
         GetPart(PartOrigin.Expansion, globQuoted: false).AppendValue(value);
     }
 
+    internal void AppendFieldsSplitOnSpaces(IEnumerable<ShellValue> fields) =>
+        _splitOnSpaces |= AppendOperandFields(fields, Space, protectSpaces: false, protectFields: false);
+
     internal bool AppendSeparatedFields(
         IEnumerable<ShellValue> fields,
         ShellValue separator,
@@ -808,6 +811,8 @@ internal sealed class ExpandedWordBuilder
         if (join == ParameterFieldJoin.Default)
             return false;
         var ifs = FieldSeparators.FromVariables(_variables);
+        if (join == ParameterFieldJoin.SpaceWithEmptyIfs && !ifs.IsEmpty)
+            return false;
         var separator = Space;
         if (join == ParameterFieldJoin.IfsOrSpace && !ifs.IsEmpty)
             separator = Purpose == ExpansionPurpose.Assignment ? _variables.FirstFieldJoin(ifs) : ifs.First;
