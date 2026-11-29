@@ -92,24 +92,38 @@ public readonly struct ShellValue : IEquatable<ShellValue>
     /// <summary>Discards NUL bytes, as required by read and command substitution.</summary>
     public ShellValue WithoutNuls()
     {
-        if (_bytes.Span.IndexOf((byte)0) < 0)
+        var content = _bytes.Span;
+        var nul = content.IndexOf((byte)0);
+        if (nul < 0)
             return this;
 
         var filtered = ByteMemoryBuilder.CreateUnaccounted(0);
-        AppendWithoutNuls(filtered);
+        AppendWithoutNuls(filtered, content, nul);
         return FromBytes(filtered.ToMemory());
     }
 
     /// <summary>Appends non-NUL bytes into the caller's builder without an intermediate copy.</summary>
     public void AppendWithoutNuls(ByteMemoryBuilder output)
     {
-        var content = _bytes;
-        var nul = content.Span.IndexOf((byte)0);
+        var content = _bytes.Span;
+        AppendWithoutNuls(output, content, content.IndexOf((byte)0));
+    }
+
+    /// <summary>Uses the caller's first NUL position or -1 for a clean span.</summary>
+    internal static void AppendWithoutNuls(ByteMemoryBuilder output, ReadOnlySpan<byte> content, int nul)
+    {
         while (nul >= 0)
         {
             output.Append(content[..nul]);
             content = content[(nul + 1)..];
-            nul = content.Span.IndexOf((byte)0);
+            if (!content.IsEmpty && content[0] == 0)
+            {
+                var nextByte = content.IndexOfAnyExcept((byte)0);
+                if (nextByte < 0)
+                    return;
+                content = content[nextByte..];
+            }
+            nul = content.IndexOf((byte)0);
         }
         output.Append(content);
     }

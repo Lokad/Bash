@@ -13,6 +13,23 @@ namespace Lokad.Bash.Tests;
 public sealed class ByteStoredValueTests
 {
     [Fact]
+    public void NulFilteringPreservesRawBytesAndAppendsToTheDestination()
+    {
+        var bytes = new byte[1100];
+        bytes[96] = 0xff;
+        bytes[609] = (byte)'\n';
+        var value = ShellValue.FromBytes(bytes);
+        using var output = ByteMemoryBuilder.CreateUnaccounted(4);
+        output.Append("ab"u8);
+
+        value.AppendWithoutNuls(output);
+        ShellValue.FromBytes(new byte[512]).AppendWithoutNuls(output);
+
+        Assert.Equal(new byte[] { 0xff, (byte)'\n' }, value.WithoutNuls().Bytes.ToArray());
+        Assert.Equal(new byte[] { (byte)'a', (byte)'b', 0xff, (byte)'\n' }, output.ToMemory().ToArray());
+    }
+
+    [Fact]
     public void SingleByteValuesReuseCompactBackingForEveryByte()
     {
         for (var index = 0; index <= byte.MaxValue; index++)

@@ -272,12 +272,11 @@ internal readonly record struct CommandSubstitutionResult(ShellValue Output, int
         var firstNul = trimmed.Span.IndexOf((byte)0);
         if (firstNul >= 0)
         {
-            var tail = trimmed[(firstNul + 1)..];
-            var outputLength = length - 1 - tail.Span.Count((byte)0);
+            var tail = trimmed.Span[(firstNul + 1)..];
+            var outputLength = length - 1 - tail.Count((byte)0);
             memory.Charge(Variables.EstimateValueBytes(outputLength));
             using var filtered = ByteMemoryBuilder.CreateUnaccounted(outputLength);
-            filtered.Append(trimmed[..firstNul]);
-            ShellValue.FromBytes(tail).AppendWithoutNuls(filtered);
+            ShellValue.AppendWithoutNuls(filtered, trimmed.Span, firstNul);
             return new(ShellValue.FromBytes(filtered.ToMemory()), exitCode, IgnoredNuls: true);
         }
 

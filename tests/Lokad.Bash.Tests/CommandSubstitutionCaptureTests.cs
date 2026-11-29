@@ -94,14 +94,16 @@ public sealed class CommandSubstitutionCaptureTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task InteriorNulCaptureOwnsExactlyTheNormalizedBytes(bool pipe)
+    [InlineData(false, 1)]
+    [InlineData(false, 513)]
+    [InlineData(true, 1)]
+    [InlineData(true, 513)]
+    public async Task InteriorNulCaptureOwnsExactlyTheNormalizedBytes(bool pipe, int nulCount)
     {
         var content = new byte[4096];
         content.AsSpan().Fill((byte)'a');
         content[0] = 0xff;
-        content[128] = 0;
+        content.AsSpan(128, nulCount).Clear();
         "\r\0\n\n"u8.CopyTo(content.AsSpan(content.Length - 4));
         var state = new Eval(Parser.Parse(pipe ? "value=$(cmd)" : "value=$(<input)"));
         var host = QueueCapture(content, pipe, Task.CompletedTask);
@@ -120,7 +122,7 @@ public sealed class CommandSubstitutionCaptureTests
             Assert.Equal(pipe ? [new FileDescriptor(11), new FileDescriptor(10)] : new[] { new FileDescriptor(10) },
                 host.ClosedDescriptors);
             Assert.False(state.Variables.ContainsKey("value"));
-            Assert.True(reserved >= 4092);
+            Assert.True(reserved >= 4093 - nulCount);
             Assert.Equal(reserved, governor.ReservedBytes);
         }
         finally
@@ -129,7 +131,7 @@ public sealed class CommandSubstitutionCaptureTests
             await execution;
         }
 
-        var expected = Enumerable.Repeat((byte)'a', 4091).Append((byte)'\r').ToArray();
+        var expected = Enumerable.Repeat((byte)'a', 4092 - nulCount).Append((byte)'\r').ToArray();
         expected[0] = 0xff;
         var result = state.Variables["value"].Bytes;
         Assert.Equal(expected, result.ToArray());
