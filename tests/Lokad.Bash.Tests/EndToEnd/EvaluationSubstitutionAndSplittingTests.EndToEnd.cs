@@ -12,6 +12,37 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task ShellIdentityLeavesBracketsToTheSurroundingWord(bool prepared)
+    {
+        const string script = """
+            parent=$$
+            suffix=Z
+            value="$$[4 + 0"
+            [[ $value == "$parent"'[4 + 0' ]] || exit 11
+            value="${missing:-$$[$(printf %s "$suffix")}"
+            [[ $value == "$parent"'[Z' ]] || exit 12
+            [[ "$\
+            $[left" == "$parent"'[left' ]] || exit 13
+            [[ "$$$$[left" == "$parent$parent"'[left' ]] || exit 14
+            [[ "$$$[3 + 4]" == "${parent}7" ]] || exit 15
+            [[ "\$$[3 + 4]" == '$7' ]]
+            """;
+
+        await using var host = new TestHost();
+        using var owner = host.MemoryBudget.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.True(host.StandardOutput.Content.IsEmpty);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task UnquotedShellIdentityLeavesFollowingBytesToTheWordReader(bool prepared)
     {
         const string script = """

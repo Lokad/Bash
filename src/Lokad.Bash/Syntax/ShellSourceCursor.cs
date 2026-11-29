@@ -601,7 +601,13 @@ internal sealed class ShellSourceCursor
             var precedingQuote = cursor._quote;
             if (!cursor.TryConsumeQuoteOrEscape())
             {
-                if (cursor.SkipNestedExpansion(BracedParameterRecognition.All) is not ShellNestedExpansionScan.Complete)
+                var nested = cursor.SkipNestedExpansion(BracedParameterRecognition.All);
+                if (nested is ShellNestedExpansionScan.Complete { Kind: ShellNestedExpansionKind.ShellIdentity })
+                {
+                    result?.Append("$$"u8);
+                    continue;
+                }
+                if (nested is not ShellNestedExpansionScan.Complete)
                     cursor.Advance();
                 else if (findSeparators && separatorScan == SeparatorScan.Validate
                     && ArithmeticExpansionScanner.HasMissingCaptureCloser(source, start, cursor.Position,
@@ -783,10 +789,19 @@ internal sealed class ShellSourceCursor
         bool resolveLateSubscripts, BracedParameterScanner.LexicalQuotes quotes, ref BracedParameterScanner.ParameterSpellingEdits edits,
         ref SubscriptDelimiterSpans selector)
     {
-        if (_quote is ShellQuoteKind.Single or ShellQuoteKind.AnsiC)
+        if (IsAtEnd || _quote is ShellQuoteKind.Single or ShellQuoteKind.AnsiC)
             return ShellNestedExpansionScan.NotFound.Instance;
 
         var start = Position;
+        // Brackets belong to the surrounding word. A third dollar can begin its own expansion.
+        if (_text[start] == (byte)'$' && TryMatchLogicalText(_text, _context, start, "$$", out var pairEnd)
+            && (TryMatchLogicalText(_text, _context, pairEnd, "[", out _)
+                || TryMatchLogicalText(_text, _context, pairEnd, "$", out _)))
+        {
+            Position = pairEnd;
+            return ShellNestedExpansionScan.Complete.ShellIdentity;
+        }
+
         UnclosedDelimiter? arithmeticOpening = null;
         // The here-document brace reader leaves bracketed expressions to the selected operand.
         if (ArithmeticExpansionScanner.HasPrefix(_text, start)
@@ -1432,6 +1447,9 @@ internal enum ShellQuoteKind
 /// <summary>Identifies the nested expansion whose delimiter scan was attempted.</summary>
 internal enum ShellNestedExpansionKind
 {
+    /// <summary>The shell identity expansion.</summary>
+    ShellIdentity,
+
     /// <summary>A <c>${...}</c> parameter expansion.</summary>
     Parameter,
 
@@ -1493,6 +1511,7 @@ internal abstract record ShellNestedExpansionScan
         bool ContainsCommandSubstitution,
         int RenderedLineAdjustment = 0) : ShellNestedExpansionScan
     {
+        internal static Complete ShellIdentity { get; } = new(ShellNestedExpansionKind.ShellIdentity, false);
         internal SubscriptDocumentReads DocumentReads { get; init; }
         internal ParameterSubscriptFailure ParameterSubscriptFailure { get; init; }
         internal bool HasLateSubscript { get; init; }

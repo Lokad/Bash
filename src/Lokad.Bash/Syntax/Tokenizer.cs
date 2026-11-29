@@ -2243,7 +2243,7 @@ internal sealed class Tokenizer
         var secondDollar = end - 1;
         // Double-quoted expansion still inspects an opener at the second dollar.
         if (quoted && (BracedParameterScanner.HasPrefix(_input, secondDollar)
-            || ArithmeticExpansionScanner.HasPrefix(_input, secondDollar)))
+            || ShellSourceCursor.TryMatchLogicalText(_input.AsSpan(), secondDollar, "$((", out _)))
             return false;
         if (quoted && CommandSubstitutionScanner.HasPrefix(_input, secondDollar))
         {

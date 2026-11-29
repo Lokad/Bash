@@ -1155,6 +1155,14 @@ internal static partial class WordExpansion
                 continue;
             }
 
+            var next = content[index + 1];
+            if (next == (byte)'$')
+            {
+                output.AppendIntegerExpansion(scope.Effects.ShellIdentity, allowWordSplitting, globQuoted);
+                index++;
+                continue;
+            }
+
             var prepared = syntax != null && syntax.TryGetArithmetic(index, out var captured)
                 ? captured : (SourceWordPart.ArithmeticExpansion?)null;
             var arithmeticEnd = prepared?.End ?? -1;
@@ -1313,13 +1321,6 @@ internal static partial class WordExpansion
                 return null;
             }
 
-            var next = content[index + 1];
-            if (next == (byte)'$')
-            {
-                output.AppendIntegerExpansion(scope.Effects.ShellIdentity, allowWordSplitting, globQuoted);
-                index++;
-                continue;
-            }
             if (next == (byte)'-')
             {
                 output.AppendExpansion(scope.Effects.ShellOptionFlags, allowWordSplitting, globQuoted);

@@ -1185,6 +1185,8 @@ original shell and gets a distinct one when replacing a descendant subshell.
 In an ordinary unquoted word, `$$` consumes both dollar signs before
 the reader considers the next byte. A following brace or bracket is word
 text. The usual command grammar applies to a following opening parenthesis.
+A bracket following `$$` in a quoted word or a braced operand belongs to
+the surrounding word. With `$$$[`, the third dollar starts bracketed arithmetic.
 
 The background parameter `$!` starts unset. Its length `${#!}` is zero
 even under `nounset`, and `${!-}` selects an empty default. An indirect

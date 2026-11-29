@@ -225,6 +225,13 @@ public sealed class SourceWordPart : WordPart
                 break;
             var index = cursor + dollar;
             cursor = index + 1;
+            // An unescaped pair is consumed before arithmetic preparation reaches the second dollar.
+            if ((index == 0 || bytes[index - 1] != (byte)'\\')
+                && ShellSourceCursor.TryMatchLogicalText(bytes, index, "$$", out var pairEnd))
+            {
+                cursor = pairEnd;
+                continue;
+            }
             if (scannedArithmetic.TryGet(index, ref nextScanned, out var scanned))
             {
                 var operandStart = index + (scanned.Bracketed ? 2 : 3);

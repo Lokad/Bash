@@ -527,6 +527,9 @@ internal sealed class ConditionalParser : IDisposable
             }
             switch (nested)
             {
+                case ShellNestedExpansionScan.Complete { Kind: ShellNestedExpansionKind.ShellIdentity }:
+                    IgnoreContinuations(preceding, cursor.Position);
+                    continue;
                 case ShellNestedExpansionScan.Complete: continue;
                 case ShellNestedExpansionScan.Invalid { Failure: { } failure }:
                     if (_failure == null)
