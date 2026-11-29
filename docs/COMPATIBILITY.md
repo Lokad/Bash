@@ -1182,6 +1182,9 @@ Functions, loaded readers, subshells, pipeline stages and command substitutions
 keep the original shell's identity. A new hosted Bash evaluation gets its own
 identity. A hosted Bash started by `exec` keeps the identity when replacing the
 original shell and gets a distinct one when replacing a descendant subshell.
+In an ordinary unquoted word, `$$` consumes both dollar signs before
+the reader considers the next byte. A following brace or bracket is word
+text. The usual command grammar applies to a following opening parenthesis.
 
 The background parameter `$!` starts unset. Its length `${#!}` is zero
 even under `nounset`, and `${!-}` selects an empty default. An indirect

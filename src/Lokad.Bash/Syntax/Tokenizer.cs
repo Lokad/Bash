@@ -2241,9 +2241,9 @@ internal sealed class Tokenizer
         if (!ShellSourceCursor.TryMatchLogicalText(_input, _scanContext, Position, "$$", out var end))
             return false;
         var secondDollar = end - 1;
-        // The existing readers keep the authored spelling and report unfinished delimiters.
-        if (BracedParameterScanner.HasPrefix(_input, secondDollar)
-            || ArithmeticExpansionScanner.HasPrefix(_input, secondDollar))
+        // Double-quoted expansion still inspects an opener at the second dollar.
+        if (quoted && (BracedParameterScanner.HasPrefix(_input, secondDollar)
+            || ArithmeticExpansionScanner.HasPrefix(_input, secondDollar)))
             return false;
         if (quoted && CommandSubstitutionScanner.HasPrefix(_input, secondDollar))
         {

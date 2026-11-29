@@ -20,6 +20,7 @@ public sealed class ParserFailureTests
     [InlineData("value=( [unterminated )")]
     [InlineData("printf $(printf A &&)")]
     [InlineData("printf $((1+")]
+    [InlineData("value=$$((4 + 0))")]
     [InlineData("printf \"${a[1\"")]
     [InlineData("printf ${a[1")]
     [InlineData("printf ${value:-$(printf A &&)}")]

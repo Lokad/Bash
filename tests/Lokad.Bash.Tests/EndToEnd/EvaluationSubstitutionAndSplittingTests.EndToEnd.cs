@@ -12,6 +12,37 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task UnquotedShellIdentityLeavesFollowingBytesToTheWordReader(bool prepared)
+    {
+        const string script = """
+            parent=$$
+            value=$${open
+            [[ $value == "$parent"'{open' ]] || exit 11
+            value=$${word:-"A B"}
+            [[ $value == "$parent"'{word:-A B}' ]] || exit 12
+            value=${unset:-$${word:-A\ B}}
+            [[ $value == "$parent"'{word:-A B}' ]] || exit 13
+            set -- $${word:-A B}
+            [[ $# == 2 && $1 == "$parent"'{word:-A' && $2 == 'B}' ]] || exit 14
+            set -- $$[4 + 0]
+            [[ $# == 3 && $1 == "$parent"'[4' && $2 == + && $3 == '0]' ]]
+            """;
+
+        await using var host = new TestHost();
+        using var owner = host.MemoryBudget.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.True(host.StandardOutput.Content.IsEmpty);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task ShellIdentityExpandsInForksAndGeneratedDocumentOperands(bool prepared)
     {
         const string script = """
