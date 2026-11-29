@@ -228,6 +228,36 @@ public sealed class RegexCaptureTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task RegexQuoteBoundariesKeepBracketAndQuantifierGrammar(bool prepared)
+    {
+        const string script = """
+            [[ 7 =~ ^[[:digit':]']$ ]]
+            printf '<%s,%s>' "$?" "${BASH_REMATCH[0]-unset}"
+            [[ a =~ ^['^'a]$ ]]
+            printf '<%s,%s>' "$?" "${BASH_REMATCH[0]-unset}"
+            [[ a =~ ^[a']'$ ]]
+            printf '<%s,%s>' "$?" "${BASH_REMATCH[0]-unset}"
+            [[ aa =~ ^a{2'}'$ ]]
+            printf '<%s,%s>' "$?" "${BASH_REMATCH[0]-unset}"
+            prefix='^[a\'
+            [[ 'ax]' =~ $prefix']'x]$ ]]
+            printf '<%s,%s>' "$?" "${BASH_REMATCH[0]-unset}"
+            """;
+
+        await using var host = new TestHost();
+        using var owner = host.MemoryBudget.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<0,7><1,unset><0,a><0,aa><0,ax]>", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task OrdinaryEndAnchorsRequireTheEndOfTheSubject(bool prepared)
     {
         const string script = """

@@ -4703,9 +4703,9 @@
       "fileEffects": []
     },
     {
-      "id": "regex-deviation-quoted-bracket",
-      "classification": "deviation",
-      "reason": "Quoted bracket-expression parts follow .NET escaping rather than GNU ERE bracket rules.",
+      "id": "regex-quoted-bracket-members",
+      "classification": "supported",
+      "reason": "",
       "locale": "C",
       "script": "[[ 7 =~ ['[:digit:]'] ]]; printf '%s' \"$?\"",
       "scriptSha256": "05f9ae219f00a21f0cede074046f07563d1cbad8fc6123392f67f8fdaa51fef1",
@@ -4714,13 +4714,7 @@
       "exitCode": 0,
       "stdoutHex": "30",
       "stderrHex": "",
-      "fileEffects": [],
-      "managedExpectation": {
-        "exitCode": 0,
-        "stdoutHex": "31",
-        "stderrHex": "",
-        "fileEffects": []
-      }
+      "fileEffects": []
     },
     {
       "id": "regex-deviation-unicode-class",

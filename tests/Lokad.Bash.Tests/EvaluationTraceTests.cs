@@ -67,6 +67,8 @@ public sealed class EvaluationTraceTests
             printf '<%s>' "$?"
             [[ "+" =~ [a"+"] ]]
             printf '<%s>' "$?"
+            [[ 7 =~ ['[:digit:]'] ]]
+            printf '<%s>' "$?"
             [[ "a." =~ [[:alpha:]]"." ]]
             printf '<%s>' "$?"
             [[ "a" =~ [a"+" ]]
@@ -78,9 +80,10 @@ public sealed class EvaluationTraceTests
         await using var host = new TestHost();
         Assert.Equal(0, await RunAsync(script, host, prepared));
         Assert.Equal("once", host.ReadFile("/marks"));
-        Assert.Equal("<0><0><0><2><2>", host.StandardOutput.TextContent);
+        Assert.Equal("<0><0><0><0><2><2>", host.StandardOutput.TextContent);
         Assert.Equal("++ printf once\n++ printf a.b\n+ [[ a.b =~ ^a\\.b$ ]]\n+ printf '<%s>' 0\n"
             + "+ [[ + =~ [a+] ]]\n+ printf '<%s>' 0\n"
+            + "+ [[ 7 =~ [[:digit:]] ]]\n+ printf '<%s>' 0\n"
             + "+ [[ a. =~ [[:alpha:]]\\. ]]\n+ printf '<%s>' 0\n"
             + "+ [[ a =~ [a\\+ ]]\n+ printf '<%s>' 2\n"
             + "+ [[ a =~ [[[[:alpha:]\\+ ]]\n+ printf '<%s>' 2\n", host.StandardError.TextContent);

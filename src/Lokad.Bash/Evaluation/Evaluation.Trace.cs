@@ -154,7 +154,7 @@ public sealed partial class Evaluation
         await WriteTraceAsync(record, scope).ConfigureAwait(false);
     }
 
-    private async ValueTask<ShellValue?> TraceBinaryConditionAsync(ConditionalExpression.Binary binary, ShellValue left,
+    private async ValueTask<RegexOperandQuoting?> TraceBinaryConditionAsync(ConditionalExpression.Binary binary, ShellValue left,
         IReadOnlyList<ExpandedWord> right, ScopedEvaluation scope, bool negated)
     {
         using var record = new ByteMemoryBuilder(0, Memory.Budget);
@@ -167,8 +167,13 @@ public sealed partial class Evaluation
         var start = record.Length;
         var operation = binary.Predicate.Operator;
         var regexOperand = operation == ShellPredicates.BinaryPredicateKind.RegexMatch
-            ? RegexTraceFormatter.AppendQuotedOperand(record, right, Memory) : null;
-        if (!regexOperand.HasValue)
+            ? RegexOperandQuoting.Prepare(right, Memory) : null;
+        if (regexOperand is { } quoting)
+        {
+            ByteMemoryBuilder? destination = record;
+            quoting.Append(ref destination, Memory, forMatching: false);
+        }
+        else
         {
             var quotePattern = operation is ShellPredicates.BinaryPredicateKind.StringEqual
                 or ShellPredicates.BinaryPredicateKind.StringNotEqual;

@@ -1576,7 +1576,9 @@ the array. Invalid, unsupported or unreached matching preserves prior captures.
 Publication replaces prior binding kind and attributes, without following namerefs;
 a function-local shadow remains local while matching updates the global binding.
 
-Alternation uses .NET ordering. Quoted bracket members follow .NET escaping.
+Alternation uses .NET ordering. Quoted members inside a complete active bracket
+expression follow its bracket grammar. Outside brackets, shell quoting protects
+ERE punctuation.
 Matching uses UTF-16 code units. A capture splitting a supplementary character
 returns status 2. Each match has a 250 ms backtracking
 timeout, also returning status 2. Caller cancellation is checked around compilation,

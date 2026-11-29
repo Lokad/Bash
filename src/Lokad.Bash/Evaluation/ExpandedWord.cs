@@ -155,10 +155,18 @@ internal sealed class ExpandedWord(IReadOnlyList<ExpandedSegment> segments, bool
         IReadOnlyList<ExpandedWord> words, EvaluationMemory memory)
     {
         var value = JoinValuesWithSpaces(words, memory);
-        if (HasOnlyQuotedContent(words))
-            return (value, null);
+        var mask = CreateGlobActivity(words, value.Bytes.Length, memory, out var onlyQuoted);
+        return (value, onlyQuoted ? null : new GlobMask(mask));
+    }
 
-        var length = value.Bytes.Length;
+    /// <summary>Builds owned activity bytes for an already joined operand.</summary>
+    internal static byte[]? CreateGlobActivity(IReadOnlyList<ExpandedWord> words, int length,
+        EvaluationMemory memory, out bool onlyQuoted)
+    {
+        onlyQuoted = HasOnlyQuotedContent(words);
+        if (onlyQuoted)
+            return null;
+
         byte[]? mask = null;
         var position = 0;
         for (var index = 0; index < words.Count; index++)
@@ -171,7 +179,7 @@ internal sealed class ExpandedWord(IReadOnlyList<ExpandedSegment> segments, bool
             }
             position = words[index].AppendGlobMask(length, position, memory, ref mask);
         }
-        return (value, new GlobMask(mask));
+        return mask;
 
         static bool HasOnlyQuotedContent(IReadOnlyList<ExpandedWord> words)
         {

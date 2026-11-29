@@ -7,10 +7,24 @@ using Lokad.Bash.Memory;
 
 namespace Lokad.Bash.Evaluation;
 
-/// <summary>Renders the expanded right operand of a traced Bash regex predicate.</summary>
-internal static class RegexTraceFormatter
+/// <summary>Shares bracket-aware quote protection between regex display and matching.</summary>
+internal readonly struct RegexOperandQuoting
 {
-    private static readonly SearchValues<byte> Specials = SearchValues.Create(".[\\()*+?{|^$"u8);
+    private static readonly SearchValues<byte> Punctuation = SearchValues.Create(".[]\\()*+?{}|^$"u8);
+    private const byte Quoted = 0;
+    private const byte QuotedBracketMember = 2;
+    private const byte MatchOnlyBackslash = 3;
+    private const int ScanSize = 4096;
+
+    private readonly byte[]? _activity;
+
+    private RegexOperandQuoting(ShellValue value, byte[]? activity)
+    {
+        Value = value;
+        _activity = activity;
+    }
+
+    internal ShellValue Value { get; }
 
     [Flags]
     private enum BracketElement
@@ -21,55 +35,103 @@ internal static class RegexTraceFormatter
         CollatingSymbol = 4
     }
 
-    /// <summary>Appends the rendered operand and returns its original joined value for matching.</summary>
-    /// <returns>Null when there is no quoted ERE punctuation and nothing was appended.</returns>
-    public static ShellValue? AppendQuotedOperand(ByteMemoryBuilder record, IReadOnlyList<ExpandedWord> words,
-        EvaluationMemory memory)
+    /// <summary>Joins and classifies a regex operand containing quoted punctuation.</summary>
+    internal static RegexOperandQuoting? Prepare(IReadOnlyList<ExpandedWord> words, EvaluationMemory memory)
     {
         var token = memory.CancellationToken;
-        if (!HasQuotedSpecial(words, token))
+        if (!HasQuotedPunctuation(words, token))
             return null;
 
-        var (value, activity) = ExpandedWord.JoinPatternWithSpaces(words, memory);
+        var value = ExpandedWord.JoinValuesWithSpaces(words, memory);
         var bytes = value.Bytes.Span;
-        var mask = activity == null ? default : activity.AsSpan();
-        var lastClose = activity == null ? -1 : bytes.LastIndexOf((byte)']');
+        var activity = ExpandedWord.CreateGlobActivity(words, bytes.Length, memory, out _);
+        if (activity == null)
+            return new RegexOperandQuoting(value, activity);
+
+        var firstOpen = bytes.IndexOf((byte)'[');
+        var lastClose = bytes.LastIndexOf((byte)']');
+        if (firstOpen < 0 || firstOpen >= lastClose)
+            return new RegexOperandQuoting(value, activity);
+
+        var mask = new GlobMaskSpan(activity);
         var elements = BracketElement.None;
         using var failureStorage = new MemoryCapacity(memory.Budget, 0);
         Span<uint> bracketFailures = default;
-        var start = 0;
-        for (var index = 0; index < bytes.Length; index++)
+        for (var index = firstOpen; index < lastClose; index++)
         {
             token.ThrowIfCancellationRequested();
-            if (activity == null || mask[index] != GlobMask.Active)
-            {
-                if (Specials.Contains(bytes[index]))
-                {
-                    record.Append(bytes[start..index]).Append((byte)'\\');
-                    start = index;
-                }
-            }
-            else if (index < lastClose && bytes[index] == (byte)'['
-                && TryFindBracketEnd(bytes, mask, index + 1, ref elements, ref bracketFailures,
+            if (mask[index] != GlobMask.Active || bytes[index] != (byte)'['
+                || !TryFindBracketEnd(bytes, mask, index + 1, ref elements, ref bracketFailures,
                     failureStorage, memory, out var end))
-                index = end;
-        }
-        record.Append(bytes[start..]);
-        return value;
+                continue;
 
-        static bool HasQuotedSpecial(IReadOnlyList<ExpandedWord> words, CancellationToken token)
+            for (var member = index + 1; member < end; member++)
+            {
+                token.ThrowIfCancellationRequested();
+                if (activity[member] == Quoted)
+                    activity[member] = QuotedBracketMember;
+                else if (bytes[member] == (byte)'\\' && member + 1 < end && activity[member + 1] == Quoted
+                    && Punctuation.Contains(bytes[member + 1]))
+                    // Retain the literal slash when removing the escape from its quoted neighbor.
+                    activity[member] = MatchOnlyBackslash;
+            }
+            index = end;
+        }
+        return new RegexOperandQuoting(value, activity);
+
+        static bool HasQuotedPunctuation(IReadOnlyList<ExpandedWord> words, CancellationToken token)
         {
             foreach (var word in words)
             {
                 foreach (var segment in word.Segments)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (segment.IsGlobQuoted && segment.Content.Bytes.Span.ContainsAny(Specials))
-                        return true;
+                    if (!segment.IsGlobQuoted)
+                        continue;
+                    var remaining = segment.Content.Bytes.Span;
+                    while (!remaining.IsEmpty)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var length = Math.Min(ScanSize, remaining.Length);
+                        if (remaining[..length].ContainsAny(Punctuation))
+                            return true;
+                        remaining = remaining[length..];
+                    }
                 }
             }
             return false;
         }
+    }
+
+    /// <summary>Appends the operand, creating a matching buffer only when its bytes need editing.</summary>
+    internal void Append(ref ByteMemoryBuilder? output, EvaluationMemory memory, bool forMatching)
+    {
+        var bytes = Value.Bytes.Span;
+        var token = memory.CancellationToken;
+        var copied = 0;
+        for (var offset = 0; offset < bytes.Length;)
+        {
+            token.ThrowIfCancellationRequested();
+            var length = Math.Min(ScanSize, bytes.Length - offset);
+            var first = bytes.Slice(offset, length).IndexOfAny(Punctuation);
+            var end = offset + length;
+            if (first >= 0)
+                for (var index = offset + first; index < end; index++)
+                {
+                    var value = bytes[index];
+                    if (!Punctuation.Contains(value) || value is (byte)']' or (byte)'}')
+                        continue;
+                    var activity = _activity == null ? Quoted : _activity[index];
+                    // .NET treats a backslash inside a bracket as an escape.
+                    if (activity != Quoted && !(forMatching
+                        && (activity == MatchOnlyBackslash || activity == QuotedBracketMember && value == (byte)'\\')))
+                        continue;
+                    (output ??= new ByteMemoryBuilder(0, memory.Budget)).Append(bytes[copied..index]).Append((byte)'\\');
+                    copied = index;
+                }
+            offset = end;
+        }
+        output?.Append(bytes[copied..]);
     }
 
     private static bool TryFindBracketEnd(ReadOnlySpan<byte> bytes, GlobMaskSpan mask, int start,

@@ -15,6 +15,7 @@
   foreground pipeline stage in the reached shell.
 - Support `shopt -u extquote` at reached shell input boundaries.
 - Trace quoted POSIX regular expression punctuation in `[[ ... =~ ... ]]`.
+- Match shell-quoted POSIX bracket members using the same quote rules as tracing.
 - Trace conditional predicate negation at its authored scope.
 - Convert a reached associative binding to indexed for inferred compound
   `declare -g` inside a function, preserving the prepared quote bytes.

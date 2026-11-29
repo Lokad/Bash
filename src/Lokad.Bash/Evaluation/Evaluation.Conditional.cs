@@ -1,7 +1,5 @@
 using System;
-using System.Buffers;
 using System.Collections.Generic;
-using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -15,27 +13,7 @@ namespace Lokad.Bash.Evaluation;
 public sealed partial class Evaluation
 {
     private static readonly ShellValue ConditionalCommandName = ShellValue.FromText("[[");
-    private static readonly SearchValues<byte> RegexMetacharacters = CreateRegexMetacharacters();
-
     private enum RegexPatternPass { Classes, ClassesAndEndAnchors, DetectExtensions }
-
-    private static SearchValues<byte> CreateRegexMetacharacters()
-    {
-        Span<byte> characters = stackalloc byte[128];
-        var count = 0;
-        for (var index = 0; index < characters.Length; index++)
-        {
-            var value = (byte)index;
-            if (RequiresRegexEscape(value))
-                characters[count++] = value;
-        }
-        return SearchValues.Create(characters[..count]);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool RequiresRegexEscape(byte value) => value is (byte)'.' or (byte)'^' or (byte)'$' or (byte)'|'
-        or (byte)'?' or (byte)'*' or (byte)'+' or (byte)'(' or (byte)')' or (byte)'[' or (byte)']' or (byte)'{'
-        or (byte)'}' or (byte)'\\';
 
     /// <summary>Evaluates retained conditional structure, expanding only reached operands.</summary>
     private async Task<EvaluationResult> EvaluateConditionalCommandAsync(
@@ -158,18 +136,20 @@ public sealed partial class Evaluation
                     if (_state.HasPendingExpansionError)
                         return 1;
                     var left = ExpandedWord.JoinValuesWithSpaces(leftFields, Memory);
-                    ShellValue? tracedRegexOperand = null;
+                    RegexOperandQuoting? quotedRegexOperand = null;
                     if (Tracing)
                     {
-                        tracedRegexOperand = await TraceBinaryConditionAsync(binary, left, rightFields, scope, traceNegated)
+                        quotedRegexOperand = await TraceBinaryConditionAsync(binary, left, rightFields, scope, traceNegated)
                             .ConfigureAwait(false);
                         if (_state.HasPendingExpansionError)
                             return 1;
                     }
+                    else if (predicate.Operator == BinaryPredicateKind.RegexMatch)
+                        quotedRegexOperand = RegexOperandQuoting.Prepare(rightFields, Memory);
                     if (predicate.Operator == BinaryPredicateKind.RegexMatch)
                     {
-                        var pattern = tracedRegexOperand ?? ExpandedWord.JoinValuesWithSpaces(rightFields, Memory);
-                        return await MatchRegexAsync(left, rightFields, pattern).ConfigureAwait(false);
+                        var pattern = quotedRegexOperand?.Value ?? ExpandedWord.JoinValuesWithSpaces(rightFields, Memory);
+                        return await MatchRegexAsync(left, pattern, quotedRegexOperand).ConfigureAwait(false);
                     }
                     if (predicate.Operator is BinaryPredicateKind.StringEqual or BinaryPredicateKind.StringNotEqual)
                     {
@@ -219,7 +199,7 @@ public sealed partial class Evaluation
             return await ExecuteFileTestsForEvaluationAsync([test], results => results[0]).ConfigureAwait(false);
         }
 
-        async Task<int> MatchRegexAsync(ShellValue input, IReadOnlyList<ExpandedWord> fields, ShellValue pattern)
+        async Task<int> MatchRegexAsync(ShellValue input, ShellValue pattern, RegexOperandQuoting? quotedOperand)
         {
             // Include the capture binding's fixed overhead in the initial admission.
             Memory.Charge(checked(512L + 16L * (input.Bytes.Length + (long)pattern.Bytes.Length)));
@@ -344,30 +324,8 @@ public sealed partial class Evaluation
                 expression = string.Empty;
                 try
                 {
-                    var source = patternBytes.Span;
-                    var segmentStart = 0;
-                    var copyStart = 0;
-                    for (var field = 0; field < fields.Count; field++)
-                    {
-                        if (field != 0)
-                        {
-                            // The joined operand has one space at each field boundary.
-                            _cancellationToken.ThrowIfCancellationRequested();
-                            segmentStart++;
-                        }
-                        var segments = fields[field].Segments;
-                        for (var part = 0; part < segments.Count; part++)
-                        {
-                            _cancellationToken.ThrowIfCancellationRequested();
-                            var segment = segments[part];
-                            var end = segmentStart + segment.Content.Bytes.Length;
-                            if (segment.IsGlobQuoted)
-                                AppendQuotedEscapes(source, segmentStart, end);
-                            segmentStart = end;
-                        }
-                    }
-                    escaped?.Append(source[copyStart..]);
-
+                    if (quotedOperand is { } quoting)
+                        quoting.Append(ref escaped, Memory, forMatching: true);
                     var rendered = escaped?.ToMemory() ?? patternBytes;
                     if (!TranslatePattern(rendered.Span, ref translated))
                         return false;
@@ -375,32 +333,6 @@ public sealed partial class Evaluation
                     _cancellationToken.ThrowIfCancellationRequested();
                     expression = ShellValue.FromBytes(translated?.ToMemory() ?? rendered).ToUtf8String();
                     return true;
-
-                    void AppendQuotedEscapes(ReadOnlySpan<byte> bytes, int index, int end)
-                    {
-                        const int MaximumScanBytes = 4096;
-                        while (end - index >= 32)
-                        {
-                            _cancellationToken.ThrowIfCancellationRequested();
-                            var length = Math.Min(end - index, MaximumScanBytes);
-                            var next = bytes.Slice(index, length).IndexOfAny(RegexMetacharacters);
-                            if (next >= 0)
-                            {
-                                index += next;
-                                break;
-                            }
-                            index += length;
-                        }
-                        for (; index < end; index++)
-                        {
-                            _cancellationToken.ThrowIfCancellationRequested();
-                            if (!RequiresRegexEscape(bytes[index]))
-                                continue;
-                            (escaped ??= new ByteMemoryBuilder(0, Memory.Budget))
-                                .Append(bytes[copyStart..index]).Append((byte)'\\');
-                            copyStart = index;
-                        }
-                    }
                 }
                 finally
                 {
