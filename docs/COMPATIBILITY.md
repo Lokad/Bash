@@ -829,6 +829,13 @@ refresh the saved separator. Scalar targets of namerefs always use their
 current value. An unquoted star omits an inserted SOH or DEL join byte when
 it is absent from the current indexed separators. Field data keeps its bytes.
 
+Unquoted at and star slices use the reached separator when indexed IFS
+exposes SOH or DEL. Indirect positional slices join with spaces. A selected
+at operand with a non-space first IFS byte selects its fields before the
+operand rejoins with spaces. A direct positional star slice reached with
+an empty indexed IFS projection selects spaces even when another expansion
+changes IFS.
+
 Valid input characters use scalar membership; malformed input bytes test every
 configured IFS byte, including bytes inside otherwise valid UTF-8 separators.
 Only space, tab and LF have IFS whitespace semantics.

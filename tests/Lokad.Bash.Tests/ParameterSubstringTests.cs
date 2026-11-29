@@ -421,6 +421,99 @@ public sealed class ParameterSubstringTests
     }
 
     [Fact]
+    public async Task UnquotedAggregateSlicesRemoveQuoteBytesWhenSelectingFields()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            show() { printf '%s' "$#"; printf '[%s]' "$@"; printf '\n'; }
+            a=($'a\001 b' '' $'\177z')
+            IFS=$' \001:'
+            show ${a[@]:0:3}
+            IFS=$'\177'
+            show ${none:-${a[@]:0:3}}
+            show ${none:-${a[*]:0:3}}
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("3[a][b][z]\n3[a\u0001 b ][ ][ z]\n4[a\u0001 b][][][z]\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task SelectedIndirectPositionalAtChoosesFieldsBeforeRejoining()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            show() { printf '%s' "$#"; printf '[%s]' "$@"; printf '\n'; }
+            set -- $'a\001 b' '' $'\177z'
+            at=@ star='*'
+            IFS=$'\177'
+            show ${none:-${!at:1:3}}
+            show ${none:-${!star:1:3}}
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("1[a\u0001 b   z]\n2[a\u0001 b  ][z]\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task AggregateNamerefSliceBoundsReadTheReachedOperandQuoting()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            show() { printf '%s' "$#"; printf '[%s]' "$@"; printf '\n'; }
+            a=($'a\001 b' '' $'\177z')
+            declare -n ra='a[@]' rs='a[*]'
+            IFS=$'\001'
+            show ${none:-${ra:0:3}}
+            IFS=$'\177'
+            show ${none:-${ra:0:3}}
+            IFS=$'\001'
+            show ${rs:0:3}$((IFS=58))
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("2[][a]\n1[\u0001a\u0001]\n2[a ][]\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task UnquotedSlicesKeepTheirJoinWhenAnEmptyIfsChanges()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            show() { printf '%s' "$#"; printf '[%s]' "$@"; printf '\n'; }
+            set -- $'a\001 b' '' $'\177z'
+            a=("$@")
+            IFS=
+            IFS[256]=separator
+            show ${a[@]:0:3}$((IFS[383]=7))
+            unset IFS
+            IFS=
+            IFS[256]=separator
+            show ${*:1:3}$((IFS[383]=7))
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("6[a][][][ b  ][][z7]\n3[a\u0001][b][\u007fz7]\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task EmptyScalarIfsKeepsAnIndirectSliceTogetherInAnIndexedInitializer()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            show() { printf '%s' "$#"; printf '[%s]' "$@"; printf '\n'; }
+            a=($'\001' $'p\177B' '' $'\177' $'\011')
+            declare -n ref='a[@]'
+            IFS=
+            out=(${!ref:0})
+            show "${out[@]}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("1[\u0001 p\u007fB  \u007f \t]\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
     public async Task AssociativeSliceBoundsFollowTheFixedBashProfile()
     {
         var result = await EvaluationTestHelper.RunAsync("""
