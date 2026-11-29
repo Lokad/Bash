@@ -8,7 +8,7 @@ using Lokad.Bash.Helpers;
 
 namespace Lokad.Bash.Tests.EndToEnd;
 
-public sealed class EvaluationRedirectionTestsEndToEnd
+public sealed partial class EvaluationRedirectionTestsEndToEnd
 {
     [Fact]
     public async Task OversizedDescriptorPrefixInSourceRetainsTheWordAndDefaultRedirection()

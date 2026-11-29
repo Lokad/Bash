@@ -84,7 +84,7 @@ public sealed class EvaluationConditionalTestsEndToEnd
     }
 
     [Fact]
-    public async Task Evaluation_ArithmeticCommand_YieldsOperation()
+    public async Task ArithmeticCommandWithNonzeroResultSucceedsSilently()
     {
         // This test verifies that arithmetic command evaluation succeeds for non-zero results.
         // The script "((1))" must emit no output and exit with code 0.

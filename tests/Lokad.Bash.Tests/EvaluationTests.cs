@@ -4220,7 +4220,7 @@ public partial class EvaluationTests
     }
 
     [Fact]
-    public async Task Evaluation_ArithmeticCommand_YieldsOperation()
+    public async Task ArithmeticCommandCompletesWithoutHostOperation()
     {
         var script = Parser.Parse("((1))");
         var state = new Eval(script);

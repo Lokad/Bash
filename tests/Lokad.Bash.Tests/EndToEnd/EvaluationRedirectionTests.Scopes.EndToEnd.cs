@@ -1,10 +1,6 @@
-using Lokad.Bash.Tests.EndToEnd;
-using Lokad.Bash.Files;
-using Lokad.Bash.Helpers;
-using Lokad.Bash.Tree;
 namespace Lokad.Bash.Tests.EndToEnd;
 
-public sealed class EvaluationOpenIssuesTestsEndToEnd
+public sealed partial class EvaluationRedirectionTestsEndToEnd
 {
     [Fact]
     public async Task Evaluation_CompoundRedirection_AppliesToSubshell()
