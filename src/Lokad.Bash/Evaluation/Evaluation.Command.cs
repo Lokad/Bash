@@ -318,7 +318,7 @@ public sealed partial class Evaluation
 
                         var beginsReaderUnit = index == 0 || step.StartsCommandUnit || step.StartsReaderUnit;
                         var unitReader = beginsReaderUnit ? authoredReader : null;
-                        if (beginsReaderUnit && ReaderQuoteModeChanged)
+                        if (beginsReaderUnit && MayNeedQuoteModeReread)
                         {
                             if (renderedReader != null)
                             {
@@ -333,9 +333,13 @@ public sealed partial class Evaluation
                             }
                             else if (unitReader != null)
                             {
-                                var remaining = await EvaluateAuthoredReaderAsync(unitReader.Source,
-                                    unitReader.Unit(nextReaderUnit).Start.Value, listScope).ConfigureAwait(false);
-                                return ApplyNegation(remaining, listNegated);
+                                var start = unitReader.Unit(nextReaderUnit).Start.Value;
+                                if (AuthoredReaderMayNeedQuoteReread(unitReader, start))
+                                {
+                                    var remaining = await EvaluateAuthoredReaderAsync(unitReader.Source, start, listScope)
+                                        .ConfigureAwait(false);
+                                    return ApplyNegation(remaining, listNegated);
+                                }
                             }
                         }
                         if (step.StartsCommandUnit)

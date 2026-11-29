@@ -1,3 +1,5 @@
+using System.Threading;
+
 namespace Lokad.Bash.Syntax;
 
 /// <summary>Retains executable bytes and any tree already built to locate their closing delimiter.</summary>
@@ -17,6 +19,10 @@ internal abstract record CommandSubstitutionSyntax(ShellSource Source)
             || Failure is SubstitutionSyntaxFailure.MissingPipelinePrefixCommand or SubstitutionSyntaxFailure.NestedPipelinePrefixCommand;
         internal SourceSpelling? AdjacentSpelling { get; init; }
         internal bool HasDecodedNulWord => Script.HasDecodedNulWord || Script.TruncatedAdjacentDelimiter != '\0';
+
+        internal bool MayNeedExtendedQuoteReread(CancellationToken cancellationToken) =>
+            Script.HasReadAheadHereDocuments || Script.AuthoredCaptureCommands != null || AdjacentSpelling.HasValue
+            || ShellSourceCursor.FindLastExtendedQuoteMarker(Source.AsSpan(), cancellationToken) >= 0;
     }
 
     /// <summary>Legacy executable bytes and their original delimiters/escapes, validated only when reached.</summary>

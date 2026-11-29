@@ -43,6 +43,37 @@ public sealed class SourceMemoryLifetimeTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreparedQuoteModeChangeReusesSyntaxPastTheLastPossibleMarker(bool markerInSuffix)
+    {
+        var governor = new MemoryGovernor(1024 * 1024);
+        var scopes = new ConcurrentBag<RecordedScope>();
+        var budget = new RecordingBudget(governor, depth: 0, scopes);
+        using var owner = budget.CreateScope();
+        await using var host = new TestHost { MemoryBudget = budget };
+        bool? ownsParsedSuffix = null;
+        host.BeforeAppend = (_, content, _) =>
+        {
+            if (content.Span.SequenceEqual("reached"u8))
+                ownsParsedSuffix = scopes.Any(scope => scope.Depth > 1 && scope.OwnBytes >= PaddingBytes);
+        };
+        var operand = markerInSuffix ? "\"${unset:-$'marker'}\"" : "ordinary";
+        var script = "before=\"${unset:-$'earlier'}\"\nshopt -u extquote\nprintf reached; : '" +
+            new string('a', PaddingBytes) + "' " + operand + "\n";
+
+        var result = await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("reached", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal(markerInSuffix, ownsParsedSuffix);
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData("eval")]
     [InlineData("source")]
     [InlineData("import")]

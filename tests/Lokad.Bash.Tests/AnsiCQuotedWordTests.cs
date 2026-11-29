@@ -10,6 +10,17 @@ namespace Lokad.Bash.Tests;
 public sealed class AnsiCQuotedWordTests
 {
     [Theory]
+    [InlineData("printf '%s' \"$ordinary\" $$\n", -1)]
+    [InlineData("$name $\\\n{word} $next", 6)]
+    [InlineData("$'literal' $\\\n\"locale\" $42", 11)]
+    [InlineData("a$\\\n\\\n'quoted'", 1)]
+    public void QuoteModeRereadDetectionUsesLogicalDollarIntroducers(string source, int expected)
+    {
+        var spelling = ShellSource.FromText(source);
+        Assert.Equal(expected, ShellSourceCursor.FindLastExtendedQuoteMarker(spelling.AsSpan(), CancellationToken.None));
+    }
+
+    [Theory]
     [InlineData("$'probe-f'", "probe-f")]
     [InlineData("$''", "")]
     [InlineData("$'a b\\tc'", "a b\tc")]

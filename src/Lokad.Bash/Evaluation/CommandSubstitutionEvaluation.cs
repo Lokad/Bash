@@ -88,8 +88,8 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
                 }
 
                 finalInput = SelectFinalInput(parsed, outer.CancellationToken, out readInCaller);
-                if (readInCaller && script is CommandSubstitutionSyntax.Parsed && parsed.ExtendedQuotesDisabled
-                    && !outer.ExtendedQuotesDisabled)
+                if (readInCaller && script is CommandSubstitutionSyntax.Parsed capture && parsed.ExtendedQuotesDisabled
+                    && !outer.ExtendedQuotesDisabled && capture.MayNeedExtendedQuoteReread(outer.CancellationToken))
                 {
                     // The file shortcut still expands in the caller after rereading its preserved spelling.
                     parsedMemory = CreateParseOwner();
@@ -127,7 +127,7 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
                 var warningLine = script is CommandSubstitutionSyntax.Deferred { ReadWarnings: not null }
                     ? scope.Context.Coordinates.HereDocumentWarningLine : 0;
                 var nested = Evaluation.CreateCommandSubstitution(scope, parsed, pipe.Write, warningLine, finalInput,
-                    script is CommandSubstitutionSyntax.Parsed);
+                    script as CommandSubstitutionSyntax.Parsed);
                 CapturedEvaluationResult result;
                 Exception? captureFailure = null;
                 try

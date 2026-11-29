@@ -324,8 +324,19 @@ public sealed partial class Evaluation
         EvaluateCommandUnitsAsync(source, scope, kind, diagnosticOrigin, 0);
 
     // Bytes already decoded by the enclosing reader remain decoded in a modern capture.
-    private bool ReaderQuoteModeChanged => _state.Script.ExtendedQuotesDisabled != ExtendedQuotesDisabled
-        && (!_captureUsesRenderedReader || _state.Script.ExtendedQuotesDisabled);
+    private bool MayNeedQuoteModeReread => _state.Script.ExtendedQuotesDisabled != ExtendedQuotesDisabled
+        && (_renderedCapture is not { } capture || _state.Script.ExtendedQuotesDisabled
+            && (_captureMayNeedQuoteReread ??= capture.MayNeedExtendedQuoteReread(CancellationToken)));
+
+    private bool AuthoredReaderMayNeedQuoteReread(ParsedScript.AuthoredReader reader, int start)
+    {
+        var range = reader.Content;
+        if (reader.Spelling.Omissions is { Count: > 0 })
+            return true;
+        var last = _lastReaderQuoteMarker ??=
+            ShellSourceCursor.FindLastExtendedQuoteMarker(reader.Source.Bytes.Span[range], CancellationToken);
+        return last >= start - range.Start.Value;
+    }
 
     private SourceMemory CreateRenderedReaderOwner(ScopedEvaluation scope)
     {
@@ -342,7 +353,7 @@ public sealed partial class Evaluation
     {
         if (_state.ForkKind == ShellForkKind.CommandSubstitution)
             return EvaluateCommandUnitsAsync(source, scope,
-                _captureUsesRenderedReader ? ScriptExecutionKind.Root : ScriptExecutionKind.LegacyCapture,
+                CaptureUsesRenderedReader ? ScriptExecutionKind.Root : ScriptExecutionKind.LegacyCapture,
                 SyntaxDiagnosticOrigin.CommandSubstitution, start);
         var origin = scope.Context.SourceMemory?.Kind == SourceMemory.ReaderKind.CommandString
             ? SyntaxDiagnosticOrigin.CommandString : SyntaxDiagnosticOrigin.Script;
@@ -417,7 +428,7 @@ public sealed partial class Evaluation
             && diagnosticOrigin is SyntaxDiagnosticOrigin.Script or SyntaxDiagnosticOrigin.CommandString;
         var fileReader = streamedRoot && diagnosticOrigin == SyntaxDiagnosticOrigin.Script;
         var usesImmediateParserExit = streamedRoot || sourceOrEval || kind == ScriptExecutionKind.Trap;
-        var renderedCapture = _captureUsesRenderedReader && diagnosticOrigin == SyntaxDiagnosticOrigin.CommandSubstitution
+        var renderedCapture = CaptureUsesRenderedReader && diagnosticOrigin == SyntaxDiagnosticOrigin.CommandSubstitution
             && kind == ScriptExecutionKind.Root;
         var reportReaderInput = usesImmediateParserExit || renderedCapture
             || kind is ScriptExecutionKind.ArrayReaderCallback or ScriptExecutionKind.LegacyCapture;

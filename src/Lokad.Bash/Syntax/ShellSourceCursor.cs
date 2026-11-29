@@ -85,6 +85,31 @@ internal sealed class ShellSourceCursor
         return position;
     }
 
+    /// <summary>Finds the last braced or dollar-quote spelling that could require a quote-mode reread.</summary>
+    /// <remarks>Keep dollar quotes because decoding their bytes can introduce expansion syntax.</remarks>
+    internal static int FindLastExtendedQuoteMarker(ReadOnlySpan<byte> source, CancellationToken cancellationToken)
+    {
+        const int ScanWindow = 4096;
+        var end = source.Length;
+        while (end > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var start = Math.Max(0, end - ScanWindow);
+            var relative = source[start..end].LastIndexOf((byte)'$');
+            if (relative < 0)
+            {
+                end = start;
+                continue;
+            }
+            var dollar = start + relative;
+            var next = SkipLineContinuations(source, dollar + 1);
+            if (next < source.Length && source[next] is (byte)'{' or (byte)'\'' or (byte)'"')
+                return dollar;
+            end = dollar;
+        }
+        return -1;
+    }
+
     internal bool TrySkipLineContinuations()
     {
         if (_quote is ShellQuoteKind.Single or ShellQuoteKind.AnsiC)

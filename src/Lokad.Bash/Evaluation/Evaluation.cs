@@ -81,7 +81,10 @@ public sealed partial class Evaluation : IFileTester
     // A |& stage may replace its root command to append a redirection while borrowing the original locations.
     private ICommand? _pipelineStageSource;
     private SimpleCommand? _finalCaptureInput;
-    private bool _captureUsesRenderedReader;
+    private CommandSubstitutionSyntax.Parsed? _renderedCapture;
+    private int? _lastReaderQuoteMarker;
+    private bool? _captureMayNeedQuoteReread;
+    private bool CaptureUsesRenderedReader => _renderedCapture != null;
     /// <summary>
     /// Tracks descriptors inherited by a nested evaluator and therefore not owned by it.
     /// </summary>
@@ -187,7 +190,7 @@ public sealed partial class Evaluation : IFileTester
         FileDescriptor output,
         int hereDocumentWarningLine,
         SimpleCommand? finalInput,
-        bool captureUsesRenderedReader)
+        CommandSubstitutionSyntax.Parsed? renderedCapture)
     {
         var outer = scope.Effects;
         var descriptors = outer.CreateCommandSubstitutionDescriptorSetup(output);
@@ -233,7 +236,7 @@ public sealed partial class Evaluation : IFileTester
             outer._preparedSyntaxRoot)
         {
             _finalCaptureInput = finalInput,
-            _captureUsesRenderedReader = captureUsesRenderedReader,
+            _renderedCapture = renderedCapture,
             _pipelineExitBoundary = new PipelineExitBoundary(0, context.FunctionContext?.Depth ?? 0, context.CallerSource)
         };
     }
@@ -684,9 +687,9 @@ public sealed partial class Evaluation : IFileTester
             await WriteVerboseSourceAsync(reader.Source, 0..reader.EmptyFirstUnitEnd, reader.Spelling).ConfigureAwait(false);
             return EvaluationResult.FromExitCode(0);
         }
-        if (ReaderQuoteModeChanged)
+        if (MayNeedQuoteModeReread)
         {
-            if (_captureUsesRenderedReader)
+            if (CaptureUsesRenderedReader)
             {
                 var owner = CreateRenderedReaderOwner(scope);
                 try
@@ -697,12 +700,12 @@ public sealed partial class Evaluation : IFileTester
                 }
                 finally { owner.Release(); }
             }
-            if (authoredReader != null)
+            if (authoredReader != null && AuthoredReaderMayNeedQuoteReread(authoredReader, authoredReader.Content.Start.Value))
                 return await EvaluateAuthoredReaderAsync(authoredReader.Source, authoredReader.Content.Start.Value, scope)
                     .ConfigureAwait(false);
         }
         if (_state.CommandLaunchEnvironment != EvaluationState.LaunchEnvironment.Pipeline && script.Commands is [var unit]
-            && (_captureUsesRenderedReader || script.FinalUnitReachesInputEnd
+            && (CaptureUsesRenderedReader || script.FinalUnitReachesInputEnd
                 && (_state.UsesCommandStringExpansionExit || _state.ForkKind == ShellForkKind.CommandSubstitution)))
         {
             if (unit is ListCommand list && (list.StartsCommandUnit || list.StartsReaderUnit))
@@ -716,7 +719,7 @@ public sealed partial class Evaluation : IFileTester
                 _state.CommandNumber++;
             var result = await EvaluateCommandAsync(command, scope, negated: false, authoredReader,
                 readerUnit: command is ListCommand ? -1 : 0,
-                renderedReader: _captureUsesRenderedReader && command is ListCommand
+                renderedReader: CaptureUsesRenderedReader && command is ListCommand
                     && (script.ExtendedQuotesDisabled || authoredReader == null && script.RenderedLineBreaks != 0) ? script : null)
                 .ConfigureAwait(false);
             var completedUnit = result.Flow == FlowControlKind.None;

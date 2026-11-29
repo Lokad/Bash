@@ -453,6 +453,9 @@ bytes with the parsed redirection, for collection and later function serializati
 Braced operands and adjacent capture spelling borrow unchanged ANSI-C bytes from
 the source until the normalized output is written. Tokenized literal values keep
 independent backing so they can survive the source reader.
+When the quote mode changes, a prepared reader retains units beyond the
+last possible dollar-quote or braced parameter spelling. Captures with neither
+spelling can retain their prepared syntax across the change.
 Rendered input that can be reread after a quote-mode change is admitted under
 its source owner from the first append. The formatter indexes command boundaries
 for suffix lookup and records spelling for verbose input. Rereading keeps the
