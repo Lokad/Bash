@@ -60,6 +60,7 @@ internal static class CaseQuoting
 internal enum PositionalStarSplit { Default, WhenPresent, EvenWhenEmpty }
 
 internal enum SliceQuoteRemoval { Assignment, PrefixedAssignment, SplitOnSpaces, SplitFields }
+internal enum CommandSliceSplit { Ifs, IfsOrSpaces, Spaces }
 
 /// <summary>Controls aggregate handling and operand syntax for values, diagnostics and arithmetic.</summary>
 internal enum ExpansionPurpose
@@ -190,6 +191,7 @@ internal sealed class ExpandedWordBuilder
     internal bool IsParameterOperand { get; init; }
     internal bool PromotedIndexedIfsInArithmetic { get; set; }
     internal bool PromotedIndexedIfsInOperand { get; private set; }
+    internal bool RefreshedIndexedIfs { get; set; }
     internal AssignmentContext? AssociativeInitializer { get; init; }
     internal bool IsUnbracedQuotedAt { get; init; }
     private bool IsIndexedCompound => Purpose is ExpansionPurpose.IndexedCompound or ExpansionPurpose.IndexedCompoundOperand;
@@ -657,8 +659,12 @@ internal sealed class ExpandedWordBuilder
     {
         var separators = FieldSeparators.FromVariables(_variables);
         var sliceQuoteRemoval = quoteContext == ExpansionQuoteContext.Unquoted ? operand?._sliceQuoteRemoval : null;
-        if (quoteContext == ExpansionQuoteContext.Unquoted && operand != null)
-            PromotedIndexedIfsInOperand |= operand.PromotedIndexedIfsInArithmetic || operand.PromotedIndexedIfsInOperand;
+        if (operand != null)
+        {
+            if (quoteContext == ExpansionQuoteContext.Unquoted)
+                PromotedIndexedIfsInOperand |= operand.PromotedIndexedIfsInArithmetic || operand.PromotedIndexedIfsInOperand;
+            RefreshedIndexedIfs |= operand.RefreshedIndexedIfs;
+        }
         var words = operand == null ? [] : SelectFields(operand);
         if (words.Count == 0)
         {
@@ -961,7 +967,7 @@ internal sealed class ExpandedWordBuilder
         GetSlicePart(removal, separators, separators.CaseQuoteDelimiters).AppendValue(value);
 
     internal void AppendCommandSliceFields(IEnumerable<ShellValue> fields, ShellValue separator, FieldSeparators separators,
-        CaseQuoteBytes quoteDelimiters, bool at, bool splitOnSpaces)
+        CaseQuoteBytes quoteDelimiters, bool at, CommandSliceSplit split)
     {
         var hasField = false;
         var delimiters = CaseQuoteBytes.Captured | quoteDelimiters;
@@ -974,8 +980,8 @@ internal sealed class ExpandedWordBuilder
             GetSlicePart(SliceQuoteRemoval.SplitFields, separators, quoteDelimiters).AppendValue(field);
         }
         _hasOperandAt |= at && IsParameterOperand && hasField;
-        _hasUnquotedAggregate |= !IsParameterOperand && !splitOnSpaces && hasField;
-        _splitOnSpaces |= splitOnSpaces && hasField;
+        _hasUnquotedAggregate |= !IsParameterOperand && split == CommandSliceSplit.IfsOrSpaces && hasField;
+        _splitOnSpaces |= split == CommandSliceSplit.Spaces && hasField;
     }
 
     private SegmentBuilder GetSlicePart(SliceQuoteRemoval removal, FieldSeparators separators, CaseQuoteBytes quoteDelimiters)
@@ -1263,9 +1269,11 @@ internal sealed class ExpandedWordBuilder
             || IsIndexedCompound && IsParameterOperand && _hasControlQuotedAggregate);
         var quotedSliceWithAggregate = _hasUnquotedAggregate && _hasQuotedScalarSlice
             && fieldSeparators.CaseQuoteDelimiters != CaseQuoteBytes.None;
-        var decodeSlice = !quotedGroup && (_sliceQuoteRemoval.HasValue || quotedSliceWithAggregate);
+        var splitRefreshedIfs = RefreshedIndexedIfs && !InheritsDoubleQuotes && fieldSeparators.UsesIndexedBinding
+            && fieldSeparators.CaseQuoteDelimiters != CaseQuoteBytes.None;
+        var decodeSlice = !quotedGroup && (_sliceQuoteRemoval.HasValue || quotedSliceWithAggregate || splitRefreshedIfs);
         var preserveAssociativeRuns = decodeSlice && AssociativeInitializer == AssignmentContext.Declaration;
-        var commandSlice = decodeSlice && (_sliceQuoteRemoval == SliceQuoteRemoval.SplitFields || quotedSliceWithAggregate);
+        var commandSlice = decodeSlice && (_sliceQuoteRemoval == SliceQuoteRemoval.SplitFields || quotedSliceWithAggregate || splitRefreshedIfs);
         var selectOperandAt = commandSlice && preserveSliceQuotes && _hasOperandAt && fieldSeparators.HasNonSpaceFirst;
         var splitCommandSlice = commandSlice && (!preserveSliceQuotes || selectOperandAt);
         var quoteDelimiters = assembleCasePattern || maySplitQuotedAggregate || splitIndexedOperand || splitCommandSlice

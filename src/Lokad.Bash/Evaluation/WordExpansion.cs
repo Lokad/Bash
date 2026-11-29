@@ -1240,14 +1240,20 @@ internal static partial class WordExpansion
                     else if (!bracketed && scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument)
                         arithmeticDocumentRead = ArithmeticDocumentRead.Operand;
                 }
-                var canPromoteIfs = output.Purpose == ExpansionPurpose.Normal && quoteContext == ExpansionQuoteContext.Unquoted
-                    && scope.Variables.IndexedFieldSplittingOverride?.SuppressesIndexedSplitting != true;
+                var trackIfs = output.Purpose == ExpansionPurpose.Normal;
+                var priorIfsOverride = trackIfs ? scope.Variables.IndexedFieldSplittingOverride : null;
                 var result = await ExpandArithmeticOperandAsync(arithmeticSource, arithmetic, operandScope,
                     ExpansionPurpose.ArithmeticSource, ShellValue.Empty, arithmeticScan, arithmeticDocumentRead).ConfigureAwait(false);
                 if (result is { } number)
                 {
-                    output.PromotedIndexedIfsInArithmetic |= canPromoteIfs
-                        && scope.Variables.IndexedFieldSplittingOverride?.SuppressesIndexedSplitting == true;
+                    if (trackIfs)
+                    {
+                        var currentIfsOverride = scope.Variables.IndexedFieldSplittingOverride;
+                        output.PromotedIndexedIfsInArithmetic |= quoteContext == ExpansionQuoteContext.Unquoted
+                            && priorIfsOverride?.SuppressesIndexedSplitting != true
+                            && currentIfsOverride?.SuppressesIndexedSplitting == true;
+                        output.RefreshedIndexedIfs |= priorIfsOverride != null && currentIfsOverride == null;
+                    }
                     output.AppendIntegerExpansion(number, allowWordSplitting, globQuoted);
                 }
                 index = arithmeticEnd;

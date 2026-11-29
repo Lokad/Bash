@@ -636,6 +636,23 @@ public sealed class ParameterSubstringTests
     }
 
     [Fact]
+    public async Task ArithmeticIfsRefreshSplitsRetainedIndirectSliceBytes()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            set -- $'a\001 b' '' $'\177z'
+            star='*'
+            IFS=
+            ((IFS[383]=7))
+            set -- ${!star:1:3}$((IFS=58))
+            unset IFS; printf '%s' "$#"; for v; do printf '[%s]' "$v"; done; printf '\n'
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("3[a][ b  ][z58]\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
     public async Task AssociativeSliceBoundsFollowTheFixedBashProfile()
     {
         var result = await EvaluationTestHelper.RunAsync("""

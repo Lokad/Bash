@@ -208,6 +208,61 @@ public sealed class FieldSeparatorsTests : IDisposable
     }
 
     [Fact]
+    public async Task WholeNameArithmeticWriteRefreshesIndexedIfsAfterElementWrite()
+    {
+        var result = await EndToEndHarness.RunScriptAsync("""
+            value=$'a\001 b\177z'
+            IFS=
+            ((IFS[383]=7))
+            ((IFS[0]=58))
+            printf '[%s]' $value
+            printf '\n'
+            ((IFS=58))
+            printf '[%s]' $value
+            printf '<%s><%s>' "${IFS[0]}" "${IFS[383]}"
+            """, EndToEndHarness.BuildTree([]));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[a\u0001 b\u007fz]\n[a][ b][z]<58><7>", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task OrdinaryNamerefAssignmentRefreshesReachedIndexedIfs()
+    {
+        var result = await EndToEndHarness.RunScriptAsync("""
+            value=$'a\001 b\177z'
+            IFS=:
+            ((IFS[383]=7))
+            declare -n separator=IFS
+            separator=58
+            printf '[%s]' $value
+            printf '<%s><%s>' "${IFS[0]}" "${IFS[383]}"
+            """, EndToEndHarness.BuildTree([]));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[a][ b][z]<58><7>", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task QuotedArithmeticOperandUsesTheRefreshedSeparatorsAtTheOuterWord()
+    {
+        var result = await EndToEndHarness.RunScriptAsync("""
+            value=$'a\001 b\177z'
+            ready=y
+            unset IFS
+            ((IFS[383]=7))
+            set -- $value"${ready:+$((IFS=58))}"
+            unset IFS; printf '%s' "$#"; for field; do printf '[%s]' "$field"; done; printf '\n'
+            """, EndToEndHarness.BuildTree([]));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("7[a][][ b][][z][5][8]\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
     public void CacheTracksEmptyUnsetAndArrayBindings()
     {
         var variables = Variables.CreateEmpty();

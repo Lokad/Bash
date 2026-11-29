@@ -2094,15 +2094,23 @@ internal static partial class WordExpansion
                     {
                         output.MarkUnquotedAggregateSlice();
                         var at = parameter.Kind == VariableReferenceKind.At;
+                        var defaultIndexedIfs = source is ParameterSource.Positional && ReferenceEquals(ifs, FieldSeparators.Default)
+                            && ReferenceEquals(scope.Variables.IndexedFieldSplittingOverride, ifs);
                         if (ifs.SuppressesIndexedSplitting)
                         {
                             var saved = scope.Variables.FirstFieldJoin(ifs);
+                            if (saved.IsEmpty && indirectPositional && allowWordSplitting)
+                            {
+                                output.AppendCommandSliceFields(fields, SpaceSeparator, ifs, CaseQuoteBytes.Escape | CaseQuoteBytes.Null,
+                                    at, CommandSliceSplit.IfsOrSpaces);
+                                return;
+                            }
                             // The direct star keeps its space scan across an already promoted empty IFS.
                             if (saved.IsEmpty && !at && !indirectPositional && source is ParameterSource.Positional
                                 && allowWordSplitting && !output.PromotedIndexedIfsInArithmetic)
                             {
                                 var rawQuotes = output.PromotedIndexedIfsInOperand ? CaseQuoteBytes.Null : CaseQuoteBytes.None;
-                                output.AppendCommandSliceFields(fields, saved, ifs, rawQuotes, at: false, splitOnSpaces: true);
+                                output.AppendCommandSliceFields(fields, saved, ifs, rawQuotes, at: false, CommandSliceSplit.Spaces);
                                 return;
                             }
                             if (output.PromotedIndexedIfsInOperand && source is (ParameterSource.Indexed or ParameterSource.Associative)
@@ -2110,23 +2118,33 @@ internal static partial class WordExpansion
                             {
                                 // The selected prefix exposes the slice's quote bytes for final removal.
                                 output.AppendCommandSliceFields(fields, saved, ifs, CaseQuoteBytes.Escape | CaseQuoteBytes.Null,
-                                    at, splitOnSpaces: false);
+                                    at, CommandSliceSplit.Ifs);
                                 return;
                             }
                             if (!indirectPositional || !saved.IsEmpty)
                             {
-                                var separator = indirectPositional || output.IsParameterOperand && at ? SpaceSeparator : saved;
-                                output.AppendSeparatedFields(fields, separator, allowWordSplitting, globQuoted);
+                                var separator = indirectPositional ? SpaceSeparator : saved;
+                                if (allowWordSplitting)
+                                    output.AppendCommandSliceFields(fields, separator, ifs, CaseQuoteBytes.None, at, CommandSliceSplit.Ifs);
+                                else
+                                    output.AppendSeparatedFields(fields, separator, allowWordSplitting, globQuoted);
                                 return;
                             }
                         }
+                        else if (defaultIndexedIfs && !indirectPositional && !at && allowWordSplitting)
+                        {
+                            output.AppendSeparatedFields(fields, SpaceSeparator, allowWordSplitting, globQuoted);
+                            return;
+                        }
                         else if (ifs.CaseQuoteDelimiters != CaseQuoteBytes.None
                             || at && output.IsParameterOperand && ifs.HasNonSpaceFirst
+                            || defaultIndexedIfs && indirectPositional && allowWordSplitting
                             || ifs.IsEmpty && ifs.UsesIndexedBinding && allowWordSplitting && !indirectPositional)
                         {
                             var separator = indirectPositional || ifs.IsEmpty ? SpaceSeparator : ifs.First;
-                            var splitOnSpaces = ifs.IsEmpty && !at && source is ParameterSource.Positional;
-                            output.AppendCommandSliceFields(fields, separator, ifs, ifs.CaseQuoteDelimiters, at, splitOnSpaces);
+                            var split = ifs.IsEmpty && !at && source is ParameterSource.Positional
+                                ? CommandSliceSplit.Spaces : CommandSliceSplit.IfsOrSpaces;
+                            output.AppendCommandSliceFields(fields, separator, ifs, ifs.CaseQuoteDelimiters, at, split);
                             return;
                         }
                     }

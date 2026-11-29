@@ -389,8 +389,8 @@ internal static partial class WordExpansion
             DeclarationWrite.Ordinary, scope).ConfigureAwait(false) is not null)
         {
             target.ExportArrayAssignment(scope, destination, reference.Kind);
-            if (target.Name == FieldSeparators.Name && reference.Name == target.Name)
-                scope.Variables.RefreshIndexedFieldSeparators();
+            if (target.Name == FieldSeparators.Name && (reference.Name == target.Name || target.IsWholeBindingRead))
+                destination.RefreshIndexedFieldSeparators();
             return true;
         }
         if (target is ResolvedVariableReference.Indexed { RecreatesBinding: true }

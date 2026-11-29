@@ -374,7 +374,13 @@ internal static partial class WordExpansion
                     || scope.ExpansionWriteTarget is { PreparingPrefixes: true }
                         && scope.GetExpansionWriteTarget(reference.Name)?.IsReadonlyWriteTarget(reference.Name, out _) == true;
                 if (assignOutput == null && !readOnly && AssignExpansion(reference, target, sourceBinding, formatted))
+                {
+                    if (reference.Kind == VariableReferenceKind.Name && reference.Name == FieldSeparators.Name
+                        && target is ResolvedVariableReference.Indexed { IsWholeBindingRead: true }
+                        && target.Name == FieldSeparators.Name)
+                        targetVariables.UseVisibleFieldSeparators();
                     return null;
+                }
                 var namerefFailure = scope.Variables.GetNamerefAssignmentFailure(
                     reference.Name, target.Name, formatted, scope.Effects.Memory);
                 var unsetNameref = target.IsWholeBindingRead && sourceBinding is { IsUnsetNameref: true };

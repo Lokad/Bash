@@ -826,9 +826,13 @@ indices. A direct scalar-to-indexed promotion by one of these writers keeps the
 prior first separator and disables indexed splitting until the next refresh.
 An arithmetic write to previously unset IFS keeps default field splitting.
 Direct assignments and the tested declaration and scope-settlement boundaries
-refresh the saved separator. Scalar targets of namerefs always use their
-current value. An unquoted star omits an inserted SOH or DEL join byte when
-it is absent from the current indexed separators. Field data keeps its bytes.
+refresh the saved separator. An arithmetic write spelled with the whole `IFS`
+name refreshes splitting for an indexed binding. Arithmetic element writes
+can retain the previous splitting state. Ordinary whole-name assignments
+through a nameref also refresh the reached indexed `IFS`. Scalar targets of
+namerefs always use their current value. An unquoted star omits an inserted SOH
+or DEL join byte when it is absent from the current indexed separators. Field
+data keeps its bytes.
 
 Unquoted at and star slices use the reached separator when indexed IFS
 exposes SOH or DEL. An arithmetic promotion of a scalar IFS preserves
@@ -840,7 +844,9 @@ selects spaces even when another expansion changes IFS. With a promoted empty
 scalar IFS, a direct positional star can select spaces in its concatenated
 slice. An indirect positional slice keeps its space join when indexed splitting
 is suppressed. A selected arithmetic prefix can expose quote bytes in a
-following unquoted aggregate slice.
+following unquoted aggregate slice. A later refresh in the same word uses the
+reached indexed separators and the quote bytes from the previously joined
+slice.
 
 Valid input characters use scalar membership; malformed input bytes test every
 configured IFS byte, including bytes inside otherwise valid UTF-8 separators.
