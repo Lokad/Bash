@@ -461,6 +461,70 @@ public sealed class CollectionOwnershipTests
         Assert.Equal(0, budget.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData(0u, 1, 3, "1", "2", "3")]
+    [InlineData(1u, 0, 3, "0", "1", "2")]
+    [InlineData(3u, 0, 1, "old", "old", "0")]
+    [InlineData(4u, 0, 0, "old", "old", "old")]
+    [InlineData(uint.MaxValue, 2, 3, "2", "3", "4")]
+    public void DirectoryStackBulkInputVisitsOnlySavedPositions(
+        uint origin, int first, int count, string top, string middle, string bottom)
+    {
+        var state = new EvaluationState(Parser.Parse(":"), ShellPath.Root, inheritedDescriptorTable: null);
+        var budget = new MemoryGovernor(1024 * 1024);
+        var memory = new EvaluationMemory(budget);
+        state.SetShellMemory(memory);
+        var old = ShellValue.FromText("old");
+        var records = new CountingDirectoryInput(4096);
+        try
+        {
+            state.PushDeferredDirectory(old, memory);
+            state.PushDeferredDirectory(old, memory);
+            state.PushDeferredDirectory(old, memory);
+            var original = state.ReadDirectoryStackListing(previousRead: null);
+
+            state.SetSavedDirectories(origin, records, memory, CancellationToken.None);
+
+            var updated = state.ReadDirectoryStackListing(original);
+            Assert.Equal(["/", top, middle, bottom], updated.Values.Select(value => value.ToUtf8String()));
+            Assert.Equal(["/", "old", "old", "old"], original.Values.Select(value => value.ToUtf8String()));
+            var selected = Enumerable.Range(first, count);
+            Assert.Equal(selected.Concat(selected), records.ReadPositions);
+            Assert.Equal(1, records.CountReads);
+        }
+        finally { memory.Finish(retainVariables: false); }
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    private sealed class CountingDirectoryInput(int count) : IReadOnlyList<ShellValue>
+    {
+        public int CountReads { get; private set; }
+        public List<int> ReadPositions { get; } = [];
+
+        public int Count
+        {
+            get
+            {
+                CountReads++;
+                return count;
+            }
+        }
+
+        public ShellValue this[int index]
+        {
+            get
+            {
+                Assert.InRange(index, 0, count - 1);
+                ReadPositions.Add(index);
+                return ShellValue.FromInteger(index);
+            }
+        }
+
+        public IEnumerator<ShellValue> GetEnumerator() => throw new NotSupportedException();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     [Fact]
     public void SelectedDeferredDirectoryFormatsLongHomeAsBytesWithoutDecoding()
     {

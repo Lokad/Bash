@@ -1275,7 +1275,7 @@ internal sealed partial class EvaluationState
         var bytes = checked(48L + value.Bytes.Length);
         memory?.Charge(bytes);
         memory?.CancellationToken.ThrowIfCancellationRequested();
-        ReplaceDeferredDirectory((int)index.Value, value);
+        ReplaceDirectoryStackEntry((int)index.Value, CopyDeferredDirectory(value));
     }
 
     internal bool ContainsSavedDirectory(long index) => index > 0 && index < DirectoryStackCount;
@@ -1284,25 +1284,27 @@ internal sealed partial class EvaluationState
     internal void SetSavedDirectories(uint origin, IReadOnlyList<ShellValue> values,
         EvaluationMemory? memory, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        // A record before the saved range first reaches position 1, possibly after wrapping past 0.
+        var firstOffset = ContainsSavedDirectory(origin) ? 0u : unchecked(1u - origin);
+        var firstPosition = unchecked((int)(origin + firstOffset));
+        var firstSlot = DirectoryStackSlot(firstPosition);
+        var inputCount = values.Count;
+        var count = firstOffset < inputCount
+            ? Math.Min(inputCount - (int)firstOffset, firstSlot + 1)
+            : 0;
+
         long bytes = 0;
-        for (var offset = 0; offset < values.Count; offset++)
+        for (var index = 0; index < count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var position = unchecked(origin + (uint)offset);
-            if (ContainsSavedDirectory(position))
-            {
-                bytes = checked(bytes + 48L + values[offset].Bytes.Length);
-                MarkDirectoryListingSlot(DirectoryStackSlot((int)position));
-            }
+            bytes = checked(bytes + 48L + values[(int)firstOffset + index].Bytes.Length);
+            MarkDirectoryListingSlot(firstSlot - index);
         }
         memory?.Charge(bytes);
         cancellationToken.ThrowIfCancellationRequested();
-        for (var offset = 0; offset < values.Count; offset++)
-        {
-            var position = unchecked(origin + (uint)offset);
-            if (ContainsSavedDirectory(position))
-                ReplaceDeferredDirectory((int)position, values[offset]);
-        }
+        for (var index = 0; index < count; index++)
+            ReplaceDirectoryStackEntryAtSlot(firstSlot - index, CopyDeferredDirectory(values[(int)firstOffset + index]));
     }
 
     /// <summary>Restores unpublished input writes while preserving stack edits made by callbacks.</summary>
@@ -1320,17 +1322,22 @@ internal sealed partial class EvaluationState
         }
     }
 
-    private void ReplaceDeferredDirectory(int index, ShellValue value)
+    private static DirectoryStackEntry CopyDeferredDirectory(ShellValue value)
     {
         var path = new byte[value.Bytes.Length];
         value.Bytes.Span.CopyTo(path);
-        ReplaceDirectoryStackEntry(index, DirectoryStackEntry.Deferred(path, 48L + path.Length));
+        return DirectoryStackEntry.Deferred(path, 48L + path.Length);
     }
 
     private void ReplaceDirectoryStackEntry(int index, DirectoryStackEntry entry)
     {
         var slot = DirectoryStackSlot(index);
         MarkDirectoryListingSlot(slot);
+        ReplaceDirectoryStackEntryAtSlot(slot, entry);
+    }
+
+    private void ReplaceDirectoryStackEntryAtSlot(int slot, DirectoryStackEntry entry)
+    {
         _ownedDirectoryPathBytes = checked(_ownedDirectoryPathBytes + entry.OwnedBytes - _directoryStack[slot].OwnedBytes);
         _directoryStack[slot] = entry;
     }
