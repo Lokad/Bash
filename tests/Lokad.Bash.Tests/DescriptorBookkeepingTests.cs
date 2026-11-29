@@ -64,6 +64,9 @@ public sealed class DescriptorBookkeepingTests
             }
             pipe.SetResult(PipeCreationResult.Created(new PipeDescriptors(10, 11)));
             var pipeline = Assert.IsType<RunPipelineEvaluations>(await evaluation.GetNextStep(deadline.Token));
+            var stageBudget = pipeline.Stages[0].Evaluation.Memory.Budget;
+            Assert.NotSame(owner, stageBudget);
+            Assert.Same(stageBudget, pipeline.Stages[1].Evaluation.Memory.Budget);
             var usage = (Accounted: governor.ReservedBytes, Live: workspace.Bytes);
             pipeline.SetResult([0, 0]);
 
@@ -77,8 +80,10 @@ public sealed class DescriptorBookkeepingTests
         }
     }
 
-    [Fact]
-    public async Task FailedPipelinePublicationClosesTheCreatedPipesInReverseOrder()
+    [Theory]
+    [InlineData(": | : | :")]
+    [InlineData("shopt -s lastpipe; : | : | :")]
+    public async Task FailedPipelinePublicationClosesTheCreatedPipesInReverseOrder(string script)
     {
         var governor = new MemoryGovernor(64 * 1024);
         using var owner = governor.CreateScope();
@@ -86,7 +91,7 @@ public sealed class DescriptorBookkeepingTests
         var failure = new IOException("pipeline publication failed");
         var pipesCreated = 0;
         var closed = new List<FileDescriptor>();
-        var evaluation = new Eval(Parser.Parse(": | : | :"), publishNextStep: operation =>
+        var evaluation = new Eval(Parser.Parse(script), publishNextStep: operation =>
         {
             switch (operation)
             {
@@ -112,6 +117,79 @@ public sealed class DescriptorBookkeepingTests
         Assert.Equal(2, pipesCreated);
         Assert.Equal(new FileDescriptor[] { new(13), new(12), new(11), new(10) }, closed);
         Assert.Empty(evaluation.GetDescriptorsForCleanup());
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CallerStageRefusalSettlesItsInputBeforeContinuingTheCaller(bool closeFails)
+    {
+        var governor = new MemoryGovernor(64 * 1024);
+        using var owner = governor.CreateScope();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var evaluation = new Eval(Parser.Parse("shopt -s lastpipe\n: | printf unreached\nprintf 'after:%s' \"$?\""));
+        evaluation.Memory.Budget = owner;
+        var read = new FileDescriptor(10);
+        var write = new FileDescriptor(11);
+        var pipe = Assert.IsType<CreatePipeOperation>(await evaluation.GetNextStep(deadline.Token));
+        pipe.SetResult(PipeCreationResult.Created(new PipeDescriptors(read, write)));
+        var pipeline = Assert.IsType<RunPipelineEvaluations>(await evaluation.GetNextStep(deadline.Token));
+
+        var host = new TestOperationVisitor([]) { MemoryBudget = owner, RecordAppends = true };
+        var upstream = pipeline.Stages[0];
+        Assert.Equal(0, (await new Engine().RunAsync(upstream.Evaluation, host, upstream.Evaluation.Memory.Budget, deadline.Token)).ExitCode);
+        Assert.Equal(write, Assert.Single(upstream.DescriptorsToClose));
+        host.EnqueueCloseDescriptor();
+        Assert.Null(await host.CloseDescriptorAsync(write));
+
+        var finalStage = pipeline.Stages[1];
+        Assert.Empty(finalStage.DescriptorsToClose);
+        var final = finalStage.Evaluation;
+        var acknowledgment = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var blocking = governor.Reserve(governor.LimitBytes - governor.ReservedBytes);
+        var close = Assert.IsType<CloseDescriptorOperation>(await final.GetNextStep(deadline.Token));
+        Assert.Equal(read, close.Descriptor);
+        host.EnqueueCloseDescriptorTask(acknowledgment.Task);
+        var dispatch = ShellOperationDispatcher.DispatchAsync(close, host, CancellationToken.None);
+        try
+        {
+            Assert.False(final.Completion.IsCompleted);
+            Assert.False(evaluation.Completion.IsCompleted);
+            Assert.Equal(read, Assert.Single(evaluation.GetDescriptorsForCleanup()));
+            Assert.Equal(governor.LimitBytes, governor.ReservedBytes);
+        }
+        finally
+        {
+            if (closeFails) acknowledgment.TrySetException(new IOException("secondary close failure"));
+            else acknowledgment.TrySetResult();
+        }
+        await dispatch;
+        var refusal = await Assert.ThrowsAsync<MemoryBudgetExceededException>(() => final.Completion);
+        Assert.Empty(evaluation.GetDescriptorsForCleanup());
+        blocking.Dispose();
+
+        Assert.True(pipeline.TrySetException(refusal));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        while (await evaluation.GetNextStep(deadline.Token) is { } operation)
+            await ShellOperationDispatcher.DispatchAsync(operation, host, CancellationToken.None);
+        await evaluation.Completion;
+
+        Assert.Equal(0, evaluation.LastExitCode);
+        Assert.Equal(new[] { write, read }, host.ClosedDescriptors);
+        Assert.Collection(host.Appends,
+            diagnostic =>
+            {
+                Assert.Equal(FileDescriptor.StdErr, diagnostic.Descriptor);
+                Assert.Contains("shared memory budget exhausted", System.Text.Encoding.UTF8.GetString(diagnostic.Content));
+            },
+            result =>
+            {
+                Assert.Equal(FileDescriptor.StdOut, result.Descriptor);
+                Assert.Equal("after:1", System.Text.Encoding.UTF8.GetString(result.Content));
+            });
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
     }

@@ -1140,6 +1140,8 @@ public sealed partial class Evaluation : IFileTester
         var stages = new List<PipelineEvaluationStage>(stageCount);
         using var pipelineMemory = Memory.Budget.CreateScope();
         var runsLastStageInCaller = _state.HasOption(ShellOption.LastPipe);
+        if (runsLastStageInCaller)
+            PrepareOwnedDescriptors(1);
         CallerPipelineStage? callerStage = null;
         SourceMemory? priorCommandSource = null;
         var ownershipTransferred = false;
@@ -1197,7 +1199,7 @@ public sealed partial class Evaluation : IFileTester
                         scope.Context, RootFlowHandling.Preserve, publishNextStep: null, onComplete: null,
                         pipelineMemory, _preparedSyntaxRoot, callerStage);
                     // Caller aliases can keep the pipe reader after the stage finishes.
-                    TrackOwnedDescriptor(stdIn.Handle);
+                    _pendingDescriptorCleanup.AddPrepared(stdIn.Handle);
                     stages.Add(new PipelineEvaluationStage(relay, []));
                     continue;
                 }
@@ -1225,7 +1227,7 @@ public sealed partial class Evaluation : IFileTester
                     RootFlowHandling.Preserve,
                     publishNextStep: null,
                     onComplete: null,
-                    Memory.Budget,
+                    pipelineMemory,
                     _preparedSyntaxRoot,
                     callerPipelineStage: null);
                 FileDescriptor[] descriptorsToClose = index switch
@@ -1249,7 +1251,6 @@ public sealed partial class Evaluation : IFileTester
                 stage._pipelineUsesLoadedUnitStatus = forkKind == ShellForkKind.PipelineSimpleCommand
                     && (scope.InNestedCommandUnits || _state.ForkKind == ShellForkKind.CommandSubstitution
                         || PipelineInheritsLoadedUnitStatus);
-                stage.Memory.Budget = pipelineMemory;
                 stages.Add(new PipelineEvaluationStage(stage, descriptorsToClose));
             }
 
