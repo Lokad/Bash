@@ -535,6 +535,37 @@ public sealed class EvaluationTraceTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task PromptDirectoryPreservesLongLiteralTextAndExpansionBoundaries(bool prepared, bool promptVariables)
+    {
+        var directory = "/virtual/" + new string('a', 4096);
+        const string suffix = "/$value/`/\"/\\last";
+        var setting = promptVariables ? "" : "shopt -u promptvars\n";
+        var script = setting + $$"""
+            value=expanded
+            HOME=/elsewhere
+            PWD='{{directory}}'
+            p='[\w:$value]'
+            printf '%s\n' "${p@P}"
+            PWD='{{directory}}{{suffix}}'
+            PS4='[\w:$value] '
+            set -x
+            : reached
+            """;
+        var expectedValue = promptVariables ? "expanded" : "$value";
+        var memory = new MemoryGovernor(1024 * 1024);
+        await using var host = new TestHost { MemoryBudget = memory };
+
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal($"[{directory}:{expectedValue}]\n", host.StandardOutput.TextContent);
+        Assert.Equal($"[{directory}{suffix}:{expectedValue}] : reached\n", host.StandardError.TextContent);
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task PromptVariablesToggleKeepsEscapeDecodingAndSkipsExpansionEffects(bool prepared)

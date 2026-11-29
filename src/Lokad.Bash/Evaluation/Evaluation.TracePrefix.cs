@@ -238,6 +238,13 @@ public sealed partial class Evaluation
 
         void AppendVisible(ReadOnlySpan<byte> value)
         {
+            if (value.IndexOfAnyExceptInRange((byte)0x20, (byte)0x7e) < 0
+                && (!expandVariables || !value.ContainsAny("\"$`\\"u8)))
+            {
+                result.Append(value);
+                return;
+            }
+
             foreach (var item in value)
             {
                 if (item is < 0x20 and not (byte)'\t' or 0x7f)
