@@ -89,7 +89,7 @@ internal static class ShellOptions
     ];
 
     private static readonly ShellOption BashMask = CollectFlags(BashOptions);
-    private static readonly (byte[] Order, SearchValues<byte> Flags) ShortSet = BuildShortSet();
+    private static readonly (byte[] EntryOrder, SearchValues<byte> Flags) ShortSet = BuildShortSet();
     internal static readonly ShellOption MutableSet = CollectFlags(SetOptions) & ~Fixed;
     internal static readonly ShellOption LocalSnapshot = MutableSet | ShellOption.InheritErrexit | ShellOption.ShiftVerbose
         | ShellOption.SourcePath;
@@ -190,11 +190,14 @@ internal static class ShellOptions
 
     private static ShellValue FormatShortFlags(ShellOption enabled)
     {
-        Span<byte> flags = stackalloc byte[ShortSet.Order.Length];
+        Span<byte> flags = stackalloc byte[ShortSet.EntryOrder.Length];
         var count = 0;
-        foreach (var flag in ShortSet.Order)
-            if ((enabled & FindShortSetOption(flag)) != 0)
-                flags[count++] = flag;
+        foreach (var index in ShortSet.EntryOrder)
+        {
+            var entry = SetOptions[index];
+            if ((enabled & entry.Option) != 0)
+                flags[count++] = entry.ShortFlag;
+        }
         // Keep option reporting independent of the general single-byte value cache.
         return count == 0 ? ShellValue.Empty : ShellValue.FromBytes(flags[..count].ToArray());
     }
@@ -265,19 +268,27 @@ internal static class ShellOptions
         return ShellValue.FromBytes(bytes);
     }
 
-    private static (byte[] Order, SearchValues<byte> Flags) BuildShortSet()
+    private static (byte[] EntryOrder, SearchValues<byte> Flags) BuildShortSet()
     {
         Span<byte> flags = stackalloc byte[SetOptions.Length];
+        Span<byte> entries = stackalloc byte[SetOptions.Length];
         var count = 0;
         // Swap the ASCII case bits while sorting to put lowercase flags first.
-        foreach (var entry in SetOptions)
+        for (var index = 0; index < SetOptions.Length; index++)
+        {
+            var entry = SetOptions[index];
             if (entry.ShortFlag != 0)
-                flags[count++] = (byte)(entry.ShortFlag ^ 0x20);
-        var order = flags[..count];
-        order.Sort();
-        for (var index = 0; index < order.Length; index++)
-            order[index] ^= 0x20;
-        return (order.ToArray(), SearchValues.Create(order));
+            {
+                flags[count] = (byte)(entry.ShortFlag ^ 0x20);
+                entries[count++] = checked((byte)index);
+            }
+        }
+        var orderedFlags = flags[..count];
+        var entryOrder = entries[..count];
+        orderedFlags.Sort(entryOrder);
+        for (var index = 0; index < orderedFlags.Length; index++)
+            orderedFlags[index] ^= 0x20;
+        return (entryOrder.ToArray(), SearchValues.Create(orderedFlags));
     }
 
     private static ShellOption CollectFlags(Entry[] entries)
