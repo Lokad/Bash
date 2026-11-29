@@ -85,6 +85,10 @@ public sealed partial class Variables
     internal static long EstimateValueBytes(int length) => length == 0 ? 0
         : ValueHeaderBytes + (long)ValueCapacityMultiplier * length;
 
+    private static long EstimateBashCommandValues(ShellValue? stored, ShellValue? cachedExport) =>
+        EstimateValueBytes(stored.GetValueOrDefault())
+        + (cachedExport is { } cached && !cached.Bytes.Equals(stored.GetValueOrDefault().Bytes) ? EstimateValueBytes(cached) : 0);
+
     internal long EstimatedMemoryBytes
     {
         get
@@ -126,7 +130,7 @@ public sealed partial class Variables
         {
             LineNumberSlot or SubshellLevelSlot => EstimateValueBytes(11),
             ArgumentZeroSlot or ShellOptionsSlot => 0, // Borrow bytes outside the binding.
-            BashCommandSlot command => EstimateValueBytes(command.StoredValue.GetValueOrDefault()),
+            IBashCommandSlot command => EstimateBashCommandValues(command.StoredValue, command.RetainedExport),
             ScalarSlot scalar => EstimateValueBytes(scalar.Value),
             IndexedSlot indexed => indexed.Value.EstimatedMemoryBytes + (indexed.DirectoryListing?.EstimatedMemoryBytes ?? 0),
             AssociativeSlot associative => associative.Value.EstimatedMemoryBytes,
@@ -1105,6 +1109,9 @@ public sealed partial class Variables
                     }
                     if (prefixes?.Contains(name) == true)
                         local.SetAttribute(name, BindingAttributes.Temporary, false);
+                    if (inherit && !temporary && name == BashCommandName && local.TryGetBinding(name, out var copiedSlot)
+                        && copiedSlot is BashCommandSlot inheritedScalar)
+                        inheritedScalar.InheritExportUntilRebuild();
                 }
                 else if (savedBinding.HasAttribute(name, BindingAttributes.Exported))
                     local.SetAttribute(name, BindingAttributes.Exported, true);
@@ -1348,7 +1355,7 @@ public sealed partial class Variables
         {
             // A projection can outlive its source selection once it becomes the stored operand.
             using (BashCommandBindingOwner().TrackBindingMemory(BashCommandName))
-                command.Value = value;
+                command.RefreshStoredValue(value);
         }
         return value;
     }
@@ -1394,7 +1401,8 @@ public sealed partial class Variables
         var reference = VariableReference.TryParseNamerefTarget(value, memory, out var parsed)
             ? parsed : (VariableReference?)null;
         var target = CreateNamerefTarget(value, reference, memory);
-        var growth = EstimateValueBytes(value) - EstimateValueBytes(command.Value.Value);
+        var growth = EstimateBashCommandValues(value, command.CachedExport)
+            - EstimateBashCommandValues(command.StoredValue, command.CachedExport);
         if (growth > 0)
             state?.PrepareBashCommandValueStorage(growth);
         using (BashCommandBindingOwner().TrackBindingMemory(BashCommandName))
@@ -1582,6 +1590,8 @@ public sealed partial class Variables
     {
         if (slot?.IsArrayNameref == true)
             return;
+        if (export || (slot?.Attributes & BindingAttributes.Exported) == BindingAttributes.Exported)
+            VisibleShellState?.InvalidateExportEnvironment();
         if (slot is ScalarSlot scalar)
         {
             if (export && (scalar.Attributes & BindingAttributes.Exported) == 0)
@@ -1641,6 +1651,8 @@ public sealed partial class Variables
         var name = target.Name;
         if (IsProtectedCallerArray(name))
             return false;
+        if (IsExported(name, detachBorrowed: false))
+            VisibleShellState?.InvalidateExportEnvironment();
         if (!removeArrayNameref && IsArrayNameref(name))
         {
             if (flags == UnsetFlags.NamerefOnly)
@@ -2677,15 +2689,54 @@ public sealed partial class Variables
     /// Builds the exported environment list.
     /// </summary>
     public IReadOnlyList<EnvironmentVariable> BuildExportedEnvironment() =>
-        BuildExportedEnvironment(ExportedBindings, resultOwner: null, selectionMemory: null, CancellationToken.None, replacement: null);
+        BuildExportedEnvironment(ExportedBindings, resultOwner: null, selectionMemory: null, CancellationToken.None,
+            replacement: null, out _);
+
+    /// <summary>The projected value remains borrowed until a host launch selects it for retention.</summary>
+    internal readonly struct BashCommandExport(Variables owner, ShellValue value)
+    {
+        private readonly Variables? _owner = owner;
+        private readonly IBashCommandSlot? _slot = owner._bindings[BashCommandName] as IBashCommandSlot;
+
+        internal bool IsPending => _slot != null;
+
+        internal void RetainAcrossRedirections(EvaluationMemory memory)
+        {
+            if (IsPending)
+                memory.Charge(EstimateValueBytes(value));
+        }
+
+        internal void Prepare(EvaluationMemory memory)
+        {
+            if (_slot is { CachedExport: null } command && !value.Bytes.Equals(command.StoredValue.GetValueOrDefault().Bytes))
+                memory.PrepareRetainedStorage(EstimateValueBytes(value));
+        }
+
+        internal void Publish()
+        {
+            if (_owner != null && _owner._bindings.TryGetValue(BashCommandName, out var current)
+                && ReferenceEquals(current, _slot) && _slot is { CachedExport: null } command)
+            {
+                using (_owner.TrackBindingMemory(BashCommandName))
+                    command.CachedExport = value;
+            }
+        }
+    }
+
+    internal BashCommandExport StageBashCommandExport() =>
+        TryGetBinding(BashCommandName, detachBorrowed: false, out var slot)
+        && (slot.Attributes & BindingAttributes.Exported) != 0
+        && slot is IBashCommandSlot { StoredValue: { } raw, CachedExport: null }
+            ? new BashCommandExport(BashCommandBindingOwner(), raw) : default;
 
     /// <summary>Projects a unique name sequence or selects the first assigned export from overlapping scopes.</summary>
     /// <remarks>Overlapping scopes supply an owner for the name selection backing.</remarks>
     internal static List<EnvironmentVariable> BuildExportedEnvironment(
         IEnumerable<VariableBinding> bindings, (EvaluationMemory Memory, MemoryCapacity Capacity)? resultOwner,
         MemoryCapacity? selectionMemory,
-        CancellationToken cancellationToken, EnvironmentVariable? replacement)
+        CancellationToken cancellationToken, EnvironmentVariable? replacement, out BashCommandExport bashCommandExport)
     {
+        bashCommandExport = default;
         var results = new List<EnvironmentVariable>();
         var selected = selectionMemory == null ? null : new HashSet<BindingName>();
         foreach (var binding in bindings)
@@ -2704,11 +2755,13 @@ public sealed partial class Variables
             ShellValue value;
             switch (slot)
             {
-                case BashCommandSlot { StoredValue: { } cached }:
-                    value = cached;
+                case IBashCommandSlot command:
+                    if ((command.CachedExport ?? command.StoredValue) is not { } raw)
+                        continue;
+                    value = raw;
+                    if (command.CachedExport == null)
+                        bashCommandExport = new BashCommandExport(scope.BashCommandBindingOwner(), raw);
                     break;
-                case BashCommandSlot:
-                    continue;
                 case ScalarSlot scalar:
                     value = scalar.Value;
                     break;

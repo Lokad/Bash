@@ -19,6 +19,8 @@ estimate covers those bytes through cloning, shadowing, and replacement.
 Converting the binding to a nameref keeps the same projection owner. Read lookup
 refreshes the stored target through the existing reference parser. Ordinary
 assignment lookup uses the stored target without rendering another command.
+The `BASH_COMMAND` binding also owns its cached exported bytes. An inherited
+local can reuse the prior export until the environment is next rebuilt.
 
 Conditional parsing selects its closing delimiter in the operand's lexical role.
 Token-start comments stop only at LF; quotes, expansions and delimiter spellings

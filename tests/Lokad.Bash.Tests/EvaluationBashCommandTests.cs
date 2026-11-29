@@ -269,18 +269,139 @@ public sealed class EvaluationBashCommandTests
         await using var host = new BashCommandExportHost();
 
         Assert.Equal(0, await RunAsync(source, prepared, host));
-        Assert.Equal("5", host.Value);
+        Assert.Equal(["5"], host.Values);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BashCommandExportSurvivesReadsUntilTheNextAssignment(bool prepared)
+    {
+        const string source = """
+            declare -ix BASH_COMMAND=5
+            cat
+            printf 'live=<%s>\n' "$BASH_COMMAND"
+            cat
+            BASH_COMMAND=7
+            cat
+            """;
+        await using var host = new BashCommandExportHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal(["5", "5", "7"], host.Values);
+        Assert.Equal("live=<printf 'live=<%s>\\n' \"$BASH_COMMAND\">\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClearingTheBashCommandNamerefPreservesTheCachedExport(bool prepared)
+    {
+        const string source = """
+            declare -nx BASH_COMMAND=saved
+            cat
+            declare -p BASH_COMMAND
+            declare +n BASH_COMMAND
+            cat
+            """;
+        await using var host = new BashCommandExportHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal(["saved", "saved"], host.Values);
+        Assert.Equal("declare -nx BASH_COMMAND=\"declare -p BASH_COMMAND\"\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LocalBashCommandUsesItsOwnExportAfterTheEnvironmentChanges(bool prepared)
+    {
+        const string source = """
+            declare -ix BASH_COMMAND=5
+            cat
+            f() {
+                local -I BASH_COMMAND
+                : "$BASH_COMMAND"
+                cat
+                export other=one
+                cat
+            }
+            f
+            cat
+            """;
+        await using var host = new BashCommandExportHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal(["5", "5", ": \"$BASH_COMMAND\"", "5"], host.Values);
+        Assert.Empty(host.StandardOutput.Content.ToArray());
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RedirectionFailureOnAFoundCommandCanSeedTheBashCommandExport(bool prepared)
+    {
+        const string source = """
+            declare -ix BASH_COMMAND=5
+            cat <missing
+            : "$BASH_COMMAND"
+            cat
+            """;
+        await using var host = new BashCommandExportHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal(["5"], host.Values);
+        Assert.Equal("line 2: missing: No such file or directory\n", host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetiringABashCommandPrefixCachesTheRestoredBinding(bool prepared)
+    {
+        const string source = """
+            declare -ix BASH_COMMAND=5
+            BASH_COMMAND=temporary cat
+            : "$BASH_COMMAND"
+            cat
+            """;
+        await using var host = new BashCommandExportHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal(["temporary", "BASH_COMMAND=temporary cat"], host.Values);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SimplePipelineStagesSeedTheParentsBashCommandExport(bool prepared)
+    {
+        const string source = """
+            declare -ix BASH_COMMAND=5
+            : | :
+            : "$BASH_COMMAND"
+            cat
+            """;
+        await using var host = new BashCommandExportHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal(["5"], host.Values);
         Assert.Empty(host.StandardError.Content.ToArray());
     }
 
     private sealed class BashCommandExportHost : TestHost
     {
-        internal string? Value { get; private set; }
+        internal List<string> Values { get; } = [];
 
         public override Task<CommandExecutionResult> RunCommandAsync(
             CommandInvocation command, CommandLaunchFailureReporting reporting, CancellationToken cancel)
         {
-            Value = Assert.Single(command.Environment, entry => entry.Name == "BASH_COMMAND").Value.ToUtf8String();
+            Values.Add(Assert.Single(command.Environment, entry => entry.Name == "BASH_COMMAND").Value.ToUtf8String());
             return Task.FromResult<CommandExecutionResult>(new CommandExecutionResult.Completed(0));
         }
     }

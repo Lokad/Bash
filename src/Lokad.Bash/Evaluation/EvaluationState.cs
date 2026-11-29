@@ -972,6 +972,7 @@ internal sealed partial class EvaluationState
             TraceDescriptor = TraceDescriptor,
             // The parent remains live until the fork settles.
             _bashCommand = _bashCommand with { Owner = null, OwnedBytes = 0 },
+            ExportEnvironmentRevision = ExportEnvironmentRevision,
             // The enclosing evaluation retains the immutable value through this fork.
             _bashOptionProjection = _bashOptionProjection with { OwnedBytes = 0 },
             _captureOptionDotglob = _captureOptionDotglob,

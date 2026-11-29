@@ -64,7 +64,7 @@ public sealed partial class Variables
             var copy = this switch
             {
                 ShellStateSlot dynamic when shellOwner != null => dynamic.CloneForShell(shellOwner),
-                BashCommandNamerefSlot command when shellOwner != null => new BashCommandNamerefSlot(shellOwner, command.Value),
+                BashCommandNamerefSlot command when shellOwner != null => command.CloneForShell(shellOwner),
                 IndexedSlot { Value.DirectoryStack: not null } when shellOwner?._directoryStack is { } stack =>
                     new IndexedSlot(stack),
                 IndexedSlot { Value.IsCallerArray: true } caller when shellOwner != null =>
@@ -148,23 +148,58 @@ public sealed partial class Variables
         public override ShellStateSlot CloneForShell(Variables owner) => new ArgumentZeroSlot(owner);
     }
 
-    private sealed class BashCommandSlot(Variables shell, ShellValue? storedValue) : ShellStateSlot(shell)
+    private interface IBashCommandSlot
+    {
+        ShellValue? StoredValue { get; }
+        ShellValue? CachedExport { get; set; }
+        ShellValue? RetainedExport { get; }
+    }
+
+    private sealed class BashCommandSlot(Variables shell, ShellValue? storedValue) : ShellStateSlot(shell), IBashCommandSlot
     {
         public ShellValue? StoredValue { get; private set; } = storedValue;
+        private ShellValue? _cachedExport;
+        private long? _inheritedExportRevision;
+
+        public ShellValue? RetainedExport => _cachedExport;
+        public ShellValue? CachedExport
+        {
+            get => !_inheritedExportRevision.HasValue || _inheritedExportRevision == Shell.VisibleShellState?.ExportEnvironmentRevision
+                ? _cachedExport : null;
+            set
+            {
+                _cachedExport = value;
+                _inheritedExportRevision = null;
+            }
+        }
+
+        public void InheritExportUntilRebuild()
+        {
+            if (CachedExport.HasValue)
+                _inheritedExportRevision = Shell.VisibleShellState?.ExportEnvironmentRevision;
+        }
 
         public override ShellValue Value
         {
             get => Shell.VisibleShellState?.ReadBashCommand() ?? ShellValue.Empty;
-            set
-            {
-                var growth = EstimateValueBytes(value) - EstimateValueBytes(StoredValue.GetValueOrDefault());
-                if (growth > 0)
-                    Shell.VisibleShellState?.PrepareBashCommandValueStorage(growth);
-                StoredValue = value;
-            }
+            set => SetStoredValue(value, keepExport: false);
         }
 
-        public override ShellStateSlot CloneForShell(Variables owner) => new BashCommandSlot(owner, StoredValue);
+        public void RefreshStoredValue(ShellValue value) => SetStoredValue(value, keepExport: true);
+
+        private void SetStoredValue(ShellValue value, bool keepExport)
+        {
+            var cached = keepExport ? CachedExport : null;
+            var growth = EstimateBashCommandValues(value, cached) - EstimateBashCommandValues(StoredValue, _cachedExport);
+            if (growth > 0)
+                Shell.VisibleShellState?.PrepareBashCommandValueStorage(growth);
+            StoredValue = value;
+            if (!cached.HasValue)
+                CachedExport = null;
+        }
+
+        public override ShellStateSlot CloneForShell(Variables owner) => new BashCommandSlot(owner, StoredValue)
+            { _cachedExport = _cachedExport, _inheritedExportRevision = _inheritedExportRevision };
     }
 
     private sealed class SubshellLevelSlot(Variables shell) : ShellStateSlot(shell)
@@ -225,12 +260,16 @@ public sealed partial class Variables
         protected override VariableSlot CloneValue() => new NamerefSlot(Value);
     }
 
-    private sealed class BashCommandNamerefSlot(Variables shell, NamerefTarget value) : NamerefSlot(value)
+    private sealed class BashCommandNamerefSlot(Variables shell, NamerefTarget value) : NamerefSlot(value), IBashCommandSlot
     {
         public Variables Shell { get; } = shell;
-        public BashCommandSlot ToScalar() => new(Shell, Value.AssignedValue);
+        public ShellValue? StoredValue => Value.AssignedValue;
+        public ShellValue? CachedExport { get; set; }
+        public ShellValue? RetainedExport => CachedExport;
+        public BashCommandSlot ToScalar() => new(Shell, StoredValue) { CachedExport = CachedExport };
         public void RefreshTarget(NamerefTarget target) => Value = target;
-        protected override VariableSlot CloneValue() => new BashCommandNamerefSlot(Shell, Value);
+        public BashCommandNamerefSlot CloneForShell(Variables owner) => new(owner, Value) { CachedExport = CachedExport };
+        protected override VariableSlot CloneValue() => CloneForShell(Shell);
     }
 
     /// <summary>Replaces the value while borrowing its declaration attributes.</summary>
@@ -313,6 +352,7 @@ public sealed partial class Variables
     /// <summary>Clears export attributes while preserving the fork's values and other attributes.</summary>
     internal void ClearExportAttributes(EvaluationMemory memory, CancellationToken cancellationToken)
     {
+        VisibleShellState?.InvalidateExportEnvironment();
         if (_commandSource != null)
         {
             // Detaching borrowed bindings changes the export view. Own its keys through mutation.
@@ -502,6 +542,8 @@ public sealed partial class Variables
             slot = new AttributeSlot();
         }
         var attributes = (slot.Attributes | set) & ~clear;
+        if (((set | clear) & BindingAttributes.Exported) != 0)
+            VisibleShellState?.InvalidateExportEnvironment();
         if (slot.Attributes == attributes)
             return;
         StoreBinding(name, slot, attributes);
@@ -528,6 +570,8 @@ public sealed partial class Variables
             if (!enabled) return;
             slot = new AttributeSlot();
         }
+        if ((attribute & BindingAttributes.Exported) != 0)
+            VisibleShellState?.InvalidateExportEnvironment();
         StoreBinding(name, slot, enabled ? slot.Attributes | attribute : slot.Attributes & ~attribute);
     }
 

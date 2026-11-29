@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preserve cached `BASH_COMMAND` exports through dynamic reads.
 - Preserve `BASH_COMMAND` projection when converting the binding to a nameref.
 - Preserve the stored `BASH_COMMAND` operand for integer append and exports.
 - Restore `BASH_COMMAND` across loaded readers and evaluate direct integer assignments to it.

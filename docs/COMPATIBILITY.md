@@ -2000,8 +2000,10 @@ Ordinary reads, namerefs and named declaration inspection share the dynamic
 scalar. Direct assignment and `for` iteration with `-i` evaluate the selected
 arithmetic expression. Integer append uses the last stored operand, which a
 dynamic read refreshes to the command it observes. Environment construction
-uses the stored value. Unsetting the scalar removes the projection and permits
-ordinary reassignment.
+uses the stored value for its first export and preserves the cached value
+through subsequent reads under the GNU Bash 5.2.21 Linux profile. Assignment
+refreshes the exported value. Unsetting the scalar removes the projection
+and permits ordinary reassignment.
 `declare -n` on the dynamic binding preserves command projection. A read
 refreshes the stored reference target, and an ordinary assignment follows that
 stored target. Named declarations display the live spelling. `declare +n`
