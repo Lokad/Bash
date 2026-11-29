@@ -48,7 +48,7 @@ public sealed partial class Evaluation
         if (option.Diagnostic && !silent && variables.GetoptsDiagnosticsEnabled)
         {
             var text = option.Outcome == GetoptsOutcome.Missing ? "option requires an argument -- " : "illegal option -- ";
-            await WriteDiagnosticUnlessStderrClosedAsync([variables.ArgumentZero.IsEmpty ? command : variables.ArgumentZero],
+            await WriteDiagnosticUnlessStderrClosedAsync([variables.AssignedArgumentZero ?? command],
                 [ShellValue.FromText(text), ShellValue.FromByte(option.Flag)], diagnostics).ConfigureAwait(false);
         }
 

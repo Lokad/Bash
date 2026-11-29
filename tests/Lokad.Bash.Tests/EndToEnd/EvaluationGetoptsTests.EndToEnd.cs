@@ -628,6 +628,35 @@ public sealed class EvaluationGetoptsTestsEndToEnd
         Assert.Equal(diagnostics, result.StdErr);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Getopts_PreservesAnExplicitlyEmptyDiagnosticName(bool prepared)
+    {
+        const string script = """
+            bash -c '
+                marker=temp getopts a opt -za
+                printf "<%s:%s:%s:%s>" "$?" "$opt" "$OPTIND" "${OPTARG-unset}"
+                getopts a opt -za
+                printf "<%s:%s:%s:%s>" "$?" "$opt" "$OPTIND" "${OPTARG-unset}"
+                OPTIND=1
+                captured=$(getopts a: opt -a; printf "<%s:%s:%s:%s>" "$?" "$opt" "$OPTIND" "${OPTARG-unset}")
+                printf "%s" "$captured"
+            ' ''
+            """;
+
+        await using var host = new TestHost();
+        using var owner = host.MemoryBudget.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<0:?:1:unset><0:a:2:unset><0:?:2:unset>", host.StandardOutput.TextContent);
+        Assert.Equal(": illegal option -- z\n: option requires an argument -- a\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task Evaluation_GetoptsBuiltin_PromotesPrefixedOutputVariables()
     {

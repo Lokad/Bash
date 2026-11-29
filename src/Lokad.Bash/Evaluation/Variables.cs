@@ -67,7 +67,7 @@ public sealed partial class Variables
     /// <summary>
     /// Holds the shell name used for $0 expansion.
     /// </summary>
-    private ShellValue _argumentZero = ShellValue.Empty;
+    private ShellValue? _argumentZero;
     // A file reader's $0 names the script. The prompt keeps the shell invocation name.
     private ShellValue? _shellInvocationName;
     private int _bindingCapacity;
@@ -97,10 +97,11 @@ public sealed partial class Variables
             // for full child-snapshot admission, without charging that borrowed frame twice.
             var inherited = _commandSource?.Variables.EstimatedMemoryBytes
                 ?? PositionalMemoryBytes;
-            if (_commandSource is null || !_argumentZero.Bytes.Equals(_commandSource.Variables._argumentZero.Bytes))
-                inherited = checked(inherited + EstimateValueBytes(_argumentZero));
+            var argumentZero = ArgumentZero;
+            if (_commandSource is null || !argumentZero.Bytes.Equals(_commandSource.Variables.ArgumentZero.Bytes))
+                inherited = checked(inherited + EstimateValueBytes(argumentZero));
             if (_shellInvocationName is { } shellName && !shellName.Bytes.Equals(DefaultShellName.Bytes)
-                && !shellName.Bytes.Equals(_argumentZero.Bytes)
+                && !shellName.Bytes.Equals(argumentZero.Bytes)
                 && (_commandSource is null || !shellName.Bytes.Equals(_commandSource.Variables.ShellName.Bytes)))
                 inherited = checked(inherited + EstimateValueBytes(shellName));
             var separators = _commandSource is { } source
@@ -294,7 +295,7 @@ public sealed partial class Variables
     internal IReadOnlyCollection<BindingName> ReadonlyNames { get; }
     internal ShellValue ArgumentZero
     {
-        get => _argumentZero;
+        get => _argumentZero ?? ShellValue.Empty;
         set
         {
             _argumentZero = value;
@@ -302,6 +303,9 @@ public sealed partial class Variables
             _savedLocalBindings?.RefreshSavedMemory();
         }
     }
+
+    // Diagnostics can distinguish an unnamed reader from an explicitly empty $0.
+    internal ShellValue? AssignedArgumentZero => _argumentZero;
 
     internal ShellValue ShellName => _shellInvocationName ?? DefaultShellName;
 
