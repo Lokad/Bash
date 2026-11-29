@@ -7,6 +7,20 @@ namespace Lokad.Bash.Tests.EndToEnd;
 
 public sealed class CompoundArrayAssignmentTestsEndToEnd
 {
+    [Fact]
+    public Task InferredAssociativeDeclarationGroupsTheSurvivingExpandedFields()
+    {
+        const string script = """
+            declare -A a
+            seed='first value'
+            declare a=($seed)
+            printf '<%s>' "${a[first]-missing}"
+            declare a=($missing [key]=ready)
+            printf '<%s>' "${a[key]-missing}"
+            """;
+        return AssertBothEntryPointsAsync(script, 0, "<value><ready>", "");
+    }
+
     [Theory]
     [InlineData("declare -ai a=(\n[1]=1/0\n)", "")]
     [InlineData("declare -Ai 'a=([first]=2 [bad]=1/0)'", "")]

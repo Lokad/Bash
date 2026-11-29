@@ -74,6 +74,45 @@ public sealed partial class Evaluation
         await WriteTraceAsync(record, scope).ConfigureAwait(false);
     }
 
+    private async Task TraceExpandedCompoundAssignmentAsync(AssignmentWord assignment,
+        IReadOnlyList<ExpandedArrayItem> items, AssignmentContext context, ScopedEvaluation scope)
+    {
+        using var record = new ByteMemoryBuilder(0, Memory.Budget);
+        record.Append(assignment.Target.Bytes);
+        record.Append(assignment.Operator == AssignmentOperator.Append ? "+=("u8 : "=("u8);
+        for (var index = 0; index < items.Count; index++)
+        {
+            CheckCancellation();
+            if (index != 0)
+                record.Append((byte)' ');
+            var item = items[index];
+            if (item.Shape is ExpandedArrayItemShape.Pair or ExpandedArrayItemShape.KeyWithoutValue)
+            {
+                AppendField(item.ExpandedSubscript);
+                if (item.Shape == ExpandedArrayItemShape.KeyWithoutValue)
+                    continue;
+                record.Append((byte)' ');
+            }
+            else if (item.Subscript.HasValue)
+            {
+                record.Append((byte)'[');
+                AppendField(item.ExpandedSubscript);
+                record.Append(item.Operator == AssignmentOperator.Append ? "]+="u8 : "]="u8);
+            }
+            AppendField(item.Value);
+        }
+        record.Append((byte)')');
+        await WriteTraceAsync(record, scope).ConfigureAwait(false);
+
+        void AppendField(ShellValue field)
+        {
+            if (context == AssignmentContext.QuotedIndexedDeclaration)
+                record.Append(field.Bytes);
+            else if (!ShellArgumentEscaping.TryAppendBashSingleQuoted(record, field.Bytes.Span))
+                throw new ByteMemoryBuilder.LimitExceededException();
+        }
+    }
+
     private async Task TraceCaseAsync(Word subject, ScopedEvaluation scope)
     {
         using var record = new ByteMemoryBuilder(0, Memory.Budget);

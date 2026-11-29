@@ -82,6 +82,90 @@ public sealed class EvaluationTraceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task CompoundDeclarationTracesExpandedOperandsBeforeApplyingThem(bool prepared)
+    {
+        const string script = """
+            items=(old)
+            i=0
+            PS4='[${items[0]}:$i] '
+            set -x
+            declare -ai items=([i++]="$(printf once >>marks; printf '2+3')") 2>trace
+            printf '<%s><%s>' "${items[0]}" "$i"
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("once", host.ReadFile("/marks"));
+        Assert.Empty(host.ReadFile("/trace"));
+        Assert.Equal("<5><1>", host.StandardOutput.TextContent);
+        Assert.Equal("[[old:0] printf once\n[[old:0] printf 2+3\n[old:0] items=(['i++']='2+3')\n"
+            + "[5:1] declare -ai items\n[5:1] printf '<%s><%s>' 5 1\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompoundTraceDistinguishesOmittedAndSuppliedAssociativeValues(bool prepared)
+    {
+        const string script = """
+            set -x
+            declare -A omitted=(key)
+            declare -A supplied=(key '')
+            printf '<%s><%s>' "${omitted[key]-missing}" "${supplied[key]-missing}"
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("<><>", host.StandardOutput.TextContent);
+        Assert.Equal("+ omitted=('key')\n+ declare -A omitted\n+ supplied=('key' '')\n"
+            + "+ declare -A supplied\n+ printf '<%s><%s>' '' ''\n", host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompoundTraceKeepsRejectedAssociativeWordWithoutExpandingIt(bool prepared)
+    {
+        const string script = """
+            set -x
+            declare -A a=([key]=one "$(printf once >>seen; printf bare)" [end]=two)
+            printf '<%s>' "${a[end]}"
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("<two>", host.StandardOutput.TextContent);
+        Assert.False(await EndToEndHarness.FileExistsAsync(host, "/seen"));
+        Assert.Equal("+ a=(['key']='one' '\"$(printf once >> seen; printf bare)\"' ['end']='two')\n"
+            + "line 2: a: '\"$(printf once >> seen; printf bare)\"': must use subscript when assigning associative array\n"
+            + "+ declare -A a\n+ printf '<%s>' two\n", host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TerminalCompoundTraceStopsBeforePublishingItems(bool prepared)
+    {
+        const string script = """
+            count=0
+            rows=(ready)
+            a=(old)
+            PS4='${rows[count++]:?stop} '
+            trap 'printf "exit:<%s><%s>" "${a[0]}" "$count"' EXIT
+            set -x
+            set -e; declare -a a=(new); printf unreached
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(1, await RunAsync(script, host, prepared));
+        Assert.Equal("exit:<old><2>", host.StandardOutput.TextContent);
+        Assert.Equal("ready set -e\nline 7: rows[count++]: stop\n", host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task TracePrefixUsesPriorStatusAndExpandsWithClosedStderr(bool prepared)
     {
         const string script = """

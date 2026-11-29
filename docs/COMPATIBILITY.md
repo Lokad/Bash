@@ -314,8 +314,13 @@ that binding. Direct assignments and expanded declarations append each
 entry before expanding the next key and value. An empty associative key
 reports the reached item and skips its value expansion in those forms.
 Parser-recognized declarations expand their operands before applying
-items or diagnosing an empty key. An errexit failure abandons a staged
-replacement and keeps earlier writes to an append target.
+items or diagnosing an empty key. An explicit associative declaration
+preserves an unsubscripted word in a bracketed initializer for the
+assignment diagnostic, without expanding it. An inferred associative
+declaration uses indexed word expansion, then uses the first surviving
+word to select bracketed items or alternating keys and values.
+An errexit failure abandons a staged replacement and keeps earlier
+writes to an append target.
 
 `declare`, `typeset`, `local`, `export`, and `readonly` report usage after an
 unrecognized leading option. A reached `--help` writes the command's synopsis
@@ -995,6 +1000,11 @@ Scalar assignment operands to `export` and `readonly` emit a separate record
 before attempting the assignment. This record uses the builtin's active
 redirections and temporary bindings. An invalid identifier or an explicit
 array-kind option skips this scalar assignment record.
+Parser-recognized compound declaration operands have their own trace
+record before item assignment and before the builtin invocation record.
+It contains the expanded operand spellings, including unevaluated indexed
+selector expressions and the distinction between omitted and empty
+associative pair values.
 `BASH_XTRACEFD` selects a logical descriptor instead. Invalid selections
 report a diagnostic and keep the previous selection. Unsetting the binding
 closes the selected descriptor and restores default routing.

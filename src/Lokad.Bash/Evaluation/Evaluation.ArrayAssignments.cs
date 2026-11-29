@@ -17,14 +17,15 @@ public sealed partial class Evaluation
         if (kind == ArrayKind.Associative)
             return await ApplyAssociativeInitializerAsync(target, operation, scope, publicationScope, sourceName,
                 initializeReadonly, retainArrayNameref: false, accept => VisitAssociativeInitializerAsync(target.Name, items, context, scope,
-                    prepareDeclaration: false, accept)).ConfigureAwait(false);
+                    itemMemory: null, accept)).ConfigureAwait(false);
 
         using var itemMemory = items.Count == 0 ? null : new MemoryCapacity(Memory.Budget, 0);
         IReadOnlyList<ExpandedArrayItem>? expanded = itemMemory is null ? []
             : await ExpandCompoundArrayItemsAsync(target.Name, items, kind, operation, context, scope, itemMemory)
                 .ConfigureAwait(false);
         return expanded != null && await ApplyCompoundArrayItemsAsync(target.Name, operation, kind, expanded,
-            scope, publicationScope, target.Owner, sourceName, initializeReadonly, retainArrayNameref: false).ConfigureAwait(false);
+            scope, publicationScope, target.Owner, sourceName, initializeReadonly,
+            retainArrayNameref: false, groupAssociativeWords: false).ConfigureAwait(false);
     }
 
     /// <summary>Expands compound operands against the old binding, before replacement starts.</summary>
@@ -36,7 +37,7 @@ public sealed partial class Evaluation
         var expanded = new List<ExpandedArrayItem>();
         if (kind == ArrayKind.Associative)
         {
-            if (!await VisitAssociativeInitializerAsync(name, items, context, scope, prepareDeclaration: true, StageItem)
+            if (!await VisitAssociativeInitializerAsync(name, items, context, scope, itemMemory, StageItem)
                     .ConfigureAwait(false))
                 return null;
         }
@@ -177,7 +178,7 @@ public sealed partial class Evaluation
     /// <summary>Expands one associative key and its value in initializer order.</summary>
     private async Task<bool> VisitAssociativeInitializerAsync(
         BindingName name, IReadOnlyList<CompoundArrayItem> items, AssignmentContext context, ScopedEvaluation scope,
-        bool prepareDeclaration, Func<ExpandedArrayItem, ValueTask<bool>> accept)
+        MemoryCapacity? itemMemory, Func<ExpandedArrayItem, ValueTask<bool>> accept)
     {
         // Direct assignments also classify malformed bracket words as explicit items.
         var explicitItems = items.Count != 0 && (context == AssignmentContext.Declaration
@@ -191,8 +192,22 @@ public sealed partial class Evaluation
             var element = explicitItems ? item.Element : null;
             if (explicitItems && element == null)
             {
-                await ReportExpansionDiagnosticAsync(name.ToValue(), ShellValue.FromText("must use subscript when assigning associative array"))
-                    .ConfigureAwait(false);
+                if (itemMemory == null)
+                {
+                    await ReportExpansionDiagnosticAsync(name.ToValue(), ShellValue.FromText("must use subscript when assigning associative array"))
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    // A declaration preserves the spelling without expanding an unsubscripted item.
+                    using var spelling = new ByteMemoryBuilder(0, itemMemory);
+                    if (!FunctionDefinitionFormatter.TryAppendWordDisplay(item.Word, spelling, Memory.Budget, _cancellationToken))
+                        throw new ByteMemoryBuilder.LimitExceededException();
+                    if (!await accept(new ExpandedArrayItem(null, ShellValue.Empty, ShellValue.FromBytes(spelling.DetachSnapshot()),
+                            AssignmentOperator.Replace, PrefixWithElementZero: false) { Shape = ExpandedArrayItemShape.UnsubscriptedWord })
+                            .ConfigureAwait(false))
+                        return false;
+                }
                 continue;
             }
             var key = element is { } explicitElement
@@ -202,7 +217,7 @@ public sealed partial class Evaluation
                 : await ExpandValueAsync(item.Word).ConfigureAwait(false);
             if (_state.HasPendingExpansionError)
                 return false;
-            if (key.IsEmpty && !prepareDeclaration)
+            if (key.IsEmpty && itemMemory == null)
             {
                 await ReportEmptyAssociativeKeyAsync(item.Word, scope).ConfigureAwait(false);
                 if (_state.HasPendingExpansionError)
@@ -215,7 +230,10 @@ public sealed partial class Evaluation
             if (_state.HasPendingExpansionError || !await accept(new ExpandedArrayItem(
                     element?.Subscript ?? ShellSource.FromBytes(key.Bytes), key, value,
                     element?.Operator ?? AssignmentOperator.Replace, PrefixWithElementZero: false)
-                { IsAssociativePair = !explicitItems }).ConfigureAwait(false))
+                {
+                    Shape = explicitItems ? ExpandedArrayItemShape.Element
+                        : valueWord == null ? ExpandedArrayItemShape.KeyWithoutValue : ExpandedArrayItemShape.Pair
+                }).ConfigureAwait(false))
                 return false;
         }
         return true;
@@ -343,7 +361,7 @@ public sealed partial class Evaluation
     private async Task<bool> ApplyCompoundArrayItemsAsync(
         BindingName name, AssignmentOperator operation, ArrayKind kind, IReadOnlyList<ExpandedArrayItem> expanded,
         ScopedEvaluation scope, ScopedEvaluation publicationScope, Variables targetVariables, BindingName sourceName,
-        bool initializeReadonly, bool retainArrayNameref)
+        bool initializeReadonly, bool retainArrayNameref, bool groupAssociativeWords)
     {
         if (kind == ArrayKind.Associative)
         {
@@ -413,13 +431,30 @@ public sealed partial class Evaluation
 
         async Task<bool> VisitPreparedItemsAsync(Func<ExpandedArrayItem, ValueTask<bool>> accept)
         {
-            foreach (var item in expanded)
+            // Inferred associative bindings classify the first surviving word after indexed expansion.
+            var pairs = groupAssociativeWords && expanded.Count != 0 && expanded[0].Subscript == null;
+            for (var index = 0; index < expanded.Count; index += pairs ? 2 : 1)
             {
                 CheckCancellation();
+                var item = expanded[index];
+                if (pairs)
+                {
+                    var key = Flatten(item);
+                    var hasValue = index + 1 < expanded.Count;
+                    var value = hasValue ? Flatten(expanded[index + 1]) : ShellValue.Empty;
+                    item = new ExpandedArrayItem(ShellSource.FromBytes(key.Bytes), key, value,
+                        AssignmentOperator.Replace, PrefixWithElementZero: false)
+                    { Shape = hasValue ? ExpandedArrayItemShape.Pair : ExpandedArrayItemShape.KeyWithoutValue };
+                }
+                else if (groupAssociativeWords && item.Subscript == null)
+                    item = item with { Shape = ExpandedArrayItemShape.UnsubscriptedWord };
                 if (!await accept(item).ConfigureAwait(false))
                     return false;
             }
             return true;
+
+            ShellValue Flatten(ExpandedArrayItem item) => item.Subscript == null ? item.Value
+                : FlattenCompoundArrayItem(item.ExpandedSubscript, item.Value, item.Operator);
         }
     }
 
@@ -446,6 +481,15 @@ public sealed partial class Evaluation
 
         async ValueTask<bool> AcceptAsync(ExpandedArrayItem item)
         {
+            if (item.Shape == ExpandedArrayItemShape.UnsubscriptedWord)
+            {
+                using var spelling = new ByteMemoryBuilder(0, Memory.Budget);
+                if (!ShellArgumentEscaping.TryAppendBashSingleQuoted(spelling, item.Value.Bytes.Span))
+                    throw new ByteMemoryBuilder.LimitExceededException();
+                await ReportCommandDiagnosticAsync([name.ToValue(), ShellValue.FromText(": "), ShellValue.FromBytes(spelling.ToMemory())],
+                    [ShellValue.FromText("must use subscript when assigning associative array")], scope).ConfigureAwait(false);
+                return true;
+            }
             if (!AssociativeArrayKey.TryCreate(item.ExpandedSubscript, out var key))
             {
                 await ReportPreparedEmptyKeyAsync(item).ConfigureAwait(false);
@@ -475,7 +519,7 @@ public sealed partial class Evaluation
         {
             // Declaration preparation quotes the expanded operands before the binding phase.
             using var spelling = new ByteMemoryBuilder(0, Memory.Budget);
-            if (item.IsAssociativePair)
+            if (item.Shape is ExpandedArrayItemShape.Pair or ExpandedArrayItemShape.KeyWithoutValue)
                 spelling.Append("''"u8);
             else
             {
@@ -510,6 +554,8 @@ public sealed partial class Evaluation
         return ReportCommandDiagnosticAsync(item, [ShellValue.FromText(message)], scope);
     }
 
+    private enum ExpandedArrayItemShape : byte { Element, Pair, KeyWithoutValue, UnsubscriptedWord }
+
     private readonly record struct ExpandedArrayItem(
         ShellSource? Subscript,
         ShellValue ExpandedSubscript,
@@ -517,6 +563,6 @@ public sealed partial class Evaluation
         AssignmentOperator Operator,
         bool PrefixWithElementZero)
     {
-        internal bool IsAssociativePair { get; init; }
+        internal ExpandedArrayItemShape Shape { get; init; }
     }
 }

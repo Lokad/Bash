@@ -61,26 +61,27 @@ public sealed partial class Evaluation
                     VariableBinding? globalDeclaration = null;
                     var resolved = SelectTarget(out var name, out var targetVariables, out var targetLocal, out var targetReference);
                     var kind = SelectKind();
+                    var initializerContext = compoundGlobal && kind == ArrayKind.Indexed && targetVariables.AssociativeArrays.ContainsKey(name)
+                        ? AssignmentContext.QuotedIndexedDeclaration : AssignmentContext.Declaration;
                     using var itemMemory = items.Count == 0 ? null : new MemoryCapacity(Memory.Budget, 0);
                     IReadOnlyList<ExpandedArrayItem> expanded = [];
+                    var groupAssociativeWords = false;
                     if (itemMemory != null)
                     {
                         if (!await AwaitWordExpansionAsync(ValidateCompoundInitializerCapturesAsync(items, scope)).ConfigureAwait(false))
                             break;
-                        var context = compoundGlobal && kind == ArrayKind.Indexed && targetVariables.AssociativeArrays.ContainsKey(name)
-                            ? AssignmentContext.QuotedIndexedDeclaration : AssignmentContext.Declaration;
+                        // Without an explicit associative option, Bash expands declaration items as indexed words.
+                        var expansionKind = compoundArrayKind == ArrayAssignmentKind.Auto ? ArrayKind.Indexed : kind;
                         var expandedItems = await AwaitWordExpansionAsync(ExpandCompoundArrayItemsAsync(
-                            name, items, kind, assignment.Operator, context, scope, itemMemory))
+                            name, items, expansionKind, assignment.Operator, initializerContext, scope, itemMemory))
                             .ConfigureAwait(false);
                         if (expandedItems == null)
                             break;
 
                         // RHS defaults can initialize a nameref. Bind after expansion without replaying its effects.
                         resolved = SelectTarget(out name, out targetVariables, out targetLocal, out targetReference);
-                        var expansionKind = kind;
                         kind = SelectKind();
-                        if (expansionKind != kind && kind == ArrayKind.Associative)
-                            await ReclassifyAssociativeItemsAsync(expandedItems).ConfigureAwait(false);
+                        groupAssociativeWords = expansionKind != kind && kind == ArrayKind.Associative;
                         expanded = expandedItems;
                     }
 
@@ -179,9 +180,13 @@ public sealed partial class Evaluation
                             ApplyCompoundAttributes(owner, arrayName, setCompoundTransforms);
 
                         if (!rejectsElementReference || !declared)
+                        {
+                            if (!await TraceInitializerAsync().ConfigureAwait(false))
+                                break;
                             await ReportAssignmentTargetFailureAsync(assignment.Target.ToValue(),
                                     memberAssignment || rejectsElementReference ? "cannot assign list to array member" : "readonly variable", scope)
                                 .ConfigureAwait(false);
+                        }
                         else
                         {
                             var element = targetReference.ToValue(Memory);
@@ -252,17 +257,20 @@ public sealed partial class Evaluation
                             break;
                         }
                         ApplyCompoundAttributes(owner, baseName, setCompoundTransforms);
-                        if (targetVariables.IsReadonlyBinding(name))
-                        {
-                            await ReportAssignmentTargetFailureAsync(declaredValue, "readonly variable", scope).ConfigureAwait(false);
-                            break;
-                        }
                     }
                     else
                         ApplyCompoundAttributes(targetVariables, name, setCompoundTransforms);
+                    if (!await TraceInitializerAsync().ConfigureAwait(false))
+                        break;
+                    if (writesLiteralGlobal && targetVariables.IsReadonlyBinding(name))
+                    {
+                        await ReportAssignmentTargetFailureAsync(declaredValue, "readonly variable", scope).ConfigureAwait(false);
+                        break;
+                    }
                     var appliedItems = await AwaitWordExpansionAsync(ApplyCompoundArrayItemsAsync(
                             name, assignment.Operator, kind, expanded, scope, scope, targetVariables, declaredName,
-                            initializeReadonly: initializesReadonlyNameref, retainArrayNameref: retainsArrayNameref)).ConfigureAwait(false);
+                            initializeReadonly: initializesReadonlyNameref, retainArrayNameref: retainsArrayNameref, groupAssociativeWords))
+                        .ConfigureAwait(false);
                     if (initializesLocalNameref && !_state.LocalVariableInheritance && targetVariables.GetArrayMetadata(name) != null)
                     {
                         // The array keeps its cells and carries the nameref attribute on the same slot.
@@ -280,6 +288,13 @@ public sealed partial class Evaluation
                     // apply the ordinary named declaration there without repeating the initializer.
                     var applied = compoundGlobal == options.Global && compoundArrayKind == options.ArrayKind;
                     AddAssignment(new PreparedDeclarationOperand(declaredValue, null, assignment.Operator, CompoundApplied: applied));
+
+                    async ValueTask<bool> TraceInitializerAsync()
+                    {
+                        if (Tracing)
+                            await TraceExpandedCompoundAssignmentAsync(assignment, expanded, initializerContext, scope).ConfigureAwait(false);
+                        return !HasPendingExpansionError;
+                    }
 
                     bool SelectTarget(out BindingName targetName, out Variables variables, out bool isLocal,
                         out VariableReference targetReference)
@@ -342,39 +357,6 @@ public sealed partial class Evaluation
                         _ => (!local || targetLocal || inherit) && targetVariables.AssociativeArrays.ContainsKey(name)
                             ? ArrayKind.Associative : ArrayKind.Indexed,
                     };
-
-                    async Task ReclassifyAssociativeItemsAsync(List<ExpandedArrayItem> expandedItems)
-                    {
-                        // Write only into the consumed prefix. The unread items keep their original order.
-                        var retained = 0;
-                        if (items.Count > 0 && items[0].Element != null)
-                        {
-                            for (var itemIndex = 0; itemIndex < expandedItems.Count; itemIndex++)
-                            {
-                                CheckCancellation();
-                                var item = expandedItems[itemIndex];
-                                if (item.Subscript != null)
-                                    expandedItems[retained++] = item;
-                                else
-                                    await ReportExpansionDiagnosticAsync(name.ToValue(), ShellValue.FromText("must use subscript when assigning associative array")).ConfigureAwait(false);
-                            }
-                        }
-                        else
-                        {
-                            for (var itemIndex = 0; itemIndex < expandedItems.Count; itemIndex += 2)
-                            {
-                                CheckCancellation();
-                                var key = Flatten(expandedItems[itemIndex]);
-                                var value = itemIndex + 1 < expandedItems.Count ? Flatten(expandedItems[itemIndex + 1]) : ShellValue.Empty;
-                                expandedItems[retained++] = new ExpandedArrayItem(ShellSource.FromBytes(key.Bytes),
-                                    key, value, AssignmentOperator.Replace, PrefixWithElementZero: false) { IsAssociativePair = true };
-                            }
-                        }
-                        expandedItems.RemoveRange(retained, expandedItems.Count - retained);
-
-                        ShellValue Flatten(ExpandedArrayItem item) => item.Subscript == null ? item.Value
-                            : FlattenCompoundArrayItem(item.ExpandedSubscript, item.Value, item.Operator);
-                    }
                 }
                 else if (WordExpansion.ExpandBraceAlternatives(word, scope) is { } alternatives)
                 {

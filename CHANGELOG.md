@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Trace expanded compound declaration operands and preserve their
+  associative field grouping and assignment diagnostics.
 - Trace reached scalar assignments inside `export` and `readonly`, including
   their active redirections and temporary bindings.
 - Support prompt expansion through the `@P` parameter transformation.
