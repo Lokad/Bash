@@ -39,7 +39,8 @@ internal enum ShellOption
     CdableVariables = 16777216,
     ExecFail = 33554432,
     ExtendedQuotes = 67108864,
-    VarRedirClose = 134217728
+    VarRedirClose = 134217728,
+    LastPipe = 268435456
 }
 
 internal static class ShellOptions
@@ -80,6 +81,7 @@ internal static class ShellOptions
         new(ShellValue.FromText("globskipdots"), ShellOption.GlobSkipDots),
         new(ShellValue.FromText("globstar"), ShellOption.Globstar),
         new(ShellValue.FromText("inherit_errexit"), ShellOption.InheritErrexit),
+        new(ShellValue.FromText("lastpipe"), ShellOption.LastPipe),
         new(ShellValue.FromText("localvar_inherit"), ShellOption.LocalVariableInheritance),
         new(ShellValue.FromText("nocaseglob"), ShellOption.NoCaseGlob),
         new(ShellValue.FromText("nocasematch"), ShellOption.NoCaseMatch),

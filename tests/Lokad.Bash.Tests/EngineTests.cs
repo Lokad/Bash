@@ -1211,10 +1211,13 @@ public class EngineTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task PipelineFailureStopsSiblingAndPreservesItsCause(bool prepared, bool failDuringClose)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public async Task PipelineFailureStopsSiblingAndPreservesItsCause(bool prepared, bool failDuringClose, bool lastpipe)
     {
         var failure = new InvalidOperationException("Synthetic stage failure.");
         var readEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1254,7 +1257,10 @@ public class EngineTests
         host.EnqueueCloseDescriptor();
         if (!failDuringClose)
             host.EnqueueCloseDescriptor();
-        var script = failDuringClose ? "read -n1 value | :" : "read -n1 value | fault 2>diagnostic";
+        var readsLast = lastpipe && !failDuringClose;
+        var script = failDuringClose ? "read -n1 value | :"
+            : readsLast ? "fault 2>diagnostic | read -n1 value" : "read -n1 value | fault 2>diagnostic";
+        if (lastpipe) script = "shopt -s lastpipe\n" + script;
         var running = prepared
             ? new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, emergency.Token)
             : BashScript.RunAsync(host, script, EvaluationOptions.Default, emergency.Token);
@@ -1266,7 +1272,7 @@ public class EngineTests
             await readCanceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(running.IsCompleted);
             Assert.True(memory.ReservedBytes > 0);
-            Assert.DoesNotContain(pipe.Write, host.ClosedDescriptors);
+            Assert.DoesNotContain(readsLast ? pipe.Read : pipe.Write, host.ClosedDescriptors);
         }
         finally
         {
@@ -1288,8 +1294,10 @@ public class EngineTests
         Assert.Equal(0, memory.ReservedBytes);
     }
 
-    [Fact]
-    public async Task PipelinePreservesCallerCancellationTokenAfterTheStagesSettle()
+    [Theory]
+    [InlineData(": | read -n1 value")]
+    [InlineData("shopt -s lastpipe; : | read -n1 value")]
+    public async Task PipelinePreservesCallerCancellationTokenAfterTheStagesSettle(string script)
     {
         using var cancellation = new CancellationTokenSource();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1306,7 +1314,7 @@ public class EngineTests
         host.EnqueuePipeDescriptors(pipe);
         host.EnqueueCloseDescriptor();
         host.EnqueueCloseDescriptor();
-        var running = BashScript.RunAsync(host, ": | read -n1 value", EvaluationOptions.Default, cancellation.Token);
+        var running = BashScript.RunAsync(host, script, EvaluationOptions.Default, cancellation.Token);
         try { await entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
         finally { await cancellation.CancelAsync(); }
 
@@ -1316,6 +1324,49 @@ public class EngineTests
         Assert.Equal(2, host.ClosedDescriptors.Count);
         Assert.Contains(pipe.Read, host.ClosedDescriptors);
         Assert.Contains(pipe.Write, host.ClosedDescriptors);
+    }
+
+    [Fact]
+    public async Task CallerPipelineStageClosesUnusedInputWhileTheProducerIsPending()
+    {
+        var pipe = new PipeDescriptors(new FileDescriptor(10), new FileDescriptor(11));
+        var write = new TaskCompletionSource<DescriptorWriteResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var inputClose = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        var host = new TestOperationVisitor([])
+        {
+            MemoryBudget = owner,
+            BeforeAppend = (descriptor, _) =>
+            {
+                if (descriptor == pipe.Write) writeEntered.TrySetResult();
+            },
+            BeforeDescriptorClose = descriptor =>
+            {
+                if (descriptor == pipe.Read) inputClose.TrySetResult();
+            }
+        };
+        host.EnqueuePipeDescriptors(pipe);
+        host.EnqueueAppendTask(write.Task);
+        host.EnqueueCloseDescriptor();
+        host.EnqueueCloseDescriptor();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        var running = BashScript.RunAsync(host, "shopt -s lastpipe; printf value | :", EvaluationOptions.Default, deadline.Token);
+        try
+        {
+            await writeEntered.Task.WaitAsync(deadline.Token);
+            await inputClose.Task.WaitAsync(deadline.Token);
+            Assert.Equal([pipe.Read], host.ClosedDescriptors);
+            Assert.False(running.IsCompleted);
+        }
+        finally { write.TrySetResult(DescriptorWriteResult.Open); }
+
+        Assert.Equal(0, (await running).ExitCode);
+        Assert.Equal([pipe.Read, pipe.Write], host.ClosedDescriptors);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Fact]

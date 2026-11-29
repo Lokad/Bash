@@ -105,8 +105,9 @@ Resolved stack entries retain encoded paths for `PWD`, `DIRSTACK`, stack
 listings and numeric tilde expansion.
 The indexed binding reads the existing stack without creating a sparse copy.
 Argument and loop expansion materialize their own values before running later
-operands or commands. Subshells and pipeline stages bind to their own directory
-state. Isolated input redirections detach the reached binding.
+operands or commands. Subshells and isolated pipeline stages bind to their own
+directory state. With `lastpipe`, the final stage uses the caller's bindings.
+Isolated input redirections detach the reached binding.
 Array-reader writes copy their record bytes before replacing saved entries.
 Callback input retains displaced entries until the reader commits. Rollback
 restores the reader's writes while preserving independent callback edits.
@@ -639,7 +640,11 @@ closing early is distinct from a write failure.
 An exceptional stage failure requests cancellation from the other stages while
 their cleanup is still active. The first reported failure survives cancellation
 and cleanup. The dispatcher waits for all stages and their endpoint closes before
-returning. Ordinary shell exit statuses still settle independently.
+returning. Ordinary shell exit statuses still settle independently. A final
+stage running in the caller uses the same operation stream as other stages.
+Its temporary input mapping restores stdin on departure. A live alias can
+retain the pipe reader in the caller and the ordinary descriptor owner closes
+it at the end of its lifetime.
 Capture settlement preserves a reader failure, a producer failure that canceled
 the read, or a rejected read outcome through cancellation callbacks and producer
 cleanup. The dispatcher awaits the producer's endpoint close before completing

@@ -947,7 +947,7 @@ during application, preserving any changes already applied. After `-`,
 `--`, or the first positional operand, `--help` is a positional argument.
 
 `shopt` inspects and changes `cdable_vars`, `dotglob`, `execfail`, `extquote`, `failglob`, `globskipdots`, `globstar`,
-`inherit_errexit`, `localvar_inherit`, `nocaseglob`, `nocasematch`, `nullglob`,
+`inherit_errexit`, `lastpipe`, `localvar_inherit`, `nocaseglob`, `nocasematch`, `nullglob`,
 `patsub_replacement`, `promptvars`, `shift_verbose`, `sourcepath`,
 `varredir_close`, and `xpg_echo`.
 `-p` prints reusable settings and `-q` suppresses listing output.
@@ -964,6 +964,15 @@ variable keeps its value, and an independently preserved alias can still use
 the underlying handle. Direct `exec` and `command exec` can preserve the
 redirections. The option defaults to off and is selected at redirection setup.
 Changes inside a function persist after `local -` restores saved options.
+
+`shopt -s lastpipe` runs the final stage of a foreground pipeline in the
+reached shell. Earlier stages and authored subshell bodies remain isolated.
+The final stage can change shell bindings, positional parameters, functions
+and the working directory. `return` and `exit` use the reached shell's
+control flow. `break` and `continue` also publish the pipeline's status.
+The stage temporarily uses the pipe as stdin, and `exec` can preserve an
+alias independently of stdin restoration. The option defaults to off and
+persists after a function returns through `local -`.
 
 `set -n` enables `noexec` after applying the reached builtin's options. Later
 commands skip execution, including expansion and redirection setup. Streamed

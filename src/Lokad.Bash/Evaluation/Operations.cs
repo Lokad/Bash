@@ -271,12 +271,12 @@ public sealed class RunCommand(
     }
 }
 
-/// <summary>One isolated evaluator participating in a streaming pipeline.</summary>
+/// <summary>One independently driven stage participating in a streaming pipeline.</summary>
 public sealed record PipelineEvaluationStage(
     Evaluation Evaluation,
     IReadOnlyList<FileDescriptor> DescriptorsToClose);
 
-/// <summary>Requests concurrent execution of at least two isolated pipeline-stage evaluators.</summary>
+/// <summary>Requests concurrent execution of at least two pipeline stages.</summary>
 public sealed class RunPipelineEvaluations(
     TaskCompletionSource<IReadOnlyList<int>> tcs,
     IReadOnlyList<PipelineEvaluationStage> stages) : EvaluationOperation<IReadOnlyList<int>>(tcs)

@@ -6,6 +6,64 @@ namespace Lokad.Bash.Tests.EndToEnd;
 
 public sealed class EvaluationPipelineTestsEndToEnd
 {
+    [Fact]
+    public async Task LastpipeSharesCallerBindingsAcrossNestedPipelines()
+    {
+        const string script = """
+            shopt -s lastpipe
+            { left=private; printf 'outer\n'; } | {
+                IFS= read -r first
+                printf 'inner\n' | IFS= read -r second
+                set -- held
+            }
+            printf '%s:%s:%s:%s' "${left-unset}" "$first" "$second" "$1"
+            """;
+        await using var host = new TestHost();
+        var result = await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("unset:outer:inner:held", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("f(){ : | return 7; printf unreached; }; f; printf 'returned:%s' \"$?\"", 0, "returned:7")]
+    [InlineData("for item in one two; do false | break; printf unreached; done; printf 'break:%s:%s' \"$?\" \"${PIPESTATUS[*]}\"", 0, "break:1:1 0")]
+    [InlineData("trap 'printf \"exit:%s:%s\" \"$?\" \"${PIPESTATUS[*]}\"' EXIT; false | exit 7; printf unreached", 7, "exit:7:0")]
+    public async Task LastpipePropagatesControlFlowWithTheReachedStatus(string command, int status, string output)
+    {
+        await using var host = new TestHost();
+        var result = await host.RunAsync("shopt -s lastpipe\n" + command, CancellationToken.None);
+
+        Assert.Equal(status, result.ExitCode);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task LastpipeRestoresStdinAndRetainsASeparatePipeAlias()
+    {
+        const string script = """
+            shopt -s lastpipe
+            exec 0<input
+            printf 'one\ntwo\n' | { exec 3<&0; IFS= read -r first; }
+            IFS= read -r -u 3 second
+            IFS= read -r outer
+            exec 3<&-
+            printf '%s:%s:%s' "$first" "$second" "$outer"
+            """;
+        await using var host = new TestHost();
+        host.AddFile("/input", "outer\n");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var result = await host.RunAsync(script, deadline.Token);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("one:two:outer", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+    }
 
     [Theory]
     [InlineData("<missing/path | :", "<0|0 0|unset>", "missing/path: No such file or directory")]

@@ -72,6 +72,9 @@ public sealed partial class Evaluation : IFileTester
     private readonly RootFlowHandling _rootFlowHandling;
     // Pipelines retain completed evaluators until all stages and descriptor cleanup finish.
     private bool _retainCompletedMemory;
+    // A caller stage is driven by its own operation stream while the caller awaits the pipeline.
+    private readonly CallerPipelineStage? _callerPipelineStage;
+    private Evaluation? _pipelineOperationTarget;
     // Simple stages can inherit the status rules of the reader that started the pipeline.
     private bool _pipelineUsesLoadedUnitStatus;
     private int? _loadedSyntaxFunctionDepth;
@@ -159,7 +162,8 @@ public sealed partial class Evaluation : IFileTester
             publishNextStep,
             onComplete,
             memoryBudget,
-            preparedSyntaxRoot: null)
+            preparedSyntaxRoot: null,
+            callerPipelineStage: null)
     {
         _vars.TrySetScalar("PWD", _state.GetDirectoryStackEntry(0).Value);
         _vars.SetExported("PWD", true);
@@ -233,7 +237,8 @@ public sealed partial class Evaluation : IFileTester
             publishNextStep: null,
             onComplete: null,
             outer.Memory.Budget,
-            outer._preparedSyntaxRoot)
+            outer._preparedSyntaxRoot,
+            callerPipelineStage: null)
         {
             _finalCaptureInput = finalInput,
             _renderedCapture = renderedCapture,
@@ -251,12 +256,13 @@ public sealed partial class Evaluation : IFileTester
         Action<EvaluationOperation?>? publishNextStep,
         Action? onComplete,
         IMemoryBudget memoryBudget,
-        Evaluation? preparedSyntaxRoot)
+        Evaluation? preparedSyntaxRoot,
+        CallerPipelineStage? callerPipelineStage)
     {
         Options = options;
         _state = state;
         _vars = variables;
-        _vars.RebindShellState(state);
+        _callerPipelineStage = callerPipelineStage;
         _stdIn = descriptorSetup.Bindings.StdIn;
         _stdOut = descriptorSetup.Bindings.StdOut;
         _stdErr = descriptorSetup.Bindings.StdErr;
@@ -267,7 +273,11 @@ public sealed partial class Evaluation : IFileTester
         _rootFlowHandling = rootFlowHandling;
         _borrowedDescriptors = descriptorSetup.BorrowedDescriptors;
         Memory = new EvaluationMemory(memoryBudget);
-        _state.SetShellMemory(Memory);
+        if (callerPipelineStage == null)
+        {
+            _vars.RebindShellState(state);
+            _state.SetShellMemory(Memory);
+        }
     }
 
     /// <summary> Gets evaluation options. </summary>
@@ -282,7 +292,7 @@ public sealed partial class Evaluation : IFileTester
     internal bool PatternReplacementExpandsMatch => _state.HasOption(ShellOption.PatsubReplacement);
 
     /// <summary> Gets the last recorded exit code, if any. </summary>
-    public int? LastExitCode => _state.LastExitCode;
+    public int? LastExitCode => _callerPipelineStage == null ? _state.LastExitCode : _callerPipelineStage.Result?.ExitCode;
 
     /// <summary> Gets the current working directory. </summary>
     public ShellPath CurrentDirectory => _state.CurrentDirectory;
@@ -478,7 +488,11 @@ public sealed partial class Evaluation : IFileTester
     }
 
     /// <summary>Releases a private or child namespace; caller-owned prepared root state stays retained.</summary>
-    internal void ReleaseFunctions() => _state.ReleaseFunctions();
+    internal void ReleaseFunctions()
+    {
+        if (_callerPipelineStage == null)
+            _state.ReleaseFunctions();
+    }
 
     /// <summary>Returns run-owned deferred syntax storage for a caller-prepared tree.</summary>
     internal SourceMemory GetPreparedSubstitutionMemory()
@@ -507,6 +521,12 @@ public sealed partial class Evaluation : IFileTester
     {
         try
         {
+            if (_callerPipelineStage is { } callerStage)
+            {
+                await callerStage.RunAsync(this).ConfigureAwait(false);
+                _onComplete();
+                return;
+            }
             var result = EvaluationResult.FromExitCode(0);
             Exception? failure = null;
             OperationError? closeError = null;
@@ -1119,6 +1139,8 @@ public sealed partial class Evaluation : IFileTester
         var pipes = new List<PipeDescriptors>(links.Length);
         var stages = new List<PipelineEvaluationStage>(stageCount);
         using var pipelineMemory = Memory.Budget.CreateScope();
+        var runsLastStageInCaller = _state.HasOption(ShellOption.LastPipe);
+        CallerPipelineStage? callerStage = null;
         SourceMemory? priorCommandSource = null;
         var ownershipTransferred = false;
         try
@@ -1165,9 +1187,21 @@ public sealed partial class Evaluation : IFileTester
                     _state.SelectBashCommand(sourceCommand, scope.Context.SourceMemory);
                 var command = index < links.Length && links[index].Operator == PipelineOperator.PipeAndError
                     ? AppendPipeStandardError(sourceCommand) : sourceCommand;
-                var script = new ParsedScript([command]);
                 var descriptors = new EvaluationDescriptorSetup(
                     bindings.WithStandardStreams(stdIn, stdOut, bindings.ResolveBinding(LogicalDescriptor.StdErr)), borrowedDescriptors);
+                if (runsLastStageInCaller && index == links.Length)
+                {
+                    callerStage = new CallerPipelineStage(this, command, scope, stdIn);
+                    var relay = new Evaluation(
+                        _state, scope.Variables, descriptors, Options with { CurrentDirectory = _state.CurrentDirectory },
+                        scope.Context, RootFlowHandling.Preserve, publishNextStep: null, onComplete: null,
+                        pipelineMemory, _preparedSyntaxRoot, callerStage);
+                    // Caller aliases can keep the pipe reader after the stage finishes.
+                    TrackOwnedDescriptor(stdIn.Handle);
+                    stages.Add(new PipelineEvaluationStage(relay, []));
+                    continue;
+                }
+                var script = new ParsedScript([command]);
                 var forkKind = command is SimpleCommand ? ShellForkKind.PipelineSimpleCommand : ShellForkKind.Subshell;
                 if (forkKind == ShellForkKind.Subshell && !subshellExitBoundary.KeepsReachedBindings && !capturedInheritedExitBindings)
                 {
@@ -1192,7 +1226,8 @@ public sealed partial class Evaluation : IFileTester
                     publishNextStep: null,
                     onComplete: null,
                     Memory.Budget,
-                    _preparedSyntaxRoot);
+                    _preparedSyntaxRoot,
+                    callerPipelineStage: null);
                 FileDescriptor[] descriptorsToClose = index switch
                 {
                     0 => [stdOut.Handle],
@@ -1230,10 +1265,14 @@ public sealed partial class Evaluation : IFileTester
             {
                 // The host propagates cancellation to the stages. Await their cleanup before taking ownership.
                 var results = await pipelineTask.ConfigureAwait(false);
+                if (callerStage?.Result is { Flow: FlowControlKind.Return or FlowControlKind.Exit } departing)
+                    return departing;
                 scope.Variables.SetPipelineStatuses(results, scope.Context, _cancellationToken);
                 var exitCode = ComputePipelineExitCode(results);
                 var pipelineNegated = pipelineCommand.Negated ^ negated;
-                var result = EvaluationResult.FromExitCode(EvaluationRules.ApplyNegation(exitCode, pipelineNegated));
+                var status = EvaluationRules.ApplyNegation(exitCode, pipelineNegated);
+                var result = callerStage?.Result is { Flow: FlowControlKind.Break or FlowControlKind.Continue } loopTransfer
+                    ? loopTransfer.WithExitCode(status) : EvaluationResult.FromExitCode(status);
                 return await FinalizeResultAsync(result, negated: false).ConfigureAwait(false);
             }
             catch (Exception error)
@@ -1243,6 +1282,8 @@ public sealed partial class Evaluation : IFileTester
             }
             finally
             {
+                if (callerStage is { Started: false })
+                    await CloseDescriptorsAsync([pipes[^1].Read], operationFailed: pipelineFailure != null).ConfigureAwait(false);
                 MemoryBudgetExceededException? transferRefusal = null;
                 foreach (var stage in stages)
                 {
@@ -6678,6 +6719,11 @@ public sealed partial class Evaluation : IFileTester
 
     internal void PublishOperation(EvaluationOperation? operation)
     {
+        if (_pipelineOperationTarget is { } target)
+        {
+            target.PublishOperation(operation);
+            return;
+        }
         if (operation != null && _forwardNextStep != null)
         {
             _forwardNextStep(operation);
