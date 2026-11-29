@@ -1,10 +1,28 @@
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Memory;
+using Lokad.Bash.Tests.EndToEnd;
 
 namespace Lokad.Bash.Tests;
 
 public sealed class PositionalParameterTests
 {
+    [Theory]
+    [InlineData("$((IFS[3]=7))$*")]
+    [InlineData("\"$((IFS[3]=7))\"${*}")]
+    public async Task UnquotedStarJoinsBeforeSelectingSpacesAfterEmptyIfsPromotion(string word)
+    {
+        var result = await EvaluationTestHelper.RunAsync($$"""
+            set -- 'a b' '' 'z'
+            IFS=
+            set -- {{word}}
+            unset IFS; printf '%s' "$#"; for value; do printf '[%s]' "$value"; done
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("2[7a][bz]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
     [Fact]
     public void LiveViewFollowsShiftsAndOwnedReplacements()
     {

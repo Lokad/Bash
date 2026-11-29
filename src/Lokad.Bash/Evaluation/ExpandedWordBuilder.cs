@@ -839,8 +839,12 @@ internal sealed class ExpandedWordBuilder
         if (fieldSeparators.IsEmpty && allowWordSplitting)
         {
             var positionalStarWithEmptyIfs = positionalStar != PositionalStarSplit.Default && Purpose == ExpansionPurpose.Normal;
-            var hasFields = AppendFields(fields, allowWordSplitting, globQuoted, ExpansionQuoteContext.Unquoted, fieldSeparators,
-                positionalStarWithEmptyIfs);
+            // A saved empty join concatenates the values before the positional star scans for spaces.
+            var hasFields = positionalStarWithEmptyIfs && !globQuoted && fieldSeparators.SuppressesIndexedSplitting
+                && _variables.FirstFieldJoin(fieldSeparators).IsEmpty
+                ? AppendOperandFields(fields, ShellValue.Empty, protectSpaces: false, protectFields: false, CaseQuoteBytes.None)
+                : AppendFields(fields, allowWordSplitting, globQuoted, ExpansionQuoteContext.Unquoted, fieldSeparators,
+                    positionalStarWithEmptyIfs);
             // An unquoted positional star expanded with empty IFS selects spaces
             // for this word, even if a later expansion assigns another separator.
             _splitOnSpaces |= positionalStarWithEmptyIfs

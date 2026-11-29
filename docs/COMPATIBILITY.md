@@ -833,6 +833,8 @@ through a nameref also refresh the reached indexed `IFS`. Scalar targets of
 namerefs always use their current value. An unquoted star omits an inserted SOH
 or DEL join byte when it is absent from the current indexed separators. Field
 data keeps its bytes.
+An unquoted direct positional star reached after arithmetic promotes an empty
+scalar IFS concatenates its positional values, then selects fields at spaces.
 
 Unquoted at and star slices use the reached separator when indexed IFS
 exposes SOH or DEL. An arithmetic promotion of a scalar IFS preserves
