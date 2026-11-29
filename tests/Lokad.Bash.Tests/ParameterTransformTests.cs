@@ -450,6 +450,14 @@ public sealed class ParameterTransformTests
         "<2>[][1]\n<2>[declare -a a='zero'][1]\n<2>[declare -a a='one'][2]\n")]
     [InlineData("""export x=value; declare -n r=x; show "${r@A}" "${!r@A}" "${!r@K}" """,
         "<3>[declare -x x='value'][declare -x x='x']['x']\n")]
+    [InlineData("""declare -x v; declare -n r=v; set -u; show "${!r@A}" "${!r@a}"; v=; show "${!r@A}" """,
+        "<2>[declare -x v][x]\n<1>[declare -x v='v']\n")]
+    [InlineData("""declare -x v; p=v; show "${!p@A}" "${!p@a}" """,
+        "<2>[][]\n")]
+    [InlineData("""p='v[@]'; set -u; show "${!p@A}"; show "${!p@a}"; declare -x v; show "${!p@A}" "${!p@a}" """,
+        "<0>\n<0>\n<2>[declare -x v][x]\n")]
+    [InlineData("""v=; p='v[@]'; show "${!p@a}"; show "${!p@A}"; p='v[*]'; show "${!p@a}" """,
+        "<0>\n<1>[v='']\n<1>[]\n")]
     public async Task InspectionTransformsRetainSupportedFields(string script, string expected)
     {
         const string Show = """show(){ printf '<%s>' "$#"; for arg; do printf '[%s]' "$arg"; done; printf '\n'; }; """;

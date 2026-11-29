@@ -2347,6 +2347,14 @@ declarations. Reusable quoting preserves bytes and renders invalid UTF-8 with
 octal escapes. In reusable single-quote form, a lone apostrophe is spelled
 `\'`.
 
+Indirect `@A` through a nameref to a declared scalar with no assigned value
+renders its declaration attributes without an assignment. An assigned empty
+value still counts as present. When indirection starts from a plain variable
+containing a whole scalar name, `@a` and `@A` require an assigned value to
+inspect its attributes. A selected `[@]` on a scalar can report declaration
+attributes even without an assigned value. With no attributes, `@a` in that
+form emits zero fields.
+
 `test`/`[` preserve bytes in string equality, ordering and length predicates. Their
 zero-to-four argument rules precede the `!`, parenthesis, `-a` and `-o` expression
 grammar. In the expression grammar, `!` requires a following term. The short

@@ -735,7 +735,8 @@ internal static partial class WordExpansion
                 if (removesPattern)
                     initialRemovalValue = initial;
                 return await SelectOperatorValueAsync(
-                    ReadSyntax(ShellSource.FromBytes(referent.Bytes), GetSpecialParameterKind(referent.Bytes.Span)), initial, referent)
+                    ReadSyntax(ShellSource.FromBytes(referent.Bytes), GetSpecialParameterKind(referent.Bytes.Span)),
+                    initial, referent, fromNameref: true)
                     .ConfigureAwait(false);
             }
 
@@ -799,7 +800,7 @@ internal static partial class WordExpansion
             var selectedName = JoinIndirectFields(nextSource);
             var selectedSyntax = selectedName.Equals(targetName) ? targetSyntax
                 : ReadSyntax(ShellSource.FromBytes(selectedName.Bytes), GetSpecialParameterKind(selectedName.Bytes.Span));
-            return await SelectOperatorValueAsync(selectedSyntax, value, initialScalar).ConfigureAwait(false);
+            return await SelectOperatorValueAsync(selectedSyntax, value, initialScalar, fromNameref: false).ConfigureAwait(false);
 
             bool ReachesOperatorSelection(ParameterValue initial) => parsed.Kind switch
             {
@@ -849,7 +850,8 @@ internal static partial class WordExpansion
                 };
             }
 
-            async Task<ParameterValue> SelectOperatorValueAsync(ParameterReadSyntax selected, ParameterValue initial, ShellValue initialScalar)
+            async Task<ParameterValue> SelectOperatorValueAsync(
+                ParameterReadSyntax selected, ParameterValue initial, ShellValue initialScalar, bool fromNameref)
             {
                 VariableBinding? selectedBinding = null;
                 var useSelectedValue = selected.Special is SpecialParameterKind.At or SpecialParameterKind.Star
@@ -865,8 +867,30 @@ internal static partial class WordExpansion
                     }
                 }
                 if (!useSelectedValue)
-                    return new ParameterValue(VariableReferenceKind.Name, [initialScalar], initial.IsSet, null, null)
-                        { InspectionBinding = selectedBinding };
+                {
+                    var fieldKind = VariableReferenceKind.Name;
+                    var isSet = initial.IsSet;
+                    var declarationOnly = false;
+                    if (inspection && selected.Reference is { } inspected)
+                    {
+                        if (fromNameref)
+                        {
+                            // The spelling remains available even when the selected declaration has no value.
+                            declarationOnly = transform == 'A' && selectedBinding is { } variable
+                                && variable.Owner.IsUnassignedScalar(variable.Name);
+                        }
+                        else if (inspected.Kind == VariableReferenceKind.At)
+                        {
+                            fieldKind = VariableReferenceKind.At;
+                            // An absent attribute list contributes no field for a selected @.
+                            isSet = transform == 'A' && isSet;
+                        }
+                        else if (inspected.Kind == VariableReferenceKind.Name && !isSet)
+                            selectedBinding = null;
+                    }
+                    return new ParameterValue(fieldKind, [initialScalar], isSet, null, null)
+                        { InspectionBinding = selectedBinding, InspectionDeclarationOnly = declarationOnly };
+                }
 
                 var value = await ReadValueAsync(selected, ParameterModifier.None).ConfigureAwait(false);
                 var join = ParameterFieldJoin.Default;

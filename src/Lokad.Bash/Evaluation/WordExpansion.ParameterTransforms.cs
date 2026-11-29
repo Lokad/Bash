@@ -119,7 +119,8 @@ internal static partial class WordExpansion
             return;
         }
 
-        if (binding is { } assignment && (!attributes.IsEmpty || parameter.IsSet))
+        var includeValue = parameter.IsSet && !parameter.InspectionDeclarationOnly;
+        if (binding is { } assignment && (!attributes.IsEmpty || includeValue))
             EmitAssignment(assignment, attributes, entireArray);
         else if (kind is VariableReferenceKind.At or VariableReferenceKind.Star)
             Emit([]);
@@ -227,7 +228,7 @@ internal static partial class WordExpansion
                 if (!selected.Owner.TryAppendArrayAssignment(selected.Name, rendered, cancellationToken))
                     throw new ByteMemoryBuilder.LimitExceededException();
             }
-            else if (parameter.IsSet)
+            else if (includeValue)
             {
                 rendered.Append((byte)'=');
                 AppendQuoted(rendered, parameter.Value, ShellQuoteStyle.SingleQuoted);
