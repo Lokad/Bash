@@ -97,6 +97,100 @@ public sealed class ParameterSubstringTests
     }
 
     [Fact]
+    public async Task StarSliceAssignmentRemovesQuoteBytesAcrossTheSelectedJoin()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            IFS=:
+            items=($'alpha\001' $'\001\177' $'p\177q' $'\001')
+            joined=${items[*]:0:3}
+            single=${items[*]:3:1}
+            dropped=${items[*]:0:1}
+            printf '[%s]' "$joined" "$single" "$dropped"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[alpha:\u007f:pq][\u0001][alpha]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("001", "abcd\u007f e f\u0001  q", "abcd\u007f ef\u0001  q")]
+    [InlineData("177", "ab\u0001cd e f\u0001 \u0001 q", "ab\u0001cd ef\u0001 \u0001 q")]
+    public async Task SliceAssignmentUsesIfsToProtectTheOtherQuoteByte(string octal, string at, string star)
+    {
+        var result = await EvaluationTestHelper.RunAsync($$"""
+            IFS=$'\{{octal}}'
+            items=($'ab\001cd\177 e' $'f\001\177 \001 q')
+            value=${items[@]:0:2}
+            declare declared=${items[*]:0:2}
+            printf '<%s>' "$value" "$declared"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal($"<{at}><{star}>", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("@")]
+    [InlineData("*")]
+    public async Task IndirectPositionalSliceKeepsEscapedSpacesAndEmptyFields(string selection)
+    {
+        var result = await EvaluationTestHelper.RunAsync($$"""
+            IFS=
+            set -- $'a\001 b' $'\177' $'\001'
+            pointer='{{selection}}'
+            printf '[%s]' ${!pointer:1:3}
+            printf '|%s|' x${!pointer:3:1}y
+            value=${!pointer:3:1}
+            declare declared=${!pointer:3:1}
+            printf '<%s>' "$value" "$declared"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[a b][][\u0001]|xy|<\u0001><>", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData(":", "a\u0001\u0001 ")]
+    [InlineData("", "a\u0001 \u0001")]
+    public async Task ScalarNamerefSliceSelectsTheProtectedSpelling(string ifs, string expected)
+    {
+        var result = await EvaluationTestHelper.RunAsync($$"""
+            IFS='{{ifs}}'
+            items=($'a\001 b' $'p\177q')
+            declare -n reference='items[@]'
+            value=${reference:1:4}
+            declare declared=${reference:1:4}
+            printf '<%s>' "$value" "$declared"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal($"<{expected}><{expected}>", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task ScalarNamerefSliceUsesTheQuoteDelimiterInIfs()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            IFS=$'\001'
+            items=($'\177' $'\001')
+            declare -n reference='items[@]'
+            value=${reference:1:2}
+            declare declared=${reference:1:2}
+            single=${reference:2:1}
+            declare declared_single=${reference:2:1}
+            printf '<%s>' "$value" "$declared" "$single" "$declared_single"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("< >< ><\u0001><>", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
     public async Task IndirectAtSliceSeparatesAnEmptyRangeFromASelectedEmptyField()
     {
         var result = await EvaluationTestHelper.RunAsync("""

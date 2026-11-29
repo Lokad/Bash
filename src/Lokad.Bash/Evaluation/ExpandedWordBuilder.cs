@@ -56,6 +56,8 @@ internal static class CaseQuoting
 /// <summary>Controls whether an unquoted positional star selects spaces with empty IFS.</summary>
 internal enum PositionalStarSplit { Default, WhenPresent, EvenWhenEmpty }
 
+internal enum SliceQuoteRemoval { Assignment, Declaration, SplitOnSpaces }
+
 /// <summary>Controls aggregate handling and operand syntax for values, diagnostics and arithmetic.</summary>
 internal enum ExpansionPurpose
 {
@@ -93,6 +95,7 @@ internal sealed class ExpandedWordBuilder
     private const int DefaultSourceSeparators = -2;
 
     private static readonly ShellValue Space = ShellValue.FromText(" ");
+    private static readonly ShellValue SliceQuoteEscape = ShellValue.FromByte(CaseQuoteEscape);
     private static readonly ShellValue QuotedNullByte = ShellValue.FromText("\u007f");
     private static readonly ExpandedWord QuotedNullField =
         new([new ExpandedSegment(QuotedNullByte, isGlobQuoted: true)]);
@@ -736,8 +739,73 @@ internal sealed class ExpandedWordBuilder
         GetPart(PartOrigin.Expansion, globQuoted: false).AppendValue(value);
     }
 
-    internal void AppendFieldsSplitOnSpaces(IEnumerable<ShellValue> fields) =>
-        _splitOnSpaces |= AppendOperandFields(fields, Space, protectSpaces: false, protectFields: false);
+    /// <summary>Removes Bash quote bytes after selecting and joining the slice values.</summary>
+    internal void AppendRawSliceFields(IEnumerable<ShellValue> fields, ShellValue separator, SliceQuoteRemoval removal,
+        byte? protectedQuote)
+    {
+        var splitOnSpaces = removal == SliceQuoteRemoval.SplitOnSpaces;
+        var first = true;
+        var escaped = false;
+        var fieldHasBytes = false;
+        foreach (var value in fields)
+        {
+            _cancellationToken.ThrowIfCancellationRequested();
+            if (!first)
+                Append(separator.Bytes);
+            first = false;
+            var bytes = value.Bytes;
+            if (protectedQuote is { } marker)
+            {
+                // Insert Bash's scalar protection before interpreting the raw assignment stream.
+                for (var start = 0; bytes.Span[start..].IndexOf(marker) is >= 0 and var next; start = 1)
+                {
+                    _cancellationToken.ThrowIfCancellationRequested();
+                    var position = start + next;
+                    Append(bytes[..position]);
+                    Append(SliceQuoteEscape.Bytes);
+                    bytes = bytes[position..];
+                }
+            }
+            Append(bytes);
+        }
+        if (escaped && !fieldHasBytes && removal != SliceQuoteRemoval.Declaration)
+            GetPart(PartOrigin.LoneSliceEscape, globQuoted: false).AppendValue(SliceQuoteEscape);
+        _splitOnSpaces |= splitOnSpaces && !first;
+
+        void Append(ReadOnlyMemory<byte> bytes)
+        {
+            while (!bytes.IsEmpty)
+            {
+                _cancellationToken.ThrowIfCancellationRequested();
+                if (escaped)
+                {
+                    var width = Utf8Text.FirstCharacterLength(bytes.Span);
+                    AppendValue(ShellValue.FromBytes(bytes[..width]), globQuoted: splitOnSpaces);
+                    bytes = bytes[width..];
+                    escaped = false;
+                    fieldHasBytes = true;
+                    continue;
+                }
+                var marker = bytes.Span.IndexOfAny(CaseQuoteEscape, CaseQuoteNull);
+                var plain = marker < 0 ? bytes : bytes[..marker];
+                if (!plain.IsEmpty)
+                {
+                    var value = ShellValue.FromBytes(plain);
+                    if (splitOnSpaces)
+                        AppendExposedOperandValue(value, allowWordSplitting: false);
+                    else
+                        AppendExpansion(value, allowWordSplitting: false, globQuoted: false);
+                    fieldHasBytes = !splitOnSpaces || plain.Span[^1] != (byte)' ';
+                }
+                if (marker < 0)
+                    break;
+                escaped = bytes.Span[marker] == CaseQuoteEscape;
+                if (!escaped && splitOnSpaces)
+                    MarkCurrentWordForEmission();
+                bytes = bytes[(marker + 1)..];
+            }
+        }
+    }
 
     internal bool AppendSeparatedFields(
         IEnumerable<ShellValue> fields,
@@ -971,11 +1039,17 @@ internal sealed class ExpandedWordBuilder
             {
                 // Retain completed buffers and decide whether to emit the field in the same pass.
                 var segments = new ExpandedSegment[word.Parts.Count];
+                var segmentCount = 0;
+                SegmentBuilder? loneSliceEscape = null;
                 var hasBytes = false;
                 var hasProtectedPart = false;
-                for (var index = 0; index < segments.Length; index++)
+                foreach (var part in word.Parts)
                 {
-                    var part = word.Parts[index];
+                    if (part.Origin == PartOrigin.LoneSliceEscape)
+                    {
+                        loneSliceEscape = part.Segment;
+                        continue;
+                    }
                     var segment = part.Segment.ToSegment() with { CaseQuoteBytes = part.CaseQuoteBytes };
                     if (part.Origin == PartOrigin.CaseQuotedNull)
                         segment = segment with { IsCaseQuotedNull = true };
@@ -986,15 +1060,22 @@ internal sealed class ExpandedWordBuilder
                             PartOrigin.Expansion => segment with { Spaces = OperandSpaces.Exposed },
                             _ => segment,
                         };
-                    segments[index] = segment;
+                    segments[segmentCount++] = segment;
                     hasBytes |= !segment.Content.IsEmpty;
                     hasProtectedPart |= part.Origin == PartOrigin.Protected;
+                }
+                if (!hasBytes && loneSliceEscape != null)
+                {
+                    segments[segmentCount++] = loneSliceEscape.ToSegment();
+                    hasBytes = true;
                 }
                 if (hasBytes || hasProtectedPart || Purpose == ExpansionPurpose.CasePattern)
                 {
                     var emptyAggregateField = !hasBytes && word.HasEmptyAggregateField;
+                    IReadOnlyList<ExpandedSegment> emitted = segmentCount == segments.Length
+                        ? segments : new ArraySegment<ExpandedSegment>(segments, 0, segmentCount);
                     results.Add(Purpose == ExpansionPurpose.ParameterReplacement && emptyAggregateField && results.Count != 0
-                        ? QuotedNullField : new ExpandedWord(segments, emptyAggregateField));
+                        ? QuotedNullField : new ExpandedWord(emitted, emptyAggregateField));
                 }
                 continue;
             }
@@ -1004,6 +1085,7 @@ internal sealed class ExpandedWordBuilder
             var field = new List<SegmentBuilder>();
             var borrowedTail = false;
             var emitEmpty = false;
+            SegmentBuilder? loneSliceEscapeInField = null;
             var caseNullCount = 0;
             var pendingBreak = false;
             ReadOnlyMemory<byte> pendingSlice = default;
@@ -1049,6 +1131,13 @@ internal sealed class ExpandedWordBuilder
             void AppendPart(InputPart part)
             {
                 _cancellationToken.ThrowIfCancellationRequested();
+                if (part.Origin == PartOrigin.LoneSliceEscape)
+                {
+                    FlushExpansion();
+                    ApplyPendingBreak();
+                    loneSliceEscapeInField = part.Segment;
+                    return;
+                }
                 if (encodesCaseQuoting)
                 {
                     BufferCasePart(part);
@@ -1411,7 +1500,7 @@ internal sealed class ExpandedWordBuilder
                 if (!pendingBreak)
                     return;
                 pendingBreak = false;
-                if (field.Count > 0 || emitEmpty)
+                if (field.Count > 0 || emitEmpty || loneSliceEscapeInField != null)
                     StartNewField();
             }
 
@@ -1426,6 +1515,8 @@ internal sealed class ExpandedWordBuilder
             void CompleteField()
             {
                 _cancellationToken.ThrowIfCancellationRequested();
+                if (field.Count == 0 && loneSliceEscapeInField != null)
+                    field.Add(loneSliceEscapeInField);
                 if (field.Count == 0 && !emitEmpty)
                     return;
                 if (assembleCasePattern)
@@ -1446,6 +1537,7 @@ internal sealed class ExpandedWordBuilder
                 }
                 field.Clear();
                 emitEmpty = false;
+                loneSliceEscapeInField = null;
                 caseNullCount = 0;
             }
         }
@@ -1526,6 +1618,8 @@ internal sealed class ExpandedWordBuilder
         Expansion,
         /// <summary>Spaces in values expanded with empty IFS stay protected during splitting.</summary>
         ExpansionWithProtectedSpaces,
+        /// <summary>A trailing Bash slice escape is literal when it is the only byte of a field.</summary>
+        LoneSliceEscape,
         /// <summary>Numeric bytes can delimit fields inside a quoted aggregate before they are protected.</summary>
         QuotedNumber,
         /// <summary>A synthesized DEL in a case pattern whose initial empty IFS bypasses splitting.</summary>

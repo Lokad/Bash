@@ -1144,6 +1144,7 @@ internal static partial class WordExpansion
                         or BracedParameterOperatorKind.ErrorIfUnset);
                     // Value operators in an unquoted assignment see Bash's protected scalar spelling.
                     var encode = !readingLength && projectsValue && assignment && quoteContext == ExpansionQuoteContext.Unquoted;
+                    var slice = parsed.Kind == BracedParameterOperatorKind.Substring;
                     var separator = scope.Variables.FirstFieldJoin(ifs);
                     if (at && (ifs.IsEmpty || assignment || hereDocument && !projectsValue)
                         || !readingLength && ifs.IsEmpty && allowWordSplitting)
@@ -1191,6 +1192,11 @@ internal static partial class WordExpansion
                         }
                         foreach (var item in bytes)
                         {
+                            if (slice && item is (CaseQuoting.CaseQuoteEscape or CaseQuoting.CaseQuoteNull))
+                            {
+                                joined.Append(item);
+                                continue;
+                            }
                             if (item == CaseQuoting.CaseQuoteEscape)
                             {
                                 if (transform == 'E')
@@ -1942,14 +1948,51 @@ internal static partial class WordExpansion
             {
                 var join = parameter.FieldJoin;
                 var indirectPositional = indirect && source is ParameterSource.Positional;
+                if (quoteContext == ExpansionQuoteContext.Unquoted)
+                {
+                    var ifs = FieldSeparators.FromVariables(scope.Variables);
+                    if (indirectPositional && ifs.IsEmpty && allowWordSplitting)
+                    {
+                        output.AppendRawSliceFields(fields, SpaceSeparator, SliceQuoteRemoval.SplitOnSpaces, protectedQuote: null);
+                        return;
+                    }
+                    if (output.Purpose == ExpansionPurpose.Assignment)
+                    {
+                        var declaration = scope.InDeclarationAssignment;
+                        var removal = declaration ? SliceQuoteRemoval.Declaration : SliceQuoteRemoval.Assignment;
+                        if (indirectPositional)
+                        {
+                            output.AppendRawSliceFields(fields, SpaceSeparator, removal, protectedQuote: null);
+                            return;
+                        }
+                        if (source != null && parameter.Kind == VariableReferenceKind.Star && !declaration)
+                        {
+                            output.AppendRawSliceFields(fields, scope.Variables.FirstFieldJoin(ifs), removal, protectedQuote: null);
+                            return;
+                        }
+                        if ((source != null || parameter.AggregateNamerefProjection)
+                            && ifs.CaseQuoteDelimiters is not CaseQuoteBytes.None and var delimiters)
+                        {
+                            var joinSeparator = parameter.Kind switch
+                            {
+                                VariableReferenceKind.At => SpaceSeparator,
+                                VariableReferenceKind.Star => scope.Variables.FirstFieldJoin(ifs),
+                                _ => ShellValue.Empty,
+                            };
+                            byte? protectedQuote = delimiters switch
+                            {
+                                CaseQuoteBytes.Escape => CaseQuoting.CaseQuoteNull,
+                                CaseQuoteBytes.Null => CaseQuoting.CaseQuoteEscape,
+                                _ => null,
+                            };
+                            output.AppendRawSliceFields(fields, joinSeparator, removal, protectedQuote);
+                            return;
+                        }
+                    }
+                }
                 if (indirectPositional && quoteContext != ExpansionQuoteContext.HereDocument)
                 {
                     var ifs = FieldSeparators.FromVariables(scope.Variables);
-                    if (ifs.IsEmpty && allowWordSplitting && quoteContext == ExpansionQuoteContext.Unquoted)
-                    {
-                        output.AppendFieldsSplitOnSpaces(fields);
-                        return;
-                    }
                     join = quoteContext == ExpansionQuoteContext.Unquoted || parameter.Kind == VariableReferenceKind.Star
                         || !ifs.IsEmpty && !ifs.Bytes.Span.Contains((byte)' ')
                         ? ParameterFieldJoin.Space : ParameterFieldJoin.Default;
