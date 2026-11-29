@@ -50,7 +50,7 @@ public sealed partial class Variables
     internal static readonly BindingName GlobIgnoreName = "GLOBIGNORE";
     internal static readonly BindingName TraceDescriptorName = "BASH_XTRACEFD";
     private static readonly BindingName LineNumberName = "LINENO";
-    private static readonly BindingName BashCommandName = "BASH_COMMAND";
+    internal static readonly BindingName BashCommandName = "BASH_COMMAND";
     private static readonly BindingName ArgumentZeroName = "BASH_ARGV0";
     private static readonly BindingName DirectoryStackName = "DIRSTACK";
     private IndexedArray? _directoryStack;

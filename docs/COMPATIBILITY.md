@@ -2004,6 +2004,8 @@ uses the stored value for its first export and preserves the cached value
 through subsequent reads under the GNU Bash 5.2.21 Linux profile. Assignment
 refreshes the exported value. Unsetting the scalar removes the projection
 and permits ordinary reassignment.
+A fresh hosted shell keeps the inherited export attribute and starts with an
+empty `BASH_COMMAND` value cell. Its first dynamic read supplies the value.
 `declare -n` on the dynamic binding preserves command projection. A read
 refreshes the stored reference target, and an ordinary assignment follows that
 stored target. Named declarations display the live spelling. `declare +n`

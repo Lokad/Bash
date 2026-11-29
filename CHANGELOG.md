@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reset the inherited `BASH_COMMAND` value when starting a fresh shell.
 - Preserve cached `BASH_COMMAND` exports through dynamic reads.
 - Preserve `BASH_COMMAND` projection when converting the binding to a nameref.
 - Preserve the stored `BASH_COMMAND` operand for integer append and exports.

@@ -394,14 +394,33 @@ public sealed class EvaluationBashCommandTests
         Assert.Empty(host.StandardError.Content.ToArray());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HostedStartupKeepsTheBashCommandExportFlagWithAnEmptyValueCell(bool prepared)
+    {
+        const string source = """
+            BASH_COMMAND=inherited bash -c 'cat; declare -p BASH_COMMAND; cat'
+            """;
+        await using var host = new BashCommandExportHost();
+
+        Assert.Equal(0, await RunAsync(source, prepared, host));
+        Assert.Equal([null, "declare -p BASH_COMMAND"], host.Values);
+        Assert.Equal("declare -x BASH_COMMAND=\"declare -p BASH_COMMAND\"\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
     private sealed class BashCommandExportHost : TestHost
     {
-        internal List<string> Values { get; } = [];
+        internal List<string?> Values { get; } = [];
 
         public override Task<CommandExecutionResult> RunCommandAsync(
             CommandInvocation command, CommandLaunchFailureReporting reporting, CancellationToken cancel)
         {
-            Values.Add(Assert.Single(command.Environment, entry => entry.Name == "BASH_COMMAND").Value.ToUtf8String());
+            if (command.CommandName == "bash")
+                return base.RunCommandAsync(command, reporting, cancel);
+            Values.Add(command.Environment.Where(entry => entry.Name == "BASH_COMMAND")
+                .Select(entry => entry.Value.ToUtf8String()).SingleOrDefault());
             return Task.FromResult<CommandExecutionResult>(new CommandExecutionResult.Completed(0));
         }
     }
