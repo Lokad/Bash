@@ -586,6 +586,56 @@ public sealed class ParameterSubstringTests
     }
 
     [Fact]
+    public async Task DirectStarSlicesConcatenateBeforeSelectingSpacesAfterEmptyIfsPromotion()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            set -- 'a b' '' 'z'
+            IFS=
+            ((IFS[383]=7))
+            set -- ${*:1:3}
+            unset IFS; printf '%s' "$#"; for v; do printf '[%s]' "$v"; done; printf '\n'
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("2[a][bz]\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task LaterArithmeticPromotionSuppressesTheIndirectSliceSpaceSplit()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            set -- $'a\001 b' '' $'\177z'
+            at=@
+            IFS=
+            set -- ${!at:1:3}$((IFS[383]=7))
+            unset IFS
+            printf '%s' "$#"
+            printf '[%s]' "$@"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("1[a b  z7]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task SelectedArithmeticPrefixExposesQuoteBytesInAnArraySlice()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            set -- $'a\001 b' '' $'\177z'
+            a=("$@"); yes=y
+            IFS=$'\177'
+            set -- ${yes:+$((IFS[383]=7))}${a[@]:0:3}
+            unset IFS; printf '%s' "$#"; for v; do printf '[%s]' "$v"; done; printf '\n'
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("1[7a bz]\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
     public async Task AssociativeSliceBoundsFollowTheFixedBashProfile()
     {
         var result = await EvaluationTestHelper.RunAsync("""

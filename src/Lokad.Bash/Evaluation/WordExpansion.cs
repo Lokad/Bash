@@ -1240,10 +1240,16 @@ internal static partial class WordExpansion
                     else if (!bracketed && scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument)
                         arithmeticDocumentRead = ArithmeticDocumentRead.Operand;
                 }
+                var canPromoteIfs = output.Purpose == ExpansionPurpose.Normal && quoteContext == ExpansionQuoteContext.Unquoted
+                    && scope.Variables.IndexedFieldSplittingOverride?.SuppressesIndexedSplitting != true;
                 var result = await ExpandArithmeticOperandAsync(arithmeticSource, arithmetic, operandScope,
                     ExpansionPurpose.ArithmeticSource, ShellValue.Empty, arithmeticScan, arithmeticDocumentRead).ConfigureAwait(false);
                 if (result is { } number)
+                {
+                    output.PromotedIndexedIfsInArithmetic |= canPromoteIfs
+                        && scope.Variables.IndexedFieldSplittingOverride?.SuppressesIndexedSplitting == true;
                     output.AppendIntegerExpansion(number, allowWordSplitting, globQuoted);
+                }
                 index = arithmeticEnd;
                 continue;
             }

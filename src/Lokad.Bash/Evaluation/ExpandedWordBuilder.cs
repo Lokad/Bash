@@ -134,6 +134,7 @@ internal sealed class ExpandedWordBuilder
     private bool _hasUnquotedAggregate;
     private bool _hasUnquotedAggregateSlice;
     private bool _splitOnSpaces;
+    private bool _splitIndirectSliceOnSpaces;
     private bool _hasOperandAt;
 
     private enum DoubleQuoteState : byte { Outside, Open, EmptyExpansion, EmptyAggregate }
@@ -187,6 +188,8 @@ internal sealed class ExpandedWordBuilder
     internal bool InheritsDoubleQuotes { get; init; }
     internal ParameterOperandFields OperandFields { get; init; }
     internal bool IsParameterOperand { get; init; }
+    internal bool PromotedIndexedIfsInArithmetic { get; set; }
+    internal bool PromotedIndexedIfsInOperand { get; private set; }
     internal AssignmentContext? AssociativeInitializer { get; init; }
     internal bool IsUnbracedQuotedAt { get; init; }
     private bool IsIndexedCompound => Purpose is ExpansionPurpose.IndexedCompound or ExpansionPurpose.IndexedCompoundOperand;
@@ -310,7 +313,7 @@ internal sealed class ExpandedWordBuilder
     /// <summary>Records the source run's IFS membership before later expansions can change it.</summary>
     internal void AppendUnquotedSource(ShellSource source, ref int sourceSeparators, bool retainCompactBacking)
     {
-        if (_splitOnSpaces)
+        if (_splitOnSpaces || _splitIndirectSliceOnSpaces)
         {
             AppendSource(source, globQuoted: false, retainCompactBacking);
             return;
@@ -654,6 +657,8 @@ internal sealed class ExpandedWordBuilder
     {
         var separators = FieldSeparators.FromVariables(_variables);
         var sliceQuoteRemoval = quoteContext == ExpansionQuoteContext.Unquoted ? operand?._sliceQuoteRemoval : null;
+        if (quoteContext == ExpansionQuoteContext.Unquoted && operand != null)
+            PromotedIndexedIfsInOperand |= operand.PromotedIndexedIfsInArithmetic || operand.PromotedIndexedIfsInOperand;
         var words = operand == null ? [] : SelectFields(operand);
         if (words.Count == 0)
         {
@@ -914,7 +919,8 @@ internal sealed class ExpandedWordBuilder
         }
         if (escaped && !fieldHasBytes && removal != SliceQuoteRemoval.PrefixedAssignment)
             GetPart(PartOrigin.LoneSliceEscape, globQuoted: false).AppendValue(SliceQuoteEscape);
-        _splitOnSpaces |= splitOnSpaces && !first;
+        // A later promotion can suppress field selection without undoing quote removal.
+        _splitIndirectSliceOnSpaces |= splitOnSpaces && !first;
 
         void Append(ReadOnlyMemory<byte> bytes)
         {
@@ -952,31 +958,31 @@ internal sealed class ExpandedWordBuilder
     }
 
     internal void AppendSliceValue(ShellValue value, SliceQuoteRemoval removal, FieldSeparators separators) =>
-        GetSlicePart(removal, separators).AppendValue(value);
+        GetSlicePart(removal, separators, separators.CaseQuoteDelimiters).AppendValue(value);
 
     internal void AppendCommandSliceFields(IEnumerable<ShellValue> fields, ShellValue separator, FieldSeparators separators,
-        bool at, bool splitOnSpaces)
+        CaseQuoteBytes quoteDelimiters, bool at, bool splitOnSpaces)
     {
         var hasField = false;
-        var delimiters = CaseQuoteBytes.Captured | separators.CaseQuoteDelimiters;
+        var delimiters = CaseQuoteBytes.Captured | quoteDelimiters;
         foreach (var field in fields)
         {
             _cancellationToken.ThrowIfCancellationRequested();
             if (hasField)
                 GetPart(PartOrigin.Slice, globQuoted: false, UntrackedSourceSeparators, delimiters).AppendValue(separator);
             hasField = true;
-            GetSlicePart(SliceQuoteRemoval.SplitFields, separators).AppendValue(field);
+            GetSlicePart(SliceQuoteRemoval.SplitFields, separators, quoteDelimiters).AppendValue(field);
         }
         _hasOperandAt |= at && IsParameterOperand && hasField;
         _hasUnquotedAggregate |= !IsParameterOperand && !splitOnSpaces && hasField;
         _splitOnSpaces |= splitOnSpaces && hasField;
     }
 
-    private SegmentBuilder GetSlicePart(SliceQuoteRemoval removal, FieldSeparators separators)
+    private SegmentBuilder GetSlicePart(SliceQuoteRemoval removal, FieldSeparators separators, CaseQuoteBytes quoteDelimiters)
     {
         _sliceQuoteRemoval = removal;
-        var quotes = separators.CaseQuoteDelimiters | CaseQuoteBytes.Captured;
-        if (removal == SliceQuoteRemoval.SplitFields && separators.IsEmpty)
+        var quotes = quoteDelimiters | CaseQuoteBytes.Captured;
+        if (removal == SliceQuoteRemoval.SplitFields && separators.IsEmpty && !separators.SuppressesIndexedSplitting)
             quotes |= CaseQuoteBytes.ProtectSpace;
         return GetPart(PartOrigin.Slice, globQuoted: false, UntrackedSourceSeparators, quotes);
     }
@@ -1285,7 +1291,8 @@ internal sealed class ExpandedWordBuilder
         var encodesQuoting = outputProtected || encodesCaseQuoting || splitIndexedOperand || splitCommandSlice;
         var splitHereDocument = !quotedGroup && _hereDocumentHasAt && !AssigningHereDocumentOperand;
         var aggregateSliceSuppressesSplit = _hasUnquotedAggregateSlice && fieldSeparators.SuppressesIndexedSplitting;
-        var splitAggregateOnSpace = (!quotedGroup && _splitOnSpaces)
+        var splitAggregateOnSpace = (!quotedGroup && (_splitOnSpaces
+            || _splitIndirectSliceOnSpaces && !fieldSeparators.SuppressesIndexedSplitting))
             || (_hasNormalQuotedAggregate || _hasUnquotedAggregate && !aggregateSliceSuppressesSplit) && fieldSeparators.IsEmpty;
         var splitOnSpace = splitAggregateOnSpace || splitHereDocument && fieldSeparators.IsEmpty;
         // A selected @ operand resolves non-space IFS before the enclosing word receives its join.

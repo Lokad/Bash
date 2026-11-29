@@ -835,9 +835,12 @@ exposes SOH or DEL. An arithmetic promotion of a scalar IFS preserves
 the saved slice join while indexed splitting is suppressed. Indirect
 positional slices join with spaces. A selected at operand with a non-space
 first IFS byte selects its fields before the operand rejoins with spaces.
-A direct positional star slice reached with
-an empty indexed IFS projection selects spaces even when another expansion
-changes IFS.
+A direct positional star slice reached with an empty indexed IFS projection
+selects spaces even when another expansion changes IFS. With a promoted empty
+scalar IFS, a direct positional star can select spaces in its concatenated
+slice. An indirect positional slice keeps its space join when indexed splitting
+is suppressed. A selected arithmetic prefix can expose quote bytes in a
+following unquoted aggregate slice.
 
 Valid input characters use scalar membership; malformed input bytes test every
 configured IFS byte, including bytes inside otherwise valid UTF-8 separators.
