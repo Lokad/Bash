@@ -76,6 +76,9 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
 
     internal IMemoryBudget? Budget => _memoryBudget ?? _prepaidMemory?.Budget;
 
+    /// <summary>Provides writable payload while the caller still owns the buffer.</summary>
+    internal Span<byte> WrittenSpan => _buffer.AsSpan(0, _length);
+
     /// <summary> Appends a span of bytes to the buffer. </summary>
     /// <param name="bytes">The bytes to append.</param>
     public ByteMemoryBuilder Append(ReadOnlySpan<byte> bytes)

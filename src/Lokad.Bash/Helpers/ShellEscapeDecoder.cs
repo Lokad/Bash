@@ -15,6 +15,10 @@ public readonly record struct ShellEscapeResult(int Consumed, int Written, Shell
 public static class ShellEscapeDecoder
 {
     public const int MaximumEscapeBytes = 6;
+    internal const byte QuoteEscape = 0x01;
+    internal const byte QuoteNull = 0x7f;
+
+    private enum AnsiCQuoteRemoval { None, ControlBytes, ControlBytesAndSpaces }
 
     /// <summary>Decodes an ANSI-C value to bytes, preserving unknown escapes and truncating at decoded NUL.</summary>
     public static ShellValue DecodeAnsiCValue(ReadOnlySpan<byte> source) => DecodeAnsiCValue(source, memory: null);
@@ -22,7 +26,7 @@ public static class ShellEscapeDecoder
     /// <summary>Retains decoded backing capacities in the supplied parser or expansion owner.</summary>
     internal static ShellValue DecodeAnsiCValue(ReadOnlySpan<byte> source, MemoryCapacity? memory)
     {
-        if (DecodeAnsiCEscapes(source, memory, out _) is { } decoded)
+        if (DecodeAnsiCEscapes(source, memory, AnsiCQuoteRemoval.None, out _) is { } decoded)
             return decoded;
 
         if (source.Length >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
@@ -37,36 +41,63 @@ public static class ShellEscapeDecoder
 
     /// <summary>Reports whether a decoded NUL ended the returned literal value.</summary>
     internal static ShellValue DecodeAnsiCValue(ShellValue source, MemoryCapacity? memory, out bool decodedNul) =>
-        DecodeAnsiCEscapes(source.Bytes.Span, memory, out decodedNul) ?? source;
+        DecodeAnsiCEscapes(source.Bytes.Span, memory, AnsiCQuoteRemoval.None, out decodedNul) ?? source;
 
-    private static ShellValue? DecodeAnsiCEscapes(ReadOnlySpan<byte> source, MemoryCapacity? memory, out bool decodedNul)
+    /// <summary>Expands ANSI-C escapes and consumes the quote markers of a parameter transformation.</summary>
+    internal static ShellValue DecodeParameterEscapes(ShellValue source, bool emptyIfs, MemoryCapacity memory) =>
+        DecodeAnsiCEscapes(source.Bytes.Span, memory,
+            emptyIfs ? AnsiCQuoteRemoval.ControlBytesAndSpaces : AnsiCQuoteRemoval.ControlBytes, out _) ?? source;
+
+    private static ShellValue? DecodeAnsiCEscapes(ReadOnlySpan<byte> source, MemoryCapacity? memory,
+        AnsiCQuoteRemoval quoteRemoval, out bool decodedNul)
     {
         decodedNul = false;
         Span<byte> encoded = stackalloc byte[MaximumEscapeBytes];
+        var sawQuoteEscape = false;
         for (var scan = 0; scan < source.Length;)
         {
-            var relativeSlash = source[scan..].IndexOf((byte)'\\');
-            if (relativeSlash < 0)
+            var remaining = source[scan..];
+            var relative = quoteRemoval == AnsiCQuoteRemoval.None
+                ? remaining.IndexOf((byte)'\\')
+                : remaining.IndexOfAny((byte)'\\', QuoteEscape);
+            if (relative < 0)
                 break;
-            var slash = scan + relativeSlash;
-            if (slash + 1 == source.Length)
+            var start = scan + relative;
+            scan = start + 1;
+            if (scan == source.Length)
                 break;
-            var escape = Decode(source[(slash + 1)..], ShellEscapeMode.AnsiCQuoted, encoded);
+            if (source[start] == QuoteEscape)
+            {
+                sawQuoteEscape = true;
+                if (RemovesQuoteBefore(source[scan], quoteRemoval))
+                    return BuildChangedValue(source, start, default, encoded, memory, quoteRemoval, out decodedNul);
+                continue;
+            }
+            var escape = DecodeValueEscape(source[scan..], encoded, quoteRemoval);
             if (escape.Status != ShellEscapeStatus.Literal)
-                return BuildChangedValue(source, slash, escape, encoded, memory, out decodedNul);
-            scan = slash + 1;
+            {
+                // Without literal quote escapes the generated escape pairs cancel out.
+                var removal = quoteRemoval != AnsiCQuoteRemoval.None
+                    && (sawQuoteEscape || source[scan..].Contains(QuoteEscape)) ? quoteRemoval : AnsiCQuoteRemoval.None;
+                return BuildChangedValue(source, start, escape, encoded, memory, removal, out decodedNul);
+            }
         }
         return null;
 
-        static ShellValue BuildChangedValue(ReadOnlySpan<byte> source, int slash, ShellEscapeResult first,
-            Span<byte> encoded, MemoryCapacity? memory, out bool decodedNul)
+        static ShellValue BuildChangedValue(ReadOnlySpan<byte> source, int start, ShellEscapeResult first,
+            Span<byte> encoded, MemoryCapacity? memory, AnsiCQuoteRemoval quoteRemoval, out bool decodedNul)
         {
             var capacity = Math.Min(source.Length, ByteMemoryBuilder.DefaultCapacity);
             using var output = memory is null ? ByteMemoryBuilder.CreateUnaccounted(capacity)
                 : new ByteMemoryBuilder(capacity, memory);
-            output.Append(source[..slash]);
-            decodedNul = !AppendEscape(first, encoded, output);
-            var index = decodedNul ? source.Length : slash + 1 + first.Consumed;
+            output.Append(source[..start]);
+            var index = start;
+            decodedNul = false;
+            if (first.Status != ShellEscapeStatus.Literal)
+            {
+                decodedNul = !AppendEscape(first, encoded, output, quoteRemoval);
+                index = decodedNul ? source.Length : start + 1 + first.Consumed;
+            }
             while (index < source.Length)
             {
                 if (source[index] != (byte)'\\' || index + 1 == source.Length)
@@ -81,26 +112,61 @@ public static class ShellEscapeDecoder
                     continue;
                 }
 
-                var result = Decode(source[(index + 1)..], ShellEscapeMode.AnsiCQuoted, encoded);
+                var result = DecodeValueEscape(source[(index + 1)..], encoded, quoteRemoval);
                 index += 1 + result.Consumed;
                 if (result.Status == ShellEscapeStatus.Literal)
                 {
                     output.Append((byte)'\\');
                     continue;
                 }
-                if (!AppendEscape(result, encoded, output))
+                if (!AppendEscape(result, encoded, output, quoteRemoval))
                 {
                     decodedNul = true;
                     break;
                 }
             }
+            if (quoteRemoval != AnsiCQuoteRemoval.None)
+            {
+                var bytes = output.WrittenSpan;
+                var quote = bytes.IndexOf(QuoteEscape);
+                if (quote >= 0)
+                {
+                    var write = quote;
+                    while (quote < bytes.Length)
+                    {
+                        if (bytes[quote] == QuoteEscape && quote + 1 < bytes.Length
+                            && RemovesQuoteBefore(bytes[quote + 1], quoteRemoval))
+                            quote++;
+                        bytes[write++] = bytes[quote++];
+                    }
+                    output.Truncate(write);
+                }
+            }
             return ShellValue.FromBytes(output.ToCompactMemory(memory));
         }
 
-        static bool AppendEscape(ShellEscapeResult escape, ReadOnlySpan<byte> encoded, ByteMemoryBuilder output)
+        static ShellEscapeResult DecodeValueEscape(ReadOnlySpan<byte> source, Span<byte> encoded,
+            AnsiCQuoteRemoval quoteRemoval)
+        {
+            var result = Decode(source, ShellEscapeMode.AnsiCQuoted, encoded);
+            if (quoteRemoval == AnsiCQuoteRemoval.None || result.Status != ShellEscapeStatus.Literal
+                || source[0] is not (QuoteEscape or QuoteNull))
+                return result;
+
+            // The ANSI-C renderer preserves the backslash and protects the following control byte.
+            encoded[0] = (byte)'\\';
+            encoded[1] = source[0];
+            return new(1, 2, ShellEscapeStatus.Decoded);
+        }
+
+        static bool RemovesQuoteBefore(byte next, AnsiCQuoteRemoval mode) =>
+            next is QuoteEscape or QuoteNull || next == (byte)' ' && mode == AnsiCQuoteRemoval.ControlBytesAndSpaces;
+
+        static bool AppendEscape(ShellEscapeResult escape, ReadOnlySpan<byte> encoded, ByteMemoryBuilder output,
+            AnsiCQuoteRemoval quoteRemoval)
         {
             // NUL ends this value; callers retain their lexical span, adjacent parts and other fields.
-            if (escape.Written == 1)
+            if (escape.Written == 1 && quoteRemoval == AnsiCQuoteRemoval.None)
             {
                 if (encoded[0] == 0)
                     return false;
@@ -109,7 +175,18 @@ public static class ShellEscapeDecoder
             }
             var bytes = encoded[..escape.Written];
             var nul = bytes.IndexOf((byte)0);
-            output.Append(nul < 0 ? bytes : bytes[..nul]);
+            var payload = nul < 0 ? bytes : bytes[..nul];
+            if (quoteRemoval == AnsiCQuoteRemoval.None)
+                output.Append(payload);
+            else
+            {
+                foreach (var item in payload)
+                {
+                    if (item is QuoteEscape or QuoteNull)
+                        output.Append(QuoteEscape);
+                    output.Append(item);
+                }
+            }
             return nul < 0;
         }
     }
@@ -183,20 +260,26 @@ public static class ShellEscapeDecoder
         if (escaped is not ((byte)'x' or (byte)'u' or (byte)'U'))
             return default;
 
+        var bracedHex = escaped == (byte)'x' && mode == ShellEscapeMode.AnsiCQuoted
+            && source.Length > 1 && source[1] == (byte)'{';
         var digitLimit = escaped == (byte)'x' ? 2 : escaped == (byte)'u' ? 4 : 8;
+        var firstDigit = bracedHex ? 2 : 1;
+        var digitEnd = bracedHex ? source.Length : Math.Min(source.Length, firstDigit + digitLimit);
         uint scalar = 0;
-        var cursor = 1;
-        while (cursor < source.Length && cursor <= digitLimit && TryDigitValue((char)source[cursor], 16, out var digit))
+        var cursor = firstDigit;
+        while (cursor < digitEnd && TryDigitValue((char)source[cursor], 16, out var digit))
         {
-            scalar = scalar * 16 + (uint)digit;
+            scalar = unchecked(scalar * 16 + (uint)digit);
             cursor++;
         }
-        if (cursor == 1)
+        if (cursor == firstDigit && !bracedHex)
             return mode == ShellEscapeMode.AnsiCQuoted ? default : new(0, 0, ShellEscapeStatus.MissingDigits);
 
         if (escaped == (byte)'x')
         {
-            output[0] = (byte)scalar;
+            if (bracedHex && cursor < source.Length && source[cursor] == (byte)'}')
+                cursor++;
+            output[0] = unchecked((byte)scalar);
             return new(cursor, 1, ShellEscapeStatus.Decoded);
         }
         return new(cursor, EncodeExtendedUtf8(scalar, output), ShellEscapeStatus.Decoded);

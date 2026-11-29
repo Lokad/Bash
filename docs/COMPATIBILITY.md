@@ -371,6 +371,11 @@ A quoted indirect nameref selecting multiple `[@]` values in a command
 argument joins those values. Case conversion, replacement and the escape
 transform render empty value fields with byte 0x7f in that joined output.
 
+The `@E` transform interprets ANSI-C backslash escapes and consumes literal
+0x01 before another 0x01 or 0x7f. With empty IFS it also consumes literal
+0x01 before a space. Bytes produced by escapes carry the ANSI-C renderer's
+quoting through this step.
+
 A double-quoted word keeps an empty field from case conversion, replacement,
 pattern removal, escape transformation, or an in-range slice of an assigned scalar, even
 beside a fieldless `@` expansion. A plain unset parameter or an out-of-range
@@ -1566,6 +1571,11 @@ Definition display and export render implicit nonempty predicates with `-n`,
 use spaces around groups and connectors, and render locale quotes as double
 quotes in the invariant locale. Nested captures use the same conditional
 spelling when their enclosing condition is rendered.
+ANSI-C hexadecimal escapes accept `\x{digits}` in addition to `\xHH`.
+The braced form consumes hexadecimal digits through the first other byte,
+consumes a closing `}` when reached and emits the low byte. An empty digit
+run emits NUL and ends the decoded value.
+
 With default `extquote` behavior, braced parameter operands decode
 authored ANSI-C literals during tokenization.
 Unquoted operands and pattern operators preserve the decoded literal's quoting.

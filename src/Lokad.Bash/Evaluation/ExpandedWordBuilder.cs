@@ -38,8 +38,8 @@ internal enum CaseQuoteBytes : byte { None, Escape = 1, Null = 2, Captured = 4 }
 
 internal static class CaseQuoting
 {
-    internal const byte CaseQuoteEscape = 0x01;
-    internal const byte CaseQuoteNull = 0x7f;
+    internal const byte CaseQuoteEscape = ShellEscapeDecoder.QuoteEscape;
+    internal const byte CaseQuoteNull = ShellEscapeDecoder.QuoteNull;
 
     internal static CaseQuoteBytes GetCaseQuoteBytes(ReadOnlySpan<byte> bytes)
     {

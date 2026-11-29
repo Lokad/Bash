@@ -155,15 +155,17 @@ public sealed class ParameterTransformTests
         }
     }
 
-    [Fact]
-    public async Task JoinedEscapeConversionRetainsOnlyEmittedWorkspace()
+    [Theory]
+    [InlineData("\\377", 0xff)]
+    [InlineData("\u0001\u007f", 0x7f)]
+    public async Task JoinedEscapeConversionRetainsOnlyEmittedWorkspace(string suffix, byte decodedSuffix)
     {
         const int count = 128;
         const int prefixLength = 256;
-        var raw = ShellValue.FromText(new string('A', prefixLength) + @"\377");
+        var raw = ShellValue.FromText(new string('A', prefixLength) + suffix);
         var decodedBytes = new byte[prefixLength + 1];
         decodedBytes.AsSpan(0, prefixLength).Fill((byte)'A');
-        decodedBytes[^1] = 0xff;
+        decodedBytes[^1] = decodedSuffix;
         var decoded = ShellValue.FromBytes(decodedBytes);
         var plain = await MeasureArrayFieldsAsync("\"${items[*]}\"",
             Enumerable.Repeat(decoded, count).ToArray(), CheckJoined);
@@ -186,6 +188,53 @@ public sealed class ParameterTransformTests
                     .SequenceEqual(decoded.Bytes.Span));
             }
         }
+    }
+
+    [Theory]
+    [InlineData(":", "\u0001 ")]
+    [InlineData("", " ")]
+    public async Task EscapeTransformationDistinguishesLiteralAndDecodedQuoteBytes(string ifs, string escapedSpace)
+    {
+        var result = await EndToEndHarness.RunScriptAsync($$"""
+            IFS='{{ifs}}'
+            value=$'\001\177|\001\001|\001 |\\001\\177|\\001\177|\001\\001\177'
+            printf '<%s>' "${value@E}"
+            """, EndToEndHarness.BuildTree([]));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal($"<\u007f|\u0001|{escapedSpace}|\u0001\u007f|\u0001\u007f|\u0001\u007f>", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("@", "<\u0001c\u0001 \u0001\u0001x \u007f>")]
+    [InlineData("*", "<\u0001c\u0001:\u0001\u0001x\u0001:\u007f>")]
+    public async Task EscapeTransformationRetainsQuoteBytesInAnUnquotedAggregateNamerefAssignment(string selector, string expected)
+    {
+        var result = await EndToEndHarness.RunScriptAsync($$"""
+            IFS=:
+            items=($'c\001' $'\001\001x' $'\001\177')
+            declare -n ref='items[{{selector}}]'
+            result=${ref@E}
+            printf '<%s>' "$result"
+            """, EndToEndHarness.BuildTree([]));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task EscapeTransformationDecodesBracedHexInsideSelectedValues()
+    {
+        var result = await EndToEndHarness.RunScriptAsync("""
+            items=('\x{41}' '\x{1042}' 'x\x{}tail' '\x{43')
+            printf '[%s]' "${items[@]@E}"
+            """, EndToEndHarness.BuildTree([]));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[A][B][x][C]", result.StdOut);
+        Assert.Empty(result.StdErr);
     }
 
     [Theory]

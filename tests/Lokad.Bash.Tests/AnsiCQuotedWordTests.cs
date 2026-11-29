@@ -349,6 +349,10 @@ public sealed class AnsiCQuotedWordTests
     [InlineData("\\303\\251", new byte[] { 0xc3, 0xa9 })]
     [InlineData("\\0tail", new byte[] { })]
     [InlineData("\\U80000000", new byte[] { })]
+    [InlineData("\\x{1234567890abcdef41}", new byte[] { (byte)'A' })]
+    [InlineData("\\x{1042", new byte[] { (byte)'B' })]
+    [InlineData("\\x{43no}", new byte[] { (byte)'C', (byte)'n', (byte)'o', (byte)'}' })]
+    [InlineData("pre\\x{}tail", new byte[] { (byte)'p', (byte)'r', (byte)'e' })]
     public void ValueDecoder_PreservesNativeBytes(string value, byte[] expected)
     {
         Assert.Equal(expected, ShellEscapeDecoder.DecodeAnsiCValue(ShellSource.FromText(value).AsSpan()).Bytes.ToArray());

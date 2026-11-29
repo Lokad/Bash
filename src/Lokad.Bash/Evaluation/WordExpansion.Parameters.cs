@@ -1182,7 +1182,11 @@ internal static partial class WordExpansion
                         foreach (var item in bytes)
                         {
                             if (item == CaseQuoting.CaseQuoteEscape)
+                            {
+                                if (transform == 'E')
+                                    joined.Append(item);
                                 continue;
+                            }
                             if ((item != (byte)' ' || !ifs.IsEmpty) && (item != CaseQuoting.CaseQuoteNull || transform != 'E'))
                                 joined.Append(CaseQuoting.CaseQuoteEscape);
                             joined.Append(item);
@@ -1363,9 +1367,10 @@ internal static partial class WordExpansion
                     await ReportInvalidTransformAsync().ConfigureAwait(false);
                     return;
                 }
+                var emptyIfs = transform == 'E' && FieldSeparators.FromVariables(scope.Variables).IsEmpty;
                 EmitTransformedFields((value, scratch) => transform switch
                 {
-                    (byte)'E' => ShellEscapeDecoder.DecodeAnsiCValue(value, scratch),
+                    (byte)'E' => ShellEscapeDecoder.DecodeParameterEscapes(value, emptyIfs, scratch),
                     (byte)'Q' => QuoteParameterField(value, scratch),
                     _ => TransformCase(value, transform == (byte)'L' ? CaseTransformation.Lowercase : CaseTransformation.Uppercase,
                         transform == (byte)'u', matcher: null, scratch, cancellationToken)
