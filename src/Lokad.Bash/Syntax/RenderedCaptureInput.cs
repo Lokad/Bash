@@ -15,7 +15,7 @@ internal sealed class RenderedCaptureInput(IMemoryBudget budget, RenderedCapture
     private readonly ByteMemoryBuilder _bytes = new(0, budget);
     private readonly MemoryCapacity _memory = new(budget, 0);
     private Dictionary<ICommand, Range>? _units;
-    private List<Range>? _nestedCaptures;
+    private List<Range>? _captureContinuations;
     private List<Range>? _documents;
     private ICommand? _firstCommand;
     private int _unitStart;
@@ -65,11 +65,14 @@ internal sealed class RenderedCaptureInput(IMemoryBudget budget, RenderedCapture
     void ISubstitutionSpellingWriter.LeaveSubstitution(int start)
     {
         _nestedDepth--;
-        if (start < 0 || !_bytes.ToMemory().Span[start..].Contains((byte)'\n'))
+        if (start < 0)
             return;
-        _nestedCaptures ??= [];
-        _memory.PrepareListCapacity(_nestedCaptures, 1);
-        _nestedCaptures.Add(start..Length);
+        var newline = _bytes.ToMemory().Span[start..].IndexOf((byte)'\n');
+        if (newline < 0)
+            return;
+        _captureContinuations ??= [];
+        _memory.PrepareListCapacity(_captureContinuations, 1);
+        _captureContinuations.Add((start + newline + 1)..Length);
     }
 
     internal void RecordDocumentLines(int start)
@@ -92,18 +95,18 @@ internal sealed class RenderedCaptureInput(IMemoryBudget budget, RenderedCapture
     {
         FinishUnit();
         Source = ShellSource.FromBytes(_bytes.ToMemory());
-        if (_nestedCaptures == null)
+        if (_captureContinuations == null)
             return;
         var context = new ShellScanContext { SyntaxMemory = _memory, TrackReaderSpelling = true, ScriptInput = Source };
-        foreach (var capture in _nestedCaptures)
-            context.RecordQuietCaptureLines(Source, capture.Start.Value, capture.End.Value);
+        foreach (var continuation in _captureContinuations)
+            context.RecordQuietCaptureContinuation(continuation.Start.Value, continuation.End.Value);
         if (_documents != null)
             foreach (var document in _documents)
                 context.RecordEchoedCaptureDocument(Source, document.Start.Value, document.End.Value);
         Spelling = context.TakeReaderSpelling();
-        var stagingBytes = MemoryCapacity.ArrayBackingBytes<Range>(_nestedCaptures.Capacity)
+        var stagingBytes = MemoryCapacity.ArrayBackingBytes<Range>(_captureContinuations.Capacity)
             + MemoryCapacity.ArrayBackingBytes<Range>(_documents?.Capacity ?? 0);
-        _nestedCaptures = null;
+        _captureContinuations = null;
         _documents = null;
         _memory.Resize(_memory.Bytes - stagingBytes);
     }
@@ -115,7 +118,7 @@ internal sealed class RenderedCaptureInput(IMemoryBudget budget, RenderedCapture
     public void Dispose()
     {
         _units = null;
-        _nestedCaptures = null;
+        _captureContinuations = null;
         _documents = null;
         _firstCommand = null;
         Source = default;

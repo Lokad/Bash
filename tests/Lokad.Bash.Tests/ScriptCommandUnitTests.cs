@@ -235,6 +235,8 @@ public sealed class ScriptCommandUnitTests
         "printf '%s' \"$(printf first\nprintf tail\n")]
     [InlineData("set -v\nprintf '%s' \"$((1 + $(printf 2\n:)))\"\nprintf tail", "3tail",
         "printf '%s' \"$((1 + $(printf 2\nprintf tail\n")]
+    [InlineData("set -v\nprintf %s \"$(: 'before\rafter'\nprintf first)\" \"$(printf second\nprintf third)\"; printf next\nprintf tail",
+        "firstsecondthirdnexttail", "printf %s \"$(: 'before\rafter'\nprintf tail\n")]
     [InlineData("set -v\nfalse && printf '%s' \"$(cat <<END\nbody\nEND\n)\"\nprintf tail", "tail",
         "false && printf '%s' \"$(cat <<END\nbody\nEND\nprintf tail\n")]
     public async Task ModernCaptureVerboseEchoUsesRenderedReaderUnits(string body, string output, string echo)

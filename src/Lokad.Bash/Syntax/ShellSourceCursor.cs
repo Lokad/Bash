@@ -1095,8 +1095,12 @@ internal sealed class ShellScanContext
         var newline = source.AsSpan(payloadStart, consumedEnd - payloadStart).IndexOf((byte)'\n');
         if (newline < 0)
             return;
-        var start = sourceOffset + payloadStart + newline + 1;
-        var end = sourceOffset + consumedEnd;
+        RecordQuietCaptureContinuation(sourceOffset + payloadStart + newline + 1, sourceOffset + consumedEnd);
+    }
+
+    /// <summary>Records a continuation already located in the reader's input.</summary>
+    internal void RecordQuietCaptureContinuation(int start, int end)
+    {
         if (end <= start)
             return;
         end = HereDocumentReadAhead.FindNextLineStart(ReaderInput, end);
