@@ -231,6 +231,19 @@ public sealed class EvaluationForTestsEndToEnd
         Assert.Equal("line 5: `'x'': not a valid identifier\n", host.StandardError.TextContent);
     }
 
+    [Theory]
+    [InlineData(":\n:\nfor value in item\ndo\n for 'reject' in item\n do\n printf body\n done\ndone\n", 3)]
+    [InlineData(":\nouter()\n{\ncase yes in\n yes) for value in item\n do\n for 'reject' in item\n do\n printf body\n done\n"
+        + " done;;\nesac\n}\nouter\n", 5)]
+    public async Task InvalidLoopNameUsesTheNearestEnclosingExecutionLine(string script, int line)
+    {
+        var result = await EvaluationTestHelper.RunAsync(script);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Empty(result.StdOut);
+        Assert.Equal($"line {line}: `'reject'': not a valid identifier\n", result.StdErr);
+    }
+
     [Fact]
     public async Task InvalidLoopNameInEvalUsesTheLastWordBeforeTrailingRedirections()
     {

@@ -2292,8 +2292,8 @@ Operand-free listings leave it pending. Both arrays resist assignment
 and unset.
 
 Invalid loop variable and function definition names use the reader's completed
-unit line through the active stderr descriptor. For a rejected function name
-inside a for-in or case body, the enclosing command supplies the line. A retained
+unit line through the active stderr descriptor. Inside a for-in or case body,
+the enclosing command supplies the line for either diagnostic. A retained
 function uses its body opening line for a rejected loop name and the last
 function brace recorded when its definition was read for a rejected nested
 definition. A subshell enters a reader at its closing line. `eval` counts these

@@ -18,8 +18,9 @@ public sealed partial class Evaluation
         if (!forCommand.InvalidName.IsEmpty)
         {
             var coordinates = scope.Context.Coordinates;
-            var line = coordinates.UnitReadLine != 0 ? coordinates.UnitReadLine
-                : coordinates.FunctionBodyLine != 0 ? coordinates.FunctionBodyLine : coordinates.Line;
+            var line = coordinates.ExecutionLine;
+            if (line == 0)
+                line = coordinates.FunctionBodyLine != 0 ? coordinates.FunctionBodyLine : coordinates.Line;
             return await RejectIdentifierAsync(ReportInvalidIdentifierAsync(forCommand.InvalidName, scope, line)).ConfigureAwait(false);
         }
         BindingName name = forCommand.Name;

@@ -23,15 +23,16 @@ internal readonly record struct CommandCoordinates(CommandLocations? Locations, 
     internal int? CompoundOpenLine { get; init; }
     /// <summary>The line set by an enclosing for-in or case command between executions of its child commands.</summary>
     internal int EnclosingExecutionLine { get; init; }
+    /// <summary>The active compound or reader line used by execution diagnostics.</summary>
+    internal int ExecutionLine => EnclosingExecutionLine != 0 ? EnclosingExecutionLine : UnitReadLine;
 
     internal int? FunctionDefinitionDiagnosticLine
     {
         get
         {
-            if (EnclosingExecutionLine != 0)
-                return EnclosingExecutionLine;
-            if (UnitReadLine != 0)
-                return UnitReadLine;
+            var executionLine = ExecutionLine;
+            if (executionLine != 0)
+                return executionLine;
             if (FunctionBodyLine == 0)
                 return Line;
             // A retained function enters with the last function brace read in its definition.
@@ -48,7 +49,7 @@ internal readonly record struct CommandCoordinates(CommandLocations? Locations, 
             _ => location.StartLine
         }),
         EndLine = Offset + location.EndLine,
-        EnclosingExecutionLine = command is ForCommand or CaseCommand
+        EnclosingExecutionLine = command is ForCommand { InvalidName.IsEmpty: true } or CaseCommand
             ? Offset + location.CommandLine : EnclosingExecutionLine,
         LastWordLine = Offset + (location.LastWordLine != 0 ? location.LastWordLine : location.EndLine),
         RedirectionDiagnosticLine = location.RedirectionDiagnosticLine == 0 ? 0 : Offset + location.RedirectionDiagnosticLine,
