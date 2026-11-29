@@ -1,3 +1,4 @@
+using System.Text;
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
@@ -509,6 +510,36 @@ public sealed class EvaluationTraceTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("[Thu Feb 29|16:05:06|04:05:06|04:05 PM|16:05|2024/02/29 +0130 $value|16:05:06] : time\n",
             host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task PromptDatePreservesQuotedBytesAtTheRenderingLimit(bool prepared, bool promptVariables)
+    {
+        var dollars = new string('$', 127);
+        var atLimit = "\\D{" + dollars + "}";
+        var overLimit = "\\D{" + dollars + "$}";
+        var setting = promptVariables ? "" : "shopt -u promptvars\n";
+        var script = setting + $$"""
+            value=expanded
+            p='[{{atLimit}}|{{overLimit}}|\D{%n%t`"\$value'$'\377''}|$value]'
+            printf '%s\n' "${p@P}"
+            PS4="$p "
+            set -x
+            : reached
+            """;
+        var expectedValue = promptVariables ? "expanded" : "$value";
+        var expected = $"[{dollars}||\n\t`\"\\$value\u00ff|{expectedValue}]";
+        var memory = new MemoryGovernor(1024 * 1024);
+        await using var host = new TestHost { MemoryBudget = memory };
+
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal(Encoding.Latin1.GetBytes(expected + "\n"), host.StandardOutput.Content.ToArray());
+        Assert.Equal(Encoding.Latin1.GetBytes(expected + " : reached\n"), host.StandardError.Content.ToArray());
+        Assert.Equal(0, memory.ReservedBytes);
     }
 
     [Fact]

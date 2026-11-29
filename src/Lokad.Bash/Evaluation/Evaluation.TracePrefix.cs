@@ -283,20 +283,31 @@ public sealed partial class Evaluation
             scratch.Grow(32L + 2L * format.Length);
             var specifier = format.IsEmpty ? "%X" : Encoding.Latin1.GetString(format);
             const int MaximumPromptTimeBytes = 127;
-            if (GnuDateFormatting.TryFormat(Options.Timestamp, specifier, GnuDateFormatDialect.Strftime, MaximumPromptTimeBytes,
+            if (!GnuDateFormatting.TryFormat(Options.Timestamp, specifier, GnuDateFormatDialect.Strftime, MaximumPromptTimeBytes,
                     out var text, count => scratch.Grow(GnuDateFormatting.EstimatedBytesPerCharacter * count)))
+                return;
+
+            // A rendered byte may need one extra byte to quote it for expansion.
+            Span<byte> rendered = stackalloc byte[MaximumPromptTimeBytes * 2];
+            var written = 0;
+            foreach (var character in text)
             {
-                foreach (var character in text)
-                    AppendProtected((byte)character);
+                var value = (byte)character;
+                if (expandVariables && NeedsPromptQuoting(value))
+                    rendered[written++] = (byte)'\\';
+                rendered[written++] = value;
             }
+            result.Append(rendered[..written]);
         }
 
         // Values inserted by prompt escapes act as quoted data in the expansion pass.
         void AppendProtected(byte value)
         {
-            if (expandVariables && value is (byte)'$' or (byte)'`' or (byte)'\\' or (byte)'"')
+            if (expandVariables && NeedsPromptQuoting(value))
                 result.Append((byte)'\\');
             result.Append(value);
         }
+
+        static bool NeedsPromptQuoting(byte value) => value is (byte)'$' or (byte)'`' or (byte)'\\' or (byte)'"';
     }
 }
