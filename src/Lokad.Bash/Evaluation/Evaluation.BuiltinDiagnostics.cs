@@ -38,10 +38,6 @@ public sealed partial class Evaluation
             [name, ShellValue.FromText(function ? ": cannot unset: readonly function" : ": cannot unset: readonly variable")], context);
 
     private Task<DescriptorWriteResult> WriteInvalidShortOptionUnlessStderrClosedAsync(
-        ShellValue command, ShellValue sign, ReadOnlyMemory<byte> flag, BuiltinKind kind, string name) =>
-        WriteInvalidShortOptionUnlessStderrClosedAsync(command, sign, flag, kind, name, default);
-
-    private Task<DescriptorWriteResult> WriteInvalidShortOptionUnlessStderrClosedAsync(
         ShellValue command, ShellValue sign, ReadOnlyMemory<byte> flag, BuiltinKind kind, string name,
         SyntaxDiagnosticPrefix sourcePrefix) =>
         WriteBuiltinOptionDiagnosticAsync(command, sign, ShellValue.FromBytes(flag), "invalid option", kind, name, sourcePrefix);
