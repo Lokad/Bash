@@ -16,6 +16,33 @@ public sealed class SourceMemoryLifetimeTests
     private const int PaddingBytes = 32768;
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RenderedCaptureHandoffKeepsOneBufferCharge(bool indexUnits)
+    {
+        var governor = new MemoryGovernor(64 * 1024);
+        using var owner = governor.CreateScope();
+        using var input = new RenderedCaptureInput(owner,
+            indexUnits ? RenderedCaptureInput.Tracking.CommandUnits : RenderedCaptureInput.Tracking.None);
+        input.Render(Parser.Parse("first=one\nsecond=two\n"), CancellationToken.None);
+        var rendered = input.Source.Bytes;
+        var before = governor.ReservedBytes;
+        var peak = governor.PeakBytes;
+
+        var source = input.DetachSource(owner);
+        var retained = governor.ReservedBytes;
+
+        Assert.True(rendered.Equals(source.Bytes), "The reader should borrow the same backing buffer.");
+        Assert.InRange(retained, rendered.Length, before);
+        Assert.Equal(indexUnits, retained < before);
+        Assert.Equal(peak, governor.PeakBytes);
+        input.Dispose();
+        Assert.Equal(retained, governor.ReservedBytes);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData("eval")]
     [InlineData("source")]
     [InlineData("import")]

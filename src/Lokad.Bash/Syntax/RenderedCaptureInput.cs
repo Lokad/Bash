@@ -7,11 +7,14 @@ using Lokad.Bash.Memory;
 namespace Lokad.Bash.Syntax;
 
 /// <summary>Owns the rendered bytes for a reached modern capture reader and indexes its command units.</summary>
-internal sealed class RenderedCaptureInput(IMemoryBudget budget) : IByteMemoryWriter, IDisposable
+internal sealed class RenderedCaptureInput(IMemoryBudget budget, RenderedCaptureInput.Tracking tracking)
+    : IByteMemoryWriter, IDisposable
 {
+    internal enum Tracking { None, CommandUnits, Verbose }
+
     private readonly ByteMemoryBuilder _bytes = new(0, budget);
     private readonly MemoryCapacity _memory = new(budget, 0);
-    private readonly Dictionary<ICommand, Range> _units = new(ReferenceEqualityComparer.Instance);
+    private Dictionary<ICommand, Range>? _units;
     private List<Range>? _nestedCaptures;
     private List<Range>? _documents;
     private ICommand? _firstCommand;
@@ -24,28 +27,40 @@ internal sealed class RenderedCaptureInput(IMemoryBudget budget) : IByteMemoryWr
     internal ShellSource Source { get; private set; }
     internal ReaderSpelling Spelling { get; private set; }
 
-    internal void BeginCommand(ICommand command) => _firstCommand ??= command;
+    internal void BeginCommand(ICommand command)
+    {
+        if (tracking != Tracking.None)
+            _firstCommand ??= command;
+    }
 
     internal void FinishUnit()
     {
         if (_firstCommand == null)
             return;
+        _units ??= new(ReferenceEqualityComparer.Instance);
         _memory.PrepareDictionaryCapacity(_units, 48);
         _units.Add(_firstCommand, _unitStart..Length);
         _firstCommand = null;
         _unitStart = Length;
     }
 
-    internal bool TryGetUnit(ICommand command, out Range range) => _units.TryGetValue(command, out range);
-
-    /// <summary>Admits the rendered bytes to the source owner of a reread.</summary>
-    internal ShellSource AdmitSource(MemoryCapacity owner)
+    internal bool TryGetUnit(ICommand command, out Range range)
     {
-        owner.Grow(MemoryCapacity.ArrayBackingBytes<byte>(_bytes.CapacityForLength(_bytes.Length)));
-        return Source;
+        range = default;
+        return _units != null && _units.TryGetValue(command, out range);
     }
 
-    internal int EnterSubstitution() => _nestedDepth++ == 0 ? Length : -1;
+    /// <summary>Hands the buffer to its existing source scope and releases the rendering indexes.</summary>
+    internal ShellSource DetachSource(IMemoryScope owner)
+    {
+        if (!ReferenceEquals(owner, Budget))
+            throw new InvalidOperationException("The source scope must own the rendered buffer.");
+        var source = ShellSource.FromBytes(_bytes.DetachSnapshot());
+        Dispose();
+        return source;
+    }
+
+    internal int EnterSubstitution() => _nestedDepth++ == 0 && tracking == Tracking.Verbose ? Length : -1;
 
     internal void LeaveSubstitution(int start)
     {
@@ -59,6 +74,8 @@ internal sealed class RenderedCaptureInput(IMemoryBudget budget) : IByteMemoryWr
 
     internal void RecordDocumentLines(int start)
     {
+        if (tracking != Tracking.Verbose)
+            return;
         _documents ??= [];
         _memory.PrepareListCapacity(_documents, 1);
         _documents.Add(start..Length);
@@ -97,6 +114,12 @@ internal sealed class RenderedCaptureInput(IMemoryBudget budget) : IByteMemoryWr
 
     public void Dispose()
     {
+        _units = null;
+        _nestedCaptures = null;
+        _documents = null;
+        _firstCommand = null;
+        Source = default;
+        Spelling = default;
         _bytes.Dispose();
         _memory.Dispose();
     }

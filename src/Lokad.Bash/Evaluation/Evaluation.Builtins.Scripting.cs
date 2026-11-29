@@ -327,18 +327,16 @@ public sealed partial class Evaluation
     private bool ReaderQuoteModeChanged => _state.Script.ExtendedQuotesDisabled != ExtendedQuotesDisabled
         && (!_captureUsesRenderedReader || _state.Script.ExtendedQuotesDisabled);
 
-    private async Task<EvaluationResult> EvaluateRenderedReaderAsync(RenderedCaptureInput input, int start, ScopedEvaluation scope)
+    private SourceMemory CreateRenderedReaderOwner(ScopedEvaluation scope)
     {
         var parent = scope.Context.SourceMemory;
-        var owner = new SourceMemory((parent?.Budget ?? Memory.Budget).CreateScope(), parent);
-        try
-        {
-            var source = input.AdmitSource(owner.SyntaxMemory);
-            return await EvaluateAuthoredReaderAsync(source, start, scope with { Context = scope.Context.WithSourceMemory(owner) })
-                .ConfigureAwait(false);
-        }
-        finally { owner.Release(); }
+        return new SourceMemory((parent?.Budget ?? Memory.Budget).CreateScope(), parent);
     }
+
+    private Task<EvaluationResult> EvaluateRenderedReaderAsync(RenderedCaptureInput input, SourceMemory owner, int start,
+        ScopedEvaluation scope) =>
+        EvaluateAuthoredReaderAsync(input.DetachSource(owner.Budget), start,
+            scope with { Context = scope.Context.WithSourceMemory(owner) });
 
     private Task<EvaluationResult> EvaluateAuthoredReaderAsync(ShellSource source, int start, ScopedEvaluation scope)
     {

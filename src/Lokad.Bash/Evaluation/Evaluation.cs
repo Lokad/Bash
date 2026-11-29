@@ -688,9 +688,14 @@ public sealed partial class Evaluation : IFileTester
         {
             if (_captureUsesRenderedReader)
             {
-                using var rendered = new RenderedCaptureInput(Memory.Budget);
-                rendered.Render(script, CancellationToken);
-                return await EvaluateRenderedReaderAsync(rendered, 0, scope).ConfigureAwait(false);
+                var owner = CreateRenderedReaderOwner(scope);
+                try
+                {
+                    using var rendered = new RenderedCaptureInput(owner.Budget, RenderedCaptureInput.Tracking.None);
+                    rendered.Render(script, CancellationToken);
+                    return await EvaluateRenderedReaderAsync(rendered, owner, 0, scope).ConfigureAwait(false);
+                }
+                finally { owner.Release(); }
             }
             if (authoredReader != null)
                 return await EvaluateAuthoredReaderAsync(authoredReader.Source, authoredReader.Content.Start.Value, scope)

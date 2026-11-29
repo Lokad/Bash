@@ -299,6 +299,7 @@ public sealed partial class Evaluation
                 var recoveredUnit = false;
                 var nextReaderUnit = 0;
                 RenderedCaptureInput? renderedInput = null;
+                SourceMemory? renderedOwner = null;
                 try
                 {
                     for (var index = 0; index < traversal.Count; index++)
@@ -321,10 +322,11 @@ public sealed partial class Evaluation
                         {
                             if (renderedReader != null)
                             {
-                                var input = EnsureRenderedInput(renderedReader);
+                                var input = EnsureRenderedInput(renderedReader, RenderedCaptureInput.Tracking.CommandUnits);
                                 if (input.TryGetUnit(step.Command, out var unit))
                                 {
-                                    var remaining = await EvaluateRenderedReaderAsync(input, unit.Start.Value,
+                                    var owner = renderedOwner ?? throw new InvalidOperationException("Missing rendered source owner.");
+                                    var remaining = await EvaluateRenderedReaderAsync(input, owner, unit.Start.Value,
                                         listScope).ConfigureAwait(false);
                                     return ApplyNegation(remaining, listNegated);
                                 }
@@ -349,7 +351,7 @@ public sealed partial class Evaluation
                         if (index != 0 && authoredReader == null && renderedReader != null
                             && _state.HasOption(ShellOption.Verbose) && !GetStdErrDescriptor().IsClosed)
                         {
-                            var input = EnsureRenderedInput(renderedReader);
+                            var input = EnsureRenderedInput(renderedReader, RenderedCaptureInput.Tracking.Verbose);
                             if (input.TryGetUnit(step.Command, out var read))
                                 await WriteVerboseSourceAsync(input.Source, read, input.Spelling).ConfigureAwait(false);
                         }
@@ -392,13 +394,19 @@ public sealed partial class Evaluation
                             authoredReader.Spelling).ConfigureAwait(false);
                     return ApplyNegation(result, listNegated);
                 }
-                finally { renderedInput?.Dispose(); }
+                finally
+                {
+                    renderedInput?.Dispose();
+                    renderedOwner?.Release();
+                }
 
-                RenderedCaptureInput EnsureRenderedInput(ParsedScript script)
+                RenderedCaptureInput EnsureRenderedInput(ParsedScript script, RenderedCaptureInput.Tracking tracking)
                 {
                     if (renderedInput != null)
                         return renderedInput;
-                    renderedInput = new RenderedCaptureInput(Memory.Budget);
+                    if (script.ExtendedQuotesDisabled)
+                        renderedOwner = CreateRenderedReaderOwner(listScope);
+                    renderedInput = new RenderedCaptureInput(renderedOwner?.Budget ?? Memory.Budget, tracking);
                     renderedInput.Render(script, CancellationToken);
                     return renderedInput;
                 }

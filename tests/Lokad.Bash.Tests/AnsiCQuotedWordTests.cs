@@ -207,6 +207,22 @@ public sealed class AnsiCQuotedWordTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Fact]
+    public Task RenderedCaptureKeepsRereadFunctionSyntaxThroughExit()
+    {
+        const string script = """
+            shopt -u extquote
+            text=$(
+                shopt -s extquote
+                f() { printf '<%s>' "${v:-$'A\nB'}"; }
+                trap f EXIT
+            )
+            printf '%s' "$text"
+            """;
+
+        return AssertPreparedAndStreamedAsync(script, 0, "<A\nB>", "");
+    }
+
     private static async Task AssertPreparedAndStreamedAsync(string script, int status, string stdout, string stderr)
     {
         foreach (var prepared in new[] { false, true })

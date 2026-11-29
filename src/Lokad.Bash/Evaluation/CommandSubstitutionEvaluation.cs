@@ -93,9 +93,9 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
                 {
                     // The file shortcut still expands in the caller after rereading its preserved spelling.
                     parsedMemory = CreateParseOwner();
-                    using var input = new RenderedCaptureInput(parsedMemory.Budget);
+                    using var input = new RenderedCaptureInput(parsedMemory.Budget, RenderedCaptureInput.Tracking.None);
                     input.Render(parsed, outer.CancellationToken);
-                    var source = input.AdmitSource(parsedMemory.SyntaxMemory);
+                    var source = input.DetachSource(parsedMemory.Budget);
                     parsed = Parser.Parse(source.Bytes, new ShellScanContext { SyntaxMemory = parsedMemory.SyntaxMemory });
                     scope = scope with { Context = scope.Context.WithSourceMemory(parsedMemory) };
                     finalInput = SelectFinalInput(parsed, outer.CancellationToken, out readInCaller);
