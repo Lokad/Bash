@@ -101,6 +101,78 @@ public sealed class ErrexitTests
         Assert.Equal("line 1: shopt: invalid_test_option: invalid shell option name\n", host.StandardError.TextContent);
     }
 
+    [Fact]
+    public async Task ShoptListingRetainsItsBytesWhenBatchAdmissionIsRefused()
+    {
+        const string expected = "shopt -u cdable_vars\nshopt -u dotglob\nshopt -u failglob\n"
+            + "shopt -s globskipdots\nshopt -u globstar\nshopt -u inherit_errexit\nshopt -u localvar_inherit\n"
+            + "shopt -u nocaseglob\nshopt -u nocasematch\nshopt -u nullglob\nshopt -s patsub_replacement\n"
+            + "shopt -s promptvars\nshopt -u shift_verbose\nshopt -s sourcepath\nshopt -u xpg_echo\n";
+        var expectedBytes = ShellValue.FromText(expected).Bytes.ToArray();
+        var batch = await ReadListingAsync(1024 * 1024);
+        Assert.Equal(expectedBytes, Assert.Single(batch.Writes));
+
+        // Leave room for an individual row and its buffer growth below the listing's full size.
+        var limited = await ReadListingAsync(batch.FirstWriteBytes - expectedBytes.Length + 96);
+        Assert.Equal(15, limited.Writes.Count);
+        Assert.Equal(expectedBytes, limited.Writes.SelectMany(static bytes => bytes).ToArray());
+
+        static async Task<(List<byte[]> Writes, long FirstWriteBytes)> ReadListingAsync(long limit)
+        {
+            var governor = new MemoryGovernor(limit);
+            using var owner = governor.CreateScope();
+            var state = new Eval(Parser.Parse("shopt -p"));
+            state.Memory.Budget = owner;
+            var writes = new List<byte[]>();
+            var firstWriteBytes = 0L;
+            while (await state.GetNextStep() is { } step)
+            {
+                var write = Assert.IsType<WriteOperation>(step);
+                Assert.Equal(FileDescriptor.StdOut, write.FileDescriptor);
+                if (writes.Count == 0)
+                    firstWriteBytes = governor.ReservedBytes;
+                writes.Add(write.Content.ToArray());
+                write.SetResult(DescriptorWriteResult.Open);
+            }
+            Assert.Equal(0, state.LastExitCode);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return (writes, firstWriteBytes);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ShoptListingSettlesTheBorrowBeforeReportingItsWriteResult(bool fails)
+    {
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        var state = new Eval(Parser.Parse("shopt -sp"));
+        state.Memory.Budget = owner;
+        var output = Assert.IsType<WriteOperation>(await state.GetNextStep());
+        var bytes = output.Content.Length;
+        var pending = governor.ReservedBytes;
+        Assert.Equal(FileDescriptor.StdOut, output.FileDescriptor);
+        Assert.Equal("shopt -s globskipdots\nshopt -s patsub_replacement\nshopt -s promptvars\nshopt -s sourcepath\n"u8.ToArray(),
+            output.Content.ToArray());
+        output.SetResult(fails ? DescriptorWriteResult.Failure(new OperationError("synthetic output failure\n"))
+            : DescriptorWriteResult.Closed);
+
+        if (fails)
+        {
+            var diagnostic = Assert.IsType<WriteOperation>(await state.GetNextStep());
+            Assert.Equal(FileDescriptor.StdErr, diagnostic.FileDescriptor);
+            Assert.Equal("line 1: shopt: write error: synthetic output failure\n"u8.ToArray(), diagnostic.Content.ToArray());
+            Assert.True(pending - governor.ReservedBytes >= bytes);
+            diagnostic.SetResult(DescriptorWriteResult.Open);
+        }
+        Assert.Null(await state.GetNextStep());
+        Assert.Equal(fails ? 1 : 0, state.LastExitCode);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Theory]
     [InlineData("printf 'capture:%s\\n' \"$(printf before; false; printf after)\"", 0, "capture:before\nouter\n")]
     [InlineData("row=$(false; printf after)", 1, "")]

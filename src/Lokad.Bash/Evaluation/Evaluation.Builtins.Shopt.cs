@@ -56,11 +56,37 @@ public sealed partial class Evaluation
         using var output = new ByteMemoryBuilder(0, Memory.Budget);
         if (listing && !outputClosed)
         {
-            foreach (var entry in ShellOptions.Names(setOptions))
+            var entries = ShellOptions.Names(setOptions);
+            var batch = false;
+            if (!GetStdOutDescriptor().IsClosed)
             {
-                var state = _state.HasOption(entry.Option);
-                if (mode == ShoptFlags.None || state == (mode == ShoptFlags.Enable))
-                    await WriteRowAsync(entry.Name, state).ConfigureAwait(false);
+                var length = 0;
+                foreach (var entry in entries)
+                {
+                    var enabled = _state.HasOption(entry.Option);
+                    if (IsListed(enabled))
+                        length += FormatRow(entry.Name, enabled, destination: null);
+                }
+                // A narrow allowance can still admit and reuse the original row buffer.
+                batch = output.TryEnsureCapacity(length, exactCapacity: true);
+            }
+
+            foreach (var entry in entries)
+            {
+                var enabled = _state.HasOption(entry.Option);
+                if (!IsListed(enabled))
+                    continue;
+                if (batch)
+                    FormatRow(entry.Name, enabled, output);
+                else
+                    await WriteRowAsync(entry.Name, enabled).ConfigureAwait(false);
+            }
+            if (batch && output.Length != 0)
+            {
+                var result = await ExecuteWriteAsync(GetStdOutDescriptor(), output.ToMemory()).ConfigureAwait(false);
+                output.Dispose();
+                await ReportBuiltinWriteFailureAsync(command, result, prefix).ConfigureAwait(false);
+                status = result.IsError ? 1 : 0;
             }
         }
         for (var index = first; index < words.Count; index++)
@@ -97,28 +123,35 @@ public sealed partial class Evaluation
         }
         return await FinishAsync(status).ConfigureAwait(false);
 
+        bool IsListed(bool enabled) => mode == ShoptFlags.None || enabled == (mode == ShoptFlags.Enable);
+
         async Task WriteRowAsync(ShellValue name, bool enabled)
         {
             if (outputClosed)
                 return;
             output.Truncate(0);
-            if ((flags & ShoptFlags.Print) != 0)
-            {
-                output.Append(setOptions
-                    ? enabled ? "set -o "u8 : "set +o "u8
-                    : enabled ? "shopt -s "u8 : "shopt -u "u8);
-                output.Append(name.Bytes).Append((byte)'\n');
-            }
-            else
-            {
-                output.Append(name.Bytes);
-                output.Append("               "u8[..Math.Max(0, 15 - name.Bytes.Length)]);
-                output.Append(enabled ? "\ton\n"u8 : "\toff\n"u8);
-            }
+            FormatRow(name, enabled, output);
             var result = await WriteBuiltinOutputAsync(command, output.ToMemory(), prefix).ConfigureAwait(false);
             outputClosed = !result.CanAcceptMore;
             if (result.IsError)
                 status = 1;
+        }
+
+        int FormatRow(ShellValue name, bool enabled, ByteMemoryBuilder? destination)
+        {
+            if ((flags & ShoptFlags.Print) != 0)
+            {
+                ReadOnlySpan<byte> operation = setOptions
+                    ? enabled ? "set -o "u8 : "set +o "u8
+                    : enabled ? "shopt -s "u8 : "shopt -u "u8;
+                destination?.Append(operation).Append(name.Bytes).Append((byte)'\n');
+                return operation.Length + name.Bytes.Length + 1;
+            }
+
+            var padding = "               "u8[..Math.Max(0, 15 - name.Bytes.Length)];
+            var state = enabled ? "\ton\n"u8 : "\toff\n"u8;
+            destination?.Append(name.Bytes).Append(padding).Append(state);
+            return name.Bytes.Length + padding.Length + state.Length;
         }
 
         Task<EvaluationResult> FinishAsync(int status) =>

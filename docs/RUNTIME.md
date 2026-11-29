@@ -437,6 +437,9 @@ borrow its parent's immutable projection until it
 reads a different set of flags. An exported list is captured with the
 other command environment values and applies recognized flags when the
 host constructs an inherited shell.
+An operand-free `shopt` listing groups its selected rows into one write when
+the output buffer fits the active allowance. A refused buffer admission uses
+the row writer. Named queries retain row and diagnostic order.
 
 Loop flow is settled at the loop that owns its remaining level. In while/until
 conditions, the condition gate precedes body suppression: a closed gate retains
