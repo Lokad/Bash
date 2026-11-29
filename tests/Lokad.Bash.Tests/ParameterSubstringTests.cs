@@ -421,6 +421,68 @@ public sealed class ParameterSubstringTests
     }
 
     [Fact]
+    public async Task AssociativeSliceBoundsFollowTheFixedBashProfile()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            v=$'ab\001\001cd'
+            list=("$v")
+            declare -n ref='list[0]'
+            IFS=$'\001'
+            declare -A named=([scalar]=${v:3:2} [member]=${list[0]:3:2} [alias]=${ref:3:2})
+            declare -A pairs=(k ${v:3:2})
+            declare -A direct
+            direct=([k]=${v:3:2})
+            direct+=([k]+=${ref:3:2})
+            unset IFS
+            printf '[%s]' "${named[scalar]}" "${named[member]}" "${named[alias]}" "${pairs[k]}" "${direct[k]}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[cd][c][cd][cd][cdcd]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task AssociativeDeclarationsCompactQuotePairsAfterAssemblingTheSliceWord()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            v=$'\001'
+            q=$'\177\001'
+            IFS=$'\001'
+            declare -A keyed=([k]=${v:0}"$q")
+            declare -A paired=(k ${missing:-${v:0}}"$q")
+            declare -A assigned
+            assigned=([k]=${v:0}"$q")
+            unset IFS
+            printf '[%s]' "${keyed[k]}" "${paired[k]}" "${assigned[k]}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[\u0001][\u0001][\u0001\u0001]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task AssociativeInitializerKeysUseTheSliceQuoteStages()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            v=$'a\001\001b'
+            a=("$v")
+            IFS=$'\001'
+            declare -A written
+            written=([key${v:0:5}]=payload)
+            declare -A quoted=(["key${v:0:5}"]=payload)
+            declare -A paired=(key${a[0]:0:5} payload)
+            unset IFS
+            printf '[%s]' "${!written[@]}" "${!quoted[@]}" "${!paired[@]}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[keyab][keya\u0001b][keya\u0001b]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
     public async Task AssociativeQuotedValuesRemovePairsAcrossAdjacentSegments()
     {
         var result = await EvaluationTestHelper.RunAsync("""

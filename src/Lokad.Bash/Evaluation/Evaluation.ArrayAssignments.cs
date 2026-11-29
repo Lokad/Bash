@@ -199,8 +199,8 @@ public sealed partial class Evaluation
             }
             var key = element is { } explicitElement
                 ? explicitElement.Subscript.IsEmpty ? ShellValue.Empty
-                    : await WordExpansion.ExpandSubscriptAsync(explicitElement.Subscript, scope, ExpansionPurpose.Scalar,
-                        allowLeadingTilde: false).ConfigureAwait(false)
+                    : await WordExpansion.ExpandAssociativeInitializerKeyAsync(explicitElement.Subscript, scope, context)
+                        .ConfigureAwait(false)
                 : await ExpandValueAsync(item.Word).ConfigureAwait(false);
             if (_state.HasPendingExpansionError)
                 return false;

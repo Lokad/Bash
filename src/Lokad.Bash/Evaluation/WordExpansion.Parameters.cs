@@ -1805,13 +1805,14 @@ internal static partial class WordExpansion
             }
 
             var commandSlice = output.Purpose == ExpansionPurpose.Normal && (allowWordSplitting || output.IsParameterOperand);
+            var associativeSlice = output.AssociativeInitializer.HasValue;
             var scalarSlice = source == null && !indirect && !parameter.AggregateNamerefProjection
                 && parameter.Kind is VariableReferenceKind.Name or VariableReferenceKind.Element
                 && quoteContext == ExpansionQuoteContext.Unquoted
-                && (commandSlice || output.Purpose is ExpansionPurpose.Assignment or ExpansionPurpose.IndexedCompound
+                && (commandSlice || associativeSlice || output.Purpose is ExpansionPurpose.Assignment or ExpansionPurpose.IndexedCompound
                     or ExpansionPurpose.IndexedCompoundOperand);
             var value = source == null ? parameter.Value.Bytes : default;
-            var commandControls = commandSlice && scalarSlice
+            var initialControls = (commandSlice || associativeSlice) && scalarSlice
                 ? FieldSeparators.FromVariables(scope.Variables).CaseQuoteDelimiters : CaseQuoteBytes.None;
             var partialQuotes = scalarSlice ? ScalarSliceInputQuoteRemoval() : QuoteEscapeRemoval.None;
             using var scalarInput = partialQuotes == QuoteEscapeRemoval.None ? null
@@ -1974,9 +1975,10 @@ internal static partial class WordExpansion
             {
                 var reached = FieldSeparators.FromVariables(scope.Variables);
                 var delimiters = reached.CaseQuoteDelimiters;
-                if (commandSlice && (commandControls | delimiters) != CaseQuoteBytes.None)
+                if ((commandSlice || associativeSlice) && (initialControls | delimiters) != CaseQuoteBytes.None)
                 {
-                    output.AppendScalarSlice(ShellValue.FromBytes(selected), SliceQuoteRemoval.SplitFields, reached);
+                    output.AppendScalarSlice(ShellValue.FromBytes(selected),
+                        commandSlice ? SliceQuoteRemoval.SplitFields : SliceQuoteRemoval.Assignment, reached);
                     return;
                 }
                 if (!commandSlice && delimiters != CaseQuoteBytes.None && (output.Purpose != ExpansionPurpose.Assignment
@@ -1996,7 +1998,7 @@ internal static partial class WordExpansion
             QuoteEscapeRemoval ScalarSliceInputQuoteRemoval()
             {
                 // A bare reference to an element is read as a scalar before its bounds.
-                // Split words and keyed indexed values also read scalar names without assignment-RHS protection.
+                // Split words and compound array values can also read scalar names without assignment-RHS protection.
                 if (parameter.Source is not { Kind: VariableReferenceKind.Name })
                     return QuoteEscapeRemoval.None;
                 var elementNameref = parameter.Target is ResolvedVariableReference.Indexed { IsWholeBindingRead: false }
@@ -2004,7 +2006,7 @@ internal static partial class WordExpansion
                 var unprotectedScalar = output.Purpose != ExpansionPurpose.Assignment && parameter.Target is ResolvedVariableReference.Scalar;
                 if (!elementNameref && !unprotectedScalar)
                     return QuoteEscapeRemoval.None;
-                var delimiters = commandSlice ? commandControls : FieldSeparators.FromVariables(scope.Variables).CaseQuoteDelimiters;
+                var delimiters = commandSlice || associativeSlice ? initialControls : FieldSeparators.FromVariables(scope.Variables).CaseQuoteDelimiters;
                 if ((delimiters & CaseQuoteBytes.Escape) == 0)
                     return QuoteEscapeRemoval.None;
                 var removeNullQuotes = (delimiters & CaseQuoteBytes.Null) != 0;

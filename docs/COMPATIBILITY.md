@@ -841,6 +841,14 @@ UTF-8 locale. Removal slices the selected bytes directly and can therefore produ
 malformed byte values without passing through a text encoder. Pathname operations
 retain their separate text-only host boundary and path component policies.
 
+Associative compound initializer keys and values follow the fixed GNU Bash 5.2.21
+profile for unquoted scalar slices. With byte `01` in IFS, scalar names and
+element namerefs can lose quote pairs before the slice bounds are applied.
+Explicit array elements select their bounds from the stored bytes. The
+reached IFS controls encoding of the selected bytes, and quote removal acts
+on the assembled value. In declarations, eligible runs from quoted values
+and neighboring parameter expansions can then lose another quote pair.
+
 Shell bracket expressions recognize `alnum`, `alpha`, `ascii`, `blank`, `cntrl`,
 `digit`, `graph`, `lower`, `print`, `punct`, `space`, `upper`, `word` and `xdigit`.
 Membership is fixed ASCII/C, including when matching UTF-8 scalars: non-ASCII

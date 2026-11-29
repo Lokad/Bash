@@ -48,21 +48,39 @@ internal static partial class WordExpansion
     internal static Task<IReadOnlyList<ExpandedWord>> ExpandHereInputAsync(
         Word word, ScopedEvaluation scope, MemoryCapacity storage) =>
         ExpandWithoutBraceAsync(word, scope, allowWordSplitting: false, ExpansionPurpose.Assignment,
-            TildeExpansion.Assignment, destination: null, storage);
+            TildeExpansion.Assignment, destination: null, storage, associativeInitializer: null);
 
     internal static async Task<ShellValue> ExpandCompoundValueAsync(Word word, ScopedEvaluation scope, ArrayKind kind,
         AssignmentContext context)
     {
         var indexed = kind == ArrayKind.Indexed && context != AssignmentContext.QuotedIndexedDeclaration;
         var purpose = indexed ? ExpansionPurpose.IndexedCompound : ExpansionPurpose.AssociativeCompound;
+        var associative = kind == ArrayKind.Associative ? context : (AssignmentContext?)null;
         var fields = await ExpandWithoutBraceAsync(word, scope, allowWordSplitting: false, purpose,
-            indexed ? TildeExpansion.Assignment : TildeExpansion.None).ConfigureAwait(false);
+            indexed ? TildeExpansion.Assignment : TildeExpansion.None, destination: null, scope.Effects.Memory.Workspace,
+            associative).ConfigureAwait(false);
+        return JoinInitializerValue(fields, scope, associative);
+    }
+
+    internal static async Task<ShellValue> ExpandAssociativeInitializerKeyAsync(ShellSource source, ScopedEvaluation scope,
+        AssignmentContext context)
+    {
+        const ExpansionPurpose purpose = ExpansionPurpose.Scalar;
+        var word = ReadSubscriptForExpansion(source, scope, GetOperandSyntax(purpose));
+        var fields = await ExpandWithoutBraceAsync(word, scope, allowWordSplitting: false, purpose,
+            TildeExpansion.None, destination: null, scope.Effects.Memory.Workspace, context).ConfigureAwait(false);
+        return JoinInitializerValue(fields, scope, context);
+    }
+
+    private static ShellValue JoinInitializerValue(IReadOnlyList<ExpandedWord> fields, ScopedEvaluation scope,
+        AssignmentContext? associative)
+    {
         if (!scope.CanExpand)
             return ShellValue.Empty;
 
         var memory = scope.Effects.Memory;
         var cancellationToken = scope.Effects.CancellationToken;
-        if (kind != ArrayKind.Associative || context != AssignmentContext.Declaration)
+        if (associative != AssignmentContext.Declaration)
             return ExpandedWord.JoinValuesWithSpaces(fields, memory);
         var delimiters = FieldSeparators.FromVariables(scope.Variables).CaseQuoteDelimiters;
         if ((delimiters & CaseQuoteBytes.Escape) == 0 || !ContainsQuotedEscape())
@@ -117,12 +135,15 @@ internal static partial class WordExpansion
         ExpandSubscriptAsync(source, scope, purpose, allowLeadingTilde, GetOperandSyntax(purpose));
 
     private static Task<ShellValue> ExpandSubscriptAsync(
-        ShellSource source, ScopedEvaluation scope, ExpansionPurpose purpose, bool allowLeadingTilde, ExpansionWordSyntax syntax)
+        ShellSource source, ScopedEvaluation scope, ExpansionPurpose purpose, bool allowLeadingTilde, ExpansionWordSyntax syntax) =>
+        ExpandUnsplitValueAsync(ReadSubscriptForExpansion(source, scope, syntax), scope, purpose,
+            allowLeadingTilde ? TildeExpansion.Leading : TildeExpansion.None);
+
+    private static Word ReadSubscriptForExpansion(ShellSource source, ScopedEvaluation scope, ExpansionWordSyntax syntax)
     {
         var scan = CreateExpansionScanContext(scope);
         scan.RetainSelectorQuoteDocuments = scope.EchoSelectorOperands;
-        return ExpandUnsplitValueAsync(Tokenizer.ReadExpansionWord(source, syntax, ShellQuoteKind.None, scan),
-            scope, purpose, allowLeadingTilde ? TildeExpansion.Leading : TildeExpansion.None);
+        return Tokenizer.ReadExpansionWord(source, syntax, ShellQuoteKind.None, scan);
     }
 
     private static async Task<ShellValue> ExpandUnsplitValueAsync(
@@ -361,7 +382,8 @@ internal static partial class WordExpansion
                     purpose,
                     tildeExpansion,
                     joinFields ? null : results,
-                    scope.Effects.Memory.Workspace)
+                    scope.Effects.Memory.Workspace,
+                    associativeInitializer: null)
                 .ConfigureAwait(false);
 
             if (!scope.CanExpand)
@@ -388,7 +410,7 @@ internal static partial class WordExpansion
         ExpansionPurpose purpose,
         TildeExpansion tildeExpansion) =>
         ExpandWithoutBraceAsync(word, scope, allowWordSplitting, purpose, tildeExpansion, destination: null,
-            scope.Effects.Memory.Workspace);
+            scope.Effects.Memory.Workspace, associativeInitializer: null);
 
     private static async Task<IReadOnlyList<ExpandedWord>> ExpandWithoutBraceAsync(
         Word word,
@@ -397,7 +419,8 @@ internal static partial class WordExpansion
         ExpansionPurpose purpose,
         TildeExpansion tildeExpansion,
         List<ExpandedWord>? destination,
-        MemoryCapacity storage)
+        MemoryCapacity storage,
+        AssignmentContext? associativeInitializer)
     {
         if (!scope.CanExpand)
             return [];
@@ -419,6 +442,7 @@ internal static partial class WordExpansion
             storage)
         {
             IsUnbracedQuotedAt = purpose == ExpansionPurpose.Normal && TryGetStandaloneQuotedAt(word, out var braced) && !braced,
+            AssociativeInitializer = associativeInitializer,
         };
         await ExpandWordPartsAsync(word, scope, builder, allowWordSplitting, tildeExpansion)
             .ConfigureAwait(false);
@@ -1709,6 +1733,8 @@ internal static partial class WordExpansion
         {
             AssigningHereDocumentOperand = assigningHereDocument,
             IsParameterOperand = enclosingWord != null,
+            AssociativeInitializer = purpose is ExpansionPurpose.AssociativeCompound or ExpansionPurpose.Scalar
+                ? enclosingWord?.AssociativeInitializer : null,
             CaseOperand = purpose != ExpansionPurpose.CasePattern ? CasePatternOperand.None
                 : enclosingWord?.PreservesCasePatternQuotedNulls == true ? CasePatternOperand.PreserveQuotedNulls
                 : CasePatternOperand.SelectFields,

@@ -186,6 +186,7 @@ internal sealed class ExpandedWordBuilder
     internal bool InheritsDoubleQuotes { get; init; }
     internal ParameterOperandFields OperandFields { get; init; }
     internal bool IsParameterOperand { get; init; }
+    internal AssignmentContext? AssociativeInitializer { get; init; }
     internal bool IsUnbracedQuotedAt { get; init; }
     private bool IsIndexedCompound => Purpose is ExpansionPurpose.IndexedCompound or ExpansionPurpose.IndexedCompoundOperand;
     private bool UsesControlQuotedFields => Purpose == ExpansionPurpose.Normal && !IsUnbracedQuotedAt
@@ -353,7 +354,7 @@ internal sealed class ExpandedWordBuilder
                     _current.HasUnquotedSpaces = true;
             }
             var quoteOrigin = Purpose == ExpansionPurpose.CasePattern && origin == PartOrigin.Expansion
-                ? CaseQuoteBytes.Captured : (Purpose == ExpansionPurpose.Normal || IsIndexedCompound) && !globQuoted
+                ? CaseQuoteBytes.Captured : (Purpose == ExpansionPurpose.Normal || IsIndexedCompound || AssociativeInitializer.HasValue) && !globQuoted
                     ? CaseQuoteBytes.Expansion : CaseQuoteBytes.None;
             var quoteBytes = quoteOrigin == CaseQuoteBytes.None ? CaseQuoteBytes.None : GetCaseQuoteBytes(value.Bytes.Span);
             if (quoteBytes != CaseQuoteBytes.None)
@@ -683,7 +684,7 @@ internal sealed class ExpandedWordBuilder
             else if (encodedIndexedOperand)
                 _decodeIndexedOperandJoin = true;
             _scalarSliceQuoteRemoval ??= scalarSliceQuoteRemoval;
-            var part = GetPart(PartOrigin.EncodedQuotedExpansion, globQuoted: true);
+            var preserveRuns = scalarSliceQuoteRemoval != null && AssociativeInitializer == AssignmentContext.Declaration;
             var join = (encodedQuotedOperand || (encodedIndexedOperand || scalarSliceQuoteRemoval == SliceQuoteRemoval.SplitFields)
                 && operand?._hasControlQuotedAggregate == true
                 ? QuotedFieldJoin(separators) : Space).Bytes.Span;
@@ -691,13 +692,13 @@ internal sealed class ExpandedWordBuilder
             {
                 _cancellationToken.ThrowIfCancellationRequested();
                 if (index != 0)
-                    part.AppendCopy(join);
+                    GetPart(PartOrigin.EncodedQuotedExpansion, globQuoted: !preserveRuns).AppendCopy(join);
                 var field = words[index];
                 if (field.Segments.Count == 0)
-                    part.AppendCopy([CaseQuoteNull]);
+                    GetPart(PartOrigin.EncodedQuotedExpansion, globQuoted: !preserveRuns).AppendCopy([CaseQuoteNull]);
                 else
                     foreach (var segment in field.Segments)
-                        part.AppendValue(segment.Content);
+                        GetPart(PartOrigin.EncodedQuotedExpansion, globQuoted: !preserveRuns || segment.IsGlobQuoted).AppendValue(segment.Content);
             }
             return;
         }
@@ -750,7 +751,7 @@ internal sealed class ExpandedWordBuilder
                 else if (segment.IsCasePatternIfsProtected)
                     AppendValue(segment.Content, quoted);
                 else if (segment.CaseQuoteBytes != CaseQuoteBytes.None
-                    && (IsIndexedCompound || (segment.CaseQuoteBytes & CaseQuoteBytes.Captured) != 0))
+                    && (IsIndexedCompound || AssociativeInitializer.HasValue || (segment.CaseQuoteBytes & CaseQuoteBytes.Captured) != 0))
                     GetPart(ExpansionOrigin(allowWordSplitting: false, quoted), quoted,
                         UntrackedSourceSeparators, segment.CaseQuoteBytes).AppendValue(segment.Content);
                 else if (!quoted && segment.Spaces == OperandSpaces.Exposed)
@@ -1235,6 +1236,7 @@ internal sealed class ExpandedWordBuilder
         var quotedSliceWithAggregate = _hasUnquotedAggregate && _hasQuotedScalarSlice
             && fieldSeparators.CaseQuoteDelimiters != CaseQuoteBytes.None;
         var decodeScalarSlice = !quotedGroup && (_scalarSliceQuoteRemoval.HasValue || quotedSliceWithAggregate);
+        var preserveAssociativeRuns = decodeScalarSlice && AssociativeInitializer == AssignmentContext.Declaration;
         var commandSlice = decodeScalarSlice && (_scalarSliceQuoteRemoval == SliceQuoteRemoval.SplitFields || quotedSliceWithAggregate);
         var selectOperandAt = commandSlice && preserveScalarSliceQuotes && _hasOperandAt && HasNonSpaceSeparator(fieldSeparators);
         var splitScalarSlice = commandSlice && (!preserveScalarSliceQuotes || selectOperandAt);
@@ -1358,7 +1360,11 @@ internal sealed class ExpandedWordBuilder
                 {
                     var boundary = _words[wordIndex];
                     if (encodesQuoting)
+                    {
                         pendingBytes.Append(boundary.SeparatorBefore.Bytes);
+                        if (preserveAssociativeRuns && !boundary.SeparatorBefore.IsEmpty)
+                            RecordQuoteRun(globQuoted: false);
+                    }
                     else
                     {
                         if (!splitCasePattern)
@@ -1398,7 +1404,15 @@ internal sealed class ExpandedWordBuilder
                 }
                 if (encodesQuoting)
                 {
+                    var start = pendingBytes.Length;
                     BufferQuotePart(part);
+                    if (preserveAssociativeRuns && pendingBytes.Length != start)
+                    {
+                        // Associative declarations remove quote pairs from quoted and expanded values
+                        // after the complete encoded word has passed through quote removal.
+                        var eligible = part.Segment.IsGlobQuoted || (part.CaseQuoteBytes & CaseQuoteBytes.Expansion) != 0;
+                        RecordQuoteRun(eligible);
+                    }
                     return;
                 }
                 if (part.Origin == PartOrigin.CaseQuotedNull)
@@ -1576,6 +1590,11 @@ internal sealed class ExpandedWordBuilder
             void BufferExpansion(ReadOnlyMemory<byte> bytes, bool globQuoted)
             {
                 pendingBytes.Append(bytes);
+                RecordQuoteRun(globQuoted);
+            }
+
+            void RecordQuoteRun(bool globQuoted)
+            {
                 var run = new QuoteRun(pendingBytes.Length, globQuoted);
                 if (quoteRuns.Count > 0 && quoteRuns[^1].IsGlobQuoted == globQuoted)
                     quoteRuns[^1] = run;
@@ -1635,11 +1654,12 @@ internal sealed class ExpandedWordBuilder
                 var bytes = buffered ? pendingBytes.ToMemory() : pendingSlice;
                 if (bytes.IsEmpty)
                     return;
+                var quoteIndex = 0;
 
                 if (selection == CaseFieldSelection.Unsplit || decodeUnsplit)
                 {
                     if (decodeScalarSlice && preserveScalarSliceQuotes)
-                        AppendBytes(bytes, globQuoted: true, borrowInput: false);
+                        AppendDecodedBytes(0, bytes.Length, globQuoted: true);
                     else if (bytes.Span is [CaseQuoteNull])
                     {
                         emitEmpty = true;
@@ -1648,12 +1668,12 @@ internal sealed class ExpandedWordBuilder
                     else
                         AppendDecodedQuoteBytes(0, bytes.Length);
                     pendingBytes.Truncate(0);
+                    quoteRuns.Clear();
                     return;
                 }
 
                 var literalStart = 0;
                 var position = 0;
-                var quoteIndex = 0;
                 var whitespaceAfterField = false;
                 while (position < bytes.Length)
                 {
@@ -1750,6 +1770,19 @@ internal sealed class ExpandedWordBuilder
                         AppendBytes(bytes[start..end], pendingSliceQuoted, borrowInput: splitCasePattern);
                         return;
                     }
+                    AppendQuoteRuns(start, end);
+                }
+
+                void AppendDecodedBytes(int start, int end, bool globQuoted)
+                {
+                    if (preserveAssociativeRuns)
+                        AppendQuoteRuns(start, end);
+                    else
+                        AppendBytes(bytes[start..end], globQuoted, borrowInput: false);
+                }
+
+                void AppendQuoteRuns(int start, int end)
+                {
                     while (start < end)
                     {
                         _cancellationToken.ThrowIfCancellationRequested();
@@ -1774,12 +1807,12 @@ internal sealed class ExpandedWordBuilder
                         var nextControl = span[start..end].IndexOfAny(CaseQuoteEscape, CaseQuoteNull);
                         if (nextControl < 0)
                         {
-                            AppendBytes(bytes[start..end], globQuoted: protectDecodedValue, borrowInput: false);
+                            AppendDecodedBytes(start, end, globQuoted: protectDecodedValue);
                             return;
                         }
                         if (nextControl > 0)
                         {
-                            AppendBytes(bytes.Slice(start, nextControl), globQuoted: protectDecodedValue, borrowInput: false);
+                            AppendDecodedBytes(start, start + nextControl, globQuoted: protectDecodedValue);
                             start += nextControl;
                             tokenHasBytes = true;
                         }
@@ -1802,7 +1835,7 @@ internal sealed class ExpandedWordBuilder
                             return;
                         var length = Utf8Text.FirstCharacterLength(span[start..end]);
                         var begin = keepQuotedBytes ? spellingStart : start;
-                        AppendBytes(bytes[begin..(start + length)], globQuoted: quote || protectDecodedValue, borrowInput: false);
+                        AppendDecodedBytes(begin, start + length, globQuoted: quote || protectDecodedValue);
                         tokenHasBytes = true;
                         start += length;
                     }
