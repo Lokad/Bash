@@ -1754,6 +1754,8 @@ The runtime does not import process environment variables or startup files.
 Both function-definition forms require a compound command body. In `function name`,
 the optional empty `()` header is distinguished from a subshell body beginning with
 `(`. Function-body redirections apply when the function is invoked.
+An outer locale quote in a function name uses invariant double-quote spelling
+in an invalid-name diagnostic and when listing an enclosing definition.
 When listing a definition, parsed `$(...)` bodies use Bash's command layout.
 Newlines between commands and in literal data remain part of the spelling.
 Trailing comments and blank lines are omitted, and a here-document keeps the

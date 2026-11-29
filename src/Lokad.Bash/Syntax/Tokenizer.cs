@@ -706,7 +706,9 @@ internal sealed class Tokenizer
             || AssignmentWord.TrySplitOperand(text, _scanContext.SyntaxMemory, out var target, out _, out _)
                 && VariableReference.TryParseSource(target, _scanContext.SyntaxMemory, out _))
             syntax |= FunctionNameSyntax.KeywordOnly;
-        var canonical = ReadNameSpelling(token, text, translateLocaleQuotes: false);
+        var canonical = syntax.HasFlag(FunctionNameSyntax.Invalid)
+            ? ReadNameSpelling(token, text, "Function name exceeds the output limit.")
+            : text.ToValue();
         if (Error != null)
             return false;
         name = new FunctionName(canonical, syntax);
@@ -716,22 +718,23 @@ internal sealed class Tokenizer
     /// <summary>Retains a loop name as a word spelling without expanding it.</summary>
     internal ShellValue ReadForNameSpelling(WordToken token) =>
         ReadNameSpelling(token, ShellSourceCursor.RemoveLineContinuations(_scanContext, _input[token.Token.Source]),
-            translateLocaleQuotes: true);
+            "For loop name exceeds the output limit.");
 
-    private ShellValue ReadNameSpelling(WordToken token, ShellSource text, bool translateLocaleQuotes)
+    private ShellValue ReadNameSpelling(WordToken token, ShellSource text, string outputLimitError)
     {
-        if (text.AsSpan().IndexOf("$'"u8) < 0 && (!translateLocaleQuotes || text.AsSpan().IndexOf("$\""u8) < 0))
+        var bytes = text.AsSpan();
+        if (bytes.IndexOf("$'"u8) < 0 && bytes.IndexOf("$\""u8) < 0)
             return text.ToValue();
 
-        var output = _scanContext.CreateBoundedByteBuilder(0, ByteMemoryBuilder.MaxMemoryBuilderBytes - 1);
+        BoundedByteMemoryBuilder? output = null;
         var nameCursor = new ShellSourceCursor(text, 0, new ShellScanContext { SyntaxMemory = _scanContext.SyntaxMemory });
         var literalIndex = 0;
+        var unrenderedStart = 0;
         while (!nameCursor.IsAtEnd)
         {
             var start = nameCursor.Position;
-            bool appended;
             if (!nameCursor.IsQuoted && (nameCursor.Current == (byte)'\''
-                || text.AsSpan()[start..].StartsWith("$'"u8)))
+                || bytes[start..].StartsWith("$'"u8)))
             {
                 if (!nameCursor.TryReadQuotedLiteralSource(out _, out var kind))
                 {
@@ -742,31 +745,40 @@ internal sealed class Tokenizer
                     literalIndex++;
                 var literal = token.Word.Parts[literalIndex++].GetUnexpandedValue();
                 // Names keep lexical quoting; arithmetic canonicalization treats ordinary apostrophes as data.
-                appended = kind == ShellQuoteKind.AnsiC
-                    ? ShellArgumentEscaping.TryAppendLiteralSingleQuoted(output, literal.Bytes.Span)
-                    : output.TryAppend(text.AsSpan(start, nameCursor.Position - start));
-            }
-            else
-            {
-                if (translateLocaleQuotes && !nameCursor.IsQuoted && text.AsSpan()[start..].StartsWith("$\""u8))
+                if (kind == ShellQuoteKind.AnsiC)
                 {
-                    // The invariant locale retains the double-quoted word without its translation marker.
-                    nameCursor.Advance();
-                    start = nameCursor.Position;
+                    output ??= _scanContext.CreateBoundedByteBuilder(0, ByteMemoryBuilder.MaxMemoryBuilderBytes - 1);
+                    if (!output.TryAppend(bytes[unrenderedStart..start])
+                        || !ShellArgumentEscaping.TryAppendLiteralSingleQuoted(output, literal.Bytes.Span))
+                        return NameLimitError();
+                    unrenderedStart = nameCursor.Position;
                 }
-                if (!nameCursor.TryConsumeQuoteOrEscape()
-                    && nameCursor.SkipNestedExpansion(BracedParameterRecognition.All) is not ShellNestedExpansionScan.Complete)
-                    nameCursor.Advance();
-                appended = output.TryAppend(text.AsSpan(start, nameCursor.Position - start));
+                continue;
             }
-            if (!appended)
+
+            if (!nameCursor.IsQuoted && bytes[start..].StartsWith("$\""u8))
             {
-                RecordError(translateLocaleQuotes ? "For loop name exceeds the output limit." : "Function name exceeds the output limit.",
-                    token.Token.Source.Start.Value);
-                return default;
+                // The invariant locale retains the double-quoted word without its translation marker.
+                output ??= _scanContext.CreateBoundedByteBuilder(0, ByteMemoryBuilder.MaxMemoryBuilderBytes - 1);
+                if (!output.TryAppend(bytes[unrenderedStart..start]))
+                    return NameLimitError();
+                nameCursor.Advance();
+                unrenderedStart = nameCursor.Position;
             }
+            if (!nameCursor.TryConsumeQuoteOrEscape()
+                && nameCursor.SkipNestedExpansion(BracedParameterRecognition.All) is not ShellNestedExpansionScan.Complete)
+                nameCursor.Advance();
         }
-        return ShellValue.FromBytes(output.ToMemory());
+
+        if (output == null)
+            return text.ToValue();
+        return output.TryAppend(bytes[unrenderedStart..]) ? ShellValue.FromBytes(output.ToMemory()) : NameLimitError();
+
+        ShellValue NameLimitError()
+        {
+            RecordError(outputLimitError, token.Token.Source.Start.Value);
+            return default;
+        }
     }
 
     /// <summary>
