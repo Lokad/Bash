@@ -928,6 +928,8 @@ internal sealed class ShellScanContext
     private int _nestedExpansionDepth;
     private ScanDepth _lookaheadPeak;
     private Dictionary<ReadOnlyMemory<byte>, CachedParse>? _commandSubstitutions;
+    private ShellSource _retainedCaptureSource;
+    private IReadOnlyList<CaptureRead>? _retainedCaptures;
     internal int HereDocumentCount { get; set; }
     private ShellSource _lateSubscriptSource;
     private int _lastClosingBracket = -1;
@@ -1214,12 +1216,19 @@ internal sealed class ShellScanContext
         pending.AddRange(warnings);
     }
 
-    internal bool HasCommandSubstitutionLookahead => _commandSubstitutions is { Count: > 0 };
+    internal bool HasCommandSubstitutionLookahead => _commandSubstitutions is { Count: > 0 } || _retainedCaptures != null;
+
+    /// <summary>Borrows immutable capture syntax for a reached read of the same operand.</summary>
+    internal void BorrowCommandSubstitutionLookahead(ShellSource source, IReadOnlyList<CaptureRead> captures)
+    {
+        _retainedCaptureSource = source;
+        _retainedCaptures = captures;
+    }
 
     /// <summary>Moves completed lookahead and its syntax allowance to a fresh reader with the same parsing mode.</summary>
     internal void TakeCommandSubstitutionLookahead(ShellScanContext scan)
     {
-        if (!scan.HasCommandSubstitutionLookahead || scan.ParsingLimitExceeded || scan.LimitError != null
+        if (scan._commandSubstitutions is not { Count: > 0 } || scan.ParsingLimitExceeded || scan.LimitError != null
             || scan.LegacyOrigin != LegacyOrigin || scan.ExtendedQuotesDisabled != ExtendedQuotesDisabled
             || scan.SyntaxMemory != SyntaxMemory)
             return;
@@ -1256,18 +1265,46 @@ internal sealed class ShellScanContext
 
     private bool TryFindCommandSubstitution(ShellSource source, int startIndex, bool take, out CachedParse parsed)
     {
-        if (_commandSubstitutions != null && (uint)startIndex < (uint)source.Length)
+        parsed = default;
+        if ((uint)startIndex < (uint)source.Length && HasCommandSubstitutionLookahead)
         {
             var key = source.Bytes.Slice(startIndex, 0);
-            if (_commandSubstitutions.TryGetValue(key, out parsed) && parsed.Length <= source.Length - startIndex
+            var foundLocal = _commandSubstitutions?.TryGetValue(key, out parsed) == true;
+            if ((foundLocal || TryGetRetainedCapture(source, startIndex, out parsed)) && parsed.Length <= source.Length - startIndex
                 && _nestedExpansionDepth + parsed.RequiredDepth.Expansion <= ShellSourceCursor.MaximumNestedExpansionDepth
                 && _commandDepth + parsed.RequiredDepth.Command <= MaximumCommandDepth)
             {
                 RecordLookaheadDepth(_nestedExpansionDepth + parsed.RequiredDepth.Expansion, _commandDepth + parsed.RequiredDepth.Command);
                 // The source spelling may be published after its operand has consumed the parse.
-                if (take && parsed.Substitution is not CommandSubstitutionSyntax.Parsed { Script.HasReadAheadHereDocuments: true })
-                    _commandSubstitutions.Remove(key);
+                if (take && foundLocal && parsed.Substitution is not CommandSubstitutionSyntax.Parsed { Script.HasReadAheadHereDocuments: true })
+                    _commandSubstitutions?.Remove(key);
                 return true;
+            }
+        }
+        parsed = default;
+        return false;
+    }
+
+    private bool TryGetRetainedCapture(ShellSource source, int startIndex, out CachedParse parsed)
+    {
+        if (_retainedCaptures is { } captures && _retainedCaptureSource.TryGetViewOffset(source, out var baseOffset))
+        {
+            var offset = baseOffset + startIndex;
+            var first = 0;
+            var last = captures.Count - 1;
+            while (first <= last)
+            {
+                var middle = first + (last - first) / 2;
+                var capture = captures[middle];
+                if (capture.Offset == offset)
+                {
+                    parsed = capture.Parse;
+                    return true;
+                }
+                if (capture.Offset < offset)
+                    first = middle + 1;
+                else
+                    last = middle - 1;
             }
         }
         parsed = default;
@@ -1283,6 +1320,7 @@ internal sealed class ShellScanContext
     }
 
     internal readonly record struct CachedParse(int Length, CommandSubstitutionSyntax Substitution, ScanDepth RequiredDepth);
+    internal readonly record struct CaptureRead(int Offset, CachedParse Parse);
 
     internal readonly record struct ScanDepth(int Expansion, int Command);
 

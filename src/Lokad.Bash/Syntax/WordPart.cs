@@ -82,7 +82,7 @@ public sealed class SourceWordPart : WordPart
 
     // Offsets in the word part being assembled. The final operand borrows its compact backing.
     internal readonly record struct ScannedArithmetic(int Start, int End, int OperandLength, bool Bracketed,
-        CommandSubstitutionSyntax.AdjacentSubshell? Subshell);
+        CommandSubstitutionSyntax.AdjacentSubshell? Subshell, IReadOnlyList<ShellScanContext.CaptureRead>? Captures);
 
     internal struct ArithmeticReads
     {
@@ -219,7 +219,8 @@ public sealed class SourceWordPart : WordPart
             {
                 var operandStart = index + (scanned.Bracketed ? 2 : 3);
                 Store(index, scanned.End, source.Slice(operandStart, scanned.OperandLength), scanned.Bracketed,
-                    new ArithmeticExpansionScanner.ReachedParentheses(scanned.End, scanned.Subshell, false), invalidBracket: false);
+                    new ArithmeticExpansionScanner.ReachedParentheses(scanned.End, scanned.Subshell, false), invalidBracket: false,
+                    scanned.Captures);
                 continue;
             }
             if (!ArithmeticExpansionScanner.HasPrefix(source, index))
@@ -235,17 +236,20 @@ public sealed class SourceWordPart : WordPart
                     authoredSpelling: kind == WordPartKind.HereDocument);
             var invalidBracket = bracketed && kind == WordPartKind.DoubleQuoted
                 && !ArithmeticExpansionScanner.TryPrepareDoubleQuotedBracketOperand(context, ref expression);
-            Store(index, end, expression, bracketed, reached, invalidBracket);
+            var captures = kind != WordPartKind.HereDocument && containsCommandSubstitution && !invalidBracket
+                && !reached.Missing && reached.Subshell == null ? ArithmeticSource.RetainCaptures(expression, context) : null;
+            Store(index, end, expression, bracketed, reached, invalidBracket, captures);
         }
         return result ?? NoArithmetic;
 
         void Store(int index, int end, ShellSource expression, bool bracketed,
-            ArithmeticExpansionScanner.ReachedParentheses reached, bool invalidBracket)
+            ArithmeticExpansionScanner.ReachedParentheses reached, bool invalidBracket,
+            IReadOnlyList<ShellScanContext.CaptureRead>? captures)
         {
             memory?.Grow(256);
             var operand = invalidBracket || reached.Missing || reached.Subshell != null
                 ? null
-                : new ArithmeticSource(expression, memory) { ExtendedQuotesDisabled = extendedQuotesDisabled };
+                : new ArithmeticSource(expression, memory) { ExtendedQuotesDisabled = extendedQuotesDisabled, Captures = captures };
             var requiredEnd = Math.Max(end, reached.End);
             (result ??= new Dictionary<int, ArithmeticExpansion>())
                 .Add(index, new ArithmeticExpansion(reached.End, requiredEnd, operand, bracketed, reached.Subshell));

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using Lokad.Bash.Evaluation;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
 
@@ -2245,7 +2246,8 @@ internal sealed class Tokenizer
             var subshell = bracketed || !containsCommandSubstitution ? null
                 : ArithmeticExpansionScanner.ReadReachedArithmeticParentheses(context, source, start, end - 1,
                     containsCommandSubstitution, authoredSpelling: false).Subshell;
-            _arithmetic.Add(new SourceWordPart.ScannedArithmetic(offset, Length - 1, operand.Source.Length, bracketed, subshell),
+            var captures = containsCommandSubstitution && subshell == null ? ArithmeticSource.RetainCaptures(operand.Source, context) : null;
+            _arithmetic.Add(new SourceWordPart.ScannedArithmetic(offset, Length - 1, operand.Source.Length, bracketed, subshell, captures),
                 context.SyntaxMemory);
         }
 

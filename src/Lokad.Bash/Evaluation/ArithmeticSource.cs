@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Threading;
 using Lokad.Bash.Syntax;
 using Lokad.Bash.Memory;
 
@@ -13,6 +15,7 @@ internal sealed class ArithmeticSource
     public ArithmeticOperand? DirectOperand { get; }
     // A later operand reader may decode authored spelling that this reader preserved.
     internal bool ExtendedQuotesDisabled { get; init; }
+    internal IReadOnlyList<ShellScanContext.CaptureRead>? Captures { get; init; }
 
     public ArithmeticSource(ShellSource source) : this(source, null)
     {
@@ -33,6 +36,45 @@ internal sealed class ArithmeticSource
         if (markerOffset < 0)
             DirectOperand = ArithmeticOperand.FromSyntax(source, Syntax);
     }
+
+    internal static ArithmeticSource FromScannedOperand(ShellSource source, ShellScanContext context) =>
+        new(source, context.SyntaxMemory)
+        {
+            ExtendedQuotesDisabled = context.ExtendedQuotesDisabled,
+            Captures = RetainCaptures(source, context)
+        };
+
+    internal static IReadOnlyList<ShellScanContext.CaptureRead>? RetainCaptures(ShellSource operand, ShellScanContext context)
+    {
+        if (!context.HasCommandSubstitutionLookahead || context.ReadsCommandString || context.ReadPromptSubstitution
+            || context.LegacyOrigin == LegacySubstitutionOrigin.HereDocument)
+            return null;
+
+        List<ShellScanContext.CaptureRead>? captures = null;
+        var next = 0;
+        while (next < operand.Length)
+        {
+            var start = FunctionDefinitionFormatter.FindNextCapture(operand, context, next, readAheadOnly: false,
+                CancellationToken.None, out var parsed);
+            if (start < 0)
+                break;
+            next = start + parsed.Length;
+            // The reached operand reader has its own input framing and legacy capture origin.
+            if (parsed.Substitution is not CommandSubstitutionSyntax.Parsed
+                { CanRenderBody: true, HasDecodedNulWord: false, AdjacentSpelling: null, Script.HasHereDocuments: false })
+                continue;
+            if (context.LegacyOrigin != LegacySubstitutionOrigin.Temporary && operand.AsSpan(start, parsed.Length).Contains((byte)'`'))
+                continue;
+            if (captures == null)
+            {
+                context.SyntaxMemory?.Grow(32);
+                captures = [];
+            }
+            context.SyntaxMemory?.PrepareListCapacity(captures, 1);
+            captures.Add(new ShellScanContext.CaptureRead(start, parsed));
+        }
+        return captures;
+    }
 }
 
 /// <summary>Immutable loop clauses, split once with the same quote/substitution boundary rules.</summary>
@@ -44,19 +86,20 @@ internal sealed class ArithmeticForSyntax
     public ArithmeticSource Update { get; }
 
     public ArithmeticForSyntax(ShellSource source)
-        : this(source, Split(source, ShellSourceCursor.FindArithmeticForSeparators(source), false), null,
-            extendedQuotesDisabled: false)
+        : this(source, Split(source, ShellSourceCursor.FindArithmeticForSeparators(source), false), null)
     {
     }
 
     private ArithmeticForSyntax(ShellSource source,
-        (ShellSource Initialization, ShellSource Condition, ShellSource Update) clauses, MemoryCapacity? memory,
-        bool extendedQuotesDisabled)
+        (ShellSource Initialization, ShellSource Condition, ShellSource Update) clauses, ShellScanContext? context)
     {
         Source = source;
-        Initialization = new ArithmeticSource(clauses.Initialization, memory) { ExtendedQuotesDisabled = extendedQuotesDisabled };
-        Condition = new ArithmeticSource(clauses.Condition, memory) { ExtendedQuotesDisabled = extendedQuotesDisabled };
-        Update = new ArithmeticSource(clauses.Update, memory) { ExtendedQuotesDisabled = extendedQuotesDisabled };
+        Initialization = Prepare(clauses.Initialization);
+        Condition = Prepare(clauses.Condition);
+        Update = Prepare(clauses.Update);
+
+        ArithmeticSource Prepare(ShellSource operand) => context == null ? new ArithmeticSource(operand)
+            : ArithmeticSource.FromScannedOperand(operand, context);
     }
 
     internal static bool TryParse(ShellSource source, ArithmeticForSeparators separators, ShellScanContext context,
@@ -69,8 +112,7 @@ internal sealed class ArithmeticForSyntax
             syntax = null;
             return false;
         }
-        syntax = new ArithmeticForSyntax(source, Split(source, separators, true), context.SyntaxMemory,
-            context.ExtendedQuotesDisabled);
+        syntax = new ArithmeticForSyntax(source, Split(source, separators, true), context);
         return true;
     }
 

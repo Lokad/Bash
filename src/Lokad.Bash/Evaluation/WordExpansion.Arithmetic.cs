@@ -33,7 +33,14 @@ internal static partial class WordExpansion
         var budget = scope.Effects.Memory;
         // Bash expands the whole arithmetic word if any of these bytes require expansion.
         var expandSubscripts = source.AsSpan().IndexOfAny("$`~\u0001"u8) >= 0;
-        scanContext ??= CreateExpansionScanContext(scope, syntax is { ExtendedQuotesDisabled: true });
+        if (scanContext == null)
+        {
+            scanContext = CreateExpansionScanContext(scope, syntax is { ExtendedQuotesDisabled: true });
+            if (syntax is { Captures: { } captures } && source.Bytes.Equals(syntax.Source.Bytes)
+                && scanContext.ExtendedQuotesDisabled == syntax.ExtendedQuotesDisabled
+                && scanContext.LegacyOrigin != LegacySubstitutionOrigin.HereDocument && documentRead == ArithmeticDocumentRead.None)
+                scanContext.BorrowCommandSubstitutionLookahead(source, captures);
+        }
         if (documentRead != ArithmeticDocumentRead.None)
             scanContext.PreserveDelimiterLookahead = true;
         var word = Tokenizer.ReadArithmeticWord(source, GetOperandSyntax(purpose), scanContext);

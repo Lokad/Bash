@@ -19,10 +19,7 @@ public sealed record ArithmeticCommand : ICommand
     }
 
     internal ArithmeticCommand(ShellSource expression, ShellScanContext context) =>
-        _syntax = new ArithmeticSource(expression, context.SyntaxMemory)
-        {
-            ExtendedQuotesDisabled = context.ExtendedQuotesDisabled
-        };
+        _syntax = ArithmeticSource.FromScannedOperand(expression, context);
 
     public void Deconstruct(out ShellSource Expression) => Expression = this.Expression;
     public bool Equals(ArithmeticCommand? other) => other != null && Expression.Bytes.Equals(other.Expression.Bytes);

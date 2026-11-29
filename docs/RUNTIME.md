@@ -219,8 +219,12 @@ When the operand selects an adjacent subshell, its existing source owner
 retains the complete spelling used for execution.
 For an unchanged arithmetic span, tokenization carries its delimiter result
 into the compact word part. The arithmetic operand borrows the compact bytes
-and can reuse the nested capture scan. Edited spelling and comment-sensitive
-boundaries are prepared against the published word bytes.
+and retains completed capture syntax relative to that spelling. The reached
+operand reader can borrow that syntax when its quote mode and reader context
+agree. It still expands each reached capture through the existing evaluator.
+Edited spelling and comment-sensitive boundaries are prepared against the
+published word bytes. Here-document and legacy reader boundaries keep their
+own read path.
 Modern and bracketed expansions also check nested delimiters inside quotes
 in the arithmetic spelling before evaluating any part of the operand. The
 substring offset and arithmetic `for` header readers use comment-aware

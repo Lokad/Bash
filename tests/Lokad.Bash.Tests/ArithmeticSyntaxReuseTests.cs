@@ -13,10 +13,10 @@ public sealed class ArithmeticSyntaxReuseTests
     public async Task NestedArithmeticCapturesShareTheDelimiterParse(bool prepared)
     {
         var operand = "$(printf reached >>events; printf 1)";
-        for (var depth = 0; depth < 8; depth++)
+        for (var depth = 0; depth < 12; depth++)
             operand = "$(( $(printf '%s' \"" + operand + "\") + 1 ))";
         var source = "printf '%s\\n' \"" + operand + "\"\n";
-        var governor = new MemoryGovernor(1024 * 1024);
+        var governor = new MemoryGovernor(384 * 1024);
         using var owner = governor.CreateScope();
         await using var host = new TestHost { MemoryBudget = owner };
 
@@ -25,12 +25,36 @@ public sealed class ArithmeticSyntaxReuseTests
             : await host.RunAsync(source, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("9\n", host.StandardOutput.TextContent);
+        Assert.Equal("13\n", host.StandardOutput.TextContent);
         Assert.Empty(host.StandardError.Content.ToArray());
         Assert.Equal("reached", host.ReadFile("/events"));
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void ReachedSelectorsBorrowCaptureSyntaxOnlyFromItsOwnOperand()
+    {
+        var word = Tokenizer.ReadExpansionWord(ShellSource.FromText("$(( items[$(printf 0)] + $(printf 2) ))"),
+            ExpansionWordSyntax.Parameter, ShellQuoteKind.None);
+        var part = Assert.IsType<SourceWordPart>(Assert.Single(word.Parts));
+        Assert.True(part.TryGetArithmetic(0, out var arithmetic));
+        var operand = Assert.IsType<ArithmeticSource>(arithmetic.Operand);
+        var captures = Assert.IsAssignableFrom<IReadOnlyList<ShellScanContext.CaptureRead>>(operand.Captures);
+        Assert.Equal(2, captures.Count);
+
+        var scan = new ShellScanContext();
+        scan.BorrowCommandSubstitutionLookahead(operand.Source, captures);
+        var selectorCapture = captures[0];
+        var fromSelector = operand.Source.Slice(selectorCapture.Offset, selectorCapture.Parse.Length);
+        Assert.True(scan.TryTakeCommandSubstitution(fromSelector, 0, out var borrowed));
+        Assert.Same(selectorCapture.Parse.Substitution, borrowed.Substitution);
+        Assert.Equal(selectorCapture.Parse.RequiredDepth, borrowed.RequiredDepth);
+        Assert.False(scan.TryGetCommandSubstitution(fromSelector[..^1], 0, out _));
+        Assert.False(scan.TryGetCommandSubstitution(ShellSource.FromBytes(fromSelector.Bytes.ToArray()), 0, out _));
+        Assert.True(scan.TryGetCommandSubstitution(operand.Source, captures[1].Offset, out var sibling));
+        Assert.Same(captures[1].Parse.Substitution, sibling.Substitution);
     }
 
     [Fact]
