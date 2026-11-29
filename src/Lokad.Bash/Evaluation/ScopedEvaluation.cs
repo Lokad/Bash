@@ -24,6 +24,21 @@ internal readonly record struct CommandCoordinates(CommandLocations? Locations, 
     /// <summary>The line set by an enclosing for-in or case command between executions of its child commands.</summary>
     internal int EnclosingExecutionLine { get; init; }
 
+    internal int? FunctionDefinitionDiagnosticLine
+    {
+        get
+        {
+            if (EnclosingExecutionLine != 0)
+                return EnclosingExecutionLine;
+            if (UnitReadLine != 0)
+                return UnitReadLine;
+            if (FunctionBodyLine == 0)
+                return Line;
+            // A retained function enters with the last function brace read in its definition.
+            return CompoundOpenLine is > 0 ? CompoundOpenLine : null;
+        }
+    }
+
     internal CommandCoordinates At(ICommand command, CommandLocation location) => this with
     {
         Line = Offset + (command switch

@@ -2292,11 +2292,13 @@ Operand-free listings leave it pending. Both arrays resist assignment
 and unset.
 
 Invalid loop variable and function definition names use the reader's completed
-unit line through the active stderr descriptor. A retained function uses its
-body opening line for an invalid loop name and the definition header for an
-invalid nested definition. A subshell enters a reader at its closing line.
-`eval` counts these diagnostics from the last command word before trailing
-redirections, and modern captures use their rendered reader layout.
+unit line through the active stderr descriptor. For a rejected function name
+inside a for-in or case body, the enclosing command supplies the line. A retained
+function uses its body opening line for a rejected loop name and the last
+function brace recorded when its definition was read for a rejected nested
+definition. A subshell enters a reader at its closing line. `eval` counts these
+diagnostics from the last command word before trailing redirections, and modern
+captures use their rendered reader layout.
 
 An unhandled errexit status runs EXIT with the reached positional parameters and
 loop or return target. An ordinary failure restores function locals and temporary

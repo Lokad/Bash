@@ -118,6 +118,58 @@ public sealed class FunctionNameTestsEndToEnd
         Assert.Equal("line 10: `'x'': not a valid identifier\nline 10: `'y'': not a valid identifier\n", result.StdErr);
     }
 
+    [Fact]
+    public async Task InvalidNestedDefinitionsUseTheRetainedFunctionBrace()
+    {
+        var result = await EvaluationTestHelper.RunAsync(":\nouter()\n{\n"
+            + "  function 'first' ()\n  { :; }\n  function 'second' ()\n  { :; }\n"
+            + "  function 'third' () ( : )\n}\nouter\n");
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Empty(result.StdOut);
+        Assert.Equal("line 7: `'first'': not a valid identifier\nline 7: `'second'': not a valid identifier\n"
+            + "line 7: `'third'': not a valid identifier\n", result.StdErr);
+    }
+
+    [Fact]
+    public async Task InvalidNestedDefinitionInReloadedFunctionKeepsLinenoSeparate()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            outer()
+            {
+                printf 'before=<%s>\n' "$LINENO";
+                function 'reject' ()
+                { printf body; }
+                status=$?; printf 'after=<%s,%s>\n' "$LINENO" "$status"; return "$status"
+            }
+            saved=$(declare -f outer)
+            unset -f outer
+            eval "$saved"
+            outer
+            printf 'status=<%s>\n' "$?"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("before=<12>\nafter=<18,1>\nstatus=<1>\n", result.StdOut);
+        Assert.Equal("line 14: `'reject'': not a valid identifier\n", result.StdErr);
+    }
+
+    [Theory]
+    [InlineData(":\n:\n(\n for i in a; do\n function 'reject' ()\n { printf body; }\ndone\n)\n",
+        "line 4: `'reject'': not a valid identifier\n")]
+    [InlineData(":\nouter()\n{\n case yes in\n yes) {\n function 'reject' ()\n { :; }\n };;\n esac\n}\nouter\n",
+        "line 4: `'reject'': not a valid identifier\n")]
+    [InlineData(":\nouter()\nif :; then\n function 'reject' ()\n ( : )\nfi\nouter\n",
+        "`'reject'': not a valid identifier\n")]
+    public async Task InvalidNestedDefinitionUsesItsEnclosingContext(string script, string expectedDiagnostic)
+    {
+        var result = await EvaluationTestHelper.RunAsync(script);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Empty(result.StdOut);
+        Assert.Equal(expectedDiagnostic, result.StdErr);
+    }
+
     [Theory]
     [InlineData("a=b() { :; }")]
     [InlineData("a[1]=x() { :; }")]

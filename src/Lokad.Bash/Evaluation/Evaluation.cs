@@ -6667,12 +6667,12 @@ public sealed partial class Evaluation : IFileTester
     }
 
     private Task ReportInvalidIdentifierAsync(ShellValue identifier, ScopedEvaluation scope) =>
-        ReportInvalidIdentifierAsync(identifier, scope, line: 0);
+        ReportInvalidIdentifierAsync(identifier, scope, scope.Context.Coordinates.Line);
 
-    private Task ReportInvalidIdentifierAsync(ShellValue identifier, ScopedEvaluation scope, int line) =>
+    private Task ReportInvalidIdentifierAsync(ShellValue identifier, ScopedEvaluation scope, int? line) =>
         WriteDiagnosticAsync([ShellValue.FromText("`"), identifier, ShellValue.FromText("'")],
             [ShellValue.FromText("not a valid identifier")], _builtinDiagnostics, ClosedStderrHandling.AttemptWrite,
-            GetCommandDiagnosticPrefix(scope.Context, line != 0 ? line : scope.Context.Coordinates.Line));
+            GetCommandDiagnosticPrefix(scope.Context, line));
 
     /// <summary>Emits an expansion diagnostic without changing the caller's expansion status.</summary>
     internal Task ReportExpansionDiagnosticAsync(ShellValue name, ShellValue message) =>
@@ -6701,7 +6701,7 @@ public sealed partial class Evaluation : IFileTester
             : GetCommandDiagnosticPrefix(context, line);
     }
 
-    private static SyntaxDiagnosticPrefix GetCommandDiagnosticPrefix(EvaluationContext context, int line) =>
+    private static SyntaxDiagnosticPrefix GetCommandDiagnosticPrefix(EvaluationContext context, int? line) =>
         new(context.DiagnosticName, SyntaxDiagnosticOrigin.ScriptLine,
             context.Coordinates.Locations == null || (line == 0 && context.SourceMemory?.Kind == SourceMemory.ReaderKind.ImportedFunction)
                 ? null : line);

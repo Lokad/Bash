@@ -224,8 +224,7 @@ public sealed partial class Evaluation
                 case FunctionDefinition functionDefinition:
                     if (functionDefinition.Name.Syntax.HasFlag(FunctionNameSyntax.Invalid))
                     {
-                        await ReportInvalidIdentifierAsync(functionDefinition.Name.Value, scope,
-                            scope.Context.Coordinates.UnitReadLine)
+                        await ReportInvalidIdentifierAsync(functionDefinition.Name.Value, scope, coordinates.FunctionDefinitionDiagnosticLine)
                             .ConfigureAwait(false);
                         return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
                     }
