@@ -280,6 +280,70 @@ public sealed class ParameterSubstringTests
     }
 
     [Fact]
+    public async Task ScalarSliceInputQuotingDependsOnTheSourceAndDestination()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            value=$'ab\001\001xy'
+            array=("$value")
+            declare -n element='array[0]'
+            IFS=$'\001'
+            simple=${value:3:2}
+            reference=${element:3:2}
+            declare declaration=${value:3:2}
+            indexed=([1]=${value:3:2} [2]=${array[0]:3:2} [3]=${element:3:2})
+            unset IFS
+            printf '[%s]' "$simple" "$reference" "$declaration" "${indexed[1]}" "${indexed[2]}" "${indexed[3]}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[x][xy][x][xy][x][xy]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task ScalarSliceQuoteRemovalSeesTheWholeAssignmentWord()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            escape=$'\001'
+            null=$'\177'
+            IFS=$'\001'
+            standalone=${escape:0}
+            adjacent=${escape:0}${escape:0}
+            selected=${missing:-${escape:0}}$null
+            declare prefixed=${escape:0}
+            declare quoted=${escape:0}"$null"
+            IFS=$'\177'
+            indexed=([7]=${escape:0}$null)
+            unset IFS
+            printf '[%s]' "$standalone" "$adjacent" "$selected" "$prefixed" "$quoted" "${indexed[7]}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[\u0001][\u0001][\u0001][][\u0001][\u0001]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task ScalarSliceUsesTheReachedIfsToQuoteItsResult()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            value=$'ab\001\001xy'
+            IFS=$'\001'
+            indexed=([7]=${value:1:(IFS=58,3)})
+            IFS=$'\001'
+            simple=${value:1:(IFS=58,3)}
+            IFS=$'\001'
+            later=${value:0}$((IFS=58))
+            unset IFS
+            printf '[%s]' "${indexed[7]}" "$simple" "$later"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[b\u0001x][b\u0001\u0001][ab\u0001xy58]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
     public async Task AssociativeQuotedValuesRemovePairsAcrossAdjacentSegments()
     {
         var result = await EvaluationTestHelper.RunAsync("""

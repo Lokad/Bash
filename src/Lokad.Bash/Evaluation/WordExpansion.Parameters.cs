@@ -1804,6 +1804,21 @@ internal static partial class WordExpansion
                 return;
             }
 
+            var scalarSliceAssignment = source == null && !indirect && !parameter.AggregateNamerefProjection
+                && parameter.Kind is VariableReferenceKind.Name or VariableReferenceKind.Element
+                && quoteContext == ExpansionQuoteContext.Unquoted
+                && output.Purpose is ExpansionPurpose.Assignment or ExpansionPurpose.IndexedCompound or ExpansionPurpose.IndexedCompoundOperand;
+            var value = source == null ? parameter.Value.Bytes : default;
+            var partialQuotes = scalarSliceAssignment ? ScalarSliceInputQuoteRemoval() : QuoteEscapeRemoval.None;
+            using var scalarInput = partialQuotes == QuoteEscapeRemoval.None ? null
+                : new ByteMemoryBuilder(scope.Effects.Memory.Budget, value.Length);
+            if (scalarInput != null)
+            {
+                scalarInput.Append(value);
+                scalarInput.Truncate(ShellEscapeDecoder.RemoveQuoteEscapes(scalarInput.WrittenSpan, partialQuotes, cancellationToken));
+                value = scalarInput.ToMemory();
+            }
+
             VariableBinding? borrowedBinding = null;
             if (source is ParameterSource.DeferredSlice deferred)
             {
@@ -1855,7 +1870,6 @@ internal static partial class WordExpansion
 
             if (source == null && borrowedBinding is { } selectedBinding)
                 source = ReadSliceSource(selectedBinding, detachBorrowed: false);
-            var value = source == null ? parameter.Value.Bytes : default;
             var scalarStart = 0;
             if (source == null)
             {
@@ -1952,7 +1966,39 @@ internal static partial class WordExpansion
                         scope, out _);
                 selected = selected[..selectedBytes];
             }
+            if (scalarSliceAssignment)
+            {
+                var delimiters = FieldSeparators.FromVariables(scope.Variables).CaseQuoteDelimiters;
+                if (delimiters != CaseQuoteBytes.None && (output.Purpose != ExpansionPurpose.Assignment
+                    || (CaseQuoting.GetCaseQuoteBytes(selected.Span) & delimiters) != 0))
+                {
+                    var removal = output.Purpose == ExpansionPurpose.Assignment && !scope.InDeclarationAssignment
+                        ? SliceQuoteRemoval.Assignment : SliceQuoteRemoval.PrefixedAssignment;
+                    output.AppendScalarSlice(ShellValue.FromBytes(selected), removal, delimiters);
+                    return;
+                }
+            }
             Emit([ShellValue.FromBytes(selected)], preserveQuotedEmpty: true);
+
+            QuoteEscapeRemoval ScalarSliceInputQuoteRemoval()
+            {
+                // A bare reference to an element is read as a scalar before its bounds.
+                // Keyed indexed values also reach scalar names without assignment-RHS protection.
+                if (parameter.Source is not { Kind: VariableReferenceKind.Name })
+                    return QuoteEscapeRemoval.None;
+                var elementNameref = parameter.Target is ResolvedVariableReference.Indexed { IsWholeBindingRead: false }
+                    or ResolvedVariableReference.Associative { IsWholeBindingRead: false };
+                var indexedScalar = output.Purpose != ExpansionPurpose.Assignment && parameter.Target is ResolvedVariableReference.Scalar;
+                if (!elementNameref && !indexedScalar)
+                    return QuoteEscapeRemoval.None;
+                var delimiters = FieldSeparators.FromVariables(scope.Variables).CaseQuoteDelimiters;
+                if ((delimiters & CaseQuoteBytes.Escape) == 0)
+                    return QuoteEscapeRemoval.None;
+                var removeNullQuotes = (delimiters & CaseQuoteBytes.Null) != 0;
+                if (value.Span.IndexOf("\x01\x01"u8) < 0 && (!removeNullQuotes || value.Span.IndexOf("\x01\x7f"u8) < 0))
+                    return QuoteEscapeRemoval.None;
+                return removeNullQuotes ? QuoteEscapeRemoval.ControlBytes : QuoteEscapeRemoval.EscapePairs;
+            }
 
             static void DetachForBound(ShellSource operand, CancellationToken cancellationToken,
                 ref VariableBinding? borrowed, ref ParameterSource? source)
