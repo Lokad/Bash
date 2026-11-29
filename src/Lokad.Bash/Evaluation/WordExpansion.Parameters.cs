@@ -1146,7 +1146,7 @@ internal static partial class WordExpansion
                     var slice = parsed.Kind == BracedParameterOperatorKind.Substring;
                     var indexedSlice = slice && (output.Purpose == ExpansionPurpose.IndexedCompound
                         || output.Purpose == ExpansionPurpose.IndexedCompoundOperand
-                            && (!at || ifs.IsEmpty || ifs.Bytes.Span[0] == (byte)' '));
+                            && (!at || !ifs.HasNonSpaceFirst));
                     var encode = !readingLength && projectsValue && assignment && !indexedSlice
                         && quoteContext == ExpansionQuoteContext.Unquoted;
                     var separator = scope.Variables.FirstFieldJoin(ifs);
@@ -2090,15 +2090,29 @@ internal static partial class WordExpansion
                 if (quoteContext == ExpansionQuoteContext.Unquoted)
                 {
                     var ifs = reachedIfs = FieldSeparators.FromVariables(scope.Variables);
-                    var emptyProjection = ifs.IsEmpty && ifs.UsesIndexedBinding && !scope.Variables.IndexedFieldSplittingSuppressed;
-                    if (commandSlice && source != null && (ifs.CaseQuoteDelimiters != CaseQuoteBytes.None
-                        || emptyProjection && allowWordSplitting && !indirectPositional))
+                    if (commandSlice && source != null)
                     {
+                        output.MarkUnquotedAggregateSlice();
                         var at = parameter.Kind == VariableReferenceKind.At;
-                        var separator = indirectPositional || ifs.IsEmpty ? SpaceSeparator : ifs.First;
-                        var splitOnSpaces = ifs.IsEmpty && !at && source is ParameterSource.Positional;
-                        output.AppendCommandSliceFields(fields, separator, ifs, at, splitOnSpaces);
-                        return;
+                        if (ifs.SuppressesIndexedSplitting)
+                        {
+                            var saved = scope.Variables.FirstFieldJoin(ifs);
+                            if (!indirectPositional || !saved.IsEmpty)
+                            {
+                                var separator = indirectPositional || output.IsParameterOperand && at ? SpaceSeparator : saved;
+                                output.AppendSeparatedFields(fields, separator, allowWordSplitting, globQuoted);
+                                return;
+                            }
+                        }
+                        else if (ifs.CaseQuoteDelimiters != CaseQuoteBytes.None
+                            || at && output.IsParameterOperand && ifs.HasNonSpaceFirst
+                            || ifs.IsEmpty && ifs.UsesIndexedBinding && allowWordSplitting && !indirectPositional)
+                        {
+                            var separator = indirectPositional || ifs.IsEmpty ? SpaceSeparator : ifs.First;
+                            var splitOnSpaces = ifs.IsEmpty && !at && source is ParameterSource.Positional;
+                            output.AppendCommandSliceFields(fields, separator, ifs, at, splitOnSpaces);
+                            return;
+                        }
                     }
                     if (indirectPositional && ifs.IsEmpty && allowWordSplitting)
                     {
@@ -2150,8 +2164,7 @@ internal static partial class WordExpansion
                             return;
                         }
 
-                        var splitOperand = indexedCompound && output.IsParameterOperand && !ifs.IsEmpty
-                            && ifs.Bytes.Span[0] != (byte)' '
+                        var splitOperand = indexedCompound && output.IsParameterOperand && ifs.HasNonSpaceFirst
                             && (parameter.Kind == VariableReferenceKind.At
                                 || indirect && source is (ParameterSource.Indexed or ParameterSource.Associative));
                         if (splitOperand)

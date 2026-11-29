@@ -514,6 +514,78 @@ public sealed class ParameterSubstringTests
     }
 
     [Fact]
+    public async Task ArithmeticPromotionRetainsTheSliceJoinBeforeAndDuringTheContainingWord()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            show() { printf '%s' "$#"; printf '[%s]' "$@"; printf '\n'; }
+            a=('a b' '' 'z')
+            IFS=:
+            ((IFS[318]=7))
+            show ${a[@]:0:3}7
+            unset IFS
+            IFS=' :'
+            show ${a[*]:0:3}$((IFS[383]=7))
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("1[a b::z7]\n1[a b  z7]\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task ArithmeticPromotionKeepsAnExplicitlyEmptyJoin()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            a=($'a\001 b' '' $'\177z')
+            IFS=
+            ((IFS[383]=7))
+            set -- ${a[@]:0:3}7
+            printf '%s' "$#"
+            printf '[%s]' "$@"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("1[a\u0001 b\u007fz7]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task ArithmeticPromotionFromUnsetIfsKeepsDefaultFieldSplitting()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            a=('a b' '' 'c')
+            unset IFS
+            set -- $((IFS[383]=7))${a[@]:0:3}
+            printf '%s' "$#"
+            printf '[%s]' "$@"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("3[7a][b][c]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task SelectedAtSlicesSplitOnOrdinarySeparatorsBeforeRejoining()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            show() { printf '%s' "$#"; printf '[%s]' "$@"; printf '\n'; }
+            set -- 'a b:c' '' 'd:e'
+            a=("$@")
+            at=@
+            IFS=:
+            show ${none:-${a[@]:0:3}}
+            show ${none:-${!at:1:3}}
+            IFS=': '
+            show ${none:-${a[@]:0:3}}
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("1[a b c  d e]\n1[a b c  d e]\n6[a][b][c][][d][e]\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
     public async Task AssociativeSliceBoundsFollowTheFixedBashProfile()
     {
         var result = await EvaluationTestHelper.RunAsync("""

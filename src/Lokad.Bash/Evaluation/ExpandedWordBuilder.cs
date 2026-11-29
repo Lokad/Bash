@@ -132,6 +132,7 @@ internal sealed class ExpandedWordBuilder
     private bool _hasQuotedScalarSlice;
     private bool _hasQuotedFieldlessAt;
     private bool _hasUnquotedAggregate;
+    private bool _hasUnquotedAggregateSlice;
     private bool _splitOnSpaces;
     private bool _hasOperandAt;
 
@@ -427,7 +428,7 @@ internal sealed class ExpandedWordBuilder
         if (OperandFields != ParameterOperandFields.Default && quoteContext == ExpansionQuoteContext.Unquoted)
         {
             _hasOperandAt = true;
-            var protectFields = HasNonSpaceSeparator(separators);
+            var protectFields = separators.HasNonSpaceFirst;
             // Array @ references use the assignment join when their values require protection.
             var separator = source == AtFieldSource.Array && protectFields ? Space : AggregateSeparator(separators);
             var quoteBytes = source == AtFieldSource.Projected && separators.CaseQuoteDelimiters is not CaseQuoteBytes.None and var delimiters
@@ -470,9 +471,9 @@ internal sealed class ExpandedWordBuilder
         }
         // Direct @ in conditional patterns and diagnostic parameter words protects fields with non-space IFS.
         var conditionalFields = Purpose == ExpansionPurpose.ConditionalPattern && !globQuoted
-            && HasNonSpaceSeparator(fieldSeparators);
+            && fieldSeparators.HasNonSpaceFirst;
         var protectFields = quoteContext == ExpansionQuoteContext.DoubleQuoted
-            || (Purpose == ExpansionPurpose.ErrorMessage && !allowWordSplitting && HasNonSpaceSeparator(fieldSeparators))
+            || (Purpose == ExpansionPurpose.ErrorMessage && !allowWordSplitting && fieldSeparators.HasNonSpaceFirst)
             || (conditionalFields && source is AtFieldSource.Array or AtFieldSource.Positional);
         var dropEmptyFields = conditionalFields && !protectFields;
         var quotedAggregate = Purpose == ExpansionPurpose.Normal && quoteContext == ExpansionQuoteContext.DoubleQuoted
@@ -529,7 +530,7 @@ internal sealed class ExpandedWordBuilder
             _casePatternHasAt = true;
             _hasQuotedAggregate |= explicitlyQuoted;
             _doubleQuoteHasAggregate |= explicitlyQuoted && _doubleQuote != DoubleQuoteState.Outside;
-            var protect = explicitlyQuoted || source != AtFieldSource.Projected && HasNonSpaceSeparator(fieldSeparators);
+            var protect = explicitlyQuoted || source != AtFieldSource.Projected && fieldSeparators.HasNonSpaceFirst;
             var join = source == AtFieldSource.Array && !explicitlyQuoted ? Space : AggregateSeparator(fieldSeparators);
             if (!protect)
                 return AppendSeparatedFields(fields, join, allowWordSplitting: false, globQuoted: false);
@@ -663,6 +664,7 @@ internal sealed class ExpandedWordBuilder
                 AppendExpansion(ShellValue.Empty, allowWordSplitting, globQuoted);
             return;
         }
+        _hasUnquotedAggregateSlice |= quoteContext == ExpansionQuoteContext.Unquoted && operand?._hasUnquotedAggregateSlice == true;
 
         var encodedQuotedOperand = Purpose == ExpansionPurpose.Normal && quoteContext == ExpansionQuoteContext.DoubleQuoted
             && operand is { InheritsDoubleQuotes: true, _hasControlQuotedAggregate: true };
@@ -981,6 +983,8 @@ internal sealed class ExpandedWordBuilder
 
     internal void MarkQuotedScalarSlice() => _hasQuotedScalarSlice = true;
 
+    internal void MarkUnquotedAggregateSlice() => _hasUnquotedAggregateSlice = true;
+
     internal void AppendIndexedSliceOperandFields(IEnumerable<ShellValue> fields, ShellValue separator, CaseQuoteBytes delimiters)
     {
         if (delimiters == CaseQuoteBytes.None)
@@ -1185,7 +1189,7 @@ internal sealed class ExpandedWordBuilder
     }
 
     private CaseFieldSelection SelectCaseFields(FieldSeparators separators) => _hasQuotedAggregate && !separators.IsEmpty
-        ? CaseFieldSelection.First : _casePatternHasAt && HasNonSpaceSeparator(separators)
+        ? CaseFieldSelection.First : _casePatternHasAt && separators.HasNonSpaceFirst
             ? CaseFieldSelection.All : CaseFieldSelection.None;
 
     private IReadOnlyList<ExpandedWord> BuildUnquotedCasePatternOperand()
@@ -1201,14 +1205,11 @@ internal sealed class ExpandedWordBuilder
             ? [ExpandedWord.JoinWithSpaces(fields, _memory)] : fields;
     }
 
-    private static bool HasNonSpaceSeparator(FieldSeparators separators) =>
-        !separators.IsEmpty && separators.Bytes.Span[0] != (byte)' ';
-
     private bool UsesCaseQuoteBytes(FieldSeparators separators) =>
         _casePatternHasRawQuoteBytes || separators.CaseQuoteDelimiters != CaseQuoteBytes.None;
 
     private static ShellValue AggregateSeparator(FieldSeparators separators) =>
-        separators.IsEmpty || separators.Bytes.Span[0] == (byte)' ' ? Space : separators.CompactFirst;
+        separators.HasNonSpaceFirst ? separators.CompactFirst : Space;
 
     private ShellValue QuotedFieldJoin(FieldSeparators separators) =>
         separators.UsesIndexedBinding && !separators.IsEmpty ? _variables.FirstFieldJoin(separators) : AggregateSeparator(separators);
@@ -1259,7 +1260,7 @@ internal sealed class ExpandedWordBuilder
         var decodeSlice = !quotedGroup && (_sliceQuoteRemoval.HasValue || quotedSliceWithAggregate);
         var preserveAssociativeRuns = decodeSlice && AssociativeInitializer == AssignmentContext.Declaration;
         var commandSlice = decodeSlice && (_sliceQuoteRemoval == SliceQuoteRemoval.SplitFields || quotedSliceWithAggregate);
-        var selectOperandAt = commandSlice && preserveSliceQuotes && _hasOperandAt && HasNonSpaceSeparator(fieldSeparators);
+        var selectOperandAt = commandSlice && preserveSliceQuotes && _hasOperandAt && fieldSeparators.HasNonSpaceFirst;
         var splitCommandSlice = commandSlice && (!preserveSliceQuotes || selectOperandAt);
         var quoteDelimiters = assembleCasePattern || maySplitQuotedAggregate || splitIndexedOperand || splitCommandSlice
             ? fieldSeparators.CaseQuoteDelimiters : CaseQuoteBytes.None;
@@ -1283,11 +1284,12 @@ internal sealed class ExpandedWordBuilder
         var encodesCaseQuoting = assembleCasePattern && (_casePatternHasRawQuoteBytes || splitsEscape || splitsNull);
         var encodesQuoting = outputProtected || encodesCaseQuoting || splitIndexedOperand || splitCommandSlice;
         var splitHereDocument = !quotedGroup && _hereDocumentHasAt && !AssigningHereDocumentOperand;
+        var aggregateSliceSuppressesSplit = _hasUnquotedAggregateSlice && fieldSeparators.SuppressesIndexedSplitting;
         var splitAggregateOnSpace = (!quotedGroup && _splitOnSpaces)
-            || (_hasUnquotedAggregate || _hasNormalQuotedAggregate) && fieldSeparators.IsEmpty;
+            || (_hasNormalQuotedAggregate || _hasUnquotedAggregate && !aggregateSliceSuppressesSplit) && fieldSeparators.IsEmpty;
         var splitOnSpace = splitAggregateOnSpace || splitHereDocument && fieldSeparators.IsEmpty;
         // A selected @ operand resolves non-space IFS before the enclosing word receives its join.
-        var splitOperandAt = _hasOperandAt && (HasNonSpaceSeparator(fieldSeparators) || _hasNormalQuotedAggregate);
+        var splitOperandAt = _hasOperandAt && (fieldSeparators.HasNonSpaceFirst || _hasNormalQuotedAggregate);
         // Preserve the original space joins when the word finishes with a different IFS.
         var joinUnquotedAggregate = !quotedGroup && _hasUnquotedAggregate && !splitAggregateOnSpace;
         var quotedSplitSeparator = _hasNormalQuotedAggregate

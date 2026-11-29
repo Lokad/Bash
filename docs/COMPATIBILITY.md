@@ -824,15 +824,18 @@ empty-array controls. Quoted stars and assignment joins can retain a saved
 first separator while arithmetic or an input builtin changes the current
 indices. A direct scalar-to-indexed promotion by one of these writers keeps the
 prior first separator and disables indexed splitting until the next refresh.
+An arithmetic write to previously unset IFS keeps default field splitting.
 Direct assignments and the tested declaration and scope-settlement boundaries
 refresh the saved separator. Scalar targets of namerefs always use their
 current value. An unquoted star omits an inserted SOH or DEL join byte when
 it is absent from the current indexed separators. Field data keeps its bytes.
 
 Unquoted at and star slices use the reached separator when indexed IFS
-exposes SOH or DEL. Indirect positional slices join with spaces. A selected
-at operand with a non-space first IFS byte selects its fields before the
-operand rejoins with spaces. A direct positional star slice reached with
+exposes SOH or DEL. An arithmetic promotion of a scalar IFS preserves
+the saved slice join while indexed splitting is suppressed. Indirect
+positional slices join with spaces. A selected at operand with a non-space
+first IFS byte selects its fields before the operand rejoins with spaces.
+A direct positional star slice reached with
 an empty indexed IFS projection selects spaces even when another expansion
 changes IFS.
 

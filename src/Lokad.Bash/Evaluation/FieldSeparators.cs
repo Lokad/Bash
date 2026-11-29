@@ -19,7 +19,7 @@ internal sealed class FieldSeparators
     /// <summary>The shared separators used when <c>IFS</c> is unset.</summary>
     internal static readonly FieldSeparators Default = new(DefaultValue, null, null);
     internal static readonly FieldSeparators Empty = new(ShellValue.Empty, null, null);
-    private static readonly FieldSeparators SuppressedIndexed = new(ShellValue.Empty, null, null);
+    internal static readonly FieldSeparators SuppressedIndexed = new(ShellValue.Empty, null, null);
 
     /// <summary>The separator bytes, including any malformed UTF-8.</summary>
     private readonly ShellValue _value;
@@ -32,7 +32,8 @@ internal sealed class FieldSeparators
     private volatile CaseQuoteBytes _caseQuoteDelimiters;
     private byte[]? _compactFirst;
 
-    internal bool UsesIndexedBinding => _indexedMaximum.HasValue || ReferenceEquals(this, SuppressedIndexed);
+    internal bool SuppressesIndexedSplitting => ReferenceEquals(this, SuppressedIndexed);
+    internal bool UsesIndexedBinding => _indexedMaximum.HasValue || SuppressesIndexedSplitting;
 
     /// <summary>Initializes separators from an <c>IFS</c> value.</summary>
     private FieldSeparators(ShellValue value, HashSet<Rune>? characters, ByteMembership? byteMembership)
@@ -49,6 +50,8 @@ internal sealed class FieldSeparators
 
     /// <summary>Gets whether no separator characters are configured.</summary>
     public bool IsEmpty => _value.IsEmpty;
+
+    internal bool HasNonSpaceFirst => !IsEmpty && Bytes.Span[0] != (byte)' ';
 
     /// <summary>Gets the first UTF-8 character or malformed byte; requires non-empty IFS.</summary>
     public ShellValue First
@@ -118,8 +121,8 @@ internal sealed class FieldSeparators
         var cached = variables.CachedFieldSeparators;
         if (indexedMaximum is { } maximum)
         {
-            if (variables.IndexedFieldSplittingSuppressed)
-                return variables.CachedFieldSeparators = SuppressedIndexed;
+            if (variables.IndexedFieldSplittingOverride is { } splitting)
+                return variables.CachedFieldSeparators = splitting;
             if (cached._indexedMaximum == maximum)
                 return cached;
             return variables.CachedFieldSeparators = new FieldSeparators(ProjectIndex(maximum, firstOnly: false), null, null)

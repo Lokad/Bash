@@ -315,10 +315,10 @@ public sealed partial class Variables
     /// <summary>Immutable snapshot of the last resolved IFS; completed membership belongs to this variable owner.</summary>
     private FieldSeparators _fieldSeparators = FieldSeparators.Default;
     private bool _deferFieldSeparators;
-    private (bool ReadIndex, ShellValue First)? _indexedIfs;
+    private (FieldSeparators? SplittingOverride, ShellValue First)? _indexedIfs;
 
     internal FieldSeparators? DeferredFieldSeparators => _deferFieldSeparators ? _fieldSeparators : null;
-    internal bool IndexedFieldSplittingSuppressed => _indexedIfs is { ReadIndex: false };
+    internal FieldSeparators? IndexedFieldSplittingOverride => _indexedIfs?.SplittingOverride;
 
     internal void UseVisibleFieldSeparators()
     {
@@ -335,7 +335,7 @@ public sealed partial class Variables
     internal void RefreshIndexedFieldSeparators()
     {
         _indexedIfs = GetFieldSeparatorSlot(out _) is IndexedSlot indexed
-            ? (true, FieldSeparators.ProjectIndex(indexed.Value.MaxIndex ?? -1, firstOnly: true))
+            ? (null, FieldSeparators.ProjectIndex(indexed.Value.MaxIndex ?? -1, firstOnly: true))
             : null;
     }
 
@@ -371,8 +371,10 @@ public sealed partial class Variables
         var selected = _indexedIfs;
         if (name == FieldSeparators.Name && selected == null)
         {
+            // The write retains default splitting when there was no IFS binding to replace.
+            var splitting = GetFieldSeparatorSlot(out _) == null ? FieldSeparators.Default : FieldSeparators.SuppressedIndexed;
             var separators = FieldSeparators.FromVariables(this);
-            selected = (false, separators.IsEmpty ? ShellValue.Empty : separators.CompactFirst);
+            selected = (splitting, separators.IsEmpty ? ShellValue.Empty : separators.CompactFirst);
         }
         ReplaceValue(name, new IndexedSlot(array));
         if (name == FieldSeparators.Name)
