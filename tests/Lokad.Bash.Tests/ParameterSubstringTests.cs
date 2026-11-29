@@ -219,6 +219,87 @@ public sealed class ParameterSubstringTests
         Assert.Empty(result.StdErr);
     }
 
+    [Fact]
+    public async Task QuotedIndirectAtConsumesTheNonWhitespaceDelimiterAfterSpace()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            set -- $'a\001 b' $'\177' $'\001'
+            pointer='@'
+            IFS=$': \001'
+            set -- "${!pointer:1:3}"
+            unset IFS
+            printf '<%s>[%s][%s][%s]' "$#" "$3" "$8" "$9"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<10>[a][b][]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task IndexedDefaultOperandKeepsQuoteBytesUntilItRejoins()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            plain=(ab '' xy)
+            controls=($'a\001 b' $'\177' $'z\001')
+            IFS=$'\001'
+            unquoted=([7]=${missing:-${controls[@]:0:3}})
+            quoted=([7]=${missing:-"${plain[@]:0:3}"})
+            changing=([7]=${missing:-${plain[@]:0:3}$((IFS=2))})
+            IFS=$'\177'
+            nested=([7]=${missing:-${other:-${plain[@]:0:3}}})
+            IFS=:
+            ordinary=([7]=${missing:-${plain[@]:0:3}$((IFS=2))})
+            IFS=' '
+            space=([7]=${missing:-${plain[@]:0:3}})
+            unset IFS
+            printf '[%s]' "${unquoted[7]}" "${quoted[7]}" "${changing[7]}" "${nested[7]}"
+            printf '[%s]' "${ordinary[7]}" "${space[7]}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[a  b \u007f z][\u007fa\u007fb\u007f\u007f\u007fx\u007fy][ab\u0001xy][ab   xy][ab::xy][ab  xy]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task UnquotedScalarNamerefSliceRemovesPairsBeforeSelectingItsBounds()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            items=(ab '' cd)
+            declare -n reference='items[*]'
+            IFS=$'\001'
+            values=([7]=${reference:1:3} [8]=${missing:-${reference:4:2}})
+            unset IFS
+            printf '[%s]' "${values[7]}" "${values[8]}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[bc][d]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task AssociativeQuotedValuesRemovePairsAcrossAdjacentSegments()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            escape=$'\001'
+            pair=$'a\001\177b\001\001'
+            IFS=$'\001'
+            declare -A first=([adjacent]="$escape""$escape" [value]="${pair:0}")
+            declare -A direct
+            direct=([adjacent]="$escape""$escape")
+            IFS=$'\001\177'
+            declare -A second=([value]="${pair:0}")
+            unset IFS
+            printf '[%s]' "${first[adjacent]}" "${first[value]}" "${second[value]}" "${direct[adjacent]}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[\u0001][a\u0001\u007fb\u0001][a\u007fb\u0001][\u0001\u0001]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
     [Theory]
     [InlineData("@")]
     [InlineData("*")]

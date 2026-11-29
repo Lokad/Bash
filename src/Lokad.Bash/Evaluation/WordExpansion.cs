@@ -50,10 +50,67 @@ internal static partial class WordExpansion
         ExpandWithoutBraceAsync(word, scope, allowWordSplitting: false, ExpansionPurpose.Assignment,
             TildeExpansion.Assignment, destination: null, storage);
 
-    internal static Task<ShellValue> ExpandCompoundValueAsync(Word word, ScopedEvaluation scope, ArrayKind kind) =>
-        ExpandUnsplitValueAsync(word, scope,
-            kind == ArrayKind.Indexed ? ExpansionPurpose.IndexedCompound : ExpansionPurpose.AssociativeCompound,
-            kind == ArrayKind.Indexed ? TildeExpansion.Assignment : TildeExpansion.None);
+    internal static async Task<ShellValue> ExpandCompoundValueAsync(Word word, ScopedEvaluation scope, ArrayKind kind,
+        AssignmentContext context)
+    {
+        var indexed = kind == ArrayKind.Indexed && context != AssignmentContext.QuotedIndexedDeclaration;
+        var purpose = indexed ? ExpansionPurpose.IndexedCompound : ExpansionPurpose.AssociativeCompound;
+        var fields = await ExpandWithoutBraceAsync(word, scope, allowWordSplitting: false, purpose,
+            indexed ? TildeExpansion.Assignment : TildeExpansion.None).ConfigureAwait(false);
+        if (!scope.CanExpand)
+            return ShellValue.Empty;
+
+        var memory = scope.Effects.Memory;
+        var cancellationToken = scope.Effects.CancellationToken;
+        if (kind != ArrayKind.Associative || context != AssignmentContext.Declaration)
+            return ExpandedWord.JoinValuesWithSpaces(fields, memory);
+        var delimiters = FieldSeparators.FromVariables(scope.Variables).CaseQuoteDelimiters;
+        if ((delimiters & CaseQuoteBytes.Escape) == 0 || !ContainsQuotedEscape())
+            return ExpandedWord.JoinValuesWithSpaces(fields, memory);
+
+        // The compound value removes quote pairs across adjacent protected segments.
+        var removal = (delimiters & CaseQuoteBytes.Null) != 0 ? QuoteEscapeRemoval.ControlBytes : QuoteEscapeRemoval.EscapePairs;
+        using var output = new ByteMemoryBuilder(0, memory.Budget);
+        var quotedStart = 0;
+        for (var index = 0; index < fields.Count; index++)
+        {
+            if (index > 0)
+                AppendUnquoted(" "u8);
+            foreach (var segment in fields[index].Segments)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (segment.IsGlobQuoted)
+                    output.Append(segment.Content.Bytes);
+                else if (!segment.Content.IsEmpty)
+                    AppendUnquoted(segment.Content.Bytes.Span);
+            }
+        }
+        CompactQuotedTail();
+        memory.Charge(32L + output.Capacity);
+        return ShellValue.FromBytes(output.ToMemory());
+
+        bool ContainsQuotedEscape()
+        {
+            foreach (var field in fields)
+                foreach (var segment in field.Segments)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (segment.IsGlobQuoted && segment.Content.Bytes.Span.Contains(ShellEscapeDecoder.QuoteEscape))
+                        return true;
+                }
+            return false;
+        }
+
+        void AppendUnquoted(ReadOnlySpan<byte> bytes)
+        {
+            CompactQuotedTail();
+            output.Append(bytes);
+            quotedStart = output.Length;
+        }
+
+        void CompactQuotedTail() => output.Truncate(quotedStart
+            + ShellEscapeDecoder.RemoveQuoteEscapes(output.WrittenSpan[quotedStart..], removal, cancellationToken));
+    }
 
     internal static Task<ShellValue> ExpandSubscriptAsync(
         ShellSource source, ScopedEvaluation scope, ExpansionPurpose purpose, bool allowLeadingTilde) =>

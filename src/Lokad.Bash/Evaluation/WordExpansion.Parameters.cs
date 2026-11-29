@@ -1160,6 +1160,10 @@ internal static partial class WordExpansion
                     var quoteFields = at && !readingLength && quotedScalar && quoteContext == ExpansionQuoteContext.DoubleQuoted
                         && (slice || parsed.Kind == BracedParameterOperatorKind.None)
                         && separator.Bytes.Span is [CaseQuoting.CaseQuoteEscape];
+                    var decodeUnquotedFields = slice && !readingLength && !encode && quoteContext == ExpansionQuoteContext.Unquoted
+                        && (indexedSlice || output.Purpose == ExpansionPurpose.Normal && !output.IsParameterOperand)
+                        && (ifs.CaseQuoteDelimiters & CaseQuoteBytes.Escape) != 0;
+                    var protectNull = decodeUnquotedFields && (ifs.CaseQuoteDelimiters & CaseQuoteBytes.Null) == 0;
                     var memory = scope.Effects.Memory;
                     using var joined = new ByteMemoryBuilder(0, memory.Budget);
                     var first = true;
@@ -1180,9 +1184,14 @@ internal static partial class WordExpansion
                             AppendEncoded(field.Bytes.Span);
                         else if (quoteFields)
                             AppendQuoted(field.Bytes.Span);
+                        else if (protectNull)
+                            AppendWithProtectedNulls(field.Bytes.Span);
                         else
                             joined.Append(field.Bytes);
                     }
+                    if (decodeUnquotedFields)
+                        joined.Truncate(ShellEscapeDecoder.RemoveQuoteEscapes(joined.WrittenSpan,
+                            QuoteEscapeRemoval.ControlBytes, scope.Effects.CancellationToken));
                     if (quoteFields && joined.Length > 1)
                     {
                         // The aggregate is read as one scalar before an operator selects its bounds.
@@ -1223,6 +1232,19 @@ internal static partial class WordExpansion
                             joined.Append(bytes[..length]);
                             bytes = bytes[length..];
                         }
+                    }
+
+                    void AppendWithProtectedNulls(ReadOnlySpan<byte> bytes)
+                    {
+                        while (bytes.IndexOf(CaseQuoting.CaseQuoteNull) is >= 0 and var index)
+                        {
+                            scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+                            joined.Append(bytes[..index]);
+                            joined.Append(CaseQuoting.CaseQuoteEscape);
+                            joined.Append(CaseQuoting.CaseQuoteNull);
+                            bytes = bytes[(index + 1)..];
+                        }
+                        joined.Append(bytes);
                     }
 
                     void AppendEncoded(ReadOnlySpan<byte> bytes)
@@ -2056,11 +2078,10 @@ internal static partial class WordExpansion
                             && ifs.Bytes.Span[0] != (byte)' '
                             && (parameter.Kind == VariableReferenceKind.At
                                 || indirect && source is (ParameterSource.Indexed or ParameterSource.Associative));
-                        if (splitOperand && (delimiters & CaseQuoteBytes.Escape) == 0)
+                        if (splitOperand)
                         {
                             // The operand selects fields before the indexed value rejoins them.
-                            output.AppendSeparatedFields(fields, indirectPositional ? SpaceSeparator : ifs.First,
-                                allowWordSplitting: true, globQuoted: false);
+                            output.AppendIndexedSliceOperandFields(fields, indirectPositional ? SpaceSeparator : ifs.First, delimiters);
                             return;
                         }
 

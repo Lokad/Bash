@@ -127,8 +127,7 @@ public sealed partial class Evaluation
             return ValueTask.FromResult(true);
         }
 
-        Task<ShellValue> ExpandValueAsync(Word word) => WordExpansion.ExpandCompoundValueAsync(
-            word, scope, retainQuotes ? ArrayKind.Associative : kind);
+        Task<ShellValue> ExpandValueAsync(Word word) => WordExpansion.ExpandCompoundValueAsync(word, scope, kind, context);
 
         ExpandedArrayItem ClassifyIndexedItem(CompoundArrayElement element, ShellValue selector, ShellValue value)
         {
@@ -226,7 +225,8 @@ public sealed partial class Evaluation
         }
         return true;
 
-        Task<ShellValue> ExpandValueAsync(Word word) => WordExpansion.ExpandCompoundValueAsync(word, scope, ArrayKind.Associative);
+        Task<ShellValue> ExpandValueAsync(Word word) =>
+            WordExpansion.ExpandCompoundValueAsync(word, scope, ArrayKind.Associative, context);
 
         async Task ReportEmptyAssociativeKeyAsync(Word word, ScopedEvaluation active)
         {
