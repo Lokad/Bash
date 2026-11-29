@@ -15,6 +15,12 @@ internal static partial class WordExpansion
     private static readonly ShellValue SpaceSeparator = ShellValue.FromText(" ");
     private static readonly ShellValue EmptyArraySpelling = ShellValue.FromText("()");
 
+    private static bool UsesDeclarationStarJoin(VariableReferenceKind kind, ExpansionQuoteContext quoteContext,
+        ExpandedWordBuilder output, ScopedEvaluation scope) =>
+        kind == VariableReferenceKind.Star && quoteContext == ExpansionQuoteContext.Unquoted
+        && output.Purpose == ExpansionPurpose.Assignment && scope.InDeclarationAssignment
+        && FieldSeparators.FromVariables(scope.Variables).IsEmpty;
+
     private static ShellValue QuoteParameterField(ShellValue field, MemoryCapacity memory)
     {
         using var rendered = new ByteMemoryBuilder(0, memory);
@@ -139,7 +145,9 @@ internal static partial class WordExpansion
         void EmitValues(IEnumerable<ShellValue> fields)
         {
             var fieldJoin = parameter.FieldJoin;
-            if (fieldJoin == ParameterFieldJoin.Default && !hereDocument && output.Purpose == ExpansionPurpose.Assignment
+            if (transform == 'k' && UsesDeclarationStarJoin(kind, quoteContext, output, scope))
+                fieldJoin = ParameterFieldJoin.Space;
+            else if (fieldJoin == ParameterFieldJoin.Default && !hereDocument && output.Purpose == ExpansionPurpose.Assignment
                 && kind == VariableReferenceKind.At)
                 fieldJoin = ParameterFieldJoin.IfsOrSpace;
             if (output.TryAppendSelectedFields(fieldJoin, fields, allowWordSplitting, globQuoted, quoteContext))

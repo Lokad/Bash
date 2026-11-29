@@ -357,8 +357,19 @@ An explicitly quoted empty pattern or an empty aggregate field supplied
 as the pattern matches no characters.
 
 When an indirect nameref selects a missing array through `[@]` or `[*]`,
-the case operators and the `@U`, `@u`, `@L`, `@Q`, and `@E` transforms
-contribute empty text. Case operators still expand their pattern operand.
+case conversion, pattern replacement and the `@U`, `@u`, `@L`, `@Q`, and
+`@E` transforms contribute empty text. Case conversion still expands its
+pattern. Pattern replacement expands both operands.
+
+Unquoted case conversion and pattern replacement of `[@]` join with spaces
+in scalar assignments, including declaration operands. When nonempty IFS
+excludes Bash's quote bytes, this join prefixes each literal 0x01 and 0x7f
+with 0x01 for case conversion and for replacement over array fields.
+Replacement over positional `@` joins the raw transformed field bytes.
+Quoted assignment uses the ordinary IFS join.
+A quoted indirect nameref selecting multiple `[@]` values in a command
+argument joins those values. Case conversion, replacement and the escape
+transform render empty value fields with byte 0x7f in that joined output.
 
 A double-quoted word keeps an empty field from case conversion, replacement,
 pattern removal, escape transformation, or an in-range slice of an assigned scalar, even
@@ -2364,8 +2375,17 @@ can expose byte 0x7f for an empty value. Ordinary assignments join
 those values without the marker. An indirect `@K` through a nameref
 serializes an initialized empty array as `()`. A plain indirect
 pointer selecting a scalar through `[@]` uses reusable scalar quoting.
-A plain pointer selecting an empty `[*]` reports an unbound variable
-when nounset is active.
+With nounset active, a plain pointer selecting an empty `[*]` fails in
+double quotes and here-documents. Its unquoted expansion supplies no value.
+A plain pointer selecting an empty positional `*` also fails in unsplit
+assignments and conditional operands. Default and alternate operators keep
+their unset handling.
+
+With empty IFS, an unquoted declaration assignment joins star values with
+spaces for case, quote, escape and `@k` transformations. An unquoted
+indirect nameref selecting an array `[*]` also joins those transforms,
+case operators and pattern replacement with spaces in ordinary arguments
+and compound array operands.
 
 A nameref with a stored `[@]` or `[*]` selector reads the reached binding
 as an aggregate. In double quotes, the short `"$ref"` expansion preserves

@@ -82,6 +82,9 @@ internal readonly record struct ScopedEvaluation(
     /// <summary>Overrides the assignment default for a rejected selector's parameter diagnostic.</summary>
     internal bool? SelectorParameterDiagnostics { get; init; }
 
+    /// <summary>Distinguishes a declaration builtin's unsplit RHS from an ordinary assignment.</summary>
+    internal bool InDeclarationAssignment { get; init; }
+
     /// <summary>Retains the parenthesized scalar spelling of a compound prefix during item expansion.</summary>
     internal IReadOnlyList<CompoundArrayItem>? CompoundPrefixItems { get; init; }
 

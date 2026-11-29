@@ -403,7 +403,7 @@ public sealed partial class Evaluation
                     if (HasPendingExpansionError)
                         break;
                     var value = await AwaitWordExpansionAsync(WordExpansion.ExpandAssignmentValueAsync(assignment.Value,
-                        scope with { SelectorParameterDiagnostics = false, ExpansionWord = word }))
+                        scope with { SelectorParameterDiagnostics = false, ExpansionWord = word, InDeclarationAssignment = true }))
                         .ConfigureAwait(false);
                     if (HasPendingExpansionError)
                         break;

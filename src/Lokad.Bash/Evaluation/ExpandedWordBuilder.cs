@@ -27,7 +27,7 @@ internal enum HereDocumentJoin
     IfsBetweenProtectedValues,
 }
 
-internal enum ParameterFieldJoin { Default, IfsOrSpace, Space }
+internal enum ParameterFieldJoin { Default, IfsOrSpace, Space, AssignmentSpace }
 
 internal enum AtFieldSource { Other, Array, Positional, Projected }
 
@@ -698,7 +698,7 @@ internal sealed class ExpandedWordBuilder
             && !fieldSeparators.Bytes.Span.Contains(separator.Bytes.Span[0]))
             separator = ShellValue.Empty;
         AppendSeparatedFields(fields, separator, allowWordSplitting, globQuoted,
-            preserveQuotedEmpty && globQuoted && _doubleQuote != DoubleQuoteState.Outside);
+            preserveQuotedEmpty && globQuoted && _doubleQuote != DoubleQuoteState.Outside, protectAssignmentBytes: false);
     }
 
     private bool AppendOperandFields(
@@ -741,14 +741,16 @@ internal sealed class ExpandedWordBuilder
         ShellValue separator,
         bool allowWordSplitting,
         bool globQuoted) =>
-        AppendSeparatedFields(fields, separator, allowWordSplitting, globQuoted, preserveQuotedEmpty: false);
+        AppendSeparatedFields(fields, separator, allowWordSplitting, globQuoted,
+            preserveQuotedEmpty: false, protectAssignmentBytes: false);
 
     private bool AppendSeparatedFields(
         IEnumerable<ShellValue> fields,
         ShellValue separator,
         bool allowWordSplitting,
         bool globQuoted,
-        bool preserveQuotedEmpty)
+        bool preserveQuotedEmpty,
+        bool protectAssignmentBytes)
     {
         var first = true;
         foreach (var value in fields)
@@ -759,12 +761,37 @@ internal sealed class ExpandedWordBuilder
             first = false;
             if (preserveQuotedEmpty && value.IsEmpty && EmptyPolicy != ImplicitEmptyPolicy.PreserveAggregate)
                 AppendEmptyAggregateField();
+            else if (protectAssignmentBytes && !value.IsEmpty)
+                AppendProtectedAssignmentField(value, globQuoted);
             else
                 AppendAggregateValue(value, allowWordSplitting, globQuoted);
         }
         if (first && !allowWordSplitting && (globQuoted || EmptyPolicy != ImplicitEmptyPolicy.PreserveAggregate))
             AppendEmptyExpansion(globQuoted: true);
         return !first;
+    }
+
+    private void AppendProtectedAssignmentField(ShellValue value, bool globQuoted)
+    {
+        var remaining = value.Bytes.Span;
+        var nextQuote = remaining.IndexOfAny(CaseQuoteEscape, CaseQuoteNull);
+        if (nextQuote < 0)
+        {
+            AppendAggregateValue(value, allowWordSplitting: false, globQuoted);
+            return;
+        }
+
+        var part = GetPart(ExpansionOrigin(allowWordSplitting: false, globQuoted), globQuoted);
+        do
+        {
+            _cancellationToken.ThrowIfCancellationRequested();
+            part.AppendCopy(remaining[..nextQuote]);
+            part.AppendCopy([CaseQuoteEscape]);
+            part.AppendCopy(remaining.Slice(nextQuote, 1));
+            remaining = remaining[(nextQuote + 1)..];
+            nextQuote = remaining.IndexOfAny(CaseQuoteEscape, CaseQuoteNull);
+        } while (nextQuote >= 0);
+        part.AppendCopy(remaining);
     }
 
     private void AppendAggregateValue(ShellValue value, bool allowWordSplitting, bool globQuoted)
@@ -787,7 +814,9 @@ internal sealed class ExpandedWordBuilder
         if (quoteContext == ExpansionQuoteContext.HereDocument)
             AppendHereDocumentFields(fields, separator, PartOrigin.Protected, preserveEmptyFields: false);
         else
-            AppendSeparatedFields(fields, separator, allowWordSplitting, globQuoted);
+            AppendSeparatedFields(fields, separator, allowWordSplitting, globQuoted, preserveQuotedEmpty: false,
+                protectAssignmentBytes: join == ParameterFieldJoin.AssignmentSpace
+                    && !ifs.IsEmpty && ifs.CaseQuoteDelimiters == CaseQuoteBytes.None);
         return true;
     }
 

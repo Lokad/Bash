@@ -108,6 +108,9 @@ internal static partial class WordExpansion
         var transform = parsed.Kind == BracedParameterOperatorKind.Transform && parsed.Word.Length == 1 ? parsed.Word[0] : (byte)0;
         var inspection = transform is (byte)'a' or (byte)'A' or (byte)'K' or (byte)'k';
         var transformsValue = "QEUuL"u8.Contains(transform);
+        var projectsWithPattern = parsed.Kind is BracedParameterOperatorKind.Replace
+            or BracedParameterOperatorKind.UpperFirst or BracedParameterOperatorKind.UpperAll
+            or BracedParameterOperatorKind.LowerFirst or BracedParameterOperatorKind.LowerAll;
         var removesPattern = parsed.Kind is BracedParameterOperatorKind.RemovePrefixShortest
             or BracedParameterOperatorKind.RemovePrefixLongest or BracedParameterOperatorKind.RemoveSuffixShortest
             or BracedParameterOperatorKind.RemoveSuffixLongest;
@@ -140,10 +143,8 @@ internal static partial class WordExpansion
             await EchoScannedCaptureDocumentsAsync(deferredDocumentEcho, scanContext, scope).ConfigureAwait(false);
         // A reached value operator extracts and validates the selected array element again.
         if (selectorDelimiters != null && parsed.Modifier == ParameterModifier.None && parameter.IsSet
-            && (removesPattern || parsed.Kind is BracedParameterOperatorKind.Substring or BracedParameterOperatorKind.Replace
-                or BracedParameterOperatorKind.UpperFirst or BracedParameterOperatorKind.UpperAll
-                or BracedParameterOperatorKind.LowerFirst or BracedParameterOperatorKind.LowerAll
-                or BracedParameterOperatorKind.Transform))
+            && (removesPattern || projectsWithPattern
+                || parsed.Kind is BracedParameterOperatorKind.Substring or BracedParameterOperatorKind.Transform))
             await EchoSelectorDelimitersAsync(3).ConfigureAwait(false);
         if (closure != ParameterClosure.Closed)
         {
@@ -172,10 +173,7 @@ internal static partial class WordExpansion
         var starSplit = PositionalStarSplit.Default;
         if (positionalStar)
         {
-            starSplit = parsed.Kind is BracedParameterOperatorKind.Substring or BracedParameterOperatorKind.Replace
-                or BracedParameterOperatorKind.Transform or BracedParameterOperatorKind.UpperFirst
-                or BracedParameterOperatorKind.UpperAll or BracedParameterOperatorKind.LowerFirst
-                or BracedParameterOperatorKind.LowerAll
+            starSplit = projectsWithPattern || parsed.Kind is BracedParameterOperatorKind.Substring or BracedParameterOperatorKind.Transform
                 ? PositionalStarSplit.WhenPresent : PositionalStarSplit.EvenWhenEmpty;
         }
         if (inspection)
@@ -784,8 +782,11 @@ internal static partial class WordExpansion
                     await ReportBadSubstitutionAsync(renderCaptures: true).ConfigureAwait(false);
                 return value;
             }
-            // An empty star selected by a plain indirect pointer uses scalar nounset handling.
-            if (transform is (byte)'k' or (byte)'K' && !value.IsSet && value.Kind == VariableReferenceKind.Star)
+            // A quoted star join supplies no name value when its selected aggregate is empty.
+            // Indirect positional star also joins in unsplit scalar contexts.
+            if (scope.Effects.NounsetEnabled && !value.IsSet && value.Kind == VariableReferenceKind.Star
+                && (quoteContext != ExpansionQuoteContext.Unquoted
+                    || special == SpecialParameterKind.Star && !allowWordSplitting))
                 return new ParameterValue(VariableReferenceKind.Name, [ShellValue.Empty], false, value.Source, value.Target);
             if (!scope.CanExpand || !ReachesOperatorSelection(value))
                 return value;
@@ -810,8 +811,7 @@ internal static partial class WordExpansion
             {
                 BracedParameterOperatorKind.Transform => initial.IsSet || transform is (byte)'a' or (byte)'A',
                 BracedParameterOperatorKind.Substring => initial.IsSet && !parsed.Word.IsEmpty,
-                BracedParameterOperatorKind.Replace or BracedParameterOperatorKind.UpperFirst or BracedParameterOperatorKind.UpperAll
-                    or BracedParameterOperatorKind.LowerFirst or BracedParameterOperatorKind.LowerAll => initial.IsSet,
+                _ when projectsWithPattern => initial.IsSet,
                 _ => removesPattern && ReachesRemoval(initial),
             };
 
@@ -872,15 +872,13 @@ internal static partial class WordExpansion
                 }
                 if (!useSelectedValue)
                 {
-                    var caseConversion = parsed.Kind is BracedParameterOperatorKind.UpperFirst or BracedParameterOperatorKind.UpperAll
-                        or BracedParameterOperatorKind.LowerFirst or BracedParameterOperatorKind.LowerAll;
                     if (fromNameref && selectedBinding == null && selected.Reference is { IsAggregate: true } missingAggregate
-                        && (caseConversion || transform is (byte)'k' or (byte)'K' || transformsValue))
+                        && (projectsWithPattern || transform is (byte)'k' or (byte)'K' || transformsValue))
                     {
                         var fieldJoin = missingAggregate.Kind == VariableReferenceKind.At
                             ? ParameterFieldJoin.IfsOrSpace : ParameterFieldJoin.Default;
-                        // A case operand is reached from the initial nameref even when the selected array is absent.
-                        return new ParameterValue(missingAggregate.Kind, [ShellValue.Empty], caseConversion, null, null)
+                        // Pattern operands are reached from the initial nameref even when the selected array is absent.
+                        return new ParameterValue(missingAggregate.Kind, [ShellValue.Empty], projectsWithPattern, null, null)
                             { FieldJoin = fieldJoin };
                     }
                     var fieldKind = VariableReferenceKind.Name;
@@ -900,6 +898,8 @@ internal static partial class WordExpansion
                             // An absent attribute list contributes no field for a selected @.
                             isSet = transform != 'a' && isSet;
                         }
+                        else if (inspected.Kind == VariableReferenceKind.Star && !isSet && selectedBinding == null)
+                            fieldKind = VariableReferenceKind.Star;
                         else if (inspected.Kind == VariableReferenceKind.Name && !isSet)
                             selectedBinding = null;
                     }
@@ -921,6 +921,11 @@ internal static partial class WordExpansion
                 }
                 else if (value.Kind == VariableReferenceKind.At && initial.Kind != VariableReferenceKind.At)
                     join = ParameterFieldJoin.IfsOrSpace;
+                else if (fromNameref && value.Kind == VariableReferenceKind.Star && allowWordSplitting
+                    && quoteContext == ExpansionQuoteContext.Unquoted && (projectsWithPattern || transformsValue || transform == 'k')
+                    && value.RangeSource is (ParameterSource.Indexed or ParameterSource.Associative)
+                    && FieldSeparators.FromVariables(scope.Variables).IsEmpty)
+                    join = ParameterFieldJoin.Space;
                 // Pattern and arithmetic operands are reached according to the first read.
                 var emptySerialization = fromNameref && transform == 'K'
                     && value.RangeSource is (ParameterSource.Indexed { Array.IsInitialized: true, Array.Count: 0 }
@@ -986,9 +991,7 @@ internal static partial class WordExpansion
                         or BracedParameterOperatorKind.AssignDefault or BracedParameterOperatorKind.ErrorIfUnset
                         or BracedParameterOperatorKind.Transform or BracedParameterOperatorKind.Substring);
                     if (detachBorrowed && parsed.Modifier == ParameterModifier.None
-                        && (removesPattern || parsed.Kind is BracedParameterOperatorKind.Replace
-                            or BracedParameterOperatorKind.UpperFirst or BracedParameterOperatorKind.UpperAll
-                            or BracedParameterOperatorKind.LowerFirst or BracedParameterOperatorKind.LowerAll)
+                        && (removesPattern || projectsWithPattern)
                         && variables.IsBorrowedBinding(resolved))
                     {
                         // Literal patterns and replacements cannot change the selected array before projection.
@@ -1235,7 +1238,13 @@ internal static partial class WordExpansion
                 return;
             }
             var fieldJoin = parameter.FieldJoin;
-            if (fieldJoin == ParameterFieldJoin.Default && output.Purpose == ExpansionPurpose.Assignment
+            if (projected && projectsWithPattern && output.Purpose == ExpansionPurpose.Assignment
+                && quoteContext == ExpansionQuoteContext.Unquoted && parameter.Kind == VariableReferenceKind.At)
+                fieldJoin = parsed.Kind == BracedParameterOperatorKind.Replace && parameter.RangeSource is ParameterSource.Positional
+                    ? ParameterFieldJoin.Space : ParameterFieldJoin.AssignmentSpace;
+            else if (projected && transformsValue && UsesDeclarationStarJoin(parameter.Kind, quoteContext, output, scope))
+                fieldJoin = ParameterFieldJoin.Space;
+            else if (fieldJoin == ParameterFieldJoin.Default && output.Purpose == ExpansionPurpose.Assignment
                 && quoteContext != ExpansionQuoteContext.HereDocument
                 && parameter.Kind == VariableReferenceKind.At
                 && (projected || parameter.RangeSource is ParameterSource.Keys && quoteContext == ExpansionQuoteContext.DoubleQuoted))
@@ -1287,8 +1296,20 @@ internal static partial class WordExpansion
         }
 
         // Operand expansion may have changed which values the selected array holds.
-        void EmitTransformedFields(Func<ShellValue, MemoryCapacity, ShellValue> project) =>
-            EmitFields(ProjectParameterFields(parameter.SelectedFields, project, scope), projected: true);
+        void EmitTransformedFields(Func<ShellValue, MemoryCapacity, ShellValue> project)
+        {
+            if (quoteContext == ExpansionQuoteContext.DoubleQuoted && output.Purpose == ExpansionPurpose.Normal
+                && parameter.FieldJoin == ParameterFieldJoin.IfsOrSpace && parameter.Kind == VariableReferenceKind.At
+                && parameter.RangeSource is (ParameterSource.Indexed or ParameterSource.Associative) && parameter.FieldCount > 1
+                && (projectsWithPattern || transformsValue && transform != 'Q'))
+            {
+                EmitFields(ProjectParameterFields(parameter.SelectedFields,
+                    (value, scratch) => value.IsEmpty ? ShellValue.FromByte(CaseQuoting.CaseQuoteNull) : project(value, scratch),
+                    scope), projected: true);
+            }
+            else
+                EmitFields(ProjectParameterFields(parameter.SelectedFields, project, scope), projected: true);
+        }
 
         async Task EmitPromptFieldsAsync()
         {

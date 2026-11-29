@@ -534,6 +534,150 @@ public sealed class ParameterTransformTests
     }
 
     [Fact]
+    public async Task EmptyIndirectStarNounsetUsesTheReachedExpansionContext()
+    {
+        const string Script = """
+            set -u
+            items=()
+            p='items[*]'
+            set -- ${!p@k}
+            out=${!p@Q}
+            printf '[%s][%s]\n' "$#" "$out"
+            ptr='*'
+            other=${!ptr^^$(printf unexpected >pattern)}
+            printf reached
+            """;
+        var result = await EndToEndHarness.RunScriptAsync(Script, EndToEndHarness.BuildTree([]));
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal("[0][]\n", result.StdOut);
+        Assert.Equal("line 8: !ptr: unbound variable\n", result.StdErr);
+        Assert.False(result.Host.FileExists("/pattern"));
+        Assert.Equal(0, result.Host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("\"${!p}\"")]
+    [InlineData("\"${!p@Q}\"")]
+    [InlineData("\"${!p@a}\"")]
+    public async Task AQuotedEmptyIndirectStarFailsBeforeTheCommandRuns(string expression)
+    {
+        var script = "set -u\np='items[*]'\nprintf '[%s]' " + expression + "\nprintf reached";
+        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Empty(result.StdOut);
+        Assert.Equal("line 3: !p: unbound variable\n", result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("items[@]", "A\u0001\u007f  b")]
+    [InlineData("!pointer", "A\u0001\u007f  b")]
+    [InlineData("!reference", "A\u0001\u007f  b")]
+    [InlineData("@", "A\u007f  b")]
+    public async Task UnquotedAtCaseAssignmentUsesSpacesAndPreservesQuoteBytes(string selection, string replaced)
+    {
+        var upper = "${" + selection + "^^}";
+        var replace = "${" + selection + "/a/A}";
+        var valueTransform = "${" + selection + "@U}";
+        var result = await EndToEndHarness.RunScriptAsync($$"""
+            items=($'a\177' '' b)
+            set -- "${items[@]}"
+            pointer='items[@]'
+            declare -n reference='items[@]'
+            IFS=:
+            first={{upper}}
+            declare second={{replace}}
+            third="{{upper}}"
+            fourth={{valueTransform}}
+            printf '[%s]' "$first" "$second" "$third" "$fourth"
+            """, EndToEndHarness.BuildTree([]));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal($"[A\u0001\u007f  B][{replaced}][A\u007f::B][A\u007f::B]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task QuotedJoinedIndirectAtKeepsEmptyMarkersOnlyForValueFields()
+    {
+        const string Script = """
+            IFS=:
+            items=('' '\t' $'\177' '')
+            declare -n ref='items[@]'
+            pointer='items[@]'
+            printf '[%s]\n' "${!ref@E}" "${!ref^^}" "${!ref@Q}"
+            printf '<%s>' "${!pointer^^}"
+            """;
+        var result = await EndToEndHarness.RunScriptAsync(Script, EndToEndHarness.BuildTree([]));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[\u007f:\t:\u007f:\u007f]\n[\u007f:\\T:\u007f:\u007f]\n['':'\\t':$'\\177':'']\n<><\\T><\u007f><>",
+            result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("declare")]
+    [InlineData("export")]
+    [InlineData("local")]
+    [InlineData("readonly")]
+    public async Task DeclarationStarTransformsUseSpacesOnlyInUnquotedAssignmentOperands(string builtin)
+    {
+        var result = await EndToEndHarness.RunScriptAsync($$"""
+            IFS=
+            items=(one '' 'two words')
+            f() {
+                {{builtin}} first=${items[*]@U}
+                {{builtin}} second="${items[*]@U}"
+                ordinary=${items[*]@U}
+                printf '[%s]' "$first" "$second" "$ordinary"
+            }
+            f
+            """, EndToEndHarness.BuildTree([]));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[ONE  TWO WORDS][ONETWO WORDS][ONETWO WORDS]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task IndirectNamerefStarJoinsUnquotedArrayTransformsWithEmptyIfs()
+    {
+        const string Script = """
+            IFS=
+            items=(one '' 'two words')
+            declare -n ref='items[*]'
+            printf '[%s]' ${!ref^^}
+            fields=(${!ref@k})
+            printf '<%s><%s>' "${#fields[@]}" "${fields[0]}"
+            printf '[%s]' ${items[*]^^}
+            """;
+        var result = await EndToEndHarness.RunScriptAsync(Script, EndToEndHarness.BuildTree([]));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[ONE  TWO WORDS]<1><0 one 1  2 two words>[ONE][TWO WORDS]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task MissingIndirectNamerefAggregateReachesBothReplacementOperands()
+    {
+        const string Script = """
+            declare -n ref='items[@]'
+            printf '[%s]' "${!ref/$(printf pattern >selected; printf i)/$(printf replacement >value; printf I)}"
+            """;
+        var result = await EndToEndHarness.RunScriptAsync(Script, EndToEndHarness.BuildTree([]));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[]", result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal("pattern", await EndToEndHarness.ReadFileAsync(result.Host, "/selected"));
+        Assert.Equal("replacement", await EndToEndHarness.ReadFileAsync(result.Host, "/value"));
+        Assert.Equal(0, result.Host.OpenFileCount);
+    }
+
+    [Fact]
     public async Task InspectionTransformsUseSpaceJoinedFieldsInHereDocuments()
     {
         const string Script = "a=(one 'two words'); set -- 'first value' last; IFS=:; cat <<EOF\n"
