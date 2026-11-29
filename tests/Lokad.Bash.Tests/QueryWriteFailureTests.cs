@@ -496,6 +496,60 @@ public sealed class QueryWriteFailureTests
     }
 
     [Theory]
+    [InlineData("type", 1)]
+    [InlineData("type", 2)]
+    [InlineData("type -a", 1)]
+    [InlineData("command -V", 1)]
+    public async Task RepeatedDescriptionsReuseTheRenderedDefinitionAndItsBorrow(string command, int definitionCount)
+    {
+        const int Repetitions = 128;
+        var allMatches = command == "type -a";
+        var selectedNames = Enumerable.Range(0, Repetitions).Select(index => index < Repetitions / definitionCount ? "f" : "g").ToArray();
+        var operands = string.Join(' ', selectedNames.Select(name => name + " probe"));
+        var payload = new string('x', 96);
+        var evaluation = new Eval(Parser.Parse($"f(){{ printf '%s' '{payload}'; }}\ng(){{ printf second; }}\n{command} {operands}"));
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var resolutionBytes = Eval.EstimateCommandQueryResolutionBytes(2 * Repetitions);
+        if (allMatches)
+            resolutionBytes += 32L * 2 * Repetitions + MemoryCapacity.ArrayBackingBytes<(bool, object?, bool)>(2 * Repetitions);
+        var budget = new QueryBudget(owner, resolutionBytes);
+        evaluation.Memory.Budget = budget;
+
+        var lookup = Assert.IsType<ResolveCommandsOperation>(await evaluation.GetNextStep(deadline.Token));
+        var names = allMatches ? selectedNames.SelectMany(name => new[] { name, "probe" }) : Enumerable.Repeat("probe", Repetitions);
+        Assert.Equal(names, lookup.CommandNames);
+        lookup.SetResult(lookup.CommandNames.Select((name, index) => (CommandLookupResult)new CommandLookupResult.Found($"/synthetic/{name}/{index}")).ToArray());
+
+        var write = Assert.IsType<WriteOperation>(await evaluation.GetNextStep(deadline.Token));
+        try
+        {
+            Assert.Equal(FileDescriptor.StdOut, write.FileDescriptor);
+            var expected = new StringBuilder();
+            for (var index = 0; index < selectedNames.Length; index++)
+            {
+                var name = selectedNames[index];
+                var statement = name == "f" ? $"printf '%s' '{payload}'" : "printf second";
+                expected.Append($"{name} is a function\n{name} () \n{{ \n    {statement}\n}}\n");
+                if (allMatches)
+                    expected.Append($"{name} is /synthetic/{name}/{2 * index}\n");
+                expected.Append($"probe is /synthetic/probe/{(allMatches ? 2 * index + 1 : index)}\n");
+            }
+            Assert.Equal(expected.ToString(), Encoding.UTF8.GetString(write.Content.Span));
+            var reservation = Assert.IsAssignableFrom<IMemoryReservation>(budget.Resolution);
+            Assert.Equal(MemoryCapacity.ArrayBackingBytes<FunctionBinding>(4), reservation.Bytes);
+        }
+        finally { write.SetResult(DescriptorWriteResult.Open); }
+
+        Assert.Null(await evaluation.GetNextStep(deadline.Token));
+        Assert.Equal(0, evaluation.LastExitCode);
+        Assert.Equal(0, budget.Resolution?.Bytes);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task QueryEnvironmentStaysAdmittedUntilLookupSettles(bool cancel)

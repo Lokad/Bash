@@ -8130,9 +8130,12 @@ public sealed partial class Evaluation : IFileTester
     private abstract record CommandQueryResolution
     {
         /// <summary>The name resolves to a shell function. Descriptive output borrows its definition.</summary>
-        public sealed record Function(FunctionDefinition? Definition) : CommandQueryResolution
+        public sealed record Function(FunctionBinding? Binding) : CommandQueryResolution
         {
-            public static readonly Function Classification = new(Definition: null);
+            public static readonly Function Classification = new(Binding: null);
+
+            // Offsets into this query's output survive replacement of its backing array.
+            public (int Start, int Length)? RenderedDefinition { get; set; }
         }
 
         /// <summary> The name resolves to an evaluator-owned or host-backed shell builtin. </summary>

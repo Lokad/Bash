@@ -246,6 +246,7 @@ public sealed partial class Evaluation
             ? new (bool Keyword, CommandQueryResolution.Function? Function, bool Builtin)[nameCount]
             : null;
         List<FunctionBinding>? functionOwners = null;
+        CommandQueryResolution.Function? lastFunction = null;
         try
         {
             var resolutions = new CommandQueryResolution[nameCount];
@@ -360,9 +361,24 @@ public sealed partial class Evaluation
                             }),
                         _ => throw new ArgumentOutOfRangeException(nameof(outputMode))
                     };
-                    return appended && output.TryAppend((byte)'\n')
-                        && (resolution is not CommandQueryResolution.Function { Definition: { } definition }
-                            || FunctionDefinitionFormatter.TryAppend(definition, output));
+                    if (!appended || !output.TryAppend((byte)'\n'))
+                        return false;
+                    if (resolution is not CommandQueryResolution.Function { Binding: { } binding } function)
+                        return true;
+                    if (function.RenderedDefinition is { } rendered)
+                    {
+                        if (!output.CanAppend(rendered.Length))
+                            return false;
+                        var destination = output.AppendSpan(rendered.Length);
+                        output.ToMemory().Span.Slice(rendered.Start, rendered.Length).CopyTo(destination);
+                        return true;
+                    }
+
+                    var start = output.Length;
+                    if (!FunctionDefinitionFormatter.TryAppend(binding.Definition, output))
+                        return false;
+                    function.RenderedDefinition = (start, output.Length - start);
+                    return true;
                 }
 
                 void FinishRun(bool diagnostic)
@@ -388,6 +404,7 @@ public sealed partial class Evaluation
                 resolutions = [];
                 localMatches = null;
                 hostResults = [];
+                lastFunction = null;
                 resolutionMemory.Resize(MemoryCapacity.ArrayBackingBytes<FunctionBinding>(functionOwners?.Capacity ?? 0));
                 resolutionMemory.ReleaseUnusedCapacity();
                 runMemory?.ReleaseUnusedCapacity();
@@ -535,9 +552,11 @@ public sealed partial class Evaluation
             {
                 if (outputMode != CommandQueryOutputMode.TypeDescription)
                     return CommandQueryResolution.Function.Classification;
+                if (lastFunction is { } selected && ReferenceEquals(selected.Binding, binding))
+                    return selected;
                 (functionOwners ??= []).Add(binding);
                 binding.Retain();
-                return new CommandQueryResolution.Function(binding.Definition);
+                return lastFunction = new CommandQueryResolution.Function(binding);
             }
         }
         finally

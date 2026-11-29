@@ -289,7 +289,10 @@ are refunded, while admission refusal remains a failure. Hosted consumers that
 retain export bytes after command completion own and admit their copies.
 
 Command queries settle host lookup and borrowed writes before releasing their
-arguments, buffered output and borrowed function definitions. `type -f` reuses
+arguments, buffered output and borrowed function definitions. Repeated matches
+of the last selected function share its borrow and reuse the rendered definition
+in the query buffer. Repeated operands still preserve their output order and
+applicable host lookups. `type -f` reuses
 the existing function-bypass lookup policy. `type -p` selects the ordinary
 resolution and emits a path only for an external result. `type -P` sends the
 selected names to the same host lookup with the reached directory and environment.
