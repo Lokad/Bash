@@ -34,6 +34,8 @@ internal static partial class WordExpansion
             internal bool RecreatesBinding { get; init; }
         }
         internal sealed record Associative(BindingName VariableName, AssociativeArrayKey Key) : ResolvedVariableReference(VariableName);
+        internal sealed record AggregateNameref(VariableReference Selector, VariableBinding? Target)
+            : ResolvedVariableReference(Selector.Name);
 
         /// <summary>Selects a caller-owned element while the prefix still supplies the selector's reads.</summary>
         internal ResolvedVariableReference SelectPrefixElementWrite(VariableReference source, ScopedEvaluation scope)
@@ -794,7 +796,15 @@ internal static partial class WordExpansion
                     || use == ReferenceUse.DirectAssign && sourceName == binding.Name
                         && targetVariables.UsesDirectShellStateAssignment(binding.Name));
             }
-            // Bash's length expansion does not select an element reached through a nameref.
+            if (binding.Reference.IsAggregate && (parameterRead || use == ReferenceUse.Length))
+            {
+                var aggregate = binding.Reference;
+                var target = binding.Owner.HasNamerefAttribute(binding.Name)
+                    ? await ResolveReadBindingAsync(aggregate, use, scope, binding.Owner).ConfigureAwait(false)
+                    : new VariableBinding(VariableReference.ForName(binding.Name), binding.Owner);
+                return new ResolvedVariableReference.AggregateNameref(aggregate, target);
+            }
+            // Bash's length expansion does not select a single element reached through a nameref.
             if (use == ReferenceUse.Length)
                 return null;
             reference = binding.Reference;
@@ -1108,6 +1118,21 @@ internal static partial class WordExpansion
         }
     }
 
+    // These fields borrow the selected store until the caller emits them or materializes a scalar.
+    private static ParameterValue ReadAggregateNamerefFields(ResolvedVariableReference.AggregateNameref aggregate)
+    {
+        var selector = aggregate.Selector;
+        if (aggregate.Target is not { Reference.Kind: VariableReferenceKind.Name } binding)
+            return new ParameterValue(selector.Kind, [], false, selector, null);
+        var (indexed, associative) = binding.Owner.SelectExpansionArray(binding.Name, detachBorrowed: false);
+        ParameterSource? array = indexed != null ? new ParameterSource.Indexed(indexed)
+            : associative != null ? new ParameterSource.Associative(associative) : null;
+        if (array != null)
+            return new ParameterValue(selector.Kind, [], array.Count != 0, selector, null) { RangeSource = array };
+        var found = binding.Owner.TryReadResolvedExpansionValue(binding.Name, out var scalar);
+        return new ParameterValue(selector.Kind, found ? [scalar] : [], found, selector, null);
+    }
+
     internal static bool HasEmptyArrayNamerefProjection(VariableBinding binding) => binding.IsArrayNameref
         && binding.Owner.GetArrayMetadata(binding.Name) is { Kind: ArrayKind.Indexed, MaxIndex: { } maximum }
         && GetIndexedArrayNamerefSpelling(maximum).IsEmpty;
@@ -1271,6 +1296,7 @@ internal static partial class WordExpansion
         public ParameterFieldJoin FieldJoin { get; init; }
         internal VariableBinding? InspectionBinding { get; init; }
         internal bool InspectionDeclarationOnly { get; init; }
+        internal bool AggregateNamerefProjection { get; init; }
         public IEnumerable<ShellValue> SelectedFields => RangeSource?.Fields ?? Fields;
         public int FieldCount => RangeSource?.Count ?? Fields.Count;
         public ShellValue Value => Fields.Count == 0 ? ShellValue.Empty : Fields[0];

@@ -441,7 +441,7 @@ internal static partial class WordExpansion
 
         bool IsAvailable()
         {
-            if (!parameter.IsSet || !parsed.UsesColon)
+            if (!parameter.IsSet || !parsed.UsesColon || parameter.AggregateNamerefProjection)
                 return parameter.IsSet;
 
             var count = parameter.FieldCount;
@@ -1024,6 +1024,8 @@ internal static partial class WordExpansion
                             : parsed.Kind == BracedParameterOperatorKind.AssignDefault ? ReferenceUse.DefaultRead : ReferenceUse.Read,
                         selectionScope, arithmeticPurpose)
                     .ConfigureAwait(false);
+                if (target is ResolvedVariableReference.AggregateNameref aggregate)
+                    return ReadBracedAggregateNameref(aggregate, reference, modifier);
                 var value = ShellValue.Empty;
                 var isSet = target != null && target.TryRead(scope.Variables, out value);
                 if (target is { Name.IsEmpty: true } && reference.Kind == VariableReferenceKind.Name
@@ -1075,6 +1077,96 @@ internal static partial class WordExpansion
                             break;
                     }
                     return new ParameterValue(VariableReferenceKind.Name, [value], isSet, null, null);
+                }
+            }
+
+            ParameterValue ReadBracedAggregateNameref(
+                ResolvedVariableReference.AggregateNameref target, VariableReference source, ParameterModifier modifier)
+            {
+                var length = modifier == ParameterModifier.Length;
+                if (length && !scope.Effects.NounsetEnabled)
+                    return new ParameterValue(VariableReferenceKind.Name, [ShellValue.FromInteger(0)], true, null, null);
+
+                var aggregate = ReadAggregateNamerefFields(target);
+                if (length)
+                {
+                    var measured = aggregate.IsSet && aggregate.RangeSource != null
+                        ? JoinFields(aggregate, readingLength: true)
+                        : ShellValue.FromInteger(CountParameterCharacters(aggregate.Value, scope));
+                    return new ParameterValue(VariableReferenceKind.Name, [measured], true, null, null);
+                }
+                var value = ShellValue.Empty;
+                if (aggregate.IsSet && (!inspection || transform is (byte)'k' or (byte)'K'))
+                    value = aggregate.RangeSource == null ? aggregate.Value : JoinFields(aggregate, readingLength: false);
+                return new ParameterValue(VariableReferenceKind.Name, [value], aggregate.IsSet, source, null)
+                    { AggregateNamerefProjection = true };
+
+                ShellValue JoinFields(ParameterValue fields, bool readingLength)
+                {
+                    var at = fields.Kind == VariableReferenceKind.At;
+                    var ifs = FieldSeparators.FromVariables(scope.Variables);
+                    var hereDocument = quoteContext == ExpansionQuoteContext.HereDocument;
+                    var assignment = !hereDocument && output.Purpose is (ExpansionPurpose.Assignment or ExpansionPurpose.IndexedCompound
+                        or ExpansionPurpose.IndexedCompoundOperand or ExpansionPurpose.AssociativeCompound);
+                    var projectsValue = parsed.Kind is not (BracedParameterOperatorKind.None or BracedParameterOperatorKind.UseDefault
+                        or BracedParameterOperatorKind.UseAlternate or BracedParameterOperatorKind.AssignDefault
+                        or BracedParameterOperatorKind.ErrorIfUnset);
+                    // Value operators in an unquoted assignment see Bash's protected scalar spelling.
+                    var encode = !readingLength && projectsValue && assignment && quoteContext == ExpansionQuoteContext.Unquoted;
+                    var separator = scope.Variables.FirstFieldJoin(ifs);
+                    if (at && (ifs.IsEmpty || assignment || hereDocument && !projectsValue)
+                        || !readingLength && ifs.IsEmpty && allowWordSplitting)
+                        separator = SpaceSeparator;
+                    var quotedScalar = quoteContext == ExpansionQuoteContext.DoubleQuoted && (!assignment || projectsValue)
+                        || hereDocument && projectsValue;
+                    var markEmpty = at && !readingLength && (encode || quotedScalar && fields.FieldCount > 1);
+                    var memory = scope.Effects.Memory;
+                    using var joined = new ByteMemoryBuilder(0, memory.Budget);
+                    var first = true;
+                    foreach (var field in fields.SelectedFields)
+                    {
+                        scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+                        if (!first)
+                        {
+                            if (encode && !at)
+                                AppendEncoded(separator.Bytes.Span);
+                            else
+                                joined.Append(separator.Bytes);
+                        }
+                        first = false;
+                        if (markEmpty && field.IsEmpty)
+                            joined.Append(CaseQuoting.CaseQuoteNull);
+                        else if (encode)
+                            AppendEncoded(field.Bytes.Span);
+                        else
+                            joined.Append(field.Bytes);
+                    }
+                    if (readingLength)
+                        return ShellValue.FromInteger(CountParameterCharacters(ShellValue.FromBytes(joined.ToMemory()), scope));
+                    if (encode && joined.Length == 0)
+                        joined.Append(CaseQuoting.CaseQuoteNull);
+                    if (joined.Length == 0)
+                        return ShellValue.Empty;
+                    memory.Charge(32L + joined.Capacity);
+                    return ShellValue.FromBytes(joined.ToMemory());
+
+                    void AppendEncoded(ReadOnlySpan<byte> bytes)
+                    {
+                        // An isolated quoted null survives as one marker rather than an escaped byte.
+                        if (bytes is [CaseQuoting.CaseQuoteNull])
+                        {
+                            joined.Append(bytes);
+                            return;
+                        }
+                        foreach (var item in bytes)
+                        {
+                            if (item == CaseQuoting.CaseQuoteEscape)
+                                continue;
+                            if ((item != (byte)' ' || !ifs.IsEmpty) && (item != CaseQuoting.CaseQuoteNull || transform != 'E'))
+                                joined.Append(CaseQuoting.CaseQuoteEscape);
+                            joined.Append(item);
+                        }
+                    }
                 }
             }
         }

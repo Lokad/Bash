@@ -1432,6 +1432,14 @@ internal static partial class WordExpansion
                 var name = content.Slice(nameStart, nameEnd - nameStart);
                 var target = await ResolveReferenceAsync(VariableReference.ForName(name.ToUtf8String()), ReferenceUse.ShortRead,
                     scope, ExpansionPurpose.ArithmeticSource).ConfigureAwait(false);
+                if (target is ResolvedVariableReference.AggregateNameref aggregate)
+                {
+                    var fields = ReadAggregateNamerefFields(aggregate);
+                    AppendParameterFields(fields.Kind, fields.SelectedFields, output, allowWordSplitting, globQuoted,
+                        quoteContext, PositionalStarSplit.Default, AtFieldSource.Array, preserveQuotedEmpty: true);
+                    index = nameEnd - 1;
+                    continue;
+                }
                 var selectedValue = ShellValue.Empty;
                 var isSet = target != null && target.TryRead(scope.Variables, out selectedValue);
                 if (!isSet && scope.CanExpand && scope.Effects.NounsetEnabled)

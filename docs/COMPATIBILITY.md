@@ -2355,6 +2355,18 @@ inspect its attributes. A selected `[@]` on a scalar can report declaration
 attributes even without an assigned value. With no attributes, `@a` in that
 form emits zero fields.
 
+A nameref with a stored `[@]` or `[*]` selector reads the reached binding
+as an aggregate. In double quotes, the short `"$ref"` expansion preserves
+the at fields or joins the star fields. The braced form produces a scalar
+for ordinary reads and value operators. A quoted at projection uses the
+first IFS character, or a space when IFS is empty. Its ordinary assignment
+and here-document reads join with spaces. Braced value operators can expose
+Bash's empty-field marker in a joined at value and its protected spelling
+in an unquoted assignment. Short expansions of an empty target can run
+under nounset. A braced value read of that target reports an unbound
+variable. Length through the stored aggregate selector is zero by default
+and counts the joined characters with nounset enabled.
+
 `test`/`[` preserve bytes in string equality, ordering and length predicates. Their
 zero-to-four argument rules precede the `!`, parenthesis, `-a` and `-o` expression
 grammar. In the expression grammar, `!` requires a following term. The short
