@@ -3495,24 +3495,6 @@ public partial class EvaluationTests
     }
 
     [Fact]
-    public async Task Evaluation_CommandQueries_ReportSymbolicKeywords()
-    {
-        var script = Parser.Parse(            "command -v '!' '{' '}' '[[' ']]'; type -t '!' '{' '}' '[[' ']]'");
-        var state = new Eval(script);
-
-        var commandOutput = await NextWriteAsync(state);
-        Assert.Equal("!\n{\n}\n[[\n]]\n", Text(commandOutput.Content));
-        commandOutput.SetResult(DescriptorWriteResult.Open);
-
-        var typeOutput = await NextWriteAsync(state);
-        Assert.Equal("keyword\nkeyword\nkeyword\nkeyword\nkeyword\n", Text(typeOutput.Content));
-        typeOutput.SetResult(DescriptorWriteResult.Open);
-
-        Assert.Null(await NextStepAsync(state));
-        Assert.Equal(0, state.LastExitCode);
-    }
-
-    [Fact]
     public async Task Evaluation_TypeBuiltin_ReportsFunction()
     {
         var script = Parser.Parse("foo() { :; }; type foo");
@@ -3559,26 +3541,26 @@ public partial class EvaluationTests
         Assert.Equal(1, state.LastExitCode);
     }
 
-    [Fact]
-    public async Task Evaluation_TypeBuiltin_CompactReportsResolutionKinds()
+    [Theory]
+    [InlineData("command -v", "echo\nf\nif\n!\n{\n}\n[[\n]]\n/tools/cat\n", 0)]
+    [InlineData("type -t", "builtin\nfunction\nkeyword\nkeyword\nkeyword\nkeyword\nkeyword\nkeyword\nfile\n", 1)]
+    public async Task Evaluation_CommandQueries_ResolveOnlyExternalNamesInOperandOrder(string command, string output, int exitCode)
     {
-        var script = Parser.Parse("f() { :; }; type -t echo f if cat missing");
+        var script = Parser.Parse("f() { :; }; " + command + " echo f if '!' '{' '}' '[[' ']]' cat missing");
         var state = new Eval(script);
-
         var lookup = await NextResolveCommandsAsync(state);
         Assert.Equal(["cat", "missing"], lookup.CommandNames);
         lookup.SetResult(
         [
-            new CommandLookupResult.Found("cat"),
+            new CommandLookupResult.Found("/tools/cat"),
             new CommandLookupResult.Missing()
         ]);
-
         var append = await NextWriteAsync(state);
-        Assert.Equal("builtin\nfunction\nkeyword\nfile\n", Text(append.Content));
+        Assert.Equal(FileDescriptor.StdOut, append.FileDescriptor);
+        Assert.Equal(output, Text(append.Content));
         append.SetResult(DescriptorWriteResult.Open);
-
         Assert.Null(await NextStepAsync(state));
-        Assert.Equal(1, state.LastExitCode);
+        Assert.Equal(exitCode, state.LastExitCode);
     }
 
     [Fact]
