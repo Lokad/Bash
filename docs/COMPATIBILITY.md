@@ -1186,9 +1186,14 @@ reached shell state, including a capture's errexit setting, and appear in
 operand-free `set` and `declare -p` listings. They can
 be explicitly exported. An inherited list enables its recognized
 options in a fresh hosted launch after the leading launch options are
-applied. The supported `-a`, `+a`, `-e`, `+e`, `-f`, `+f`, `-n`, `+n`, `-t`, `+t`, `-u`, `+u`, `-v`, `+v`, `-B`, and `+B` flags and the
+applied. The supported short flag pairs are `-a`/`+a`, `-e`/`+e`, `-f`/`+f`,
+`-n`/`+n`, `-t`/`+t`, `-u`/`+u`, `-v`/`+v`, `-x`/`+x` and `-B`/`+B`. These and the
 `-o`/`+o` and `-O`/`+O` option-name pairs precede the command string or script
-operand. Short flags can be grouped, and each `o` or `O` in a group takes its
+operand. Leading `--noprofile`, `--norc` and `--verbose` also accept their
+single-dash spellings. The hosted reader runs without profile and rc input.
+`--verbose` enables the same option as `-v`, and a later `+v` can clear it.
+Put these named launch flags before short option groups. Short flags can be
+grouped, and each `o` or `O` in a group takes its
 name from the next argument. A bare `+` is an empty option group. A bare `-`
 or `--` ends option scanning. When `-c` or `+c` selects command-string mode,
 the next operand supplies the command text. The application host supplies the

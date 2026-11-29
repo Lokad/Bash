@@ -17,6 +17,29 @@ internal readonly record struct ShellLaunchArguments(
         var index = 0;
         var commandString = false;
         var enabledOptions = ShellOptions.Default;
+        // Bash scans its named launch flags before it considers short option groups.
+        for (; index < arguments.Count; index++)
+        {
+            var spelling = arguments[index];
+            var bytes = spelling.Bytes.Span;
+            if (bytes.Length < 2 || bytes[0] != (byte)'-')
+                break;
+
+            var doubleDash = bytes.Length > 2 && bytes[1] == (byte)'-';
+            var name = bytes[(doubleDash ? 2 : 1)..];
+            // The hosted reader runs without profile or rc input.
+            if (name.SequenceEqual("noprofile"u8) || name.SequenceEqual("norc"u8))
+                continue;
+            if (name.SequenceEqual("verbose"u8))
+            {
+                enabledOptions |= ShellOption.Verbose;
+                continue;
+            }
+            if (doubleDash)
+                return Failure(ShellLaunchError.InvalidLongOption, spelling, 2);
+            break;
+        }
+
         ShellValue? invalidShoptName = null;
         ShellLaunchArguments? unsupportedFlag = null;
         while (index < arguments.Count)
@@ -27,7 +50,7 @@ internal readonly record struct ShellLaunchArguments(
                 index++;
                 break;
             }
-            if (group.IsEmpty || group[0] is not ((byte)'-' or (byte)'+') || group.StartsWith("--"u8))
+            if (group.IsEmpty || group[0] is not ((byte)'-' or (byte)'+'))
                 break;
 
             var enable = group[0] == (byte)'-';
@@ -92,5 +115,6 @@ internal readonly record struct ShellLaunchArguments(
 
 internal enum ShellLaunchError
 {
-    None, MissingCommandString, MissingOptionName, InvalidOptionName, InvalidSetOptionName, InvalidFlag, UnsupportedFlag
+    None, MissingCommandString, MissingOptionName, InvalidOptionName, InvalidSetOptionName,
+    InvalidFlag, UnsupportedFlag, InvalidLongOption
 }

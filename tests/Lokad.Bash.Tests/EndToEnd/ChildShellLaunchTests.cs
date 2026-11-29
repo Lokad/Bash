@@ -2,6 +2,8 @@ namespace Lokad.Bash.Tests.EndToEnd;
 
 public sealed class ChildShellLaunchTests
 {
+    private const string LaunchUsage = "Usage:\tbash [option] -c command [argument ...]\n\tbash [option] script-file [argument ...]\n";
+
     [Fact]
     public async Task HostedAllexportUsesTheReachedOptionAndImportsExportedSettings()
     {
@@ -266,13 +268,12 @@ public sealed class ChildShellLaunchTests
         string arguments, int status, string diagnostic, bool showUsage)
     {
         await using var host = new TestHost();
-        const string usage = "Usage:\tbash [option] -c command [argument ...]\n\tbash [option] script-file [argument ...]\n";
 
         var result = await host.RunAsync("bash " + arguments, CancellationToken.None);
 
         Assert.Equal(status, result.ExitCode);
         Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Equal(showUsage ? diagnostic + usage : diagnostic, host.StandardError.TextContent);
+        Assert.Equal(showUsage ? diagnostic + LaunchUsage : diagnostic, host.StandardError.TextContent);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -287,6 +288,56 @@ public sealed class ChildShellLaunchTests
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("./unit:-u\n", host.StandardOutput.TextContent);
         Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("--noprofile --norc")]
+    [InlineData("-noprofile -norc --norc")]
+    public async Task LeadingReaderFlagsLeaveTheCommandOperandAndItsArgumentsInPlace(string options)
+    {
+        await using var host = new TestHost();
+        host.AddFile("/--norc", "printf wrong\n");
+
+        var result = await host.RunAsync("bash " + options + " -c 'printf \"%s:%s\" \"$0\" \"$1\"' name --norc",
+            CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("name:--norc", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("--norc --verbose", true)]
+    [InlineData("-verbose +v", false)]
+    public async Task NamedVerboseLaunchFlagUsesTheReachedReaderOption(string options, bool echoSource)
+    {
+        await using var host = new TestHost();
+        const string source = "printf '%s\\n' \"$1\"\n";
+        host.AddFile("/--norc", source);
+
+        var result = await host.RunAsync("bash " + options + " -- --norc first", CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("first\n", host.StandardOutput.TextContent);
+        Assert.Equal(echoSource ? source : "", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("--norc --misspelled", "--misspelled", 2)]
+    [InlineData("-u --norc", "--", 2)]
+    [InlineData("-e --norc", "--", 1)]
+    public async Task InvalidLongLaunchFlagReportsTheSpellingOfItsOptionPhase(string options, string rejected, int status)
+    {
+        await using var host = new TestHost();
+
+        var result = await host.RunAsync("bash " + options + " -c 'printf wrong'", CancellationToken.None);
+
+        Assert.Equal(status, result.ExitCode);
+        Assert.Empty(host.StandardOutput.Content.ToArray());
+        Assert.Equal($"bash: {rejected}: invalid option\n" + (status == 2 ? LaunchUsage : ""), host.StandardError.TextContent);
         Assert.Equal(0, host.OpenFileCount);
     }
 

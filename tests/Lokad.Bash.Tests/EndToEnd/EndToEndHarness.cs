@@ -254,9 +254,13 @@ public class TestHost : MockFileSystem
                     diagnostic.Append("-c: option requires an argument\n"u8);
                     break;
                 case ShellLaunchError.InvalidFlag:
+                case ShellLaunchError.InvalidLongOption:
                 case ShellLaunchError.UnsupportedFlag:
-                    diagnostic.Append(launch.ErrorOperand.Bytes[..1]).Append(launch.ErrorFlag)
-                        .Append(launch.Error == ShellLaunchError.InvalidFlag ? ": invalid option\n"u8 : ": unsupported option\n"u8);
+                    if (launch.Error == ShellLaunchError.InvalidLongOption)
+                        diagnostic.Append(launch.ErrorOperand.Bytes);
+                    else
+                        diagnostic.Append(launch.ErrorOperand.Bytes[..1]).Append(launch.ErrorFlag);
+                    diagnostic.Append(launch.Error == ShellLaunchError.UnsupportedFlag ? ": unsupported option\n"u8 : ": invalid option\n"u8);
                     if (launch.ErrorExitCode == 2)
                         diagnostic.Append("Usage:\t"u8).Append(name).Append(" [option] -c command [argument ...]\n\t"u8)
                             .Append(name).Append(" [option] script-file [argument ...]\n"u8);
