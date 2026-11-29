@@ -65,6 +65,7 @@ public sealed partial class Evaluation
             SetExportedVariable(ShellOptions.BashOptionsName, bash);
         if (setOptions is { } flags)
             SetExportedVariable(ShellOptions.SetOptionsName, flags);
+        _state.PublishBashOptions();
         var level = AdjustShellLevel(inheritedLevel, 1, CancellationToken.None, out var excessiveLevel);
         if (excessiveLevel != 0)
             _startupShellLevelWarning = (invocationName, excessiveLevel);

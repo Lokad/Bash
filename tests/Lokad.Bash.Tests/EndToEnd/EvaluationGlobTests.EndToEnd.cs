@@ -404,6 +404,24 @@ public sealed class EvaluationGlobTestsEndToEnd
     }
 
     [Fact]
+    public async Task GlobIgnoreChangesTheLiveDotglobSettingUntilShoptPublishesIt()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            GLOBIGNORE=first
+            shopt -q dotglob; printf 'assigned:%s\n' "$?"
+            case :$BASHOPTS: in *:dotglob:*) printf 'listed\n' ;; *) printf 'absent\n' ;; esac
+            shopt -s globstar
+            unset GLOBIGNORE
+            shopt -q dotglob; printf 'unset:%s\n' "$?"
+            case :$BASHOPTS: in *:dotglob:*) printf 'listed\n' ;; *) printf 'absent\n' ;; esac
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("assigned:0\nabsent\nunset:1\nlisted\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
     public async Task GlobIgnoreWrittenByARedirectionTakesEffectInLaterRedirections()
     {
         await using var host = EndToEndHarness.BuildTree([("/final", ""), ("/first", "")]);

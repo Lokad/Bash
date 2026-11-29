@@ -432,9 +432,9 @@ invocations expose a fresh status. Early exit follows the ordinary EXIT-trap and
 descriptor cleanup path. Command substitutions clear errexit on entry by
 default and inherit it when `inherit_errexit` is enabled. Subshells and
 pipeline stages inherit it directly.
-The `local -` operand saves `braceexpand`, `errexit`, `noglob`,
-`inherit_errexit`, and `sourcepath` on the active function invocation,
-including when reached through eval or source.
+The `local -` operand saves the mutable `set` options along with
+`inherit_errexit`, `shift_verbose` and `sourcepath` on the active function
+invocation, including when reached through eval or source.
 Normal return and expansion failure
 unwind the snapshot. A terminating exit or errexit lets the EXIT action see the
 active option state. A child evaluation forks the function frames and their
@@ -442,13 +442,15 @@ snapshots alongside the ordinary shell state.
 `localvar_inherit` selects the existing inherited-declaration path during
 operand preparation and dispatch. It belongs to the shell state and persists
 on ordinary function return.
-The two readonly option bindings project immutable renderings of the
-same enabled-option flags. Each shell retains its most recently read
-`BASHOPTS` projection and formats a new value on demand after a change
-to those flags. The default projection and empty value are shared, and
-single-option projections borrow the registry's bytes. A fork can
-borrow its parent's immutable projection until it
-reads a different set of flags. An exported list is captured with the
+`SHELLOPTS` renders the live flags. `BASHOPTS` renders the flag snapshot
+published at startup and after a named `shopt -s` or `shopt -u` attempt.
+The snapshot records the reached `dotglob` setting before any temporary
+filter retires. Function option restoration updates live flags. Each
+shell formats new published flags on demand. The default projection and
+empty value are shared, and single-option projections borrow the
+registry's bytes. A fork can
+borrow its parent's immutable projection until it reads a different set
+of published flags. An exported list is captured with the
 other command environment values and applies recognized flags when the
 host constructs an inherited shell.
 An operand-free `shopt` listing groups its selected rows into one write when

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve the published `BASHOPTS` value through function option restoration
+  and implicit `dotglob` changes, and refresh it on named `shopt` updates.
 - Support `shopt -s lastpipe` and hosted `bash -O lastpipe` to run the final
   foreground pipeline stage in the reached shell.
 - Support `shopt -u extquote` at reached shell input boundaries.

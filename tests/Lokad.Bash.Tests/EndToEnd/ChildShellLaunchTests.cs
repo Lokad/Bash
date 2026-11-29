@@ -59,6 +59,25 @@ public sealed class ChildShellLaunchTests
     }
 
     [Fact]
+    public async Task FreshShellImportsThePublishedOptionAfterCallerRestoration()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            export BASHOPTS
+            code='shopt -q shift_verbose; printf "%s\n" "$?"'
+            change() { local -; shopt -s shift_verbose; return; }
+            change
+            printf 'subshell:'; (eval "$code")
+            printf 'launch:'; bash -c "$code" child
+            shopt -s missing_option 2>/dev/null
+            printf 'refreshed:'; bash -c "$code" child
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("subshell:1\nlaunch:0\nrefreshed:1\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
     public async Task SourcePathStartsEnabledAndCanBeClearedBeforeImport()
     {
         await using var host = EndToEndHarness.BuildTree([

@@ -1199,12 +1199,16 @@ conversion, and the `test` builtin keep case-sensitive matching. In `[[ =~ ]]`,
 profile and captures retain their original bytes.
 
 `BASHOPTS` and `SHELLOPTS` are readonly, colon-separated lists of the
-enabled options in these two supported namespaces. They follow the
-reached shell state, including a capture's errexit setting, and appear in
-operand-free `set` and `declare -p` listings. They can
-be explicitly exported. An inherited list enables its recognized
-options in a fresh hosted launch after the leading launch options are
-applied. The supported short flag pairs are `-a`/`+a`, `-e`/`+e`, `-f`/`+f`,
+enabled options in these two supported namespaces. `SHELLOPTS` follows the
+live options, including a capture's errexit setting. `BASHOPTS` records the
+settings at startup and after a named `shopt -s` or `shopt -u` attempt in
+the `shopt` namespace. A function's `local -` restoration and the implicit
+`dotglob` changes from `GLOBIGNORE` can leave the published list different
+from the settings shown by `shopt`. Both variables appear in operand-free
+`set` and `declare -p` listings and can be explicitly exported. An inherited
+list enables its recognized options in a fresh hosted launch after the
+leading launch options are applied. The supported short flag pairs are
+`-a`/`+a`, `-e`/`+e`, `-f`/`+f`,
 `-n`/`+n`, `-t`/`+t`, `-u`/`+u`, `-v`/`+v`, `-x`/`+x` and `-B`/`+B`. These and the
 `-o`/`+o` and `-O`/`+O` option-name pairs precede the command string or script
 operand. Leading `--noprofile`, `--norc` and `--verbose` also accept their

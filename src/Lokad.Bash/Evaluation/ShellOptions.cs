@@ -46,7 +46,7 @@ internal enum ShellOption
 internal static class ShellOptions
 {
     internal const ShellOption Fixed = ShellOption.Pipefail;
-    private const ShellOption DefaultBashFlags = ShellOption.GlobSkipDots | ShellOption.PatsubReplacement
+    internal const ShellOption DefaultBashFlags = ShellOption.GlobSkipDots | ShellOption.PatsubReplacement
         | ShellOption.PromptVariables | ShellOption.SourcePath | ShellOption.ExtendedQuotes;
     internal const ShellOption Default = Fixed | ShellOption.BraceExpand | DefaultBashFlags;
     internal static readonly BindingName BashOptionsName = "BASHOPTS";

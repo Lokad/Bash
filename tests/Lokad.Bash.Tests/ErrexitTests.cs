@@ -247,8 +247,11 @@ public sealed class ErrexitTests
         Assert.Equal(baseline, state.RetainedShellStorageBytes);
 
         state.SetOption(ShellOption.SourcePath, false);
+        Assert.True(initial.Bytes.Equals(state.ReadBashOptions().Bytes));
+        state.PublishBashOptions();
         Assert.Equal("extquote:globskipdots:patsub_replacement:promptvars"u8.ToArray(), state.ReadBashOptions().Bytes.ToArray());
         state.SetOption(ShellOption.SourcePath, true);
+        state.PublishBashOptions();
         Assert.True(initial.Bytes.Equals(state.ReadBashOptions().Bytes));
         Assert.Equal(baseline, state.RetainedShellStorageBytes);
     }
@@ -264,6 +267,7 @@ public sealed class ErrexitTests
         var parentBaseline = parent.RetainedShellStorageBytes;
 
         parent.SetOption(ShellOption.Dotglob, true);
+        parent.PublishBashOptions();
         Assert.Equal(parentBaseline, parent.RetainedShellStorageBytes);
         var initial = parent.ReadBashOptions();
         var owned = MemoryCapacity.ArrayBackingBytes<byte>(initial.Bytes.Length);
@@ -278,6 +282,7 @@ public sealed class ErrexitTests
         Assert.Equal(childBaseline, child.RetainedShellStorageBytes);
 
         child.SetOption(ShellOption.Nullglob, true);
+        child.PublishBashOptions();
         var changed = child.ReadBashOptions();
         child.SetOption(ShellOption.Errexit, true);
         Assert.True(changed.Bytes.Equals(child.ReadBashOptions().Bytes));
@@ -286,6 +291,27 @@ public sealed class ErrexitTests
         Assert.True(initial.Bytes.Equals(parent.ReadBashOptions().Bytes));
         Assert.Equal(owned, parent.RetainedShellStorageBytes - parentBaseline);
         memory.Finish(retainVariables: false);
+    }
+
+    [Theory]
+    [InlineData("inherit_errexit")]
+    [InlineData("shift_verbose")]
+    [InlineData("sourcepath")]
+    public async Task LocalOptionRestoreKeepsThePublishedBashOption(string option)
+    {
+        var result = await EvaluationTestHelper.RunAsync($$"""
+            shopt -u {{option}}
+            change() { local -; shopt -s {{option}}; }
+            change
+            shopt -q {{option}}; printf 'live:%s\n' "$?"
+            case :$BASHOPTS: in *:{{option}}:*) printf 'published\n' ;; esac
+            shopt -u dotglob
+            case :$BASHOPTS: in *:{{option}}:*) printf 'listed\n' ;; *) printf 'refreshed\n' ;; esac
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("live:1\npublished\nrefreshed\n", result.StdOut);
+        Assert.Empty(result.StdErr);
     }
 
     [Fact]
