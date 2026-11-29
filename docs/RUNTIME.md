@@ -686,8 +686,10 @@ Cleanup transfers into prepared ownership
 and retires the index after its final close attempts; logical mapping retention
 remains independent of host-handle cleanup.
 Preservation observes replaced handles in encounter order directly from the
-setup collection. It checks the preserved table and the remaining owners
-before closing each candidate.
+setup collection. Replacement and move-source retirement use the evaluator's
+pending ownership index and the nearest subshell borrow index. The shared
+cleanup path still checks the preserved table and remaining references before
+closing an owned candidate.
 
 Captured additional bindings share immutable lookup and ordered-slot trees;
 changed mappings copy only affected paths. Standard streams stay inline, explicit

@@ -1,4 +1,6 @@
+using System.Collections;
 using System.Reflection;
+using Lokad.Bash.Evaluation;
 using Lokad.Bash.Files;
 using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
@@ -128,6 +130,54 @@ public sealed class DescriptorOwnershipLifetimeTests
         Assert.Equal(4, host.Opened.Count);
         Assert.Equal(new[] { host.Opened[2], host.Opened[3], host.Opened[1], host.Opened[0] }, host.Closed);
         Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(32, false)]
+    [InlineData(32, true)]
+    [InlineData(1024, false)]
+    [InlineData(1024, true)]
+    public async Task RetirementUsesOwnershipWithoutScanningInheritedHandles(int borrowedCount, bool move)
+    {
+        const int ownedCount = 8;
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new RecordingCloseHost { MemoryBudget = owner };
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var open = await host.OpenWritableFileAsync(new FilePathLookup(new ShellPath("/borrowed"), FileLinkFollowing.Follow),
+            WritableFileOpenMode.WriteTruncate, FileCreationMode.OpenOrCreate, FileWriteRetention.AllowInMemory, deadline.Token);
+        var inherited = Assert.IsType<FileDescriptor>(open.FileDescriptor);
+        var borrowed = new ObservedBorrowedList(Enumerable.Range(10000, borrowedCount - 1)
+            .Select(id => new FileDescriptor(id)).Append(inherited).ToArray());
+        var table = DescriptorTable.Snapshot.Standard.Fork();
+        table.Set(new LogicalDescriptor(8), inherited);
+        var descriptors = new EvaluationDescriptorSetup(table.Capture(), borrowed);
+        var numbers = Enumerable.Range(20, ownedCount).ToArray();
+        var opens = string.Join(' ', numbers.Select(number => $"{number}>owned{number}"));
+        var retire = string.Join(' ', numbers.Select(number => move ? $"{number + 20}>&{number}-" : $"{number}>&-"));
+        var source = $"exec {opens}; printf child >&8; exec 8>&-; {(move ? ":" : "exec")} {retire}; printf ready >marker";
+        var evaluation = new Eval(Parser.Parse(source), descriptors, null, null, EvaluationOptions.Default, owner, null);
+        FileDescriptor[]? closedBeforeMarker = null;
+        host.BeforeWritableOpen = path =>
+        {
+            if (path.Path == "/marker") closedBeforeMarker = host.Closed.ToArray();
+        };
+
+        var result = await new Engine().RunAsync(evaluation, host, owner, deadline.Token);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal("ready", host.ReadFile("/marker"));
+        Assert.Equal(host.Opened.Take(ownedCount), closedBeforeMarker);
+        Assert.Equal(host.Opened, host.Closed);
+        Assert.Equal(1, host.OpenFileCount);
+        Assert.True((await host.WriteAsync(inherited, "parent"u8.ToArray(), deadline.Token)).CanAcceptMore);
+        Assert.Null(await host.CloseDescriptorAsync(inherited));
+        Assert.Equal("childparent", host.ReadFile("/borrowed"));
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+        Assert.Equal(0, borrowed.Reads);
     }
 
     [Theory]
@@ -367,6 +417,29 @@ public sealed class DescriptorOwnershipLifetimeTests
         var redirections = state.GetType().GetField("_redirections", flags)?.GetValue(state) ?? throw new InvalidOperationException();
         var frames = redirections.GetType().GetField("_frames", flags)?.GetValue(redirections) ?? throw new InvalidOperationException();
         return frames.GetType().GetMethod("Peek")?.Invoke(frames, null) ?? throw new InvalidOperationException();
+    }
+
+    private sealed class ObservedBorrowedList(FileDescriptor[] handles) : IReadOnlyList<FileDescriptor>
+    {
+        public int Reads { get; private set; }
+        public int Count => handles.Length;
+
+        public FileDescriptor this[int index]
+        {
+            get
+            {
+                Reads++;
+                return handles[index];
+            }
+        }
+
+        public IEnumerator<FileDescriptor> GetEnumerator()
+        {
+            for (var index = 0; index < Count; index++)
+                yield return this[index];
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     private sealed class PendingCloseHost : RecordingCloseHost

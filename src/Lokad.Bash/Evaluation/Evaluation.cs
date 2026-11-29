@@ -8031,9 +8031,7 @@ public sealed partial class Evaluation : IFileTester
 
             void RetireUnreferenced(FileDescriptor descriptor)
             {
-                if (!owner._borrowedDescriptors.Contains(descriptor)
-                    && owner.SubshellBorrowedDescriptors?.Contains(descriptor) != true
-                    && !owner._state.ReferencesDescriptor(descriptor)
+                if (owner.OwnsPersistentHandle(descriptor) && !owner._state.ReferencesDescriptor(descriptor)
                     && owner._state.TryTakeRedirectionDescriptor(descriptor, owner.Memory))
                 {
                     handles.AddPrepared(descriptor);
