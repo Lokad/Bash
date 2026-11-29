@@ -652,6 +652,36 @@ public sealed class ParameterSubstringTests
         Assert.Empty(result.StdErr);
     }
 
+    [Theory]
+    [InlineData("", "257", "IFS=58", "5[a][][ b\u007fz][5][8]\n")]
+    [InlineData(":", "383", "IFS=58", "7[a][][ b][][z][5][8]\n")]
+    [InlineData("", "257", "58", "1[a\u0001 b\u007fz58]\n")]
+    public async Task QuotedArithmeticSuffixUsesTheReachedSeparatorsForScalarSliceSpaces(
+        string initialIfs, string index, string suffix, string expected)
+    {
+        var script = $$"""
+            value=$'a\001 b\177z'
+            IFS={{initialIfs}}
+            ((IFS[{{index}}]=7))
+            set -- ${value:0:8}"$(({{suffix}}))"
+            unset IFS
+            printf '%s' "$#"; for item; do printf '[%s]' "$item"; done; printf '\n'
+            """;
+
+        foreach (var prepared in new[] { false, true })
+        {
+            await using var host = new TestHost();
+            var result = prepared
+                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, CancellationToken.None)
+                : await host.RunAsync(script, CancellationToken.None);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(expected, host.StandardOutput.TextContent);
+            Assert.True(host.StandardError.Content.IsEmpty);
+            Assert.Equal(0, host.OpenFileCount);
+        }
+    }
+
     [Fact]
     public async Task AssociativeSliceBoundsFollowTheFixedBashProfile()
     {

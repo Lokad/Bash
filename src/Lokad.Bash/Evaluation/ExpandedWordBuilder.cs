@@ -37,6 +37,7 @@ internal enum CasePatternOperand { None, SelectFields, PreserveQuotedNulls }
 internal enum CaseQuoteBytes : byte
 {
     None, Escape = 1, Null = 2, Captured = 4, Expansion = 8, ProtectSpace = 16, OperandField = 32,
+    ReleaseSpaceProtectionOnRefresh = 64,
 }
 
 internal static class CaseQuoting
@@ -345,7 +346,13 @@ internal sealed class ExpandedWordBuilder
     public void AppendValue(ShellValue value, bool globQuoted) =>
         GetPart(PartOrigin.Protected, globQuoted).AppendValue(value);
 
-    public void AppendExpansion(ShellValue value, bool allowWordSplitting, bool globQuoted)
+    public void AppendExpansion(ShellValue value, bool allowWordSplitting, bool globQuoted) =>
+        AppendExpansion(value, allowWordSplitting, globQuoted, CaseQuoteBytes.None);
+
+    internal void AppendScalarSliceWithSuppressedSplitting(ShellValue value, bool globQuoted) =>
+        AppendExpansion(value, allowWordSplitting: true, globQuoted, CaseQuoteBytes.ReleaseSpaceProtectionOnRefresh);
+
+    private void AppendExpansion(ShellValue value, bool allowWordSplitting, bool globQuoted, CaseQuoteBytes spaceProtection)
     {
         _current.NeedsSplitting |= allowWordSplitting;
         if (!value.IsEmpty)
@@ -363,13 +370,12 @@ internal sealed class ExpandedWordBuilder
                 ? CaseQuoteBytes.Captured : (Purpose == ExpansionPurpose.Normal || IsIndexedCompound || AssociativeInitializer.HasValue) && !globQuoted
                     ? CaseQuoteBytes.Expansion : CaseQuoteBytes.None;
             var quoteBytes = quoteOrigin == CaseQuoteBytes.None ? CaseQuoteBytes.None : GetCaseQuoteBytes(value.Bytes.Span);
-            if (quoteBytes != CaseQuoteBytes.None)
-            {
-                var raw = quoteBytes & FieldSeparators.FromVariables(_variables).CaseQuoteDelimiters;
-                GetPart(origin, globQuoted, UntrackedSourceSeparators, quoteOrigin | raw).AppendValue(value);
-            }
-            else
-                GetPart(origin, globQuoted).AppendValue(value);
+            var raw = quoteBytes != CaseQuoteBytes.None
+                ? quoteOrigin | (quoteBytes & FieldSeparators.FromVariables(_variables).CaseQuoteDelimiters)
+                : Purpose == ExpansionPurpose.CasePattern ? CaseQuoteBytes.Captured : CaseQuoteBytes.None;
+            if (origin == PartOrigin.ExpansionWithProtectedSpaces)
+                raw |= spaceProtection;
+            GetPart(origin, globQuoted, UntrackedSourceSeparators, raw).AppendValue(value);
         }
         else if (!allowWordSplitting && (globQuoted || EmptyPolicy == ImplicitEmptyPolicy.Preserve))
             AppendEmptyExpansion(globQuoted);
@@ -1586,7 +1592,8 @@ internal sealed class ExpandedWordBuilder
                     ? quoteDelimiters : rawBytes;
                 var sourceIfs = part.Origin != PartOrigin.Source ? null
                     : splitCommandSlice ? SourceSeparators(part) : splitQuotedAggregate ? EarlierSourceSeparators(part) : null;
-                var protectSpace = commandSlice && (part.Origin == PartOrigin.ExpansionWithProtectedSpaces
+                var releaseSpaceProtection = splitRefreshedIfs && (rawBytes & CaseQuoteBytes.ReleaseSpaceProtectionOnRefresh) != 0;
+                var protectSpace = commandSlice && (part.Origin == PartOrigin.ExpansionWithProtectedSpaces && !releaseSpaceProtection
                     || (rawBytes & CaseQuoteBytes.ProtectSpace) != 0);
                 if (!quoteAll && sourceIfs == null && !protectSpace && !bytes.ContainsAny(CaseQuoteEscape, CaseQuoteNull))
                 {

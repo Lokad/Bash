@@ -1986,6 +1986,11 @@ internal static partial class WordExpansion
                         commandSlice ? SliceQuoteRemoval.SplitFields : SliceQuoteRemoval.Assignment, reached);
                     return;
                 }
+                if (commandSlice && allowWordSplitting && reached.SuppressesIndexedSplitting)
+                {
+                    output.AppendScalarSliceWithSuppressedSplitting(ShellValue.FromBytes(selected), globQuoted);
+                    return;
+                }
                 if (!commandSlice && delimiters != CaseQuoteBytes.None && (output.Purpose != ExpansionPurpose.Assignment
                     || (CaseQuoting.GetCaseQuoteBytes(selected.Span) & delimiters) != 0))
                 {
