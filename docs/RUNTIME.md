@@ -907,10 +907,11 @@ a loaded reader unwinds inner readers, bindings and descriptors before running
 EXIT in the outer reader.
 A command-string terminal word expansion publishes `PIPESTATUS=(1)` before
 propagating status 127 through loaded readers. EXIT runs after command-string
-calls retire their bindings and redirections. A simple pipeline stage retains
-the command-string status during preparation and function execution. A directly
-piped builtin handles its own terminal failures. Pipeline functions with a
-locally installed action keep their function frame through EXIT.
+calls retire their bindings and redirections. A simple isolated pipeline stage
+retains the command-string status during preparation and function execution.
+A builtin dispatched directly in an isolated stage handles its own terminal
+failures. Isolated pipeline functions with a locally installed action keep
+their function frame through EXIT.
 A capturing child finishes unwinding the reader invocation before running its
 action. Pending timings in the reader and around its invocation report through
 their reached descriptors. Arity and recoverable expansion failures retain
@@ -931,11 +932,13 @@ The selected function and source cleanup projects the arguments, return target
 and diagnostic source before the active frames unwind. A source unwind consumes
 a saved argument frame when it supplied arguments. The active values survive
 that unwind when a global `set --` replacement is pending.
-A directly invoked pipeline stage owns its descriptor mapping through EXIT.
+A directly invoked isolated pipeline stage owns its descriptor mapping
+through EXIT.
 A failure at global scope inside a reader unwinds
 inner readers and their descriptor scopes before the outer reader runs EXIT, when
-no saved simple invocation has been selected. On ordinary pipeline completion,
-a direct builtin or redirected group runs EXIT through its stage descriptors.
+no saved simple invocation has been selected. On ordinary completion of an
+isolated pipeline stage, a direct builtin or redirected group runs EXIT
+through its stage descriptors.
 A direct function runs EXIT before unwinding its locals, arguments and return
 target. A valid return leaves the current pipeline status in place until its
 invocation publishes the return status. A parser exit under effective

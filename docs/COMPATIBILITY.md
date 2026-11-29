@@ -1222,13 +1222,15 @@ redirections records an empty value. Word and redirection expansion can read the
 previous value. Function calls publish their invocation argument on return.
 If `export` or `readonly` rejects a final element assignment, it records the
 element name as the last argument.
-Subshell and pipeline commands keep their own updates. The binding preserves
+Subshells and isolated pipeline stages keep their own updates. With `lastpipe`,
+the final stage updates the binding in the reached shell. The binding preserves
 bytes and follows ordinary variable assignment rules, including readonly
 diagnostics and local bindings.
 
 An assignment rejected by `export` or `readonly` reports status 4 as a direct
-pipeline stage. The pipeline publishes that value in `PIPESTATUS`. The same
-rejection during ordinary command execution reports status 1.
+builtin in an isolated pipeline stage. A command running in the reached shell
+reports status 1, including the final stage with `lastpipe`. The pipeline
+publishes the stage's status in `PIPESTATUS`.
 These builtins can assign through a readonly nameref to a writable target.
 An ordinary assignment through an element nameref evaluates the selector
 before checking the target's readonly attribute. Applying the attribute to
@@ -1240,10 +1242,11 @@ the `export` or `readonly` invocation. The original reference is restored.
 
 For nonlocal `declare` and `typeset` assignments, a readonly nameref can
 select a writable target. A readonly array already present at the target
-rejects the assignment before selector expansion. A direct pipeline stage
-reports status 4 for that refusal. Ordinary element declarations make the
-array and its attributes visible to the selector. A newly applied `-r` lets
-a successful selector finish and reports the rejected write with status 0.
+rejects the assignment before selector expansion. A direct builtin in an
+isolated pipeline stage reports status 4 for that refusal. Ordinary element
+declarations make the array and its attributes visible to the selector. A newly
+applied `-r` lets a successful selector finish and reports the rejected write
+with status 0.
 An ordinary integer declaration establishes its destination and applies its attribute
 changes before evaluating the initializer. For an element declaration the
 array kind and attributes are visible during selector expansion. A failed
@@ -1388,7 +1391,7 @@ It returns 2 silently with closed stdout. After `--` or the first name,
 With `shopt -s execfail`, a failed host launch through `exec` returns its
 launch status to the current shell. Ordinary tested-command and errexit rules
 apply. A completed host command still replaces the shell, and a failed launch
-in a subshell, command substitution or pipeline stage ends that shell.
+in a subshell, command substitution or isolated pipeline stage ends that shell.
 Redirections on direct `exec` and `command exec` remain in effect after a
 failed launch returns. `builtin exec` restores its command redirections.
 
@@ -1421,13 +1424,14 @@ parameters, preserving empty arguments and bytes. Explicit `in` lists retain
 their usual expansion rules.
 
 `break` and `continue` select loops in the active shell and function. A
-parenthesized subshell or compound pipeline stage starts with zero active
-loops. Outside a loop, either builtin diagnoses and returns 0. A level-one
-`break` or `continue` from a while or until condition is handled by that loop
-after its condition gate. Higher counts can select enclosing loops within
-the same function. A nonpositive count diagnoses, abandons all active loops
-and returns status 1. Its diagnostic reports the first operand, including
-a leading `--`.
+parenthesized subshell or isolated compound pipeline stage starts with zero
+active loops. A final brace group running in the reached shell with `lastpipe`
+can select the surrounding loop. Outside a loop, either builtin diagnoses and
+returns 0. A level-one `break` or `continue` from a while or until condition is
+handled by that loop after its condition gate. Higher counts can select
+enclosing loops within the same function. A nonpositive count diagnoses,
+abandons all active loops and returns status 1. Its diagnostic reports the
+first operand, including a leading `--`.
 An invalid numeric count terminates the current shell. It sets the high
 bit of the status current after operand expansion and publishes that value
 to `PIPESTATUS` in the reached scope before unwinding. Function-local option
@@ -1437,11 +1441,13 @@ After numeric validation, surplus operands to `exit`, `return`, `shift`,
 `break` or `continue` diagnose and discard the current command unit. The
 outer script reader advances to the next complete unit, including under
 errexit, after unwinding function calls and loaded `eval` or `source` input.
+This also applies to a final stage running in the reached shell with `lastpipe`.
 It preserves a nonzero preceding status and its pipeline statuses. After
-a preceding success it publishes status 1. A subshell or compound pipeline
-stage terminates on discard with the preceding nonzero status or 1. A direct
-builtin pipeline stage or command substitution reports 1. A discard inside
-an EXIT action ends the action and preserves the pending exit status.
+a preceding success it publishes status 1. A subshell or isolated compound
+pipeline stage terminates on discard with the preceding nonzero status or 1.
+A direct builtin in an isolated pipeline stage or a command substitution
+reports 1. A discard inside an EXIT action ends the action and preserves the
+pending exit status.
 
 Control-builtin operand and scope diagnostics include the reached command's
 line and source filename when available. A function keeps the source of its
@@ -2086,12 +2092,13 @@ initializes the binding from its launch name. Unset and array conversion keep
 the last shell name and end the dynamic scalar binding.
 
 `BASH_SUBSHELL` starts at zero in a new Bash invocation. Subshells,
-command substitutions and pipeline stages advance the level. A
-parenthesized pipeline stage counts once. A simple stage expands its
-arguments and prefix assignment values at the parent level. Its
-command redirections and body see the incremented level. A commandless
-stage expands redirections at the parent level. The dynamic scalar
-accepts decimal assignments. Local shadowing, unset and array conversion
+command substitutions and isolated pipeline stages advance the level. A
+parenthesized pipeline stage counts once. A simple isolated stage expands its
+arguments and prefix assignment values at the parent level. Its command
+redirections and body see the incremented level. A commandless stage expands
+redirections at the parent level. With `lastpipe`, the final stage starts at
+the reached shell's level and an explicit subshell advances it. The dynamic
+scalar accepts decimal assignments. Local shadowing, unset and array conversion
 leave the ordinary binding independent of the shell's current level.
 
 `BASH_COMMAND` projects the reached command's byte-oriented spelling.

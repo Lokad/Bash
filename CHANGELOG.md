@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Support `shopt -s lastpipe` and hosted `bash -O lastpipe` to run the final
+  foreground pipeline stage in the reached shell.
 - Support `shopt -u extquote` at reached shell input boundaries.
 - Trace quoted POSIX regular expression punctuation in `[[ ... =~ ... ]]`.
 - Trace conditional predicate negation at its authored scope.
