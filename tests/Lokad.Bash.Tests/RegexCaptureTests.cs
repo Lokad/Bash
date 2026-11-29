@@ -196,6 +196,36 @@ public sealed class RegexCaptureTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RegexQuotesAggregateFieldsAcrossEmptyFieldBoundaries(bool prepared)
+    {
+        const string script = """
+            set -- '' 'a.' '' 'b+' ''
+            [[ ' a.  b+ ' =~ ^("$@")$ ]]
+            printf '<%s><%s><%s>' "$?" "${BASH_REMATCH[0]}" "${BASH_REMATCH[1]}"
+            [[ ' ax  b+ ' =~ ^("$@")$ ]]
+            printf '<%s><%s>' "$?" "${#BASH_REMATCH[@]}"
+            [[ ' a.  bb ' =~ ^("$@")$ ]]
+            printf '<%s>' "$?"
+            """;
+
+        var memory = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = memory };
+        using var owner = memory.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<0>< a.  b+ >< a.  b+ ><1><0><1>", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(4095)]
     [InlineData(4096)]
     [InlineData(4097)]

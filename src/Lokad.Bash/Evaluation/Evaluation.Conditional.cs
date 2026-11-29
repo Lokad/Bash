@@ -165,9 +165,8 @@ public sealed partial class Evaluation
                     }
                     if (predicate.Operator == BinaryPredicateKind.RegexMatch)
                     {
-                        var patternWord = ExpandedWord.JoinWithSpaces(rightFields, Memory);
-                        return await MatchRegexAsync(left, patternWord, tracedRegexOperand ?? patternWord.ToValue(Memory))
-                            .ConfigureAwait(false);
+                        var pattern = tracedRegexOperand ?? ExpandedWord.JoinValuesWithSpaces(rightFields, Memory);
+                        return await MatchRegexAsync(left, rightFields, pattern).ConfigureAwait(false);
                     }
                     if (predicate.Operator is BinaryPredicateKind.StringEqual or BinaryPredicateKind.StringNotEqual)
                     {
@@ -217,13 +216,13 @@ public sealed partial class Evaluation
             return await ExecuteFileTestsForEvaluationAsync([test], results => results[0]).ConfigureAwait(false);
         }
 
-        async Task<int> MatchRegexAsync(ShellValue input, ExpandedWord patternWord, ShellValue pattern)
+        async Task<int> MatchRegexAsync(ShellValue input, IReadOnlyList<ExpandedWord> fields, ShellValue pattern)
         {
             // Include the capture binding's fixed overhead in the initial admission.
             Memory.Charge(checked(512L + 16L * (input.Bytes.Length + (long)pattern.Bytes.Length)));
             if (!input.TryGetUtf8Text(out var text) || !System.Text.Unicode.Utf8.IsValid(pattern.Bytes.Span))
                 return await ErrorAsync("regex operands must be valid UTF-8").ConfigureAwait(false);
-            if (!TryPreparePattern(patternWord, pattern.Bytes, out var expression))
+            if (!TryPreparePattern(pattern.Bytes, out var expression))
                 return 2;
             Match match;
             try
@@ -334,7 +333,7 @@ public sealed partial class Evaluation
                 return content;
             }
 
-            bool TryPreparePattern(ExpandedWord word, ReadOnlyMemory<byte> patternBytes, out string expression)
+            bool TryPreparePattern(ReadOnlyMemory<byte> patternBytes, out string expression)
             {
                 ByteMemoryBuilder? escaped = null;
                 ByteMemoryBuilder? translated = null;
@@ -344,37 +343,24 @@ public sealed partial class Evaluation
                     var source = patternBytes.Span;
                     var segmentStart = 0;
                     var copyStart = 0;
-                    foreach (var segment in word.Segments)
+                    for (var field = 0; field < fields.Count; field++)
                     {
-                        _cancellationToken.ThrowIfCancellationRequested();
-                        var end = segmentStart + segment.Content.Bytes.Length;
-                        if (segment.IsGlobQuoted)
+                        if (field != 0)
                         {
-                            const int MaximumScanBytes = 4096;
-                            var index = segmentStart;
-                            while (end - index >= 32)
-                            {
-                                _cancellationToken.ThrowIfCancellationRequested();
-                                var length = Math.Min(end - index, MaximumScanBytes);
-                                var next = source.Slice(index, length).IndexOfAny(RegexMetacharacters);
-                                if (next >= 0)
-                                {
-                                    index += next;
-                                    break;
-                                }
-                                index += length;
-                            }
-                            for (; index < end; index++)
-                            {
-                                _cancellationToken.ThrowIfCancellationRequested();
-                                if (!RequiresRegexEscape(source[index]))
-                                    continue;
-                                (escaped ??= new ByteMemoryBuilder(0, Memory.Budget))
-                                    .Append(source[copyStart..index]).Append((byte)'\\');
-                                copyStart = index;
-                            }
+                            // The joined operand has one space at each field boundary.
+                            _cancellationToken.ThrowIfCancellationRequested();
+                            segmentStart++;
                         }
-                        segmentStart = end;
+                        var segments = fields[field].Segments;
+                        for (var part = 0; part < segments.Count; part++)
+                        {
+                            _cancellationToken.ThrowIfCancellationRequested();
+                            var segment = segments[part];
+                            var end = segmentStart + segment.Content.Bytes.Length;
+                            if (segment.IsGlobQuoted)
+                                AppendQuotedEscapes(source, segmentStart, end);
+                            segmentStart = end;
+                        }
                     }
                     escaped?.Append(source[copyStart..]);
 
@@ -385,6 +371,32 @@ public sealed partial class Evaluation
                     _cancellationToken.ThrowIfCancellationRequested();
                     expression = ShellValue.FromBytes(translated?.ToMemory() ?? rendered).ToUtf8String();
                     return true;
+
+                    void AppendQuotedEscapes(ReadOnlySpan<byte> bytes, int index, int end)
+                    {
+                        const int MaximumScanBytes = 4096;
+                        while (end - index >= 32)
+                        {
+                            _cancellationToken.ThrowIfCancellationRequested();
+                            var length = Math.Min(end - index, MaximumScanBytes);
+                            var next = bytes.Slice(index, length).IndexOfAny(RegexMetacharacters);
+                            if (next >= 0)
+                            {
+                                index += next;
+                                break;
+                            }
+                            index += length;
+                        }
+                        for (; index < end; index++)
+                        {
+                            _cancellationToken.ThrowIfCancellationRequested();
+                            if (!RequiresRegexEscape(bytes[index]))
+                                continue;
+                            (escaped ??= new ByteMemoryBuilder(0, Memory.Budget))
+                                .Append(bytes[copyStart..index]).Append((byte)'\\');
+                            copyStart = index;
+                        }
+                    }
                 }
                 finally
                 {
