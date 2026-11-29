@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Text;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -11,6 +12,12 @@ namespace Lokad.Bash.Evaluation;
 
 public sealed partial class Evaluation
 {
+    // The four trailing bytes need protection when the decoded prompt is expanded.
+    private static ReadOnlySpan<byte> VisiblePromptBytes =>
+        "\t !#%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_abcdefghijklmnopqrstuvwxyz{|}~\"$`\\"u8;
+    private static readonly SearchValues<byte> PromptLiteralBytes = SearchValues.Create(VisiblePromptBytes);
+    private static readonly SearchValues<byte> PromptExpansionLiteralBytes = SearchValues.Create(VisiblePromptBytes[..^4]);
+
     internal async ValueTask<ShellValue> ExpandPromptParameterAsync(ShellValue value, ScopedEvaluation scope, MemoryCapacity storage)
     {
         CheckCancellation();
@@ -238,16 +245,21 @@ public sealed partial class Evaluation
 
         void AppendVisible(ReadOnlySpan<byte> value)
         {
-            if (value.IndexOfAnyExceptInRange((byte)0x20, (byte)0x7e) < 0
-                && (!expandVariables || !value.ContainsAny("\"$`\\"u8)))
+            var literal = expandVariables ? PromptExpansionLiteralBytes : PromptLiteralBytes;
+            while (!value.IsEmpty)
             {
-                result.Append(value);
-                return;
-            }
+                var end = value.IndexOfAnyExcept(literal);
+                if (end < 0)
+                {
+                    result.Append(value);
+                    return;
+                }
 
-            foreach (var item in value)
-            {
-                if (item is < 0x20 and not (byte)'\t' or 0x7f)
+                if (end != 0)
+                    result.Append(value[..end]);
+                var item = value[end];
+                value = value[(end + 1)..];
+                if (item is < 0x20 or 0x7f)
                 {
                     result.Append((byte)'^');
                     AppendProtected((byte)(item ^ 0x40));

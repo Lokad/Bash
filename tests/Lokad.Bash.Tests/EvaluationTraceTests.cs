@@ -566,6 +566,31 @@ public sealed class EvaluationTraceTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task PromptDirectoryResumesAfterSpecialBytesUntilTheMetaTerminator(bool prepared, bool promptVariables)
+    {
+        var setting = promptVariables ? "" : "shopt -u promptvars\n";
+        var script = setting + """
+            value=expanded
+            HOME=/elsewhere
+            PWD=$'/virtual/ab\034$value\001cd\t\t\177ef\200unreached'
+            p='[\w:$value]'
+            printf '%s' "${p@P}"
+            """;
+        var memory = new MemoryGovernor(1024 * 1024);
+        await using var host = new TestHost { MemoryBudget = memory };
+
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        var expectedValue = promptVariables ? "expanded" : "$value";
+        Assert.Equal($"[/virtual/ab^\\$value^Acd\t\t^?efM-:{expectedValue}]", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task PromptVariablesToggleKeepsEscapeDecodingAndSkipsExpansionEffects(bool prepared)
