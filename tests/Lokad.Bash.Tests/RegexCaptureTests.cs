@@ -226,6 +226,51 @@ public sealed class RegexCaptureTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OrdinaryEndAnchorsRequireTheEndOfTheSubject(bool prepared)
+    {
+        const string script = """
+            [[ a =~ ^(a)$ ]]
+            printf '%s:<%s>\n' "$?" "${BASH_REMATCH[1]}"
+            [[ $'a\n' =~ ^(a)$ ]]
+            printf '%s:%s\n' "$?" "${#BASH_REMATCH[@]}"
+            [[ $'a\n' =~ ^([[:alpha:]].)$ ]]
+            printf '%s:<%s>\n' "$?" "${BASH_REMATCH[1]}"
+            [[ $'a$\n' =~ ^a"$"$ ]]
+            printf '%s:%s\n' "$?" "${#BASH_REMATCH[@]}"
+            pattern='^[(?]$'
+            [[ $'?\n' =~ $pattern ]]
+            printf '%s\n' "$?"
+            """;
+
+        await using var host = new TestHost();
+        using var owner = host.MemoryBudget.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("0:<a>\n1:0\n0:<a\n>\n1:0\n1\n", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+    }
+
+    [Theory]
+    [InlineData("(?m)^a$")]
+    [InlineData("^(?:a)$")]
+    [InlineData("^[a-z-[b]]$")]
+    public async Task DotNetExtensionPatternsRetainFinalLfAnchorSemantics(string pattern)
+    {
+        await using var host = new TestHost();
+        var result = await host.RunAsync(
+            $"pattern='{pattern}'; [[ $'a\\n' =~ $pattern ]]; printf '%s:<%s>' \"$?\" \"${{BASH_REMATCH[0]}}\"", CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("0:<a>", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+    }
+
+    [Theory]
     [InlineData(4095)]
     [InlineData(4096)]
     [InlineData(4097)]

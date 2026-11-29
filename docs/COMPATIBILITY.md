@@ -1559,7 +1559,10 @@ NUL is written as an output byte. `\c` ends output at that point, omitting the
 final LF. Arguments expand before formatting and are separated by a single space.
 
 Regular expression conditions use .NET regular expressions with quote-aware pattern
-escaping and dot matching LF. They require valid UTF-8. Named bracket classes
+escaping and dot matching LF. They require valid UTF-8. In ordinary patterns, an
+active `$` anchors at the actual end of the input, including after any final LF.
+Patterns with .NET group extensions or character-class subtraction retain .NET
+anchor semantics. Named bracket classes
 `alnum`, `alpha`, `blank`, `cntrl`, `digit`, `graph`, `lower`, `print`, `punct`,
 `space`, `upper` and `xdigit` use ASCII/C membership, including in direct pattern
 syntax. Unknown classes and collating/equivalence elements return status 2.
@@ -1570,12 +1573,9 @@ the array. Invalid, unsupported or unreached matching preserves prior captures.
 Publication replaces prior binding kind and attributes, without following namerefs;
 a function-local shadow remains local while matching updates the global binding.
 
-This is a qualified .NET regex profile, not full POSIX ERE compatibility. Alternation
-uses .NET ordering rather than POSIX leftmost-longest selection; `$` can match before
-a final LF. Quoted bracket members follow .NET escaping, with departures from GNU's
-bracket rules. Named classes do not gain Unicode locale membership. Matching uses
-UTF-16 code units; a capture splitting a supplementary character returns status 2
-instead of publishing malformed encoded text. Each match has a 250 ms backtracking
+Alternation uses .NET ordering. Quoted bracket members follow .NET escaping.
+Matching uses UTF-16 code units. A capture splitting a supplementary character
+returns status 2. Each match has a 250 ms backtracking
 timeout, also returning status 2. Caller cancellation is checked around compilation,
 matching and capture publication, but cannot interrupt an individual regex call;
 compilation itself is not covered by the match timeout.

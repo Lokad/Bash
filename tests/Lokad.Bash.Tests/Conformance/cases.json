@@ -4777,9 +4777,9 @@
       "referenceReason": "Linux UTF-8 character control; MSYS is not the Unicode reference."
     },
     {
-      "id": "regex-deviation-final-newline",
-      "classification": "deviation",
-      "reason": ".NET end-anchor semantics can match before a final LF; GNU ERE requires the end of this input.",
+      "id": "regex-end-anchor-final-newline",
+      "classification": "supported",
+      "reason": "",
       "locale": "C",
       "script": "x=$'a\\n'; [[ $x =~ ^a$ ]]; printf '%s' \"$?\"",
       "scriptSha256": "41870be46234c22c62bceb04f6f83c0795ce4fbd383ff0f453fcbdc2ea4854b4",
@@ -4788,13 +4788,7 @@
       "exitCode": 0,
       "stdoutHex": "31",
       "stderrHex": "",
-      "fileEffects": [],
-      "managedExpectation": {
-        "exitCode": 0,
-        "stdoutHex": "30",
-        "stderrHex": "",
-        "fileEffects": []
-      }
+      "fileEffects": []
     },
     {
       "id": "positional-shift-bytes",

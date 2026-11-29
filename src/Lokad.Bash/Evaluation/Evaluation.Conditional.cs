@@ -17,6 +17,8 @@ public sealed partial class Evaluation
     private static readonly ShellValue ConditionalCommandName = ShellValue.FromText("[[");
     private static readonly SearchValues<byte> RegexMetacharacters = CreateRegexMetacharacters();
 
+    private enum RegexPatternPass { Classes, ClassesAndEndAnchors, DetectExtensions }
+
     private static SearchValues<byte> CreateRegexMetacharacters()
     {
         Span<byte> characters = stackalloc byte[128];
@@ -223,6 +225,7 @@ public sealed partial class Evaluation
             Memory.Charge(checked(512L + 16L * (input.Bytes.Length + (long)pattern.Bytes.Length)));
             if (!input.TryGetUtf8Text(out var text) || !System.Text.Unicode.Utf8.IsValid(pattern.Bytes.Span))
                 return await ErrorAsync("regex operands must be valid UTF-8").ConfigureAwait(false);
+            var hasFinalLf = input.Bytes.Span.EndsWith("\n"u8);
             if (!TryPreparePattern(pattern.Bytes, out var expression))
                 return 2;
             Match match;
@@ -366,7 +369,7 @@ public sealed partial class Evaluation
                     escaped?.Append(source[copyStart..]);
 
                     var rendered = escaped?.ToMemory() ?? patternBytes;
-                    if (!TranslateClasses(rendered.Span, ref translated))
+                    if (!TranslatePattern(rendered.Span, ref translated))
                         return false;
 
                     _cancellationToken.ThrowIfCancellationRequested();
@@ -406,11 +409,21 @@ public sealed partial class Evaluation
                 }
             }
 
-            bool TranslateClasses(ReadOnlySpan<byte> source, ref ByteMemoryBuilder? output)
+            bool TranslatePattern(ReadOnlySpan<byte> source, ref ByteMemoryBuilder? output)
             {
-                if (!source.Contains((byte)'['))
+                // .NET's default end anchor also accepts the position before a final LF.
+                var projectAnchors = hasFinalLf && source.Contains((byte)'$');
+                if (!projectAnchors && !source.Contains((byte)'['))
                     return true;
+                // Preserve the existing semantics of .NET extensions such as inline options.
+                if (projectAnchors && (source.IndexOf("(?"u8) >= 0 || source.IndexOf("-["u8) >= 0))
+                    projectAnchors = WalkPattern(source, RegexPatternPass.DetectExtensions, ref output);
+                return WalkPattern(source, projectAnchors ? RegexPatternPass.ClassesAndEndAnchors
+                    : RegexPatternPass.Classes, ref output);
+            }
 
+            bool WalkPattern(ReadOnlySpan<byte> source, RegexPatternPass pass, ref ByteMemoryBuilder? output)
+            {
                 var copyStart = 0;
                 var bracket = false;
                 var first = false;
@@ -426,6 +439,10 @@ public sealed partial class Evaluation
                     }
                     if (bracket)
                     {
+                        if (pass == RegexPatternPass.DetectExtensions && !first && ch == (byte)'-'
+                            && index + 1 < source.Length && source[index + 1] == (byte)'['
+                            && (index + 2 == source.Length || source[index + 2] is not ((byte)':' or (byte)'=' or (byte)'.')))
+                            return false;
                         if (ch == (byte)'[' && index + 1 < source.Length && source[index + 1] is (byte)':' or (byte)'=' or (byte)'.')
                         {
                             // Named C classes are supported. Collating/equivalence elements
@@ -435,11 +452,14 @@ public sealed partial class Evaluation
                             var end = source[(index + 2)..].IndexOf(":]"u8);
                             if (end < 0)
                                 return false;
-                            var members = ShellCharacterClass.TryParse(source.Slice(index + 2, end), out var kind)
-                                ? ShellCharacterClass.RegexMembers(kind) : default;
-                            if (members.IsEmpty)
-                                return false;
-                            (output ??= new ByteMemoryBuilder(0, Memory.Budget)).Append(source[copyStart..index]).Append(members);
+                            if (pass != RegexPatternPass.DetectExtensions)
+                            {
+                                var members = ShellCharacterClass.TryParse(source.Slice(index + 2, end), out var kind)
+                                    ? ShellCharacterClass.RegexMembers(kind) : default;
+                                if (members.IsEmpty)
+                                    return false;
+                                (output ??= new ByteMemoryBuilder(0, Memory.Budget)).Append(source[copyStart..index]).Append(members);
+                            }
                             index += end + 3;
                             copyStart = index + 1;
                             first = false;
@@ -452,6 +472,16 @@ public sealed partial class Evaluation
                     {
                         bracket = true;
                         first = true;
+                    }
+                    else if (pass == RegexPatternPass.DetectExtensions && ch == (byte)'('
+                        && index + 1 < source.Length && source[index + 1] == (byte)'?')
+                    {
+                        return false;
+                    }
+                    else if (pass == RegexPatternPass.ClassesAndEndAnchors && ch == (byte)'$')
+                    {
+                        (output ??= new ByteMemoryBuilder(0, Memory.Budget)).Append(source[copyStart..index]).Append("\\z"u8);
+                        copyStart = index + 1;
                     }
                 }
                 output?.Append(source[copyStart..]);
