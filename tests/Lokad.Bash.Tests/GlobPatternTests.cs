@@ -326,6 +326,38 @@ public sealed class GlobPatternTests
     }
 
     [Fact]
+    public async Task GlobstarReusesTheLookupPathOfAMatchingDirectory()
+    {
+        var governor = new MemoryGovernor(64 * 1024);
+        using var scope = governor.CreateScope();
+        var memory = new EvaluationMemory(scope);
+        var word = new ExpandedWord([new ExpandedSegment(ShellValue.FromText("root//**/m*/leaf"), false)]);
+        Assert.True(GlobPattern.TryFromExpandedWord(word, memory, out var pattern));
+
+        var requests = new List<string>();
+        var listing = new GlobListing(path =>
+        {
+            requests.Add(path);
+            return path switch
+            {
+                "/root" => [new DirectoryEntry("match", FilePathKind.Directory)],
+                "/root/match" => [new DirectoryEntry("leaf", FilePathKind.File)],
+                _ => throw new InvalidOperationException("Unexpected listing: " + path)
+            };
+        });
+        using (var globMemory = new MemoryCapacity(scope, 0))
+        {
+            var glob = new GlobEvaluation(pattern, ShellPath.Root, globMemory, CancellationToken.None,
+                ShellOptions.Default | ShellOption.Globstar);
+            Assert.Equal(["root//match/leaf"], await glob.EvaluateAsync(listing));
+            Assert.Equal(["/root", "/root/match", "/root/match"], requests);
+            Assert.Same(requests[1], requests[2]);
+        }
+        memory.Finish(retainVariables: false);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
     public async Task GlobstarChargesPendingPathsBeforeListingThem()
     {
         var governor = new MemoryGovernor(16 * 1024);

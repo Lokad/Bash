@@ -222,13 +222,14 @@ internal sealed class GlobEvaluation
                                     var entryName = entry.Name.AsSpan();
                                     if (entryName.IsEmpty || entryName is "." or "..")
                                         continue;
+                                    string? walkedLookup = null;
                                     string? walkedOutput = null;
                                     if (canDescend && (entryName[0] != '.' || dotglob) && pending != null
                                         && (entry.Kind == FilePathKind.Directory
                                             || matchLinkContents && entry.Kind == FilePathKind.SymbolicLink))
                                     {
                                         traversalMemory?.PrepareListCapacity(pending, 1);
-                                        var walkedLookup = AppendPath(parent.ListPath, entry.Name, markDirectory: false);
+                                        walkedLookup = AppendPath(parent.ListPath, entry.Name, markDirectory: false);
                                         walkedOutput = AppendPath(parent.OutputPath, entry.Name, markDirectory: false);
                                         pending.Add(new PendingDirectory(new Candidate(walkedLookup, walkedOutput),
                                             entry.Kind == FilePathKind.Directory));
@@ -243,8 +244,19 @@ internal sealed class GlobEvaluation
                                         continue;
 
                                     var checkLink = requireDirectory && entry.Kind == FilePathKind.SymbolicLink;
-                                    var lookupPath = hasNext || checkLink
-                                        ? AppendPath(parent.ListPath, entry.Name, markDirectory: false) : string.Empty;
+                                    var lookupPath = string.Empty;
+                                    if (hasNext || checkLink)
+                                    {
+                                        if (walkedLookup == null)
+                                            lookupPath = AppendPath(parent.ListPath, entry.Name, markDirectory: false);
+                                        else
+                                        {
+                                            _cancellationToken.ThrowIfCancellationRequested();
+                                            // Traversal and matching retire their lookup paths separately.
+                                            _memory.Grow(TextBytes(walkedLookup.Length));
+                                            lookupPath = walkedLookup;
+                                        }
+                                    }
                                     if (checkLink)
                                     {
                                         var isDirectory = await tester.IsDirectoryAsync(lookupPath).ConfigureAwait(false);
