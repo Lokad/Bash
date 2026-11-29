@@ -8,6 +8,55 @@ namespace Lokad.Bash.Tests;
 public sealed class ArithmeticSyntaxReuseTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NestedArithmeticCapturesShareTheDelimiterParse(bool prepared)
+    {
+        var operand = "$(printf reached >>events; printf 1)";
+        for (var depth = 0; depth < 8; depth++)
+            operand = "$(( $(printf '%s' \"" + operand + "\") + 1 ))";
+        var source = "printf '%s\\n' \"" + operand + "\"\n";
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("9\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal("reached", host.ReadFile("/events"));
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void CopiedWordKeepsArithmeticOffsetsAcrossAnEditedExpansion()
+    {
+        var word = Tokenizer.ReadExpansionWord(ShellSource.FromText("\"p$((1))/$\\\n[2]/$((3))tail\""),
+            ExpansionWordSyntax.Parameter, ShellQuoteKind.None);
+        var part = Assert.IsType<SourceWordPart>(Assert.Single(word.Parts));
+        Assert.Equal("p$((1))/$[2]/$((3))tail", part.GetUtf8Text());
+
+        AssertOperand(1, 6, "1");
+        AssertOperand(8, 11, "2");
+        AssertOperand(13, 18, "3");
+
+        void AssertOperand(int start, int end, string expected)
+        {
+            Assert.True(part.TryGetArithmetic(start, out var arithmetic));
+            Assert.Equal(end, arithmetic.End);
+            var operand = Assert.IsType<ArithmeticSource>(arithmetic.Operand);
+            Assert.Equal(expected, operand.Source.ToUtf8String());
+            Assert.True(part.Source.TryGetViewOffset(operand.Source, out var operandStart));
+            Assert.Equal(start + (arithmetic.Bracketed ? 2 : 3), operandStart);
+        }
+    }
+
+    [Theory]
     [InlineData("$((value+1))")]
     [InlineData("$[value+1]")]
     public void SourceSlicesReuseArithmeticMetadataWithinTheirPhysicalBounds(string expansion)

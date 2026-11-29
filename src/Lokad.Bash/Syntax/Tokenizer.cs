@@ -1643,10 +1643,10 @@ internal sealed class Tokenizer
 
             if (!TryReserveSyntax())
                 return;
-            var part = unquoted.TakeSource();
+            var part = unquoted.TakeSource(out var arithmetic);
             AddPart(new SourceWordPart(
                 quotedOperand ? WordPartKind.DoubleQuoted : WordPartKind.Unquoted, part.Source,
-                _scanContext.SyntaxMemory, _scanContext.ExtendedQuotesDisabled)
+                _scanContext.SyntaxMemory, _scanContext.ExtendedQuotesDisabled, arithmetic)
             {
                 IsBraceExpanded = braceExpanded,
                 RenderedLineAdjustment = renderedLineAdjustment,
@@ -1884,7 +1884,7 @@ internal sealed class Tokenizer
         if (_scanContext.TryGetCommandSubstitution(_input, start, out _))
             return false;
         var status = ArithmeticExpansionScanner.Scan(
-            _scanContext, _input, start, out var endIndex, out var expression, out _, out var bracketed,
+            _scanContext, _input, start, out var endIndex, out var expression, out var containsCommandSubstitution, out var bracketed,
             out var adjustment, out var error, trackRenderedLines: true, trackIncompleteDelimiter: TracksScriptDiagnostics);
         if (status == ShellScanStatus.NotFound)
         {
@@ -1902,7 +1902,7 @@ internal sealed class Tokenizer
 
         Position = endIndex + 1;
         renderedLineAdjustment += adjustment;
-        content.AppendExpansion(start, Position, bracketed ? "$["u8 : "$(("u8, expression, bracketed ? "]"u8 : "))"u8);
+        content.AppendArithmeticExpansion(start, Position, expression, bracketed, quoted, containsCommandSubstitution);
         return true;
     }
 
@@ -2084,9 +2084,9 @@ internal sealed class Tokenizer
 
             if (!TryReserveSyntax())
                 return;
-            var part = content.TakeSource();
+            var part = content.TakeSource(out var arithmetic);
             AddPart(new SourceWordPart(WordPartKind.DoubleQuoted, part.Source,
-                _scanContext.SyntaxMemory, _scanContext.ExtendedQuotesDisabled)
+                _scanContext.SyntaxMemory, _scanContext.ExtendedQuotesDisabled, arithmetic)
             {
                 RenderedLineAdjustment = renderedLineAdjustment,
                 ParameterSubscriptFailure = subscriptFailure,
@@ -2207,6 +2207,7 @@ internal sealed class Tokenizer
         private int _start;
         private int _length;
         private List<SpellingCapture>? _captures;
+        private SourceWordPart.ArithmeticReads _arithmetic;
         private bool _endsAtDecodedNul;
 
         public readonly int Length => _edited?.Length ?? _length;
@@ -2228,16 +2229,36 @@ internal sealed class Tokenizer
                 GetEdited().Append(source.AsSpan(start, length));
         }
 
-        public void AppendExpansion(int start, int end, ReadOnlySpan<byte> opening, SourceSpelling payload, ReadOnlySpan<byte> closing)
+        public void AppendArithmeticExpansion(int start, int end, SourceSpelling operand, bool bracketed, bool quoted,
+            bool containsCommandSubstitution)
+        {
+            var offset = Length;
+            if (!AppendExpansion(start, end, bracketed ? "$["u8 : "$(("u8, operand, bracketed ? "]"u8 : "))"u8))
+                return;
+
+            // Edited or comment-aware expansion boundaries are resolved against the finished part.
+            if (operand.Captures != null || context.SubstitutionFailure != SubstitutionSyntaxFailure.None
+                || (bracketed ? quoted && operand.Source.AsSpan().Contains((byte)'"')
+                    : ArithmeticExpansionScanner.HasPossibleExpansionComment(operand.Source.AsSpan())))
+                return;
+
+            var subshell = bracketed || !containsCommandSubstitution ? null
+                : ArithmeticExpansionScanner.ReadReachedArithmeticParentheses(context, source, start, end - 1,
+                    containsCommandSubstitution, authoredSpelling: false).Subshell;
+            _arithmetic.Add(new SourceWordPart.ScannedArithmetic(offset, Length - 1, operand.Source.Length, bracketed, subshell),
+                context.SyntaxMemory);
+        }
+
+        public bool AppendExpansion(int start, int end, ReadOnlySpan<byte> opening, SourceSpelling payload, ReadOnlySpan<byte> closing)
         {
             if (_endsAtDecodedNul)
-                return;
+                return false;
             payload.CopyCaptures(Length + opening.Length, ref _captures, context.SyntaxMemory);
             if (payload.EndsAtDecodedNul)
             {
                 GetEdited().Append(opening).Append(payload.Source.Bytes);
                 _endsAtDecodedNul = true;
-                return;
+                return false;
             }
             // The scanner already recognized the logical delimiters. Their exact
             // widths and the physical payload slice identify an unedited spelling.
@@ -2245,12 +2266,13 @@ internal sealed class Tokenizer
                 && source.Bytes.Slice(start + opening.Length, payload.Source.Length).Equals(payload.Source.Bytes))
             {
                 AppendSource(start, end - start);
-                return;
+                return true;
             }
             GetEdited().Append(opening).Append(payload.Source.Bytes).Append(closing);
+            return false;
         }
 
-        public SourceSpelling TakeSource()
+        public SourceSpelling TakeSource(out SourceWordPart.ArithmeticReads arithmetic)
         {
             var memory = context.SyntaxMemory;
             ReadOnlyMemory<byte> bytes;
@@ -2266,6 +2288,8 @@ internal sealed class Tokenizer
             _length = 0;
             var part = new SourceSpelling(ShellSource.FromBytes(bytes), _captures) { EndsAtDecodedNul = _endsAtDecodedNul };
             _captures = null;
+            arithmetic = _arithmetic;
+            _arithmetic = default;
             _endsAtDecodedNul = false;
             return part;
         }

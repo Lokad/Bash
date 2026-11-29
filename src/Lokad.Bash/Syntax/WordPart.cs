@@ -79,15 +79,83 @@ public sealed class SourceWordPart : WordPart
     /// <summary>The selected lexical span and its reached arithmetic or adjacent subshell.</summary>
     internal readonly record struct ArithmeticExpansion(int End, int RequiredEnd, ArithmeticSource? Operand, bool Bracketed,
         CommandSubstitutionSyntax.AdjacentSubshell? Subshell);
+
+    // Offsets in the word part being assembled. The final operand borrows its compact backing.
+    internal readonly record struct ScannedArithmetic(int Start, int End, int OperandLength, bool Bracketed,
+        CommandSubstitutionSyntax.AdjacentSubshell? Subshell);
+
+    internal struct ArithmeticReads
+    {
+        private ScannedArithmetic? _first;
+        private List<ScannedArithmetic>? _remaining;
+
+        internal void Add(ScannedArithmetic expansion, MemoryCapacity? memory)
+        {
+            if (_first == null)
+            {
+                _first = expansion;
+                return;
+            }
+            if (_remaining == null)
+            {
+                memory?.Grow(32);
+                _remaining = [];
+            }
+            memory?.PrepareListCapacity(_remaining, 1);
+            _remaining.Add(expansion);
+        }
+
+        internal readonly bool TryGet(int index, ref int next, out ScannedArithmetic expansion)
+        {
+            if (next == 0 && _first is { } first)
+            {
+                if (index < first.Start)
+                {
+                    expansion = default;
+                    return false;
+                }
+                next++;
+                if (first.Start == index)
+                {
+                    expansion = first;
+                    return true;
+                }
+            }
+            if (_remaining != null)
+            {
+                while (next <= _remaining.Count && _remaining[next - 1].Start < index)
+                    next++;
+                if (next <= _remaining.Count && _remaining[next - 1].Start == index)
+                {
+                    expansion = _remaining[next++ - 1];
+                    return true;
+                }
+            }
+            expansion = default;
+            return false;
+        }
+
+        internal readonly void Release(MemoryCapacity? memory)
+        {
+            if (memory != null && _remaining != null)
+                memory.Resize(memory.Bytes - 32 - MemoryCapacity.ArrayBackingBytes<ScannedArithmetic>(_remaining.Capacity));
+        }
+    }
+
     internal SourceWordPart(WordPartKind kind, ShellSource source, MemoryCapacity? memory)
         : this(kind, source, memory, extendedQuotesDisabled: false) { }
 
     internal SourceWordPart(WordPartKind kind, ShellSource source, MemoryCapacity? memory, bool extendedQuotesDisabled)
+        : this(kind, source, memory, extendedQuotesDisabled, default) { }
+
+    internal SourceWordPart(WordPartKind kind, ShellSource source, MemoryCapacity? memory, bool extendedQuotesDisabled,
+        ArithmeticReads scannedArithmetic)
         : base(kind)
     {
         Source = source;
         ExtendedQuotesDisabled = extendedQuotesDisabled;
-        _arithmetic = PrepareArithmetic(kind, source, memory, extendedQuotesDisabled);
+        try { _arithmetic = PrepareArithmetic(kind, source, memory, extendedQuotesDisabled, scannedArithmetic); }
+        finally { scannedArithmetic.Release(memory); }
     }
 
     private SourceWordPart(WordPartKind kind, ShellSource source,
@@ -133,17 +201,27 @@ public sealed class SourceWordPart : WordPart
     }
 
     private static IReadOnlyDictionary<int, ArithmeticExpansion> PrepareArithmetic(
-        WordPartKind kind, ShellSource source, MemoryCapacity? memory, bool extendedQuotesDisabled)
+        WordPartKind kind, ShellSource source, MemoryCapacity? memory, bool extendedQuotesDisabled,
+        ArithmeticReads scannedArithmetic)
     {
         Dictionary<int, ArithmeticExpansion>? result = null;
         var bytes = source.AsSpan();
-        for (var cursor = 0; cursor < bytes.Length;)
+        var cursor = 0;
+        var nextScanned = 0;
+        while (cursor < bytes.Length)
         {
             var dollar = bytes[cursor..].IndexOf((byte)'$');
             if (dollar < 0)
                 break;
             var index = cursor + dollar;
             cursor = index + 1;
+            if (scannedArithmetic.TryGet(index, ref nextScanned, out var scanned))
+            {
+                var operandStart = index + (scanned.Bracketed ? 2 : 3);
+                Store(index, scanned.End, source.Slice(operandStart, scanned.OperandLength), scanned.Bracketed,
+                    new ArithmeticExpansionScanner.ReachedParentheses(scanned.End, scanned.Subshell, false), invalidBracket: false);
+                continue;
+            }
             if (!ArithmeticExpansionScanner.HasPrefix(source, index))
                 continue;
             var context = new ShellScanContext { SyntaxMemory = memory, ExtendedQuotesDisabled = extendedQuotesDisabled };
@@ -151,15 +229,21 @@ public sealed class SourceWordPart : WordPart
                 out var spelling, out var containsCommandSubstitution, out var bracketed, out _, out _);
             if (status != ShellScanStatus.Complete)
                 continue;
-            memory?.Grow(256);
             var expression = spelling.Source;
             var reached = bracketed ? new ArithmeticExpansionScanner.ReachedParentheses(end, null, false)
                 : ArithmeticExpansionScanner.ReadReachedArithmeticParentheses(context, source, index, end, containsCommandSubstitution,
                     authoredSpelling: kind == WordPartKind.HereDocument);
-            var operand = (bracketed
-                ? kind == WordPartKind.DoubleQuoted
-                    && !ArithmeticExpansionScanner.TryPrepareDoubleQuotedBracketOperand(context, ref expression)
-                : reached.Missing || reached.Subshell != null)
+            var invalidBracket = bracketed && kind == WordPartKind.DoubleQuoted
+                && !ArithmeticExpansionScanner.TryPrepareDoubleQuotedBracketOperand(context, ref expression);
+            Store(index, end, expression, bracketed, reached, invalidBracket);
+        }
+        return result ?? NoArithmetic;
+
+        void Store(int index, int end, ShellSource expression, bool bracketed,
+            ArithmeticExpansionScanner.ReachedParentheses reached, bool invalidBracket)
+        {
+            memory?.Grow(256);
+            var operand = invalidBracket || reached.Missing || reached.Subshell != null
                 ? null
                 : new ArithmeticSource(expression, memory) { ExtendedQuotesDisabled = extendedQuotesDisabled };
             var requiredEnd = Math.Max(end, reached.End);
@@ -167,7 +251,6 @@ public sealed class SourceWordPart : WordPart
                 .Add(index, new ArithmeticExpansion(reached.End, requiredEnd, operand, bracketed, reached.Subshell));
             cursor = requiredEnd + 1;
         }
-        return result ?? NoArithmetic;
     }
 
     /// <summary>Gets unexpanded syntax without text conversion.</summary>
