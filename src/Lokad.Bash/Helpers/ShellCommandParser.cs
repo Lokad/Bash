@@ -236,7 +236,7 @@ public static class ShellCommandParser
                     return false;
                 case WordPartKind.Unquoted:
                 case WordPartKind.DoubleQuoted:
-                    if (ContainsNestedCommandSubstitutionOrMalformedExpansion(((SourceWordPart)part).Source))
+                    if (part is not SourceWordPart source || ContainsNestedCommandSubstitutionOrMalformedExpansion(source.Source))
                     {
                         result = "";
                         return false;

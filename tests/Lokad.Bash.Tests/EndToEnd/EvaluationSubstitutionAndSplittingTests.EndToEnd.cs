@@ -12,6 +12,41 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task QuotedShellIdentityFailurePrecedesEffectsInItsOwnQuote(bool prepared)
+    {
+        const string script = """
+            value=old
+            true || value="$$(quiet"
+            value="$(printf suppressed >&2)$$(open"
+            printf '<%s|%s>' "$?" "$value"
+            value="$(printf kept >&2)""$${open"
+            printf '<%s|%s>' "$?" "$value"
+            value="$$(if )"
+            printf '<%s|%s>' "$?" "$value"
+            value="$$(
+            open"
+            printf '<%s|%s>' "$?" "$value"
+            """;
+
+        await using var host = new TestHost();
+        using var owner = host.MemoryBudget.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<1|old><1|old><1|old><1|old>", host.StandardOutput.TextContent);
+        Assert.Equal("command substitution: line 4: unexpected EOF while looking for matching `\"'\n"
+            + "keptline 5: bad substitution: no closing `}' in \"$(printf kept 1>&2)\"\"$${open\"\n"
+            + "command substitution: line 8: syntax error near unexpected token `)'\n"
+            + "command substitution: line 8: `if )\"'\n"
+            + "command substitution: line 12: unexpected EOF while looking for matching `\"'\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task ShellIdentityLeavesBracketsToTheSurroundingWord(bool prepared)
     {
         const string script = """

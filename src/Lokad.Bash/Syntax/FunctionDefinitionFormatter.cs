@@ -845,6 +845,8 @@ internal static class FunctionDefinitionFormatter
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var part = parts[index];
+                if (part is QuotedExpansionFailureWordPart)
+                    continue;
                 var offset = index == firstPart ? firstOffset : 0;
                 var content = part.GetUnexpandedValue().Bytes.Span[offset..];
                 var quotedPart = part.IsDoubleQuoted;

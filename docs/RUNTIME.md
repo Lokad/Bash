@@ -207,6 +207,12 @@ parenthesized substitution's rendered spelling. Reached expansion reports the
 failure before setting up capture descriptors. Prepared top-level lists retain
 complete command-unit boundaries. Both execution paths use the same recovery
 policy and publish the failure status before resuming the next unit.
+With an authored double-quoted word, a parenthesis or brace after `$$` can
+require a substitution check against the lexical word's source extent.
+A failure belongs to that double-quoted section. Earlier sections and
+arguments keep their effects. Expansion reports the failure before the
+first capture in the affected section. Function display keeps the word's
+spelling so the next reader can make the same check.
 For modern arithmetic expansions, the reached word reader checks parentheses
 with comment handling before expanding the arithmetic operand. A missing
 closer uses the word-syntax failure path. During value expansion, effects from

@@ -300,7 +300,7 @@ internal static partial class WordExpansion
                 var lines = source.AsSpan(start, Math.Max(start, eof.ReadPosition) - start).Count((byte)'\n');
                 if (eof is { Delimiter: ')', AtOpeningDelimiter: false })
                     lines++;
-                await scope.Effects.ReportDecodedNulCaptureEofAsync(eof, lines, scope).ConfigureAwait(false);
+                await scope.Effects.ReportReachedCaptureEofAsync(eof, lines, scope).ConfigureAwait(false);
                 return true;
             }
         }
@@ -699,6 +699,14 @@ internal static partial class WordExpansion
         if (part is BraceExpansionFailureWordPart failure)
         {
             await scope.Effects.ReportBraceExpansionFailureAsync(failure.Message, scope).ConfigureAwait(false);
+            return;
+        }
+        if (part is QuotedExpansionFailureWordPart rejected)
+        {
+            if (rejected.Braced && rejected.Failure?.UnexpectedToken == null)
+                await ReportParameterWordSyntaxAsync(word, rejected.Source, missingBrace: true, scope).ConfigureAwait(false);
+            else
+                await scope.Effects.ReportQuotedCaptureFailureAsync(rejected.Failure, rejected.Source, scope).ConfigureAwait(false);
             return;
         }
 

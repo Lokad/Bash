@@ -499,7 +499,7 @@ internal sealed class ConditionalParser : IDisposable
             var wasQuoted = cursor.IsQuoted;
             var quotedLiteral = wasQuoted && !cursor.IsDoubleQuoted;
             var preceding = cursor.Position;
-            if (cursor.TryConsumeQuoteOrEscape())
+            if (cursor.TryConsumeShellIdentity() || cursor.TryConsumeQuoteOrEscape())
             {
                 if (!quotedLiteral)
                     IgnoreContinuations(preceding, cursor.Position);
@@ -527,9 +527,6 @@ internal sealed class ConditionalParser : IDisposable
             }
             switch (nested)
             {
-                case ShellNestedExpansionScan.Complete { Kind: ShellNestedExpansionKind.ShellIdentity }:
-                    IgnoreContinuations(preceding, cursor.Position);
-                    continue;
                 case ShellNestedExpansionScan.Complete: continue;
                 case ShellNestedExpansionScan.Invalid { Failure: { } failure }:
                     if (_failure == null)

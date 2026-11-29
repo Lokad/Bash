@@ -284,6 +284,17 @@ public sealed class SourceWordPart : WordPart
 
 internal enum DoubleQuoteBoundary : byte { None, Start, Continuation }
 
+/// <summary>A failed expansion check to report before entering its double-quoted section.</summary>
+internal sealed class QuotedExpansionFailureWordPart(ShellSource source, ParserFailure? failure, bool braced)
+    : WordPart(WordPartKind.Unquoted)
+{
+    internal ShellSource Source { get; } = source;
+    internal ParserFailure? Failure { get; } = failure;
+    internal bool Braced { get; } = braced;
+    public override string GetUtf8Text() => string.Empty;
+    public override ShellValue GetUnexpandedValue() => ShellValue.Empty;
+}
+
 /// <summary>A failed substitution in generated syntax, reported in expansion order.</summary>
 internal sealed class BraceExpansionFailureWordPart(ShellValue message) : WordPart(WordPartKind.Unquoted)
 {

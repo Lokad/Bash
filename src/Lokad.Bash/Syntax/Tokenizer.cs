@@ -1618,6 +1618,7 @@ internal sealed class Tokenizer
     private Word ReadWord(ReadOnlySpan<byte> span, int delimiterStart, ExpansionWordSyntax syntax, ShellQuoteKind outerQuote,
         ConditionalParser.OperandSpelling spelling)
     {
+        int? wordEnd = null;
         var parts = new List<WordPart>();
         var unquoted = new WordPartBuffer(_input, _scanContext);
         var quotedOperand = outerQuote == ShellQuoteKind.Double;
@@ -1786,7 +1787,8 @@ internal sealed class Tokenizer
                 if (current == (byte)'$' && dollarQuotes)
                     spelling.RecordLocalePrefix(Position, quoteContentStart - 1);
                 Position = quoteContentStart;
-                var quotedParts = ReadDoubleQuotedParts(span, syntax, spelling, quotedOperand, leadingDollar);
+                var quotedParts = ReadDoubleQuotedParts(span, syntax, spelling, quotedOperand, leadingDollar,
+                    delimiterStart, ref wordEnd);
                 if (!endsAtDecodedNul)
                 {
                     parts.AddRange(quotedParts);
@@ -2068,7 +2070,8 @@ internal sealed class Tokenizer
     /// Reads double-quoted text, preserving escaped-character provenance.
     /// </summary>
     private List<WordPart> ReadDoubleQuotedParts(ReadOnlySpan<byte> span, ExpansionWordSyntax syntax,
-        ConditionalParser.OperandSpelling spelling, bool inheritsQuotes, int leadingDollar)
+        ConditionalParser.OperandSpelling spelling, bool inheritsQuotes, int leadingDollar,
+        int delimiterStart, ref int? wordEnd)
     {
         var quoteStart = Position - 1;
         var quoteBounds = new QuotedWordBounds(Position, 0);
@@ -2079,6 +2082,8 @@ internal sealed class Tokenizer
         var expandedParameterQuoteSyntax = false;
         var endsAtDecodedNul = false;
         var literalQuotesEnd = 0;
+        var authoredQuote = !inheritsQuotes && syntax == ExpansionWordSyntax.Parameter;
+        QuotedExpansionFailureWordPart? deferredFailure = null;
         var content = new WordPartBuffer(_input, _scanContext);
         if (leadingDollar >= 0)
             content.AppendSource(leadingDollar, 1);
@@ -2128,7 +2133,42 @@ internal sealed class Tokenizer
             if (SkipCollectedHereDocuments())
                 continue;
             var current = span[Position];
-            if (current == (byte)'$' && TryReadShellIdentity(ref content, quoted: true, out var insideQuotesEnd))
+            if (authoredQuote && current == (byte)'$'
+                && ShellSourceCursor.TryMatchLogicalText(_input, _scanContext, Position, "$$", out var pairEnd))
+            {
+                var second = pairEnd - 1;
+                var braced = BracedParameterScanner.HasPrefix(_input, second);
+                if (deferredFailure == null && (braced || CommandSubstitutionScanner.HasPrefix(_input, second)))
+                {
+                    var end = wordEnd ??= ShellSourceCursor.FindWordEndInDoubleQuote(_scanContext, _input, pairEnd, delimiterStart);
+                    if (end >= pairEnd)
+                    {
+                        var source = _input.Slice(second, end - second);
+                        var extract = new ShellSourceCursor(source, 0, _scanContext);
+                        var preceding = (_scanContext.SubstitutionFailure, _scanContext.RejectedCaptureReads,
+                            _scanContext.LastRejectedCaptureRead);
+                        var nested = extract.SkipNestedExpansion(BracedParameterRecognition.All);
+                        (_scanContext.SubstitutionFailure, _scanContext.RejectedCaptureReads, _scanContext.LastRejectedCaptureRead) = preceding;
+                        if (nested is ShellNestedExpansionScan.Complete)
+                            literalQuotesEnd = Math.Max(literalQuotesEnd, second + extract.Position);
+                        else
+                        {
+                            if (!TryReserveSyntax())
+                                return parts;
+                            var failure = nested switch
+                            {
+                                ShellNestedExpansionScan.Incomplete incomplete => incomplete.Failure,
+                                ShellNestedExpansionScan.Invalid invalid => invalid.Failure,
+                                _ => null,
+                            };
+                            deferredFailure = new QuotedExpansionFailureWordPart(source, failure, braced);
+                        }
+                    }
+                }
+                AppendShellIdentity(ref content, pairEnd);
+                continue;
+            }
+            if (!authoredQuote && current == (byte)'$' && TryReadShellIdentity(ref content, quoted: true, out var insideQuotesEnd))
             {
                 literalQuotesEnd = Math.Max(literalQuotesEnd, insideQuotesEnd);
                 continue;
@@ -2148,6 +2188,8 @@ internal sealed class Tokenizer
                 }
                 Position++;
                 Flush(allowEmpty: true);
+                if (deferredFailure != null)
+                    parts.Insert(0, deferredFailure);
                 return parts;
             }
 
@@ -2253,10 +2295,15 @@ internal sealed class Tokenizer
             literalQuotesEnd = close + 1;
         }
         // Consume both dollars before the next byte can start another expansion.
-        word.AppendSource(Position, 1);
-        word.AppendSource(secondDollar, 1);
-        Position = end;
+        AppendShellIdentity(ref word, end);
         return true;
+    }
+
+    private void AppendShellIdentity(ref WordPartBuffer word, int end)
+    {
+        word.AppendSource(Position, 1);
+        word.AppendSource(end - 1, 1);
+        Position = end;
     }
 
     /// <summary>Tracks a contiguous source part until an edit requires independent assembly.</summary>

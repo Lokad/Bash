@@ -722,6 +722,51 @@ internal sealed class ShellSourceCursor
     internal static bool IsDoubleQuoteEscape(byte value) =>
         value is (byte)'$' or (byte)'`' or (byte)'"' or (byte)'\\' or (byte)'\n';
 
+    internal bool TryConsumeShellIdentity()
+    {
+        if (_quote is ShellQuoteKind.Single or ShellQuoteKind.AnsiC || Current != (byte)'$'
+            || !TryMatchLogicalText(_text, _context, Position, "$$", out var end))
+            return false;
+        Position = end;
+        return true;
+    }
+
+    /// <summary>Finds an authored word boundary starting just after a shell identity pair inside quotes.</summary>
+    internal static int FindWordEndInDoubleQuote(ShellScanContext context, ShellSource source, int position, int delimiterStart)
+    {
+        var cursor = new ShellSourceCursor(source, position, context) { _quote = ShellQuoteKind.Double };
+        var failure = context.SubstitutionFailure;
+        var rejected = context.RejectedCaptureReads;
+        var lastRejected = context.LastRejectedCaptureRead;
+        try
+        {
+            while (!cursor.IsAtEnd)
+            {
+                if (cursor.TrySkipReadAheadBodies())
+                    continue;
+                if (!cursor.IsQuoted && cursor.Position >= delimiterStart && Tokenizer.IsWordDelimiter(cursor.Current))
+                    break;
+                if (cursor.TryConsumeShellIdentity() || cursor.TryConsumeQuoteOrEscape())
+                    continue;
+                switch (cursor.SkipNestedExpansion(BracedParameterRecognition.All))
+                {
+                    case ShellNestedExpansionScan.Complete:
+                        continue;
+                    case ShellNestedExpansionScan.Incomplete or ShellNestedExpansionScan.Invalid:
+                        return -1;
+                }
+                cursor.Advance();
+            }
+            return cursor.IsQuoted ? -1 : cursor.Position;
+        }
+        finally
+        {
+            context.SubstitutionFailure = failure;
+            context.RejectedCaptureReads = rejected;
+            context.LastRejectedCaptureRead = lastRejected;
+        }
+    }
+
     /// <summary>Bounds late selector lookahead within adjacent double-quoted segments of one word.</summary>
     internal static int FindDoubleQuoteEnd(ShellScanContext context, ShellSource source, int position)
     {

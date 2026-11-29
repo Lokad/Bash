@@ -6539,16 +6539,49 @@ public sealed partial class Evaluation : IFileTester
     private bool UsesInheritedPipelineExitAction(ScopedEvaluation scope) =>
         IsDirectPipelineStageScope(scope) && _state.Traps?.HasInheritedPipelineExitAction == true;
 
-    internal Task ReportDecodedNulCaptureEofAsync(UnclosedDelimiter eof, int lines, ScopedEvaluation scope)
+    internal Task ReportReachedCaptureEofAsync(UnclosedDelimiter eof, int lines, ScopedEvaluation scope)
     {
-        if (_state.FatalExpansion.HasValue)
+        if (!TrySetReachedCaptureSyntaxFailure())
             return Task.CompletedTask;
-        var exitCode = _state.ErrexitEnabled ? 2 : 1;
-        SetFatalExpansionError(new ExpansionFailure(ExpansionFailureKind.CommandSubstitutionSyntax, exitCode));
-        _state.LastExitCode = exitCode;
         var line = Math.Max(1, scope.Context.Coordinates.Line) + lines + 1;
         return ReportUnclosedDelimiterAsync(eof, line, scope.Context.DiagnosticName,
             SyntaxDiagnosticOrigin.CommandSubstitution, SyntaxDiagnosticDetail.PrimaryOnly);
+    }
+
+    internal Task ReportQuotedCaptureFailureAsync(ParserFailure? failure, ShellSource source, ScopedEvaluation scope)
+    {
+        if (failure?.UnclosedDelimiter is { } delimiter)
+        {
+            var lines = 0;
+            if (ShellSourceCursor.TryMatchLogicalText(source.AsSpan(), 0, "$(", out var payloadStart)
+                && delimiter.ReadPosition >= payloadStart && delimiter.ReadPosition <= source.Length)
+            {
+                var payload = source.Slice(payloadStart, delimiter.ReadPosition - payloadStart);
+                var spelling = ShellSourceCursor.RemoveLineContinuations(payload, Memory.Workspace, LegacySubstitutionOrigin.Temporary);
+                lines = spelling.AsSpan().Count((byte)'\n');
+            }
+            return ReportReachedCaptureEofAsync(delimiter, lines, scope);
+        }
+        if (!TrySetReachedCaptureSyntaxFailure())
+            return Task.CompletedTask;
+        if (failure?.UnexpectedToken is { } token)
+        {
+            var line = GetCaptureDiagnosticLine(token, source.Bytes, scope.Context.Coordinates.Line);
+            var detail = _state.ErrexitEnabled ? SyntaxDiagnosticDetail.WithoutSourceLine : SyntaxDiagnosticDetail.Complete;
+            return ReportUnexpectedSyntaxAsync(TrimCaptureDiagnosticLine(token, source.Bytes), scope.Context.DiagnosticName,
+                SyntaxDiagnosticOrigin.CommandSubstitution, line, detail);
+        }
+        return ReportSyntaxErrorAsync(failure?.Error ?? new SyntaxError("Unterminated command substitution.", 0));
+    }
+
+    private bool TrySetReachedCaptureSyntaxFailure()
+    {
+        if (_state.FatalExpansion.HasValue)
+            return false;
+        var exitCode = _state.ErrexitEnabled ? 2 : 1;
+        SetFatalExpansionError(new ExpansionFailure(ExpansionFailureKind.CommandSubstitutionSyntax, exitCode));
+        _state.LastExitCode = exitCode;
+        return true;
     }
 
     internal async Task ReportCommandSubstitutionSyntaxAsync(SubstitutionSyntaxFailure failure,
