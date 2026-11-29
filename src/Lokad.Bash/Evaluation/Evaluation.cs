@@ -5408,9 +5408,11 @@ public sealed partial class Evaluation : IFileTester
 
         if (_state.CurrentRedirectionTable == null)
             throw new InvalidOperationException("Redirection setup requires an enclosing descriptor table.");
+        if (_state.HasOption(ShellOption.VarRedirClose))
+            persistence &= ~RedirectionPersistence.Allocations;
         // Setup before an expanded here-document can survive recovery in the same shell.
         var tracksReplacements = lifetime == RedirectionLifetime.Evaluation
-            || persistence == RedirectionPersistence.AllocationsAndMoves && !ReaderErrexitEnabled(scope)
+            || (persistence & RedirectionPersistence.Moves) != 0 && !ReaderErrexitEnabled(scope)
             && HasExpandableDocumentAfterFirstRedirection();
         var evaluation = new RedirectionEvaluation(redirections, CaptureDescriptorBindings().Fork(), origin,
             tracksReplacements, reportMoveRestorationFailure);

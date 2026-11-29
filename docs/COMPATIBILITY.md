@@ -948,13 +948,22 @@ during application, preserving any changes already applied. After `-`,
 
 `shopt` inspects and changes `cdable_vars`, `dotglob`, `execfail`, `extquote`, `failglob`, `globskipdots`, `globstar`,
 `inherit_errexit`, `localvar_inherit`, `nocaseglob`, `nocasematch`, `nullglob`,
-`patsub_replacement`, `promptvars`, `shift_verbose`, `sourcepath`, and `xpg_echo`.
+`patsub_replacement`, `promptvars`, `shift_verbose`, `sourcepath`,
+`varredir_close`, and `xpg_echo`.
 `-p` prints reusable settings and `-q` suppresses listing output.
 Named queries return status 1 if a selected option is off or unrecognized.
 `-s` and `-u` with names set and unset the reached options. Without names
 they list enabled and disabled options respectively. `-o` selects the
 `set` option namespace. That namespace exposes mutable `allexport`, `braceexpand`,
 `errexit`, `noexec`, `noglob`, `nounset`, `onecmd`, `verbose`, and `xtrace`, along with the fixed `pipefail` setting.
+
+`shopt -s varredir_close` gives `{name}` allocations the lifetime of the
+command that sets them up. The variable is assigned the selected descriptor
+number and later redirections on the command can use it. After cleanup the
+variable keeps its value, and an independently preserved alias can still use
+the underlying handle. Direct `exec` and `command exec` can preserve the
+redirections. The option defaults to off and is selected at redirection setup.
+Changes inside a function persist after `local -` restores saved options.
 
 `set -n` enables `noexec` after applying the reached builtin's options. Later
 commands skip execution, including expansion and redirection setup. Streamed

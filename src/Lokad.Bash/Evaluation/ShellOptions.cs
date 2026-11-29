@@ -38,7 +38,8 @@ internal enum ShellOption
     PromptVariables = 8388608,
     CdableVariables = 16777216,
     ExecFail = 33554432,
-    ExtendedQuotes = 67108864
+    ExtendedQuotes = 67108864,
+    VarRedirClose = 134217728
 }
 
 internal static class ShellOptions
@@ -87,6 +88,7 @@ internal static class ShellOptions
         new(ShellValue.FromText("promptvars"), ShellOption.PromptVariables),
         new(ShellValue.FromText("shift_verbose"), ShellOption.ShiftVerbose),
         new(ShellValue.FromText("sourcepath"), ShellOption.SourcePath),
+        new(ShellValue.FromText("varredir_close"), ShellOption.VarRedirClose),
         new(ShellValue.FromText("xpg_echo"), ShellOption.XpgEcho)
     ];
 

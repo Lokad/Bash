@@ -113,6 +113,61 @@ public sealed class DescriptorAllocationTests
     }
 
     [Theory]
+    [InlineData("printf during {fd}>out >&\"$fd\"", "during")]
+    [InlineData("{ shopt -u varredir_close; } {fd}>out", "")]
+    [InlineData("exec 7>out; printf during {fd}>&7- >&\"$fd\"; printf source >&7", "duringsource")]
+    public async Task VarRedirCloseUsesTheSettingReachedDuringAllocation(string command, string content)
+    {
+        await using var host = new TestHost();
+        var result = await host.RunAsync("shopt -s varredir_close\n" + command
+            + "\nprintf after >&\"$fd\"\nprintf '%s:%s' \"$?\" \"${fd:+assigned}\"",
+            CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("1:assigned", host.StandardOutput.TextContent);
+        Assert.Equal("line 3: \"$fd\": Bad file descriptor\n", host.StandardError.TextContent);
+        Assert.Equal(content, host.ReadFile("/out"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("exec", "after", "")]
+    [InlineData("command exec", "after", "")]
+    [InlineData("builtin exec", "", "line 3: \"$fd\": Bad file descriptor\n")]
+    public async Task ExecWrappersUseTheirExistingPreservationPolicyWithVarRedirClose(
+        string command, string content, string diagnostic)
+    {
+        await using var host = new TestHost();
+        var result = await host.RunAsync("shopt -s varredir_close\n" + command
+            + " {fd}>out\nprintf after >&\"$fd\"\nprintf '%s' \"${fd:+assigned}\"", CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("assigned", host.StandardOutput.TextContent);
+        Assert.Equal(diagnostic, host.StandardError.TextContent);
+        Assert.Equal(content, host.ReadFile("/out"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task VarRedirCloseRetiresTheHereStringReaderAfterTheFirstCommand()
+    {
+        const string script = """
+            shopt -s varredir_close
+            IFS= read -r first {fd}<<<alpha <&"$fd"
+            IFS= read -r after <&"$fd"
+            printf '%s:%s:%s' "$?" "$first" "${after-unset}"
+            """;
+        await using var host = new TestHost();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var result = await host.RunAsync(script, deadline.Token);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("1:alpha:unset", host.StandardOutput.TextContent);
+        Assert.Equal("line 3: \"$fd\": Bad file descriptor\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData(": {fd}<<<seed;")]
     [InlineData(": {fd}<<END\nseed\nEND\n")]
     [InlineData(": {fd}<<-END\n\tseed\n\tEND\n")]

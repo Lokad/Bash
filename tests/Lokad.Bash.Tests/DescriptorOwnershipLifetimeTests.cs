@@ -55,6 +55,40 @@ public sealed class DescriptorOwnershipLifetimeTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task VarRedirCloseReleasesTheHandleWhenItsLastBindingEnds(bool keepsAlias)
+    {
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new RecordingCloseHost { MemoryBudget = owner };
+        FileDescriptor[]? closedBeforeMarker = null;
+        host.BeforeWritableOpen = path =>
+        {
+            if (path.Path == "/marker") closedBeforeMarker = host.Closed.ToArray();
+        };
+        var command = keepsAlias ? "{ exec 7>&\"$fd\"; printf during >&\"$fd\"; } {fd}>out"
+            : "printf during {fd}>out >&\"$fd\"";
+        var aliasUse = keepsAlias ? "\nprintf alias >&7\nexec 7>&-" : "";
+        var script = Parser.Parse("shopt -s varredir_close\n" + command + "\n: >marker" + aliasUse);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        var result = await new Engine().RunAsync(new Eval(script), host, owner, deadline.Token);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(keepsAlias ? "duringalias" : "during", host.ReadFile("/out"));
+        Assert.Equal(2, host.Opened.Count);
+        var outHandle = host.Opened[0];
+        var marker = host.Opened[1];
+        Assert.Equal(keepsAlias ? [] : new[] { outHandle }, closedBeforeMarker);
+        Assert.Equal(keepsAlias ? new[] { marker, outHandle } : new[] { outHandle, marker }, host.Closed);
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Fact]
     public async Task NestedPersistenceClosesOnlyHandlesOwnedByTheCurrentSubshell()
     {

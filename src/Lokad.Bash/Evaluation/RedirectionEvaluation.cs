@@ -9,7 +9,8 @@ using Lokad.Bash.Syntax;
 
 namespace Lokad.Bash.Evaluation;
 
-internal enum RedirectionPersistence { None, Allocations, AllocationsAndMoves }
+[Flags]
+internal enum RedirectionPersistence { None = 0, Allocations = 1, Moves = 2, AllocationsAndMoves = Allocations | Moves }
 internal enum RedirectionOrigin { Command, IsolatedCommandless, IsolatedHostCommand, InputSubstitution }
 
 /// <summary>
@@ -77,7 +78,7 @@ internal sealed class RedirectionEvaluation
     /// </summary>
     public async Task EvaluateAsync(ScopedEvaluation scope, RedirectionPersistence persistence)
     {
-        var persistAllocations = persistence != RedirectionPersistence.None;
+        var persistAllocations = (persistence & RedirectionPersistence.Allocations) != 0;
         foreach (var redirection in _redirections)
         {
             if (scope.Effects.HasPendingExpansionError)
@@ -283,7 +284,7 @@ internal sealed class RedirectionEvaluation
                 .ConfigureAwait(false);
 
         var previouslyTouched = _touchedDescriptors.Contains(targetDescriptor);
-        var consumeSource = move && !allocate && persistence == RedirectionPersistence.AllocationsAndMoves
+        var consumeSource = move && !allocate && (persistence & RedirectionPersistence.Moves) != 0
             && _descriptorTable.Resolve(targetDescriptor).IsClosed && !_touchedDescriptors.Contains(sourceDescriptor);
         SetDescriptor(scope, targetDescriptor, sourceBinding);
         if (consumeSource)
@@ -302,7 +303,8 @@ internal sealed class RedirectionEvaluation
             SetDescriptor(scope, sourceDescriptor, DescriptorBinding.Closed);
         if (allocate)
             await BindAllocatedDescriptorAsync(scope, redirection.VariableName,
-                targetDescriptor, sourceBinding, previouslyTouched, persistence != RedirectionPersistence.None).ConfigureAwait(false);
+                targetDescriptor, sourceBinding, previouslyTouched, (persistence & RedirectionPersistence.Allocations) != 0)
+                .ConfigureAwait(false);
         return RedirectionOutcome.Success;
     }
 
