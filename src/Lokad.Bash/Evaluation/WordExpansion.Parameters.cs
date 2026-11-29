@@ -92,7 +92,8 @@ internal static partial class WordExpansion
         bool assignmentTildes,
         ShellSource segment,
         Word? originalWord,
-        ParameterClosure closure)
+        ParameterClosure closure,
+        ShellSource deferredDocumentEcho)
     {
         var parsed = ParseBracedParameterExpression(content);
         if (parsed.Kind is BracedParameterOperatorKind.Invalid or BracedParameterOperatorKind.IncompleteSubscript)
@@ -117,6 +118,8 @@ internal static partial class WordExpansion
         var parameter = await ReadParameterAsync().ConfigureAwait(false);
         if (!scope.CanExpand)
             return;
+        if (!deferredDocumentEcho.IsEmpty && scope.Effects.CanEchoCaptureSource)
+            await EchoScannedCaptureDocumentsAsync(deferredDocumentEcho, scanContext, scope).ConfigureAwait(false);
         if (closure != ParameterClosure.Closed)
         {
             await ReportParameterWordSyntaxAsync(originalWord, segment, closure == ParameterClosure.MissingAfterOperator, scope,

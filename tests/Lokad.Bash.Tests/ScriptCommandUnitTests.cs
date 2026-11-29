@@ -463,6 +463,35 @@ public sealed class ScriptCommandUnitTests
         }
     }
 
+    [Theory]
+    [InlineData("${array[$offset+FIRST]}", "<one><>", "\t1\n\tI\nran\n", "A")]
+    [InlineData("${#unknown[FIRST]}", "<0><>", "", null)]
+    [InlineData("${array[FIRST+1]:=new}", "<new><new>", "\t1\n\tI\nran\n\t1\n\tI\nran\n", "AA")]
+    [InlineData("${array[FIRST+SECOND]}", "<three><>", "\t1\n\tI\nran\n\t2\n\tJ\nran2\n", "AB")]
+    [InlineData("${array[FIRST-1]:-SECOND}", "<2><>",
+        "\t1\n\tI\nran\n\t2\n\tJ\n\t2\n\tJ\n\t2\n\tJ\nran2\n", "AB")]
+    public async Task VerboseDirectHereDocumentSelectorsEchoInEvaluationOrder(
+        string operand, string output, string echo, string? events)
+    {
+        const string First = "$(printf 'ran\\n' >&2; printf A >>events; read -r item <<-I\n\t1\n\tI\nprintf '%s' \"$item\")";
+        const string Second = "$(printf 'ran2\\n' >&2; printf B >>events; read -r item <<-J\n\t2\n\tJ\nprintf '%s' \"$item\")";
+        var script = "offset=0; array=([1]=one [3]=three)\nset -v; read -r line <<OUTER; set +v\n"
+            + operand.Replace("FIRST", First, StringComparison.Ordinal).Replace("SECOND", Second, StringComparison.Ordinal)
+            + "\nOUTER\nprintf '<%s><%s>' \"$line\" \"${array[2]}\"\n";
+        foreach (var prepared in new[] { false, true })
+        {
+            await using var host = new TestHost();
+            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+            Assert.Equal(0, status);
+            Assert.Equal(output, host.StandardOutput.TextContent);
+            Assert.Equal(echo, host.StandardError.TextContent);
+            Assert.Equal(events, host.FileExists("/events") ? host.ReadFile("/events") : null);
+            Assert.Equal(0, host.OpenFileCount);
+        }
+    }
+
     [Fact]
     public async Task VerboseReadsTheFullOffendingLineBeforeReportingSyntax()
     {

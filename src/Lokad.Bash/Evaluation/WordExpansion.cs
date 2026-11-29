@@ -52,7 +52,7 @@ internal static partial class WordExpansion
     private static Task<ShellValue> ExpandSubscriptAsync(
         ShellSource source, ScopedEvaluation scope, ExpansionPurpose purpose, bool allowLeadingTilde, ExpansionWordSyntax syntax) =>
         ExpandUnsplitValueAsync(
-            Tokenizer.ReadExpansionWord(source, syntax, ShellQuoteKind.None, scope.Effects.Memory.Workspace),
+            Tokenizer.ReadExpansionWord(source, syntax, ShellQuoteKind.None, CreateExpansionScanContext(scope)),
             scope, purpose, allowLeadingTilde ? TildeExpansion.Leading : TildeExpansion.None);
 
     private static async Task<ShellValue> ExpandUnsplitValueAsync(
@@ -490,7 +490,7 @@ internal static partial class WordExpansion
             {
                 var status = BracedParameterScanner.ScanExpansion(context, source, cursor.Position,
                     doubleQuoted: true, capturePayload: false,
-                    out var end, out _, out _, out var failure, out _);
+                    out var end, out _, out _, out var failure, out _, out _);
                 if (failure is ParameterSubscriptFailure.Direct or ParameterSubscriptFailure.Nested)
                     return failure;
                 if (status == BracedParameterScanStatus.Found)
@@ -1287,12 +1287,21 @@ internal static partial class WordExpansion
                 parameterScan.ReadArithmeticExpansionComments = checkArithmeticComments;
                 var parameterStatus = BracedParameterScanner.ScanExpansion(parameterScan, content, index,
                     quoteContext == ExpansionQuoteContext.DoubleQuoted, capturePayload: true,
-                    out var closingIndex, out var payload, out var parameterError, out var subscriptFailure, out var rejectedSelector);
+                    out var closingIndex, out var payload, out var parameterError, out var subscriptFailure,
+                    out var rejectedSelector, out var selectorRange);
                 parameterScan.ReadArithmeticExpansionComments = false;
+                var deferredDocumentEcho = ShellSource.Empty;
                 if (parameterStatus == BracedParameterScanStatus.Found
                     && !scope.PreserveCommandSubstitutionSpelling && scope.Effects.CanEchoCaptureSource)
-                    await EchoScannedCaptureDocumentsAsync(content.Slice(index, closingIndex - index + 1), parameterScan, scope)
-                        .ConfigureAwait(false);
+                {
+                    if (scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument && selectorRange is { } selector
+                        && HasDirectSelectorDocuments(content[selector], parameterScan, scope.Effects.CancellationToken))
+                        // The selector reads its captures before the rest of the parameter is prepared.
+                        deferredDocumentEcho = content[selector.End.Value..(closingIndex + 1)];
+                    else
+                        await EchoScannedCaptureDocumentsAsync(content[index..(closingIndex + 1)], parameterScan, scope)
+                            .ConfigureAwait(false);
+                }
                 if (parameterScan.MissingReachedArithmeticParenthesis)
                 {
                     await ReportMissingReachedParenthesisAsync().ConfigureAwait(false);
@@ -1389,7 +1398,7 @@ internal static partial class WordExpansion
                         globQuoted,
                         quoteContext,
                         inheritAssignmentTildes,
-                        content, originalWord, closure)
+                        content, originalWord, closure, deferredDocumentEcho)
                     .ConfigureAwait(false);
                 index = closingIndex;
                 continue;

@@ -143,7 +143,8 @@ internal static class BracedParameterScanner
         out ShellSource payload,
         out ParserFailure? error,
         out ParameterSubscriptFailure subscriptFailure,
-        out RejectedSelectorCapture rejectedSelector)
+        out RejectedSelectorCapture rejectedSelector,
+        out Range? selectorRange)
     {
         var edits = new ParameterSpellingEdits();
         var status = ScanCore(context, text, startIndex, out endIndex, out _, out payload, out _, out _, out error,
@@ -151,6 +152,7 @@ internal static class BracedParameterScanner
             doubleQuoted && context.ExtendedQuotesDisabled ? LexicalQuotes.RuntimeDoubleQuoted : LexicalQuotes.Preserve,
             ref edits);
         rejectedSelector = edits.RejectedSelector;
+        selectorRange = edits.SelectorRange;
         return status;
     }
 
@@ -349,6 +351,10 @@ internal static class BracedParameterScanner
                     }
 
                     endIndex = cursor.Position;
+                    if (phase == ScanPhase.Expansion && context.LegacyOrigin == LegacySubstitutionOrigin.HereDocument
+                        && openingBracket >= 0 && selectorEnd > openingBracket
+                        && lateSelectorEnd < 0)
+                        edits.SelectorRange = (openingBracket + 1)..(selectorEnd - 1);
                     if (selectorDepth != 0)
                         subscriptFailure = lengthForm ? ParameterSubscriptFailure.Length : ParameterSubscriptFailure.Direct;
                     if (capturePayload)
@@ -466,6 +472,7 @@ internal static class BracedParameterScanner
 
         internal readonly bool HasEdits => _edits != null;
         internal RejectedSelectorCapture RejectedSelector { get; set; }
+        internal Range? SelectorRange { get; set; }
         internal bool HasUnprotectedEdits { get; private set; }
         internal bool EndsAtDecodedNul { get; private set; }
         internal readonly IReadOnlyList<SpellingCapture>? Captures => _captures;

@@ -996,6 +996,9 @@ capture unexecuted. In an expanding here-document, a selected parameter
 operand echoes its authored capture documents during preparation.
 Parenthesized arithmetic also echoes during the reached operand read.
 Each echo uses the stderr mapping active at that point.
+Direct captures in bare array selectors echo through the reached
+selector reader before the enclosing parameter operand. Length queries
+that skip the selector leave these captures unread.
 
 `set -x` and `set -o xtrace` trace subsequent reached commands. The trace
 includes expanded arguments, assignment records and reached structured

@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Lokad.Bash.Syntax;
 
@@ -36,6 +38,28 @@ internal static partial class WordExpansion
             if (position < 0 || capture.Length > source.Length - position)
                 return;
             await scope.Effects.EchoCaptureDocumentsAsync(capture.Substitution).ConfigureAwait(false);
+            next = position + capture.Length;
+        }
+    }
+
+    private static bool HasDirectSelectorDocuments(ShellSource source, ShellScanContext scan, CancellationToken cancellationToken)
+    {
+        if (!scan.HasCommandSubstitutionLookahead)
+            return false;
+
+        var next = 0;
+        var hasDocument = false;
+        while (true)
+        {
+            var position = FunctionDefinitionFormatter.FindNextCapture(source, scan, next, readAheadOnly: false,
+                cancellationToken, out var capture);
+            var outsideCapture = source.AsSpan(next, (position < 0 ? source.Length : position) - next);
+            if (outsideCapture.ContainsAny("\"'\\`"u8) || outsideCapture.IndexOf("$("u8) >= 0
+                || outsideCapture.IndexOf("${"u8) >= 0 || outsideCapture.IndexOf("$["u8) >= 0)
+                return false;
+            if (position < 0)
+                return hasDocument;
+            hasDocument |= capture.Substitution is CommandSubstitutionSyntax.Parsed { Script.HasHereDocuments: true };
             next = position + capture.Length;
         }
     }
