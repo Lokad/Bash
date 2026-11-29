@@ -323,6 +323,42 @@ public sealed class ByteHereDocumentTests
     }
 
     [Theory]
+    [InlineData("${missing:-$\"ta\"g}", "word|", null)]
+    [InlineData("${missing:-\"$tag\"z}", "joined|", null)]
+    [InlineData("${missing:-$\"{\"tag\"}\"}", "word|", null)]
+    [InlineData("${missing:-$\"1\"2:$\"?\"}", "first2:1|", null)]
+    [InlineData("${missing:-$\"(printf generated; printf ran >effect)\"}", "generated|", "ran")]
+    [InlineData("${tag:+$\"(printf selected; printf ran >effect)\"}", "selected|", "ran")]
+    [InlineData("${tag:-$\"(printf skipped; printf ran >effect)\"}", "word|", null)]
+    [InlineData("${missing:-$\"((1+2))\":$\"[1+2]\"}", "3:3|", null)]
+    [InlineData("${missing:-\"$(printf '<%s>' \"a b\")\"}", "<a b>|", null)]
+    [InlineData("${missing:-\"a\\qb\":\\$\"ta\"g}", "aqb:$tag|", null)]
+    [InlineData("${missing:=$\"ta\"g}", "word|word", null)]
+    public async Task SelectedHereDocumentOperandRemovesQuotesBeforeRecognizingExpansions(
+        string operand, string expected, string? effect)
+    {
+        var source = "tag=word; tagz=joined; set -- first second\nfalse\n"
+            + "read -r line <<END\n" + operand + "\nEND\nprintf '%s|%s' \"$line\" \"$missing\"\n";
+        foreach (var prepared in new[] { false, true })
+        {
+            var governor = new MemoryGovernor(1024 * 1024);
+            using var owner = governor.CreateScope();
+            await using var host = new TestHost { MemoryBudget = owner };
+            var result = prepared
+                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+                : await host.RunAsync(source, CancellationToken.None);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(expected, host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.TextContent);
+            Assert.Equal(effect, host.FileExists("/effect") ? host.ReadFile("/effect") : null);
+            Assert.Equal(0, host.OpenFileCount);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task EarlierOperandEffectsSurviveFailedHereDocumentSetup(bool prepared)

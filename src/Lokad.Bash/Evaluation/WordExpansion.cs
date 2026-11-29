@@ -1618,7 +1618,7 @@ internal static partial class WordExpansion
         };
         if (word == null)
         {
-            await ExpandHereDocumentOperandAsync(expression, scope, builder).ConfigureAwait(false);
+            await ExpandHereDocumentOperandAsync(expression, scanContext, scope, builder).ConfigureAwait(false);
         }
         else
         {
@@ -1634,10 +1634,70 @@ internal static partial class WordExpansion
         return builder;
     }
 
-    private static Task ExpandHereDocumentOperandAsync(ShellSource expression, ScopedEvaluation scope, ExpandedWordBuilder builder) =>
-        ExpandSegmentAsync(expression, syntax: null, scope with { InTraceOperand = scope.InTracePrefix }, builder,
+    private static Task ExpandHereDocumentOperandAsync(ShellSource expression, ShellScanContext scanContext,
+        ScopedEvaluation scope, ExpandedWordBuilder builder)
+    {
+        if (scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument && expression.AsSpan().Contains((byte)'"')
+            && expression.AsSpan().ContainsAny("$\\"u8))
+            expression = RemoveQuotes(expression, scanContext, scope);
+        return ExpandSegmentAsync(expression, syntax: null, scope with { InTraceOperand = scope.InTracePrefix }, builder,
             allowWordSplitting: false, globQuoted: true, ExpansionQuoteContext.HereDocument, new WordPosition(0, 0),
             assignment: null, originalWord: null, SegmentReader.HereDocumentOperand, inheritAssignmentTildes: false);
+
+        static ShellSource RemoveQuotes(ShellSource source, ShellScanContext scanned, ScopedEvaluation scope)
+        {
+            ByteMemoryBuilder? projected = null;
+            ShellScanContext? lookahead = null;
+            var quoted = false;
+            var inBackticks = false;
+            var written = 0;
+            var bytes = source.AsSpan();
+            for (var index = 0; index < bytes.Length; index++)
+            {
+                scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+                var current = bytes[index];
+                if (current == (byte)'\\' && index + 1 < bytes.Length)
+                {
+                    if (quoted && !"$`\\\"\n"u8.Contains(bytes[index + 1]))
+                        RemoveByte(index);
+                    index += Utf8Text.FirstCharacterLength(bytes[(index + 1)..]);
+                }
+                else if (current == (byte)'`')
+                    inBackticks = !inBackticks;
+                else if (!inBackticks && current == (byte)'"')
+                {
+                    quoted = !quoted;
+                    RemoveByte(index);
+                }
+                else if (!inBackticks && current == (byte)'$'
+                    && (ShellSourceCursor.TryMatchLogicalText(bytes, index, "$(", out _)
+                        || ShellSourceCursor.TryMatchLogicalText(bytes, index, "${", out _)))
+                {
+                    // Keep the authored grammar and quotes inside a nested expansion.
+                    if (scanned.TryGetCommandSubstitution(source, index, out var capture))
+                        index += capture.Length - 1;
+                    else
+                    {
+                        lookahead ??= CreateExpansionScanContext(scope);
+                        var cursor = new ShellSourceCursor(source, index, lookahead);
+                        if (cursor.SkipNestedExpansion(BracedParameterRecognition.All) is ShellNestedExpansionScan.Complete)
+                            index = cursor.Position - 1;
+                    }
+                }
+            }
+            if (projected == null)
+                return source;
+            projected.Append(bytes[written..]);
+            return ShellSource.FromBytes(projected.ToMemory());
+
+            void RemoveByte(int index)
+            {
+                projected ??= new ByteMemoryBuilder(0, scope.Effects.Memory.Workspace);
+                projected.Append(source.AsSpan(written, index - written));
+                written = index + 1;
+            }
+        }
+    }
 
     private static ExpansionWordSyntax GetOperandSyntax(ExpansionPurpose purpose) => purpose switch
     {

@@ -448,7 +448,7 @@ internal static partial class WordExpansion
         {
             if (quoteContext == ExpansionQuoteContext.HereDocument)
             {
-                await ExpandHereDocumentOperandAsync(parsed.Word, scope, output)
+                await ExpandHereDocumentOperandAsync(parsed.Word, scanContext, scope, output)
                     .ConfigureAwait(false);
                 return;
             }

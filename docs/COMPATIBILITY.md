@@ -760,8 +760,10 @@ in the body join with spaces. Direct array value stars use the first IFS charact
 An at expansion anywhere in the body enables the final IFS split of exposed
 bytes, including separators in other expansions. Results are joined with spaces.
 Quoted values and literal source keep their protected bytes. Parameter default
-operands retain their here-document context, and assignment operands form their
-stored value before the enclosing body is split.
+and alternate operands remove embedded double quotes before scanning for
+expansions. Authored nested expansions retain their internal spelling, and
+the resulting bytes can form a new expansion. Assignment defaults use the
+same rules and form their stored value before the enclosing body is split.
 For unquoted delimiters, escaped LF is removed while collecting the body, before
 delimiter recognition. Continued lines can form a delimiter; a physical line that
 only resembles one inside continued data does not end the body. The `<<-` mode
