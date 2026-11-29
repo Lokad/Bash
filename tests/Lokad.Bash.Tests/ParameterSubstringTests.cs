@@ -1,9 +1,43 @@
+using Lokad.Bash.Memory;
+using Lokad.Bash.Syntax;
 using Lokad.Bash.Tests.EndToEnd;
 
 namespace Lokad.Bash.Tests;
 
 public sealed class ParameterSubstringTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OffsetReusesTheCaptureReadWhileLocatingTheLength(bool prepared)
+    {
+        var capture = "$(" + string.Concat(Enumerable.Repeat(":; ", 128)) + "printf 1)";
+        var lengthPeak = await MeasureBoundAsync("0:" + capture);
+        var offsetPeak = await MeasureBoundAsync(capture + ":1");
+
+        Assert.True(offsetPeak <= lengthPeak + 16 * 1024,
+            $"Offset peak {offsetPeak} exceeded length peak {lengthPeak} by more than 16 KiB.");
+
+        async Task<long> MeasureBoundAsync(string bound)
+        {
+            var script = "value=aaaaaa\nprintf '%s' \"${value:" + bound + "}\"\n";
+            var governor = new MemoryGovernor(1024 * 1024);
+            using var owner = governor.CreateScope();
+            await using var host = new TestHost { MemoryBudget = owner };
+            var result = prepared
+                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
+                : await host.RunAsync(script, CancellationToken.None);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal("a", host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.TextContent);
+            Assert.Equal(0, host.OpenFileCount);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return governor.PeakBytes;
+        }
+    }
+
     [Fact]
     public async Task ScalarLengthAndSlicesKeepCharacterBoundariesAcrossAsciiBlocks()
     {

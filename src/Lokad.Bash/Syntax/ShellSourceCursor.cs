@@ -1131,6 +1131,19 @@ internal sealed class ShellScanContext
 
     internal bool HasCommandSubstitutionLookahead => _commandSubstitutions is { Count: > 0 };
 
+    /// <summary>Moves completed lookahead and its syntax allowance to a fresh reader with the same parsing mode.</summary>
+    internal void TakeCommandSubstitutionLookahead(ShellScanContext scan)
+    {
+        if (!scan.HasCommandSubstitutionLookahead || scan.ParsingLimitExceeded || scan.LimitError != null
+            || scan.LegacyOrigin != LegacyOrigin || scan.ExtendedQuotesDisabled != ExtendedQuotesDisabled
+            || scan.SyntaxMemory != SyntaxMemory)
+            return;
+
+        _remainingSyntaxUnits = scan._remainingSyntaxUnits;
+        _commandSubstitutions = scan._commandSubstitutions;
+        scan._commandSubstitutions = null;
+    }
+
     internal bool TryScanLateSubscript(ShellSource source, int opening, int earlyBrace, out int closing)
     {
         if (!source.Bytes.Equals(_lateSubscriptSource.Bytes))

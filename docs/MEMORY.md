@@ -431,6 +431,9 @@ numeric reads, and refunds once the parser settles.
 Retained command lookahead includes the depth required by its tree. A nested
 subshell can use an already prepared tree within the same syntax owner when the
 receiving command and expansion depths have enough headroom.
+Substring offset expansion can consume captures already read while locating
+the length separator. The offset reader keeps their syntax allowance when
+the reader origin, quote mode and workspace match.
 Here-documents collected after a capture closes share the enclosing source's
 syntax owner. The reader admits its physical body ranges, buffered line positions
 and warnings before growing their backing lists. Streamed parsing releases the

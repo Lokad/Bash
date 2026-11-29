@@ -1499,6 +1499,7 @@ internal static partial class WordExpansion
                 var offsetSource = separator < 0 ? expression : expression[..separator];
                 DetachForBound(offsetSource, cancellationToken, ref borrowedBinding, ref source);
                 var offsetScan = CreateExpansionScanContext(scope, extendedQuotesDisabledAtRead);
+                offsetScan.TakeCommandSubstitutionLookahead(boundsScan);
                 var offset = await ExpandArithmeticOperandAsync(offsetSource, scope, arithmeticPurpose, name, offsetScan)
                     .ConfigureAwait(false);
                 if (offset is not { } selectedOffset)
