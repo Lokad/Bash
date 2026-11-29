@@ -3117,22 +3117,24 @@ public partial class EvaluationTests
     }
 
     [Fact]
-    public async Task Evaluation_DirsClearOption_ResetsStack()
+    public async Task Evaluation_DirsClearOption_RetainsOnlyCurrentDirectoryWithoutHostOperations()
     {
-        var script = Parser.Parse("pushd target; dirs -c; dirs");
+        var script = Parser.Parse("pushd target; dirs -c");
         var state = new Eval(script);
 
         var pushTests = await NextPathKindsAsync(state);
         pushTests.SetResult([PathKindResult(FilePathKind.Directory)]);
 
         var pushOutput = await NextWriteAsync(state);
+        Assert.Equal(2, state.DirectoryStackCount);
+        Assert.Equal("/target", Text(state.GetDirectoryStackEntry(0).Value.Bytes));
+        Assert.Equal("/", Text(state.GetDirectoryStackEntry(1).Value.Bytes));
         pushOutput.SetResult(DescriptorWriteResult.Open);
 
-        var dirsOutput = await NextWriteAsync(state);
-        Assert.Equal("/target\n", Text(dirsOutput.Content));
-        dirsOutput.SetResult(DescriptorWriteResult.Open);
-
         Assert.Null(await NextStepAsync(state));
+        Assert.Equal(0, state.LastExitCode);
+        Assert.Equal(1, state.DirectoryStackCount);
+        Assert.Equal("/target", Text(state.GetDirectoryStackEntry(0).Value.Bytes));
     }
 
     [Fact]
