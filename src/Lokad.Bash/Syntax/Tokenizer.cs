@@ -722,63 +722,16 @@ internal sealed class Tokenizer
 
     private ShellValue ReadNameSpelling(WordToken token, ShellSource text, string outputLimitError)
     {
-        var bytes = text.AsSpan();
-        if (bytes.IndexOf("$'"u8) < 0 && bytes.IndexOf("$\""u8) < 0)
+        if (!text.AsSpan().Contains((byte)'$')
+            || token.Word.Parts is [SourceWordPart { Kind: WordPartKind.Unquoted, SpellingCaptures: null } source]
+                && source.Source.Bytes.Equals(text.Bytes))
             return text.ToValue();
-
-        BoundedByteMemoryBuilder? output = null;
-        var nameCursor = new ShellSourceCursor(text, 0, new ShellScanContext { SyntaxMemory = _scanContext.SyntaxMemory });
-        var literalIndex = 0;
-        var unrenderedStart = 0;
-        while (!nameCursor.IsAtEnd)
-        {
-            var start = nameCursor.Position;
-            if (!nameCursor.IsQuoted && (nameCursor.Current == (byte)'\''
-                || bytes[start..].StartsWith("$'"u8)))
-            {
-                if (!nameCursor.TryReadQuotedLiteralSource(out _, out var kind))
-                {
-                    RecordError("Unterminated single-quoted string.", nameCursor.Position);
-                    return default;
-                }
-                while (literalIndex < token.Word.Parts.Count && token.Word.Parts[literalIndex].Kind != WordPartKind.SingleQuoted)
-                    literalIndex++;
-                var literal = token.Word.Parts[literalIndex++].GetUnexpandedValue();
-                // Names keep lexical quoting; arithmetic canonicalization treats ordinary apostrophes as data.
-                if (kind == ShellQuoteKind.AnsiC)
-                {
-                    output ??= _scanContext.CreateBoundedByteBuilder(0, ByteMemoryBuilder.MaxMemoryBuilderBytes - 1);
-                    if (!output.TryAppend(bytes[unrenderedStart..start])
-                        || !ShellArgumentEscaping.TryAppendLiteralSingleQuoted(output, literal.Bytes.Span))
-                        return NameLimitError();
-                    unrenderedStart = nameCursor.Position;
-                }
-                continue;
-            }
-
-            if (!nameCursor.IsQuoted && bytes[start..].StartsWith("$\""u8))
-            {
-                // The invariant locale retains the double-quoted word without its translation marker.
-                output ??= _scanContext.CreateBoundedByteBuilder(0, ByteMemoryBuilder.MaxMemoryBuilderBytes - 1);
-                if (!output.TryAppend(bytes[unrenderedStart..start]))
-                    return NameLimitError();
-                nameCursor.Advance();
-                unrenderedStart = nameCursor.Position;
-            }
-            if (!nameCursor.TryConsumeQuoteOrEscape()
-                && nameCursor.SkipNestedExpansion(BracedParameterRecognition.All) is not ShellNestedExpansionScan.Complete)
-                nameCursor.Advance();
-        }
-
-        if (output == null)
-            return text.ToValue();
-        return output.TryAppend(bytes[unrenderedStart..]) ? ShellValue.FromBytes(output.ToMemory()) : NameLimitError();
-
-        ShellValue NameLimitError()
-        {
-            RecordError(outputLimitError, token.Token.Source.Start.Value);
-            return default;
-        }
+        var output = _scanContext.CreateBoundedByteBuilder(0, ByteMemoryBuilder.MaxMemoryBuilderBytes - 1);
+        if (FunctionDefinitionFormatter.TryAppendWordDisplay(token.Word, output, _scanContext.SyntaxMemory?.Budget,
+                CancellationToken.None))
+            return ShellValue.FromBytes(output.ToMemory());
+        RecordError(outputLimitError, token.Token.Source.Start.Value);
+        return default;
     }
 
     /// <summary>

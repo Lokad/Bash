@@ -41,7 +41,7 @@ internal static class FunctionDefinitionFormatter
         CancellationToken cancellationToken, ShellScanContext? captures = null) =>
         TryAppend(new Step.Word(word), output, budget, Format.BraceSource, cancellationToken, captures: captures);
 
-    internal static bool TryAppendWordDisplay(Word word, IByteMemoryWriter output, IMemoryBudget budget,
+    internal static bool TryAppendWordDisplay(Word word, IByteMemoryWriter output, IMemoryBudget? budget,
         CancellationToken cancellationToken) =>
         TryAppend(new Step.Word(word), output, budget, Format.SubstitutionDiagnostic, cancellationToken);
 

@@ -1612,7 +1612,8 @@ consumes a closing `}` when reached and emits the low byte. An empty digit
 run emits NUL and ends the decoded value.
 
 With default `extquote` behavior, braced parameter operands decode
-authored ANSI-C literals during tokenization.
+authored ANSI-C literals during tokenization and retain locale-quoted
+operands as ordinary double-quoted text in the invariant locale.
 Unquoted operands and pattern operators preserve the decoded literal's quoting.
 Double-quoted defaults, alternates, assigning defaults and error operands use
 the decoded bytes as parameter syntax. A decoded delimiter can change the
@@ -1754,8 +1755,10 @@ The runtime does not import process environment variables or startup files.
 Both function-definition forms require a compound command body. In `function name`,
 the optional empty `()` header is distinguished from a subshell body beginning with
 `(`. Function-body redirections apply when the function is invoked.
-An outer locale quote in a function name uses invariant double-quote spelling
-in an invalid-name diagnostic and when listing an enclosing definition.
+Rejected names in function definitions and `for` headers retain the parsed word
+spelling. That spelling includes invariant double quotes for active locale
+quotes and the normal command layout for nested `$(...)`. Function listings
+use the same name spelling. Name diagnostics use the authored reader location.
 When listing a definition, parsed `$(...)` bodies use Bash's command layout.
 Newlines between commands and in literal data remain part of the spelling.
 Trailing comments and blank lines are omitted, and a here-document keeps the

@@ -233,6 +233,7 @@ internal static class BracedParameterScanner
                 includeBareCaptures: phase != ScanPhase.Expansion && lengthForm);
             var ignoredDelimiters = default(SubscriptDelimiterSpans);
             var doubleQuoted = quotes is LexicalQuotes.DoubleQuoted or LexicalQuotes.RuntimeDoubleQuoted;
+            var readsDollarQuotes = quotes is LexicalQuotes.Unquoted or LexicalQuotes.DoubleQuoted;
             var quotePattern = doubleQuoted &&
                 IsPatternOperator(text, nameEnd == nameStart ? ReadSpecialNameEnd(text, start) : nameEnd);
             var lateSelectorEnd = -1;
@@ -245,19 +246,22 @@ internal static class BracedParameterScanner
             {
                 if (cursor.TrySkipReadAheadBodies())
                     continue;
-                if (quotes is (LexicalQuotes.Unquoted or LexicalQuotes.DoubleQuoted)
-                    && selectorDepth == 0 && !cursor.IsQuoted && cursor.Current == (byte)'$'
-                    && ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), cursor.Position, "$'", out _))
+                if (readsDollarQuotes && selectorDepth == 0 && !cursor.IsQuoted && cursor.Current == (byte)'$')
                 {
                     var literalStart = cursor.Position;
-                    if (!cursor.TryReadQuotedLiteralSource(out var literal, out _))
-                        break;
-                    // Bash retains literal quoting in unquoted operands and in pattern operators.
-                    // Other double-quoted parameters receive decoded bytes as operand syntax.
-                    if (!context.ExtendedQuotesDisabled || quotes != LexicalQuotes.DoubleQuoted || quotePattern)
-                        edits.AddQuote(context, literalStart, cursor.Position, literal,
-                            protect: quotes != LexicalQuotes.DoubleQuoted || quotePattern);
-                    continue;
+                    var expandQuotes = !context.ExtendedQuotesDisabled || !doubleQuoted;
+                    if (ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), literalStart, "$'", out _))
+                    {
+                        if (!cursor.TryReadQuotedLiteralSource(out var literal, out _))
+                            break;
+                        // Bash retains literal quoting in unquoted operands and in pattern operators.
+                        // Other double-quoted parameters receive decoded bytes as operand syntax.
+                        if (expandQuotes || quotePattern)
+                            edits.AddQuote(context, literalStart, cursor.Position, literal, protect: !doubleQuoted || quotePattern);
+                        continue;
+                    }
+                    if (expandQuotes && ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), literalStart, "$\"", out var contentStart))
+                        edits.OmitLocalePrefix(context, literalStart, contentStart - 1);
                 }
                 if (cursor.TryConsumeQuoteOrEscape(quotes != LexicalQuotes.RuntimeDoubleQuoted || quotePattern || selectorDepth != 0))
                     continue;
@@ -545,6 +549,13 @@ internal static class BracedParameterScanner
             edits.Add(new Edit(start, end, value, protect, null, EndsAtDecodedNul: !protect && decodedNul));
             _hasQuoteEdits = true;
             HasUnprotectedEdits |= !protect;
+        }
+
+        internal void OmitLocalePrefix(ShellScanContext context, int start, int end)
+        {
+            // The invariant locale leaves the surrounding double quotes and their payload intact.
+            PrepareEdit(context).Add(new Edit(start, end, default, Protect: false, null, EndsAtDecodedNul: false));
+            _hasQuoteEdits = true;
         }
 
         internal void AddCapture(ShellScanContext context, int start, int end, CommandSubstitutionSyntax capture)
