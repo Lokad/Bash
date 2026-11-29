@@ -356,6 +356,10 @@ that produces no fields selects every character the operator considers.
 An explicitly quoted empty pattern or an empty aggregate field supplied
 as the pattern matches no characters.
 
+When an indirect nameref selects a missing array through `[@]` or `[*]`,
+the case operators and the `@U`, `@u`, `@L`, `@Q`, and `@E` transforms
+contribute empty text. Case operators still expand their pattern operand.
+
 A double-quoted word keeps an empty field from case conversion, replacement,
 pattern removal, escape transformation, or an in-range slice of an assigned scalar, even
 beside a fieldless `@` expansion. A plain unset parameter or an out-of-range

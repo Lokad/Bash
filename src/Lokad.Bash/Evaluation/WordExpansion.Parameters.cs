@@ -107,6 +107,7 @@ internal static partial class WordExpansion
         }
         var transform = parsed.Kind == BracedParameterOperatorKind.Transform && parsed.Word.Length == 1 ? parsed.Word[0] : (byte)0;
         var inspection = transform is (byte)'a' or (byte)'A' or (byte)'K' or (byte)'k';
+        var transformsValue = "QEUuL"u8.Contains(transform);
         var removesPattern = parsed.Kind is BracedParameterOperatorKind.RemovePrefixShortest
             or BracedParameterOperatorKind.RemovePrefixLongest or BracedParameterOperatorKind.RemoveSuffixShortest
             or BracedParameterOperatorKind.RemoveSuffixLongest;
@@ -871,6 +872,17 @@ internal static partial class WordExpansion
                 }
                 if (!useSelectedValue)
                 {
+                    var caseConversion = parsed.Kind is BracedParameterOperatorKind.UpperFirst or BracedParameterOperatorKind.UpperAll
+                        or BracedParameterOperatorKind.LowerFirst or BracedParameterOperatorKind.LowerAll;
+                    if (fromNameref && selectedBinding == null && selected.Reference is { IsAggregate: true } missingAggregate
+                        && (caseConversion || transform is (byte)'k' or (byte)'K' || transformsValue))
+                    {
+                        var fieldJoin = missingAggregate.Kind == VariableReferenceKind.At
+                            ? ParameterFieldJoin.IfsOrSpace : ParameterFieldJoin.Default;
+                        // A case operand is reached from the initial nameref even when the selected array is absent.
+                        return new ParameterValue(missingAggregate.Kind, [ShellValue.Empty], caseConversion, null, null)
+                            { FieldJoin = fieldJoin };
+                    }
                     var fieldKind = VariableReferenceKind.Name;
                     var isSet = initial.IsSet;
                     var declarationOnly = false;
@@ -878,13 +890,6 @@ internal static partial class WordExpansion
                     {
                         if (fromNameref)
                         {
-                            if (transform is (byte)'k' or (byte)'K' && inspected.IsAggregate && selectedBinding == null)
-                            {
-                                var fieldJoin = inspected.Kind == VariableReferenceKind.At
-                                    ? ParameterFieldJoin.IfsOrSpace : ParameterFieldJoin.Default;
-                                return new ParameterValue(inspected.Kind, [ShellValue.Empty], false, null, null)
-                                    { FieldJoin = fieldJoin };
-                            }
                             // The spelling remains available even when the selected declaration has no value.
                             declarationOnly = transform == 'A' && selectedBinding is { } variable
                                 && variable.Owner.IsUnassignedScalar(variable.Name);
@@ -1332,7 +1337,7 @@ internal static partial class WordExpansion
                     await EmitPromptFieldsAsync().ConfigureAwait(false);
                     return;
                 }
-                if (!"QEUuL"u8.Contains(transform))
+                if (!transformsValue)
                 {
                     await ReportInvalidTransformAsync().ConfigureAwait(false);
                     return;

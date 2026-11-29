@@ -481,6 +481,44 @@ public sealed class ParameterTransformTests
     }
 
     [Theory]
+    [InlineData("@")]
+    [InlineData("*")]
+    public async Task ValueTransformsEmitEmptyTextForAMissingIndirectNamerefAggregate(string selector)
+    {
+        var result = await EndToEndHarness.RunScriptAsync($$"""
+            set -u
+            declare -n ref='items[{{selector}}]'
+            show() { printf '<%s>' "$#"; for arg; do printf '[%s]' "$arg"; done; }
+            show "${!ref@U}"
+            show ${!ref@Q}
+            out=${!ref@E}
+            show "$out"
+            """, EndToEndHarness.BuildTree([]));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<1>[]<0><1>[]", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("@")]
+    [InlineData("*")]
+    public async Task CasePatternRunsForAMissingIndirectNamerefAggregate(string selector)
+    {
+        var result = await EndToEndHarness.RunScriptAsync($$"""
+            set -u
+            declare -n ref='items[{{selector}}]'
+            printf '[%s]' "left${!ref^^$(printf read >pattern; printf i)}right"
+            """, EndToEndHarness.BuildTree([]));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[leftright]", result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal("read", await EndToEndHarness.ReadFileAsync(result.Host, "/pattern"));
+        Assert.Equal(0, result.Host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("k")]
     [InlineData("K")]
     public async Task AnIndirectStarInspectionOfAnEmptyArrayReportsAnUnboundVariable(string transform)
