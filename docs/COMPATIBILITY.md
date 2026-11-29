@@ -946,7 +946,8 @@ followed by usage. It returns status 2 during validation or status 1
 during application, preserving any changes already applied. After `-`,
 `--`, or the first positional operand, `--help` is a positional argument.
 
-`shopt` inspects and changes `cdable_vars`, `dotglob`, `execfail`, `extquote`, `failglob`, `globskipdots`, `globstar`,
+`shopt` inspects and changes `assoc_expand_once`, `cdable_vars`, `dotglob`,
+`execfail`, `extquote`, `failglob`, `globskipdots`, `globstar`,
 `inherit_errexit`, `lastpipe`, `localvar_inherit`, `nocaseglob`, `nocasematch`, `nullglob`,
 `patsub_replacement`, `promptvars`, `shift_verbose`, `sourcepath`,
 `varredir_close`, and `xpg_echo`.
@@ -956,6 +957,15 @@ Named queries return status 1 if a selected option is off or unrecognized.
 they list enabled and disabled options respectively. `-o` selects the
 `set` option namespace. That namespace exposes mutable `allexport`, `braceexpand`,
 `errexit`, `noexec`, `noglob`, `nounset`, `onecmd`, `verbose`, and `xtrace`, along with the fixed `pipefail` setting.
+
+`shopt -s assoc_expand_once` treats associative subscripts in expanded
+`let`, `test -v`, `unset`, `printf -v`, and `read` operands as literal keys
+at lookup. Indexed subscripts retain arithmetic evaluation. Lexical
+`[[ -v ... ]]` selectors and prepared arithmetic syntax keep their usual
+expansion. A bare element nameref in `let` reads the stored associative
+key literally and expands its stored selector when selecting the write.
+The option defaults to off. Hosted launches accept `-O assoc_expand_once`
+and `+O assoc_expand_once`, and the exported `BASHOPTS` list can enable it.
 
 `shopt -s varredir_close` gives `{name}` allocations the lifetime of the
 command that sets them up. The variable is assigned the selected descriptor
@@ -2289,6 +2299,8 @@ again for the write. Increment and decrement have the same selection
 boundary. Simple assignments select the destination once. When ordinary
 word expansion resolves the subscript before `let` runs, both selections
 use the expanded spelling.
+Compound updates inside stored arithmetic expressions also select the
+associative key again, after the right-hand side.
 
 Associative arrays enumerate keys in ascending lexicographic order of unsigned
 bytes. Key and value aggregates follow that order, and value slices select

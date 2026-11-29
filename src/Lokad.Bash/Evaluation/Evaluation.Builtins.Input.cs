@@ -270,7 +270,8 @@ public sealed partial class Evaluation
         }
 
         bool TryParseTarget(ShellValue name, out VariableReference reference) =>
-            VariableReference.TryParse(ShellSource.FromBytes(name.Bytes), Memory, out reference)
+            VariableReference.TryParseBuiltinOperand(ShellSource.FromBytes(name.Bytes), Memory.Workspace,
+                AssocExpandOnceEnabled ? scope.Variables : null, out reference)
             && (reference.Kind == VariableReferenceKind.Name || !reference.Subscript.IsEmpty);
 
         Task<EvaluationResult> InvalidTargetAsync(ShellValue name) =>

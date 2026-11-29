@@ -40,7 +40,8 @@ internal enum ShellOption
     ExecFail = 33554432,
     ExtendedQuotes = 67108864,
     VarRedirClose = 134217728,
-    LastPipe = 268435456
+    LastPipe = 268435456,
+    AssocExpandOnce = 536870912
 }
 
 internal static class ShellOptions
@@ -73,6 +74,7 @@ internal static class ShellOptions
 
     private static readonly Entry[] BashOptions =
     [
+        new(ShellValue.FromText("assoc_expand_once"), ShellOption.AssocExpandOnce),
         new(ShellValue.FromText("cdable_vars"), ShellOption.CdableVariables),
         new(ShellValue.FromText("dotglob"), ShellOption.Dotglob),
         new(ShellValue.FromText("execfail"), ShellOption.ExecFail),

@@ -149,7 +149,8 @@ public sealed class TestEvaluation
                 case StepKind.VariableIsSet:
                 case StepKind.NamerefIsSet:
                     var kind = step.Kind == StepKind.VariableIsSet ? UnaryPredicateKind.VariableIsSet : UnaryPredicateKind.NamerefIsSet;
-                    value = await WordExpansion.TestVariableAsync(kind, _arguments[step.Value], scope)
+                    value = await WordExpansion.TestVariableAsync(kind, _arguments[step.Value], scope,
+                            literalAssociativeSubscript: scope.Effects.AssocExpandOnceEnabled)
                         .ConfigureAwait(false);
                     break;
                 case StepKind.Not:

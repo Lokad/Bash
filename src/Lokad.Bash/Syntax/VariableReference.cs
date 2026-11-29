@@ -70,12 +70,17 @@ internal readonly record struct VariableReference
         && reference is not { Kind: VariableReferenceKind.Element, Subscript.IsEmpty: true };
 
     internal static bool TryParseSource(ShellSource text, MemoryCapacity? memory, out VariableReference reference) =>
-        TryParseSource(text, memory, recognizeAnsiC: true, out reference);
+        TryParseSource(text, memory, recognizeAnsiC: true, literalAssociativeVariables: null, out reference);
 
     internal static bool TryParseExpandedOperand(ShellSource text, MemoryCapacity memory, out VariableReference reference) =>
-        TryParseSource(text, memory, recognizeAnsiC: false, out reference);
+        TryParseSource(text, memory, recognizeAnsiC: false, literalAssociativeVariables: null, out reference);
 
-    private static bool TryParseSource(ShellSource text, MemoryCapacity? memory, bool recognizeAnsiC, out VariableReference reference)
+    internal static bool TryParseBuiltinOperand(ShellSource text, MemoryCapacity memory, Variables? literalAssociativeVariables,
+        out VariableReference reference) =>
+        TryParseSource(text, memory, recognizeAnsiC: true, literalAssociativeVariables, out reference);
+
+    private static bool TryParseSource(ShellSource text, MemoryCapacity? memory, bool recognizeAnsiC,
+        Variables? literalAssociativeVariables, out VariableReference reference)
     {
         reference = default;
         var opening = text.AsSpan().IndexOf((byte)'[');
@@ -89,13 +94,21 @@ internal readonly record struct VariableReference
             return true;
         }
 
-        if (!VariableNames.IsValidVariableName(text.AsSpan(0, opening))
-            || !ArraySubscriptScanner.TryScan(new ShellScanContext { SyntaxMemory = memory }, text, opening, recognizeAnsiC, out var closing)
-            || closing != text.Length - 1)
+        var nameSource = text.Slice(0, opening);
+        if (!VariableNames.IsValidVariableName(nameSource.AsSpan()))
             return false;
 
+        BindingName? name = null;
+        if (literalAssociativeVariables != null)
+            name = (BindingName)nameSource.ToUtf8String();
+        var literal = name is { } selected && literalAssociativeVariables?.ResolvesAssociativeArray(selected) == true;
+        var complete = literal
+            ? ArraySubscriptScanner.TryScanLiteral(text, opening, out var closing)
+            : ArraySubscriptScanner.TryScan(new ShellScanContext { SyntaxMemory = memory }, text, opening, recognizeAnsiC, out closing);
+        if (!complete || closing != text.Length - 1)
+            return false;
         var subscript = text.Slice(opening + 1, closing - opening - 1);
-        reference = ForElement(text.Slice(0, opening).ToUtf8String(), subscript);
+        reference = ForElement(name ?? nameSource.ToUtf8String(), subscript);
         return true;
     }
 

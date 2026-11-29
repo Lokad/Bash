@@ -47,6 +47,15 @@ internal static class ArraySubscriptScanner
         out int closingBracketIndex) =>
         Scan(text, openingBracketIndex, out closingBracketIndex) == ShellScanStatus.Complete;
 
+    /// <summary>Finds the terminator of an already expanded, literal associative key.</summary>
+    internal static bool TryScanLiteral(ShellSource text, int openingBracketIndex, out int closingBracketIndex)
+    {
+        var keyStart = openingBracketIndex + 1;
+        var length = text.AsSpan()[keyStart..].IndexOf((byte)']');
+        closingBracketIndex = length < 0 ? text.Length : keyStart + length;
+        return length >= 0;
+    }
+
     internal static bool TryScan(
         ShellScanContext context,
         ShellSource text,

@@ -7,6 +7,48 @@ namespace Lokad.Bash.Tests.EndToEnd;
 public sealed class EvaluationVariableBuiltinsTestsEndToEnd
 {
     [Theory]
+    [InlineData("test -v 'values[$((i++))]'", "1:0:10:unset")]
+    [InlineData("[[ -v values[$((i++))] ]]", "0:1:10:unset")]
+    [InlineData("unset 'values[$((i++))]'", "0:0:10:unset")]
+    [InlineData("printf -v 'values[$((i++))]' %s 7", "0:0:10:7")]
+    [InlineData("read -r 'values[$((i++))]' <<<7", "0:0:10:7")]
+    public async Task AssocExpandOnceSelectsTheLiteralBuiltinKey(string command, string expected)
+    {
+        var result = await EvaluationTestHelper.RunAsync($$"""
+            shopt -s assoc_expand_once
+            declare -A values=([0]=10)
+            key='$((i++))'
+            i=0
+            {{command}}
+            printf '%s:%s:%s:%s' "$?" "$i" "${values[0]-unset}" "${values[$key]-unset}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("printf -v \"values[$key]\" %s 7", "7")]
+    [InlineData("read -r \"values[$key]\" <<<7", "7")]
+    [InlineData("unset \"values[$key]\"", "unset")]
+    public async Task AssocExpandOnceParsesQuoteBytesInABuiltinKey(string command, string expected)
+    {
+        var result = await EvaluationTestHelper.RunAsync($$"""
+            shopt -s assoc_expand_once
+            declare -A values=([0]=10)
+            key="x'y"
+            values[$key]=20
+            {{command}}
+            printf '%s:%s:%s' "$?" "${values[0]}" "${values[$key]-unset}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("0:10:" + expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
     [InlineData("name=kept; ")]
     [InlineData("")]
     public async Task UnsetLeavesTheNameUnassignedAndReportsSuccess(string setup)

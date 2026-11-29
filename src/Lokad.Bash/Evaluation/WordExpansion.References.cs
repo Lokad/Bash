@@ -300,7 +300,9 @@ internal static partial class WordExpansion
                 || variables.TryAssignResolvedArray(resolvedName, [], ArrayKind.Indexed, initializeReadonly: false), BindingName.Empty);
 
         var selector = projected.HasValue ? VariableReference.ForElement(resolvedName, reference.Subscript) : reference;
-        var target = await ResolveReferenceAsync(selector, ReferenceUse.Unset, scope, ExpansionPurpose.ArithmeticSource).ConfigureAwait(false);
+        var target = await ResolveReferenceAsync(selector, ReferenceUse.Unset, scope, ExpansionPurpose.ArithmeticSource,
+            null, variables, variables, null, ShellValue.Empty, authoredName: default, savedProjection: null,
+            literalAssociativeSubscript: scope.Effects.AssocExpandOnceEnabled).ConfigureAwait(false);
         // A nameref unset ignores an element-removal failure, while expansion failures still reach the reader.
         if (!scope.CanExpand || target == null)
             return new(kind == UnsetReferenceKind.Nameref && !scope.Effects.HasPendingExpansionError, BindingName.Empty);
@@ -547,7 +549,8 @@ internal static partial class WordExpansion
     internal static Task<ResolvedVariableReference?> ResolveReadReferenceAsync(VariableReference reference, ScopedEvaluation scope) =>
         ResolveReferenceAsync(reference, ReferenceUse.BindingRead, scope, ExpansionPurpose.ArithmeticSource);
 
-    internal static Task<bool> TestVariableAsync(UnaryPredicateKind predicate, ShellValue operand, ScopedEvaluation scope)
+    internal static Task<bool> TestVariableAsync(UnaryPredicateKind predicate, ShellValue operand, ScopedEvaluation scope,
+        bool literalAssociativeSubscript)
     {
         if (!scope.CanExpand)
             return Task.FromResult(false);
@@ -559,7 +562,7 @@ internal static partial class WordExpansion
         if (predicate == UnaryPredicateKind.NamerefIsSet)
             return Task.FromResult(reference.Kind == VariableReferenceKind.Name
                 && scope.Variables.IsNamerefSet(reference.Name));
-        return IsVariableSetAsync(reference, scope, null);
+        return IsVariableSetAsync(reference, scope, null, literalAssociativeSubscript);
     }
 
     /// <summary>Expands a lexical conditional selector once, then reads the selected location.</summary>
@@ -575,13 +578,14 @@ internal static partial class WordExpansion
             return false;
         scope.Effects.Memory.Charge(checked(4L * operandName.Bytes.Length));
         var reference = VariableReference.ForElement(operandName.ToUtf8String(), ShellSource.FromBytes(subscript.Bytes));
-        return await IsVariableSetAsync(reference, scope, new ExpandedArraySubscript(subscript, QuoteForArithmetic: false))
+        return await IsVariableSetAsync(reference, scope, new ExpandedArraySubscript(subscript, QuoteForArithmetic: false),
+                literalAssociativeSubscript: false)
             .ConfigureAwait(false);
     }
 
     /// <summary>Checks assignment presence, retaining element selectors until reached.</summary>
     private static async Task<bool> IsVariableSetAsync(
-        VariableReference reference, ScopedEvaluation scope, ExpandedArraySubscript? preparedSubscript)
+        VariableReference reference, ScopedEvaluation scope, ExpandedArraySubscript? preparedSubscript, bool literalAssociativeSubscript)
     {
         var variables = scope.Variables;
         if (reference.Kind == VariableReferenceKind.Name)
@@ -604,7 +608,8 @@ internal static partial class WordExpansion
                     : selected.Owner.Scalars.ContainsKey(selected.Name);
         }
         var element = await ResolveReferenceAsync(reference, ReferenceUse.Presence, scope, ExpansionPurpose.ArithmeticSource,
-                null, variables, variables, preparedSubscript, ShellValue.Empty)
+                null, variables, variables, preparedSubscript, ShellValue.Empty, authoredName: default, savedProjection: null,
+                literalAssociativeSubscript)
             .ConfigureAwait(false);
         return element != null && element.TryRead(variables, out _);
     }
@@ -612,13 +617,15 @@ internal static partial class WordExpansion
     /// <summary>Selects a builtin destination once, while expanding its selector in the active command scope.</summary>
     internal static Task<ResolvedVariableReference?> ResolveBuiltinReferenceAsync(
         VariableReference reference, ScopedEvaluation scope, Variables destination, Variables indexVariables) =>
-        ResolveBuiltinReferenceAsync(reference, scope, destination, indexVariables, ShellValue.Empty, authoredName: default);
+        ResolveBuiltinReferenceAsync(reference, scope, destination, indexVariables, ShellValue.Empty, authoredName: default,
+            literalAssociativeSubscript: false);
 
     internal static Task<ResolvedVariableReference?> ResolveBuiltinReferenceAsync(
         VariableReference reference, ScopedEvaluation scope, Variables destination, Variables indexVariables, ShellValue command,
-        BindingName authoredName) =>
+        BindingName authoredName, bool literalAssociativeSubscript) =>
         ResolveReferenceAsync(reference, ReferenceUse.BuiltinAssign, scope,
-            ExpansionPurpose.ArithmeticSource, null, destination, indexVariables, null, command, authoredName);
+            ExpansionPurpose.ArithmeticSource, null, destination, indexVariables, null, command, authoredName, savedProjection: null,
+            literalAssociativeSubscript);
 
     /// <summary>Separates array storage selection from the binding supplying negative-index bounds.</summary>
     internal static Task<ResolvedVariableReference?> ResolveDeclarationReferenceAsync(
@@ -679,7 +686,7 @@ internal static partial class WordExpansion
         ShellValue command,
         BindingName authoredName) =>
         ResolveReferenceAsync(reference, use, scope, arithmeticPurpose, compound, targetVariables, indexVariables,
-            preparedSubscript, command, authoredName, savedProjection: null);
+            preparedSubscript, command, authoredName, savedProjection: null, literalAssociativeSubscript: false);
 
     private static async Task<ResolvedVariableReference?> ResolveReferenceAsync(
         VariableReference reference,
@@ -692,7 +699,8 @@ internal static partial class WordExpansion
         ExpandedArraySubscript? preparedSubscript,
         ShellValue command,
         BindingName authoredName,
-        VariableBinding? savedProjection)
+        VariableBinding? savedProjection,
+        bool literalAssociativeSubscript)
     {
         if (!scope.CanExpand)
             return null;
@@ -914,6 +922,7 @@ internal static partial class WordExpansion
         var expanded = preparedSubscript is { } prepared ? prepared.Value
             : associative && compound is { } stagedKey
             ? stagedKey.Subscript
+            : associative && literalAssociativeSubscript ? selector.Subscript.ToValue()
             : await ExpandSubscriptAsync(selector.Subscript, scope, purpose,
                 allowLeadingTilde: associative && use == ReferenceUse.DirectAssign, syntax).ConfigureAwait(false);
         if (!scope.CanExpand)

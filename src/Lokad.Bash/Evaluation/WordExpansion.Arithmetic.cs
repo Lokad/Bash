@@ -236,8 +236,10 @@ internal static partial class WordExpansion
             }
             scope = scope with { Arithmetic = context with { Depth = context.Depth + 1, StoredExpression = storedExpression } };
             var referenceFailureReported = false;
+            var literalLetSelectors = assignOutput != null && scope.Effects.AssocExpandOnceEnabled;
             var result = await ArithmeticEvaluation.EvaluateAsync<ArithmeticTarget>(expression, BindAsync, WriteAsync,
-                scope.Effects.Memory.Workspace, scope.Effects.CancellationToken).ConfigureAwait(false);
+                scope.Effects.Memory.Workspace, scope.Effects.CancellationToken,
+                literalLetSelectors ? scope.Variables : null).ConfigureAwait(false);
             if (!scope.CanExpand)
                 return null;
             if (result.Error is not { } error)
@@ -311,8 +313,9 @@ internal static partial class WordExpansion
                 if (binding.Fallback == null && binding.Use == ArithmeticReferenceUse.Read)
                 {
                     var savedProjection = GetSavedOutputProjection(reference);
-                    // let consumes expanded words, so its associative subscript is still source at the write.
-                    var selectsAssociativeOutput = assignOutput != null && reference.Kind != VariableReferenceKind.Name
+                    // let words and stored arithmetic expressions select their associative output at the write.
+                    var selectsAssociativeOutput = (assignOutput != null || expression.IsStoredValue)
+                        && reference.Kind != VariableReferenceKind.Name
                         && binding.Location is ResolvedVariableReference.Associative;
                     if (savedProjection.HasValue || binding.Location == null || selectsAssociativeOutput
                         || reference.Kind == VariableReferenceKind.Name
@@ -449,7 +452,9 @@ internal static partial class WordExpansion
                 var target = await ResolveReferenceAsync(reference,
                     use == ArithmeticReferenceUse.Read ? ReferenceUse.ArithmeticRead : ReferenceUse.ArithmeticAssign,
                     scope, ExpansionPurpose.ArithmeticSource, null, scope.Variables, scope.Variables, selected.ExpandedSubscript,
-                    command, authoredName: default, savedProjection)
+                    command, authoredName: default, savedProjection,
+                    literalAssociativeSubscript: literalLetSelectors
+                        && (use == ArithmeticReferenceUse.Read || reference.Kind != VariableReferenceKind.Name))
                     .ConfigureAwait(false);
                 ArithmeticReferenceFallback? fallback = null;
                 if (target is { Name.IsEmpty: true })

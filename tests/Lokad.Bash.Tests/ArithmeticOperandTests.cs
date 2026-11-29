@@ -291,6 +291,7 @@ public sealed class ArithmeticOperandTests
     [InlineData("-A", "let \"values[$((i++))]+=7\"", "0:1:unset:17/20/30")]
     [InlineData("-A", "(( values[$((i++))]+=7 ))", "0:1:unset:17/20/30")]
     [InlineData("-a", "let 'values[$((i++))]+=7'", "0:1:unset:17/20/30")]
+    [InlineData("-A", "operand='values[$((i++))]+=7'; (( operand ))", "0:2:unset:10/17/30")]
     public async Task LetReselectsAnAssociativeElementForItsWrite(string arrayKind, string command, string expected)
     {
         var source = $$"""
@@ -317,6 +318,27 @@ public sealed class ArithmeticOperandTests
             owner.Dispose();
             Assert.Equal(0, governor.ReservedBytes);
         }
+    }
+
+    [Theory]
+    [InlineData("let 'values[$((i++))]+=7'", "0:10:27")]
+    [InlineData("declare -n ref='values[$((i++))]'; let 'ref+=7'", "1:27:20")]
+    [InlineData("key='x[y'; values[$key]=20; let \"values[$key]+=7\"", "0:10:27")]
+    public async Task AssocExpandOnceSelectsTheReachedArithmeticKey(string command, string expected)
+    {
+        var result = await EvaluationTestHelper.RunAsync($$"""
+            shopt -s assoc_expand_once
+            declare -A values=([0]=10)
+            key='$((i++))'
+            values[$key]=20
+            i=0
+            {{command}}
+            printf '%s:%s:%s' "$i" "${values[0]}" "${values[$key]}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
     }
 
     [Theory]

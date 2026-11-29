@@ -2103,6 +2103,10 @@ public sealed partial class Variables
         return TryResolveWholeName(name, out var resolved) ? resolved : BindingName.Empty;
     }
 
+    internal bool ResolvesAssociativeArray(BindingName name) =>
+        TryResolveBinding(name, selectOwner: null, out var binding) && binding.Reference.Kind == VariableReferenceKind.Name
+        && binding.Owner.AssociativeArrays.ContainsKey(binding.Name);
+
     /// <summary>Renders the raw binding, without following namerefs or changing attributes.</summary>
     /// <remarks>False leaves an incomplete row; the caller must discard it.</remarks>
     internal bool TryAppendVariable(BindingName name, ByteMemoryBuilder output, VariableDisplayStyle style)

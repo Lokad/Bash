@@ -5,6 +5,23 @@ public sealed class ChildShellLaunchTests
     private const string LaunchUsage = "Usage:\tbash [option] -c command [argument ...]\n\tbash [option] script-file [argument ...]\n";
 
     [Fact]
+    public async Task AssocExpandOnceUsesTheExistingStartupAndExportPaths()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            code='shopt -p assoc_expand_once'
+            bash -O assoc_expand_once -c "$code" child
+            bash +O assoc_expand_once -c "$code" child
+            shopt -s assoc_expand_once
+            export BASHOPTS
+            bash +O assoc_expand_once -c "$code" child
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("shopt -s assoc_expand_once\nshopt -u assoc_expand_once\nshopt -s assoc_expand_once\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
     public async Task HostedAllexportUsesTheReachedOptionAndImportsExportedSettings()
     {
         var result = await EvaluationTestHelper.RunAsync("""

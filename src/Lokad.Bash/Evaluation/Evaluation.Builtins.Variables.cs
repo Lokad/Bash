@@ -62,7 +62,8 @@ public sealed partial class Evaluation
                 && (commandVars.HasBinding(name) || context.FunctionContext?.IsLocal(name) == true);
             var directReference = default(VariableReference);
             var directSelector = canSelectElement && !literalBinding && nameValue.Bytes.Span.Contains((byte)'[')
-                && VariableReference.TryParse(ShellSource.FromBytes(nameValue.Bytes), Memory, out directReference)
+                && VariableReference.TryParseBuiltinOperand(ShellSource.FromBytes(nameValue.Bytes), Memory.Workspace,
+                    AssocExpandOnceEnabled ? commandVars : null, out directReference)
                 && directReference.Kind != VariableReferenceKind.Name && !directReference.Subscript.IsEmpty;
             var unsetName = directSelector ? directReference.Name : name;
             var mayFallBackToFunction = !variables && (!namerefs || !isIdentifier);
@@ -661,7 +662,9 @@ public sealed partial class Evaluation
             return await InvalidElementTargetAsync().ConfigureAwait(false);
         var target = await WordExpansion.ResolveBuiltinReferenceAsync(reference, scope, destination, binding.Owner,
             selectElementAfterExpansion ? command : ShellValue.Empty,
-            selectElementAfterExpansion ? sourceName : BindingName.Empty).ConfigureAwait(false);
+            selectElementAfterExpansion ? sourceName : BindingName.Empty,
+            literalAssociativeSubscript: kind is BuiltinAssignmentKind.Value or BuiltinAssignmentKind.Read
+                && AssocExpandOnceEnabled).ConfigureAwait(false);
         if (HasPendingExpansionError || !BuiltinDiagnosticsOpen || target == null || target.Name.IsEmpty)
             return BuiltinAssignmentResult.Failed;
         var recreatesBinding = target is WordExpansion.ResolvedVariableReference.Indexed { RecreatesBinding: true };

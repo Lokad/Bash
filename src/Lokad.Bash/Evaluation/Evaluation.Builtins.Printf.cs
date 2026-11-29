@@ -59,7 +59,8 @@ public sealed partial class Evaluation
                 outputVariable = operands[operandIndex];
             }
 
-            if (!VariableReference.TryParse(ShellSource.FromBytes(outputVariable.Bytes), Memory, out var reference)
+            if (!VariableReference.TryParseBuiltinOperand(ShellSource.FromBytes(outputVariable.Bytes), Memory.Workspace,
+                    AssocExpandOnceEnabled ? targetVars : null, out var reference)
                 || reference.Kind != VariableReferenceKind.Name && reference.Subscript.IsEmpty)
                 return await FinishInvalidInvocationAsync(
                     WriteInvalidIdentifierDiagnosticAsync(ShellValue.FromText("printf"), outputVariable,

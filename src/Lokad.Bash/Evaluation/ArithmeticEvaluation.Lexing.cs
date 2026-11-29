@@ -201,7 +201,8 @@ public static partial class ArithmeticEvaluation
         _ => null
     };
 
-    private static CachedReference ReadReferenceSyntax(ShellSource source, int start, int nameLength, MemoryCapacity? memory)
+    private static CachedReference ReadReferenceSyntax(ShellSource source, int start, int nameLength, MemoryCapacity? memory,
+        Variables? literalAssociativeVariables)
     {
         var name = ReadReferenceName(source, start, nameLength, memory);
         var reference = VariableReference.ForName(name);
@@ -209,7 +210,10 @@ public static partial class ArithmeticEvaluation
         if (end == source.Length || source.AsSpan()[end] != (byte)'[')
             return new CachedReference(reference, end, -1, false);
         var bracket = end;
-        if (!ArraySubscriptScanner.TryScan(new ShellScanContext { SyntaxMemory = memory }, source, bracket, out var closing))
+        var complete = literalAssociativeVariables?.ResolvesAssociativeArray(name) == true
+            ? ArraySubscriptScanner.TryScanLiteral(source, bracket, out var closing)
+            : ArraySubscriptScanner.TryScan(new ShellScanContext { SyntaxMemory = memory }, source, bracket, out closing);
+        if (!complete)
             return new CachedReference(reference, end, bracket, true);
         reference = VariableReference.ForElement(name, source.Slice(bracket + 1, closing - bracket - 1));
         return new CachedReference(reference, closing + 1, bracket, false);
@@ -285,7 +289,7 @@ public static partial class ArithmeticEvaluation
                 if (shape.Kind == ArithmeticTokenKind.Identifier)
                 {
                     memory?.Grow(256);
-                    var reference = ReadReferenceSyntax(source, index, shape.Length, memory);
+                    var reference = ReadReferenceSyntax(source, index, shape.Length, memory, literalAssociativeVariables: null);
                     next = reference.End;
                     (references ??= new()).Add(index, reference);
                     // No execution can pass a malformed reference. Avoid rescanning its

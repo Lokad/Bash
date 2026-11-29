@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Support `assoc_expand_once` for associative-array operands in `let`,
+  `test -v`, `unset`, `printf -v` and `read`.
 - Select the associative key again when `let` writes a compound update.
 - Preserve the published `BASHOPTS` value through function option restoration
   and implicit `dotglob` changes, and refresh it on named `shopt` updates.

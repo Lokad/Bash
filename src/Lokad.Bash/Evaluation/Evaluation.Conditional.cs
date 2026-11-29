@@ -134,7 +134,8 @@ public sealed partial class Evaluation
                     if (unary.Predicate.IsFilePredicate)
                         return await FileAsync(unary.Predicate.FileKind, operand, null).ConfigureAwait(false);
                     if (unary.Predicate.IsVariablePredicate)
-                        return await WordExpansion.TestVariableAsync(kind, operand, scope).ConfigureAwait(false) ? 0 : 1;
+                        return await WordExpansion.TestVariableAsync(kind, operand, scope, literalAssociativeSubscript: false)
+                            .ConfigureAwait(false) ? 0 : 1;
                     return kind switch
                     {
                         UnaryPredicateKind.OptionEnabled => IsOptionEnabled(operand.Bytes.Span, _state.EnabledOptions) ? 0 : 1,

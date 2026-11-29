@@ -144,7 +144,16 @@ public static partial class ArithmeticEvaluation
         Func<ArithmeticReference, TTarget, long, ValueTask<ArithmeticError?>> assignTarget,
         MemoryCapacity? memory,
         CancellationToken cancellationToken) =>
-        new Parser<TTarget>(expression, bindReference, assignTarget, memory, cancellationToken).EvaluateAsync();
+        EvaluateAsync(expression, bindReference, assignTarget, memory, cancellationToken, literalAssociativeVariables: null);
+
+    internal static ValueTask<ArithmeticResult> EvaluateAsync<TTarget>(
+        ArithmeticOperand expression,
+        Func<ArithmeticReference, ArithmeticReferenceUse, ValueTask<ArithmeticBinding<TTarget>>> bindReference,
+        Func<ArithmeticReference, TTarget, long, ValueTask<ArithmeticError?>> assignTarget,
+        MemoryCapacity? memory,
+        CancellationToken cancellationToken,
+        Variables? literalAssociativeVariables) =>
+        new Parser<TTarget>(expression, bindReference, assignTarget, memory, cancellationToken, literalAssociativeVariables).EvaluateAsync();
 
     /// <summary>Parses Bash integer constants modulo 2^64, without decoding byte-valued operands.</summary>
     internal static bool TryParseIntegerLiteral<T>(ReadOnlySpan<T> text, out long value) where T : IBinaryInteger<T> =>
@@ -256,6 +265,7 @@ public static partial class ArithmeticEvaluation
         private readonly Func<ArithmeticReference, TTarget, long, ValueTask<ArithmeticError?>> _assignTarget;
         private readonly CancellationToken _cancellationToken;
         private readonly MemoryCapacity? _memory;
+        private readonly Variables? _literalAssociativeVariables;
         private int _index;
         private int _lastTokenStart;
         private int _leadingNumberLength;
@@ -276,7 +286,8 @@ public static partial class ArithmeticEvaluation
             Func<ArithmeticReference, ArithmeticReferenceUse, ValueTask<ArithmeticBinding<TTarget>>> bindReference,
             Func<ArithmeticReference, TTarget, long, ValueTask<ArithmeticError?>> assignTarget,
             MemoryCapacity? memory,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            Variables? literalAssociativeVariables)
         {
             _operand = expression;
             _expression = expression.Value;
@@ -284,6 +295,7 @@ public static partial class ArithmeticEvaluation
             _assignTarget = assignTarget;
             _cancellationToken = cancellationToken;
             _memory = memory;
+            _literalAssociativeVariables = literalAssociativeVariables;
         }
 
         public async ValueTask<ArithmeticResult> EvaluateAsync()
@@ -998,7 +1010,7 @@ public static partial class ArithmeticEvaluation
                 return true;
             }
             if (!hasCached)
-                cached = ReadReferenceSyntax(source, _index, nameLength, _memory);
+                cached = ReadReferenceSyntax(source, _index, nameLength, _memory, _literalAssociativeVariables);
             ConsumeToken(cached.End - _index);
             if (cached.IsIncomplete)
             {

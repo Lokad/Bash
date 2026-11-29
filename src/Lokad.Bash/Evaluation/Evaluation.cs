@@ -290,6 +290,7 @@ public sealed partial class Evaluation : IFileTester
     internal bool AllexportEnabled => _state.HasOption(ShellOption.Allexport);
     internal bool IgnoreCaseInPatterns => _state.HasOption(ShellOption.NoCaseMatch);
     internal bool PatternReplacementExpandsMatch => _state.HasOption(ShellOption.PatsubReplacement);
+    internal bool AssocExpandOnceEnabled => _state.HasOption(ShellOption.AssocExpandOnce);
 
     /// <summary> Gets the last recorded exit code, if any. </summary>
     public int? LastExitCode => _callerPipelineStage == null ? _state.LastExitCode : _callerPipelineStage.Result?.ExitCode;
