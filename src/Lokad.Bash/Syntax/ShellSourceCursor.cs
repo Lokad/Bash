@@ -717,16 +717,20 @@ internal sealed class ShellSourceCursor
         {
             var status = _context.ReadArithmeticExpansionComments && TryMatchLogicalText(_text.AsSpan(), start, "$((", out _)
                 ? ArithmeticExpansionScanner.ScanReachedParentheses(_context, _text, start, out var endIndex,
-                    out var containsCommandSubstitution, out var renderedLineAdjustment, out var error)
+                    out var containsCommandSubstitution, out var documentReads, out var renderedLineAdjustment, out var error)
                 : ArithmeticExpansionScanner.ScanShape(_context, _text, start, out endIndex,
-                    out containsCommandSubstitution, out renderedLineAdjustment, out error, trackRenderedLines);
+                    out containsCommandSubstitution, out documentReads, out renderedLineAdjustment, out error, trackRenderedLines);
             if (status == ShellScanStatus.Complete)
             {
                 Position = endIndex + 1;
                 return new ShellNestedExpansionScan.Complete(
                     ShellNestedExpansionKind.Arithmetic,
                     containsCommandSubstitution,
-                    renderedLineAdjustment);
+                    renderedLineAdjustment)
+                {
+                    DocumentReads = IsDoubleQuoted && documentReads != SubscriptDocumentReads.None
+                        ? SubscriptDocumentReads.Delimiter : documentReads,
+                };
             }
             if (status != ShellScanStatus.NotFound)
                 return ToFailure(status, ShellNestedExpansionKind.Arithmetic, error);
@@ -745,6 +749,7 @@ internal sealed class ShellSourceCursor
                 out var endIndex,
                 out _,
                 out var containsCommandSubstitution,
+                out var containsHereDocuments,
                 out var renderedLineAdjustment,
                 out var error,
                 out var subscriptFailure,
@@ -764,7 +769,11 @@ internal sealed class ShellSourceCursor
             return new ShellNestedExpansionScan.Complete(
                 ShellNestedExpansionKind.Parameter,
                 containsCommandSubstitution,
-                renderedLineAdjustment) { ParameterSubscriptFailure = subscriptFailure, HasLateSubscript = hasLateSubscript };
+                renderedLineAdjustment)
+            {
+                ParameterSubscriptFailure = subscriptFailure, HasLateSubscript = hasLateSubscript,
+                DocumentReads = containsHereDocuments ? SubscriptDocumentReads.Delimiter : SubscriptDocumentReads.None,
+            };
         }
 
         if (CommandSubstitutionScanner.HasPrefix(_text, start))
@@ -792,7 +801,12 @@ internal sealed class ShellSourceCursor
             return new ShellNestedExpansionScan.Complete(
                 ShellNestedExpansionKind.Command,
                 ContainsCommandSubstitution: true,
-                renderedLineAdjustment);
+                renderedLineAdjustment)
+            {
+                DocumentReads = substitution is CommandSubstitutionSyntax.Parsed { Script.HasHereDocuments: true }
+                    ? IsDoubleQuoted ? SubscriptDocumentReads.Delimiter : SubscriptDocumentReads.Expansion
+                    : SubscriptDocumentReads.None,
+            };
         }
 
         return ShellNestedExpansionScan.NotFound.Instance;
@@ -1293,6 +1307,10 @@ internal enum ShellNestedExpansionKind
     Command,
 }
 
+/// <summary>Identifies the selector reader that first echoes a nested capture's documents.</summary>
+[Flags]
+internal enum SubscriptDocumentReads : byte { None = 0, Expansion = 1, Delimiter = 2 }
+
 /// <summary>Represents every outcome of scanning one nested shell expansion.</summary>
 internal abstract record ShellNestedExpansionScan
 {
@@ -1317,6 +1335,7 @@ internal abstract record ShellNestedExpansionScan
         bool ContainsCommandSubstitution,
         int RenderedLineAdjustment = 0) : ShellNestedExpansionScan
     {
+        internal SubscriptDocumentReads DocumentReads { get; init; }
         internal ParameterSubscriptFailure ParameterSubscriptFailure { get; init; }
         internal bool HasLateSubscript { get; init; }
     }

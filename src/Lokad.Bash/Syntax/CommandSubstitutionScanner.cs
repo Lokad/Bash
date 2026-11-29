@@ -68,7 +68,7 @@ internal static class CommandSubstitutionScanner
         out ShellSource payload)
     {
         var context = new ShellScanContext();
-        var arithmetic = ArithmeticExpansionScanner.ScanShape(context, text, startIndex, out _, out _, out _, out _);
+        var arithmetic = ArithmeticExpansionScanner.ScanShape(context, text, startIndex, out _, out _, out _, out _, out _);
         if (arithmetic != ShellScanStatus.NotFound)
         {
             endIndex = startIndex;

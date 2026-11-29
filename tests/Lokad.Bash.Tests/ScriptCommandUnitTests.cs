@@ -468,6 +468,7 @@ public sealed class ScriptCommandUnitTests
     [InlineData("${#unknown[FIRST]}", "<0><>", "", null)]
     [InlineData("${array[FIRST+1]:=new}", "<new><new>", "\t1\n\tI\nran\n\t1\n\tI\nran\n", "AA")]
     [InlineData("${array[FIRST+SECOND]}", "<three><>", "\t1\n\tI\nran\n\t2\n\tJ\nran2\n", "AB")]
+    [InlineData("${array[$[FIRST+SECOND]]}", "<three><>", "\t1\n\tI\nran\n\t2\n\tJ\nran2\n", "AB")]
     [InlineData("${array[FIRST-1]:-SECOND}", "<2><>",
         "\t1\n\tI\nran\n\t2\n\tJ\n\t2\n\tJ\n\t2\n\tJ\nran2\n", "AB")]
     public async Task VerboseDirectHereDocumentSelectorsEchoInEvaluationOrder(
@@ -503,8 +504,14 @@ public sealed class ScriptCommandUnitTests
         "1\nI\n2\nJ\n2\nJ\nranB\n", "B")]
     [InlineData(false, "read -r result <<<${array[FIRST+SECOND]}; printf '<%s>\\n' \"$result\"", "<three>\n",
         "1\nI\nranA\n2\nJ\nranB\n", "AB")]
+    [InlineData(true, "printf '<%s>\\n' \"${array[$[FIRST+SECOND]]}\"", "<three>\n",
+        "1\nI\n2\nJ\n1\nI\nranA\n2\nJ\nranB\n", "AB")]
+    [InlineData(true, "printf '<%s>\\n' \"${#unknown[\"0\"+FIRST]}\"", "<0>\n", "1\nI\n1\nI\n", null)]
+    [InlineData(false, "read -r result <<<${array[$((0))+FIRST]}; printf '<%s>\\n' \"$result\"", "<one>\n",
+        "1\nI\nranA\n", "A")]
+    [InlineData(false, "result=${#unknown[$[$[FIRST]+0]]}; printf '<%s>\\n' \"$result\"", "<0>\n", "", null)]
     public async Task VerboseBareSelectorsFollowTheWordReaders(
-        bool braceExpansion, string command, string output, string echo, string events)
+        bool braceExpansion, string command, string output, string echo, string? events)
     {
         const string First = "$(printf 'ranA\\n' >&2; printf A >>events; read -r item <<-I\n\t1\n\tI\nprintf '%s' \"$item\")";
         const string Second = "$(printf 'ranB\\n' >&2; printf B >>events; read -r item <<-J\n\t2\n\tJ\nprintf '%s' \"$item\")";
@@ -520,7 +527,7 @@ public sealed class ScriptCommandUnitTests
             Assert.Equal(0, status);
             Assert.Equal(output, host.StandardOutput.TextContent);
             Assert.Equal(echo, host.StandardError.TextContent);
-            Assert.Equal(events, host.ReadFile("/events"));
+            Assert.Equal(events, host.FileExists("/events") ? host.ReadFile("/events") : null);
             Assert.Equal(0, host.OpenFileCount);
         }
     }

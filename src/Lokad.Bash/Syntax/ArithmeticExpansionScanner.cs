@@ -79,6 +79,7 @@ internal static class ArithmeticExpansionScanner
             out endIndex,
             out expression,
             out containsCommandSubstitution,
+            out _,
             out bracketed,
             out _,
             out renderedLineAdjustment,
@@ -93,6 +94,7 @@ internal static class ArithmeticExpansionScanner
         int startIndex,
         out int endIndex,
         out bool containsCommandSubstitution,
+        out SubscriptDocumentReads documentReads,
         out int renderedLineAdjustment,
         out ParserFailure? error,
         bool trackRenderedLines = false) =>
@@ -103,6 +105,7 @@ internal static class ArithmeticExpansionScanner
             out endIndex,
             out _,
             out containsCommandSubstitution,
+            out documentReads,
             out _,
             out _,
             out renderedLineAdjustment,
@@ -124,7 +127,7 @@ internal static class ArithmeticExpansionScanner
         out ShellSource expression,
         out ParserFailure? error)
     {
-        var status = ScanCore(context, text, startIndex, out endIndex, out var spelling, out _, out _, out _, out _, out error,
+        var status = ScanCore(context, text, startIndex, out endIndex, out var spelling, out _, out _, out _, out _, out _, out error,
             captureExpression: true, form: ArithmeticForm.Command, trackRenderedLines: false, trackIncompleteDelimiter: false);
         expression = spelling.Source;
         return status;
@@ -134,7 +137,7 @@ internal static class ArithmeticExpansionScanner
         ShellScanContext context, ShellSource text, int startIndex,
         out int endIndex, out ShellSource expression, out ArithmeticForSeparators separators, out ParserFailure? error)
     {
-        var status = ScanCore(context, text, startIndex, out endIndex, out var spelling, out _, out _, out separators, out _, out error,
+        var status = ScanCore(context, text, startIndex, out endIndex, out var spelling, out _, out _, out _, out separators, out _, out error,
             captureExpression: true, form: ArithmeticForm.ForHeader, trackRenderedLines: false, trackIncompleteDelimiter: false);
         expression = spelling.Source;
         return status;
@@ -143,14 +146,15 @@ internal static class ArithmeticExpansionScanner
     /// <summary>Bounds adjacent subshell spelling after arithmetic selection and a failed body parse.</summary>
     internal static bool TryScanAdjacentSubshell(ShellScanContext context, ShellSource text, int startIndex,
         out int endIndex) =>
-        ScanCore(context, text, startIndex, out endIndex, out _, out _, out _, out _, out _, out _,
+        ScanCore(context, text, startIndex, out endIndex, out _, out _, out _, out _, out _, out _, out _,
             captureExpression: false, form: ArithmeticForm.AdjacentSubshell, trackRenderedLines: false,
             trackIncompleteDelimiter: false) == ShellScanStatus.Complete;
 
     // Reached readers can match parentheses without executing the command grammar.
     internal static ShellScanStatus ScanReachedParentheses(ShellScanContext context, ShellSource text, int startIndex,
-        out int endIndex, out bool containsCommandSubstitution, out int renderedLineAdjustment, out ParserFailure? error) =>
-        ScanCore(context, text, startIndex, out endIndex, out _, out containsCommandSubstitution, out _, out _,
+        out int endIndex, out bool containsCommandSubstitution, out SubscriptDocumentReads documentReads,
+        out int renderedLineAdjustment, out ParserFailure? error) =>
+        ScanCore(context, text, startIndex, out endIndex, out _, out containsCommandSubstitution, out documentReads, out _, out _,
             out renderedLineAdjustment, out error, captureExpression: false, form: ArithmeticForm.ReachedParentheses,
             trackRenderedLines: false, trackIncompleteDelimiter: true);
 
@@ -200,7 +204,7 @@ internal static class ArithmeticExpansionScanner
             return false;
 
         var context = new ShellScanContext { SyntaxMemory = memory, ReadArithmeticExpansionComments = true };
-        _ = ScanReachedParentheses(context, source[..end], start, out _, out _, out _, out _);
+        _ = ScanReachedParentheses(context, source[..end], start, out _, out _, out _, out _, out _);
         return context.MissingReachedArithmeticParenthesis;
     }
 
@@ -256,7 +260,7 @@ internal static class ArithmeticExpansionScanner
         MemoryCapacity? memory, out bool complete)
     {
         var context = new ShellScanContext { SyntaxMemory = memory, ReadArithmeticExpansionComments = true };
-        var status = ScanReachedParentheses(context, text, start, out var reachedEnd, out _, out _, out _);
+        var status = ScanReachedParentheses(context, text, start, out var reachedEnd, out _, out _, out _, out _);
         complete = status == ShellScanStatus.Complete;
         if (context.MissingReachedArithmeticParenthesis)
             return new ReachedParentheses(authoredEnd, null, true);
@@ -328,6 +332,7 @@ internal static class ArithmeticExpansionScanner
         out int endIndex,
         out SourceSpelling expression,
         out bool containsCommandSubstitution,
+        out SubscriptDocumentReads documentReads,
         out bool bracketed,
         out ArithmeticForSeparators separators,
         out int renderedLineAdjustment,
@@ -340,6 +345,7 @@ internal static class ArithmeticExpansionScanner
         endIndex = startIndex;
         expression = default;
         containsCommandSubstitution = false;
+        documentReads = SubscriptDocumentReads.None;
         bracketed = false;
         separators = default;
         renderedLineAdjustment = 0;
@@ -390,6 +396,9 @@ internal static class ArithmeticExpansionScanner
                 if (nestedResult is ShellNestedExpansionScan.Complete nested)
                 {
                     containsCommandSubstitution |= nested.ContainsCommandSubstitution;
+                    // Only parenthesized arithmetic rereads its captures as part of a selector's delimiters.
+                    if (nested.DocumentReads != SubscriptDocumentReads.None)
+                        documentReads |= bracketed ? nested.DocumentReads : SubscriptDocumentReads.Delimiter;
                     renderedLineAdjustment += nested.RenderedLineAdjustment;
                     continue;
                 }
@@ -522,7 +531,7 @@ internal static class ArithmeticExpansionScanner
                 try
                 {
                     context.ReadArithmeticExpansionComments = true;
-                    var status = ScanReachedParentheses(context, text, startIndex, out _, out _, out _, out failure);
+                    var status = ScanReachedParentheses(context, text, startIndex, out _, out _, out _, out _, out failure);
                     return status == ShellScanStatus.Complete ? ShellScanStatus.NotFound : status;
                 }
                 finally { context.ReadArithmeticExpansionComments = comments; }
