@@ -129,4 +129,6 @@ internal readonly record struct SpellingCapture(int Offset, int Length, CommandS
     internal CaptureDocumentRead DocumentRead { get; init; }
 }
 
-internal enum CaptureDocumentRead : byte { Ordinary, Selector, LengthSelector }
+internal enum CaptureDocumentRead : byte { Ordinary, Selector, QuotedSelector }
+
+internal readonly record struct SelectorDocumentSpelling(Range Selector, IReadOnlyList<Range>? Delimiters);

@@ -88,6 +88,9 @@ internal readonly record struct ScopedEvaluation(
     /// <summary>Source role of words read during expansion, including nested operands.</summary>
     internal LegacySubstitutionOrigin ExpansionOrigin { get; init; }
 
+    /// <summary>Enables the operand preparatory reads performed during selector expansion.</summary>
+    internal bool EchoSelectorOperands { get; init; }
+
     /// <summary>The trace prompt's word expansion has its own pipeline-status publication rules.</summary>
     internal bool InTracePrefix { get; init; }
     internal bool InTraceOperand { get; init; }

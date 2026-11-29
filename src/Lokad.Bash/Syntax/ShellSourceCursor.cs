@@ -77,6 +77,14 @@ internal sealed class ShellSourceCursor
         return true;
     }
 
+    internal bool TrySkipCommandSubstitutionLookahead()
+    {
+        if (Current is not ((byte)'$' or (byte)'`') || !_context.TryGetCommandSubstitution(_text, Position, out var cached))
+            return false;
+        Position += cached.Length;
+        return true;
+    }
+
     /// <summary>Skips consecutive backslash-LF pairs, retaining physical source offsets.</summary>
     public static int SkipLineContinuations(ReadOnlySpan<byte> source, int position)
     {
@@ -705,6 +713,14 @@ internal sealed class ShellSourceCursor
     internal ShellNestedExpansionScan SkipNestedExpansion(BracedParameterRecognition parameters, bool trackRenderedLines,
         bool resolveLateSubscripts, BracedParameterScanner.LexicalQuotes quotes, ref BracedParameterScanner.ParameterSpellingEdits edits)
     {
+        var selector = default(SubscriptDelimiterSpans);
+        return SkipNestedExpansion(parameters, trackRenderedLines, resolveLateSubscripts, quotes, ref edits, ref selector);
+    }
+
+    internal ShellNestedExpansionScan SkipNestedExpansion(BracedParameterRecognition parameters, bool trackRenderedLines,
+        bool resolveLateSubscripts, BracedParameterScanner.LexicalQuotes quotes, ref BracedParameterScanner.ParameterSpellingEdits edits,
+        ref SubscriptDelimiterSpans selector)
+    {
         if (_quote is ShellQuoteKind.Single or ShellQuoteKind.AnsiC)
             return ShellNestedExpansionScan.NotFound.Instance;
 
@@ -715,14 +731,21 @@ internal sealed class ShellSourceCursor
             && !(_context.ReadHereDocumentArithmeticDelimiters && TryMatchLogicalText(_text.AsSpan(), start, "$[", out _))
             && !_context.TryGetCommandSubstitution(_text, start, out _))
         {
+            // Within a selector, bracketed arithmetic leaves capture discovery to its contents.
+            var transparent = selector.Enabled && !IsDoubleQuoted && TryMatchLogicalText(_text.AsSpan(), start, "$[", out _);
+            var ignored = default(SubscriptDelimiterSpans);
+            ref var arithmeticSelector = ref (transparent ? ref selector : ref ignored);
             var status = _context.ReadArithmeticExpansionComments && TryMatchLogicalText(_text.AsSpan(), start, "$((", out _)
                 ? ArithmeticExpansionScanner.ScanReachedParentheses(_context, _text, start, out var endIndex,
                     out var containsCommandSubstitution, out var documentReads, out var renderedLineAdjustment, out var error)
                 : ArithmeticExpansionScanner.ScanShape(_context, _text, start, out endIndex,
-                    out containsCommandSubstitution, out documentReads, out renderedLineAdjustment, out error, trackRenderedLines);
+                    out containsCommandSubstitution, out documentReads, out renderedLineAdjustment, out error, trackRenderedLines,
+                    ref arithmeticSelector);
             if (status == ShellScanStatus.Complete)
             {
                 Position = endIndex + 1;
+                if (!transparent && documentReads != SubscriptDocumentReads.None)
+                    selector.Add(start..Position, _context.SyntaxMemory);
                 return new ShellNestedExpansionScan.Complete(
                     ShellNestedExpansionKind.Arithmetic,
                     containsCommandSubstitution,
@@ -749,7 +772,7 @@ internal sealed class ShellSourceCursor
                 out var endIndex,
                 out _,
                 out var containsCommandSubstitution,
-                out var containsHereDocuments,
+                out var documentReads,
                 out var renderedLineAdjustment,
                 out var error,
                 out var subscriptFailure,
@@ -766,13 +789,15 @@ internal sealed class ShellSourceCursor
             }
 
             Position = endIndex + 1;
+            if ((documentReads & SubscriptDocumentReads.Delimiter) != 0)
+                selector.Add(start..Position, _context.SyntaxMemory);
             return new ShellNestedExpansionScan.Complete(
                 ShellNestedExpansionKind.Parameter,
                 containsCommandSubstitution,
                 renderedLineAdjustment)
             {
                 ParameterSubscriptFailure = subscriptFailure, HasLateSubscript = hasLateSubscript,
-                DocumentReads = containsHereDocuments ? SubscriptDocumentReads.Delimiter : SubscriptDocumentReads.None,
+                DocumentReads = documentReads,
             };
         }
 
@@ -791,6 +816,9 @@ internal sealed class ShellSourceCursor
                     CommandSubstitutionScanner.KeepArithmeticOpeningAtEof(status, error, arithmeticOpening));
 
             Position = endIndex + 1;
+            var hasHereDocuments = substitution is CommandSubstitutionSyntax.Parsed { Script.HasHereDocuments: true };
+            if (hasHereDocuments && (IsDoubleQuoted || selector.IncludeBareCaptures))
+                selector.Add(start..Position, _context.SyntaxMemory);
             var renderedLineAdjustment = trackRenderedLines ? substitution switch
             {
                 CommandSubstitutionSyntax.Parsed { Script.RenderedLineBreaks: { } breaks } =>
@@ -803,7 +831,7 @@ internal sealed class ShellSourceCursor
                 ContainsCommandSubstitution: true,
                 renderedLineAdjustment)
             {
-                DocumentReads = substitution is CommandSubstitutionSyntax.Parsed { Script.HasHereDocuments: true }
+                DocumentReads = hasHereDocuments
                     ? IsDoubleQuoted ? SubscriptDocumentReads.Delimiter : SubscriptDocumentReads.Expansion
                     : SubscriptDocumentReads.None,
             };
@@ -887,6 +915,9 @@ internal sealed class ShellScanContext
     internal bool ReadPromptSubstitution { get; init; }
     internal bool ReadArithmeticExpansionComments { get; set; }
     internal bool ReadHereDocumentArithmeticDelimiters { get; set; }
+
+    /// <summary>Records operand captures for double-quote reads without changing their spelling.</summary>
+    internal bool RetainSelectorQuoteDocuments { get; set; }
     internal bool MissingReachedArithmeticParenthesis { get; set; }
     internal SubstitutionSyntaxFailure SubstitutionFailure { get; set; }
     internal int RejectedCaptureReads { get; set; }
@@ -1310,6 +1341,29 @@ internal enum ShellNestedExpansionKind
 /// <summary>Identifies the selector reader that first echoes a nested capture's documents.</summary>
 [Flags]
 internal enum SubscriptDocumentReads : byte { None = 0, Expansion = 1, Delimiter = 2 }
+
+/// <summary>Records disjoint spans read by selector delimiters in source order.</summary>
+internal struct SubscriptDelimiterSpans(bool enabled, bool includeBareCaptures)
+{
+    private List<Range>? _ranges;
+
+    internal readonly bool Enabled => enabled;
+    internal readonly bool IncludeBareCaptures => includeBareCaptures;
+    internal readonly IReadOnlyList<Range>? Ranges => _ranges;
+
+    internal void Add(Range range, MemoryCapacity? owner)
+    {
+        if (!Enabled)
+            return;
+        if (_ranges == null)
+        {
+            owner?.Grow(32);
+            _ranges = [];
+        }
+        owner?.PrepareListCapacity(_ranges, 1);
+        _ranges.Add(range);
+    }
+}
 
 /// <summary>Represents every outcome of scanning one nested shell expansion.</summary>
 internal abstract record ShellNestedExpansionScan

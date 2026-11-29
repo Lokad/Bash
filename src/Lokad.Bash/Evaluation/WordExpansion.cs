@@ -50,10 +50,13 @@ internal static partial class WordExpansion
         ExpandSubscriptAsync(source, scope, purpose, allowLeadingTilde, GetOperandSyntax(purpose));
 
     private static Task<ShellValue> ExpandSubscriptAsync(
-        ShellSource source, ScopedEvaluation scope, ExpansionPurpose purpose, bool allowLeadingTilde, ExpansionWordSyntax syntax) =>
-        ExpandUnsplitValueAsync(
-            Tokenizer.ReadExpansionWord(source, syntax, ShellQuoteKind.None, CreateExpansionScanContext(scope)),
+        ShellSource source, ScopedEvaluation scope, ExpansionPurpose purpose, bool allowLeadingTilde, ExpansionWordSyntax syntax)
+    {
+        var scan = CreateExpansionScanContext(scope);
+        scan.RetainSelectorQuoteDocuments = scope.EchoSelectorOperands;
+        return ExpandUnsplitValueAsync(Tokenizer.ReadExpansionWord(source, syntax, ShellQuoteKind.None, scan),
             scope, purpose, allowLeadingTilde ? TildeExpansion.Leading : TildeExpansion.None);
+    }
 
     private static async Task<ShellValue> ExpandUnsplitValueAsync(
         Word word, ScopedEvaluation scope, ExpansionPurpose purpose, TildeExpansion tildeExpansion)
@@ -489,7 +492,7 @@ internal static partial class WordExpansion
             if (BracedParameterScanner.HasPrefix(source, cursor.Position))
             {
                 var status = BracedParameterScanner.ScanExpansion(context, source, cursor.Position,
-                    doubleQuoted: true, capturePayload: false,
+                    doubleQuoted: true, capturePayload: false, retainSelectorDocuments: false,
                     out var end, out _, out _, out var failure, out _, out _);
                 if (failure is ParameterSubscriptFailure.Direct or ParameterSubscriptFailure.Nested)
                     return failure;
@@ -1132,10 +1135,19 @@ internal static partial class WordExpansion
                 };
                 var arithmeticScan = arithmetic == null && syntax is { ExtendedQuotesDisabled: true }
                     ? CreateExpansionScanContext(operandScope, extendedQuotesDisabledAtRead: true) : null;
-                var echoCaptureRead = !bracketed && scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument
-                    && !scope.PreserveCommandSubstitutionSpelling && scope.Effects.CanEchoCaptureSource;
+                var arithmeticDocumentRead = ArithmeticDocumentRead.None;
+                if (!scope.PreserveCommandSubstitutionSpelling && scope.Effects.CanEchoCaptureSource)
+                {
+                    if (bracketed && scope.EchoSelectorOperands)
+                        arithmeticDocumentRead = quoteContext == ExpansionQuoteContext.DoubleQuoted
+                            ? ArithmeticDocumentRead.Operand : ArithmeticDocumentRead.Delimiters;
+                    else if (!bracketed && scope.EchoSelectorOperands)
+                        arithmeticDocumentRead = ArithmeticDocumentRead.SelectorParentheses;
+                    else if (!bracketed && scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument)
+                        arithmeticDocumentRead = ArithmeticDocumentRead.Operand;
+                }
                 var result = await ExpandArithmeticOperandAsync(arithmeticSource, arithmetic, operandScope,
-                    ExpansionPurpose.ArithmeticSource, ShellValue.Empty, arithmeticScan, echoCaptureRead).ConfigureAwait(false);
+                    ExpansionPurpose.ArithmeticSource, ShellValue.Empty, arithmeticScan, arithmeticDocumentRead).ConfigureAwait(false);
                 if (result is { } number)
                     output.AppendIntegerExpansion(number, allowWordSplitting, globQuoted);
                 index = arithmeticEnd;
@@ -1285,18 +1297,23 @@ internal static partial class WordExpansion
                     checkArithmeticComments = ArithmeticExpansionScanner.HasPossibleExpansionComment(content.AsSpan());
                 }
                 parameterScan.ReadArithmeticExpansionComments = checkArithmeticComments;
+                var echoParameter = !scope.PreserveCommandSubstitutionSpelling && scope.Effects.CanEchoCaptureSource;
                 var parameterStatus = BracedParameterScanner.ScanExpansion(parameterScan, content, index,
                     quoteContext == ExpansionQuoteContext.DoubleQuoted, capturePayload: true,
+                    retainSelectorDocuments: echoParameter && reader != SegmentReader.TracePrefix,
                     out var closingIndex, out var payload, out var parameterError, out var subscriptFailure,
-                    out var rejectedSelector, out var selectorRange);
+                    out var rejectedSelector, out var selectorSpelling);
                 parameterScan.ReadArithmeticExpansionComments = false;
                 var deferredDocumentEcho = ShellSource.Empty;
-                if (parameterStatus == BracedParameterScanStatus.Found
-                    && !scope.PreserveCommandSubstitutionSpelling && scope.Effects.CanEchoCaptureSource)
+                IReadOnlyList<Range>? selectorDelimiters = null;
+                if (parameterStatus == BracedParameterScanStatus.Found && echoParameter)
                 {
-                    if (selectorRange is { } selector && reader != SegmentReader.TracePrefix)
+                    if (selectorSpelling is { } selector && parameterScan.SubstitutionFailure == SubstitutionSyntaxFailure.None)
+                    {
                         // The selector reads its captures before the rest of the parameter is prepared.
-                        deferredDocumentEcho = content[selector.End.Value..(closingIndex + 1)];
+                        deferredDocumentEcho = content[selector.Selector.End.Value..(closingIndex + 1)];
+                        selectorDelimiters = selector.Delimiters;
+                    }
                     else
                         await EchoScannedCaptureDocumentsAsync(content[index..(closingIndex + 1)], parameterScan, scope)
                             .ConfigureAwait(false);
@@ -1397,7 +1414,7 @@ internal static partial class WordExpansion
                         globQuoted,
                         quoteContext,
                         inheritAssignmentTildes,
-                        content, originalWord, closure, deferredDocumentEcho)
+                        content, originalWord, closure, deferredDocumentEcho, selectorDelimiters)
                     .ConfigureAwait(false);
                 index = closingIndex;
                 continue;
@@ -1484,14 +1501,14 @@ internal static partial class WordExpansion
     private static Task<long?> ExpandArithmeticOperandAsync(
         ShellSource expression, ScopedEvaluation scope, ExpansionPurpose purpose, ShellValue command,
         ShellScanContext? scanContext) =>
-        ExpandArithmeticOperandAsync(expression, null, scope, purpose, command, scanContext, echoCaptureRead: false);
+        ExpandArithmeticOperandAsync(expression, null, scope, purpose, command, scanContext, ArithmeticDocumentRead.None);
 
     private static async Task<long?> ExpandArithmeticOperandAsync(
         ShellSource expression, ArithmeticSource? syntax, ScopedEvaluation scope, ExpansionPurpose purpose,
-        ShellValue command, ShellScanContext? scanContext, bool echoCaptureRead)
+        ShellValue command, ShellScanContext? scanContext, ArithmeticDocumentRead documentRead)
     {
         var preparation = scope with { InTraceOperand = scope.InTracePrefix };
-        var operand = await PrepareArithmeticAsync(expression, syntax, preparation, purpose, scanContext, echoCaptureRead)
+        var operand = await PrepareArithmeticAsync(expression, syntax, preparation, purpose, scanContext, documentRead)
             .ConfigureAwait(false);
         return operand == null ? null : await EvaluateArithmeticAsync(operand, scope, ArithmeticFailureMode.Expansion, command)
             .ConfigureAwait(false);
@@ -1601,7 +1618,8 @@ internal static partial class WordExpansion
 
         var hereDocument = quoteContext == ExpansionQuoteContext.HereDocument;
         var inheritedQuotes = quoteContext != ExpansionQuoteContext.Unquoted;
-        if (inheritedQuotes && (!hereDocument || scope.ExpansionOrigin != LegacySubstitutionOrigin.HereDocument)
+        if ((inheritedQuotes || scope.EchoSelectorOperands && purpose is ExpansionPurpose.Arithmetic or ExpansionPurpose.ArithmeticSource)
+            && (!hereDocument || scope.ExpansionOrigin != LegacySubstitutionOrigin.HereDocument)
             && !scope.PreserveCommandSubstitutionSpelling && scope.Effects.CanEchoCaptureSource)
             await EchoScannedCaptureDocumentsAsync(expression, scanContext, scope).ConfigureAwait(false);
         var word = hereDocument ? null

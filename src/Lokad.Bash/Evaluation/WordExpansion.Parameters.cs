@@ -93,7 +93,8 @@ internal static partial class WordExpansion
         ShellSource segment,
         Word? originalWord,
         ParameterClosure closure,
-        ShellSource deferredDocumentEcho)
+        ShellSource deferredDocumentEcho,
+        IReadOnlyList<Range>? selectorDelimiters)
     {
         var parsed = ParseBracedParameterExpression(content);
         if (parsed.Kind is BracedParameterOperatorKind.Invalid or BracedParameterOperatorKind.IncompleteSubscript)
@@ -113,13 +114,36 @@ internal static partial class WordExpansion
         var arithmeticPurpose = output.Purpose == ExpansionPurpose.ArithmeticSource
             && quoteContext == ExpansionQuoteContext.Unquoted
                 ? ExpansionPurpose.ArithmeticSource : ExpansionPurpose.Arithmetic;
+        var selectionScope = selectorDelimiters != null ? scope with { EchoSelectorOperands = true } : scope;
+        var selectorCaptures = ReadSelectorCaptures();
         ShellSource? indirectName = null;
         ParameterValue? initialRemovalValue = null;
+        if (selectorDelimiters != null)
+        {
+            // The name extraction and array-reference checks revisit the selector before selection.
+            var visits = parsed.Modifier switch
+            {
+                ParameterModifier.Length => 4,
+                ParameterModifier.Indirect => 7,
+                _ => 5,
+            };
+            await EchoSelectorDelimitersAsync(visits).ConfigureAwait(false);
+        }
         var parameter = await ReadParameterAsync().ConfigureAwait(false);
         if (!scope.CanExpand)
             return;
+        // The later reference checks run before the operator word is read.
+        if (selectorDelimiters != null && parsed.Modifier == ParameterModifier.None)
+            await EchoSelectorDelimitersAsync(2).ConfigureAwait(false);
         if (!deferredDocumentEcho.IsEmpty && scope.Effects.CanEchoCaptureSource)
             await EchoScannedCaptureDocumentsAsync(deferredDocumentEcho, scanContext, scope).ConfigureAwait(false);
+        // A reached value operator extracts and validates the selected array element again.
+        if (selectorDelimiters != null && parsed.Modifier == ParameterModifier.None && parameter.IsSet
+            && (removesPattern || parsed.Kind is BracedParameterOperatorKind.Substring or BracedParameterOperatorKind.Replace
+                or BracedParameterOperatorKind.UpperFirst or BracedParameterOperatorKind.UpperAll
+                or BracedParameterOperatorKind.LowerFirst or BracedParameterOperatorKind.LowerAll
+                or BracedParameterOperatorKind.Transform))
+            await EchoSelectorDelimitersAsync(3).ConfigureAwait(false);
         if (closure != ParameterClosure.Closed)
         {
             await ReportParameterWordSyntaxAsync(originalWord, segment, closure == ParameterClosure.MissingAfterOperator, scope,
@@ -280,7 +304,9 @@ internal static partial class WordExpansion
                     if (assignmentSource is { } reference && (reference.Kind != VariableReferenceKind.Name || elementNameref))
                     {
                         // A default write repeats selection after its RHS, for either array kind.
-                        target = await ResolveReferenceAsync(reference, ReferenceUse.Assign, scope, arithmeticPurpose).ConfigureAwait(false);
+                        if (selectorDelimiters != null)
+                            await EchoSelectorDelimitersAsync(2).ConfigureAwait(false);
+                        target = await ResolveReferenceAsync(reference, ReferenceUse.Assign, selectionScope, arithmeticPurpose).ConfigureAwait(false);
                     }
                     if (!scope.CanExpand)
                         return;
@@ -575,6 +601,44 @@ internal static partial class WordExpansion
             static bool IsSpecial(byte value) => value is (byte)'@' or (byte)'*' or (byte)'#' or (byte)'?' or (byte)'-' or (byte)'$' or (byte)'!';
         }
 
+        async Task EchoSelectorDelimitersAsync(int visits)
+        {
+            if (selectorCaptures == null)
+                return;
+            for (var visit = 0; visit < visits && scope.Effects.CanEchoCaptureSource; visit++)
+            {
+                foreach (var capture in selectorCaptures)
+                    await scope.Effects.EchoCaptureDocumentsAsync(capture).ConfigureAwait(false);
+            }
+        }
+
+        List<CommandSubstitutionSyntax>? ReadSelectorCaptures()
+        {
+            if (selectorDelimiters == null)
+                return null;
+            var memory = scope.Effects.Memory;
+            memory.Charge(32);
+            var captures = new List<CommandSubstitutionSyntax>();
+            foreach (var span in selectorDelimiters)
+            {
+                var source = segment[span];
+                for (var next = 0; next < source.Length;)
+                {
+                    var position = FunctionDefinitionFormatter.FindNextCapture(source, scanContext, next, readAheadOnly: false,
+                        scope.Effects.CancellationToken, out var capture);
+                    if (position < 0)
+                        break;
+                    next = position + capture.Length;
+                    if (capture.Substitution is CommandSubstitutionSyntax.Parsed { Script.HasHereDocuments: true })
+                    {
+                        memory.PrepareListCapacity(captures, 1);
+                        captures.Add(capture.Substitution);
+                    }
+                }
+            }
+            return captures;
+        }
+
         async Task<ParameterValue> ReadParameterAsync()
         {
             var budget = scope.Effects.Memory;
@@ -679,6 +743,8 @@ internal static partial class WordExpansion
                 return source;
             if (!source.IsSet)
             {
+                if (selectorDelimiters != null)
+                    await EchoSelectorDelimitersAsync(2).ConfigureAwait(false);
                 if (source.Kind is VariableReferenceKind.At or VariableReferenceKind.Star)
                     return new ParameterValue(VariableReferenceKind.Name, [ShellValue.Empty], false, null, null);
                 if (syntax.Special == SpecialParameterKind.Positional)
@@ -921,7 +987,7 @@ internal static partial class WordExpansion
                 var target = await ResolveReferenceAsync(reference,
                         modifier == ParameterModifier.Length ? ReferenceUse.Length
                             : parsed.Kind == BracedParameterOperatorKind.AssignDefault ? ReferenceUse.DefaultRead : ReferenceUse.Read,
-                        scope, arithmeticPurpose)
+                        selectionScope, arithmeticPurpose)
                     .ConfigureAwait(false);
                 var value = ShellValue.Empty;
                 var isSet = target != null && target.TryRead(scope.Variables, out value);

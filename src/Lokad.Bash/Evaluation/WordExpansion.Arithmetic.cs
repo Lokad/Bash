@@ -8,18 +8,20 @@ namespace Lokad.Bash.Evaluation;
 
 internal static partial class WordExpansion
 {
+    private enum ArithmeticDocumentRead { None, Operand, Delimiters, SelectorParentheses }
+
     /// <summary>Expands direct selectors before numeric writes, retaining their source and literal result.</summary>
     internal static Task<ArithmeticOperand?> PrepareArithmeticAsync(
         ShellSource source, ScopedEvaluation scope, ExpansionPurpose purpose) =>
-        PrepareArithmeticAsync(source, null, scope, purpose, null, echoCaptureRead: false);
+        PrepareArithmeticAsync(source, null, scope, purpose, null, ArithmeticDocumentRead.None);
 
     internal static Task<ArithmeticOperand?> PrepareArithmeticAsync(
         ArithmeticSource syntax, ScopedEvaluation scope, ExpansionPurpose purpose) =>
-        PrepareArithmeticAsync(syntax.Source, syntax, scope, purpose, null, echoCaptureRead: false);
+        PrepareArithmeticAsync(syntax.Source, syntax, scope, purpose, null, ArithmeticDocumentRead.None);
 
     private static async Task<ArithmeticOperand?> PrepareArithmeticAsync(
         ShellSource source, ArithmeticSource? syntax, ScopedEvaluation scope, ExpansionPurpose purpose,
-        ShellScanContext? scanContext, bool echoCaptureRead)
+        ShellScanContext? scanContext, ArithmeticDocumentRead documentRead)
     {
         scope.Effects.CancellationToken.ThrowIfCancellationRequested();
         if (!scope.CanExpand)
@@ -32,11 +34,13 @@ internal static partial class WordExpansion
         // Bash expands the whole arithmetic word if any of these bytes require expansion.
         var expandSubscripts = source.AsSpan().IndexOfAny("$`~\u0001"u8) >= 0;
         scanContext ??= CreateExpansionScanContext(scope, syntax is { ExtendedQuotesDisabled: true });
-        if (echoCaptureRead)
+        if (documentRead != ArithmeticDocumentRead.None)
             scanContext.PreserveDelimiterLookahead = true;
         var word = Tokenizer.ReadArithmeticWord(source, GetOperandSyntax(purpose), scanContext);
-        if (echoCaptureRead)
+        if (documentRead is ArithmeticDocumentRead.Operand or ArithmeticDocumentRead.SelectorParentheses)
             await EchoScannedCaptureDocumentsAsync(source, scanContext, scope).ConfigureAwait(false);
+        if (documentRead is ArithmeticDocumentRead.Delimiters or ArithmeticDocumentRead.SelectorParentheses)
+            await EchoArithmeticDelimiterDocumentsAsync(source, scanContext, scope).ConfigureAwait(false);
         using var bytes = new ByteMemoryBuilder(0, budget.Workspace);
         Dictionary<int, ArithmeticOperand.Subscript>? subscripts = null;
         var firstPart = 0;
@@ -124,6 +128,33 @@ internal static partial class WordExpansion
             var target = scope.Variables.ResolveNamerefName(Utf8Text.Decode(name));
             return scope.Variables.AssociativeArrays.ContainsKey(target);
         }
+    }
+
+    private static async Task EchoArithmeticDelimiterDocumentsAsync(ShellSource source, ShellScanContext scan, ScopedEvaluation scope)
+    {
+        var delimiters = new SubscriptDelimiterSpans(enabled: true, includeBareCaptures: false);
+        var edits = new BracedParameterScanner.ParameterSpellingEdits();
+        var cursor = new ShellSourceCursor(source, 0, scan);
+        while (!cursor.IsAtEnd)
+        {
+            scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+            if (cursor.TrySkipReadAheadBodies() || cursor.TryConsumeQuoteOrEscape())
+                continue;
+            // The bracket reader locates quotes without parsing an unquoted substitution.
+            if (cursor.IsDoubleQuoted)
+            {
+                var result = cursor.SkipNestedExpansion(BracedParameterRecognition.All, trackRenderedLines: false,
+                    resolveLateSubscripts: false, BracedParameterScanner.LexicalQuotes.Preserve, ref edits, ref delimiters);
+                if (result is ShellNestedExpansionScan.Complete)
+                    continue;
+            }
+            else if (cursor.TrySkipCommandSubstitutionLookahead())
+                continue;
+            cursor.Advance();
+        }
+        if (delimiters.Ranges is { } ranges)
+            foreach (var range in ranges)
+                await EchoScannedCaptureDocumentsAsync(source[range], scan, scope).ConfigureAwait(false);
     }
 
     private static ShellValue QuoteExpandedArithmeticIndex(ShellValue value, ScopedEvaluation scope)

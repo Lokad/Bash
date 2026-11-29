@@ -97,7 +97,16 @@ internal static class ArithmeticExpansionScanner
         out SubscriptDocumentReads documentReads,
         out int renderedLineAdjustment,
         out ParserFailure? error,
-        bool trackRenderedLines = false) =>
+        bool trackRenderedLines = false)
+    {
+        var selector = default(SubscriptDelimiterSpans);
+        return ScanShape(context, text, startIndex, out endIndex, out containsCommandSubstitution, out documentReads,
+            out renderedLineAdjustment, out error, trackRenderedLines, ref selector);
+    }
+
+    internal static ShellScanStatus ScanShape(ShellScanContext context, ShellSource text, int startIndex, out int endIndex,
+        out bool containsCommandSubstitution, out SubscriptDocumentReads documentReads, out int renderedLineAdjustment,
+        out ParserFailure? error, bool trackRenderedLines, ref SubscriptDelimiterSpans selector) =>
         ScanCore(
             context,
             text,
@@ -112,7 +121,7 @@ internal static class ArithmeticExpansionScanner
             out error,
             captureExpression: false,
             form: ArithmeticForm.Expansion,
-            trackRenderedLines, trackIncompleteDelimiter: true);
+            trackRenderedLines, trackIncompleteDelimiter: true, ref selector);
 
     /// <summary>
     /// Scans a command with adjacent closers, sharing the tokenizer's nesting budget.
@@ -342,6 +351,30 @@ internal static class ArithmeticExpansionScanner
         bool trackRenderedLines,
         bool trackIncompleteDelimiter)
     {
+        var selector = default(SubscriptDelimiterSpans);
+        return ScanCore(context, text, startIndex, out endIndex, out expression, out containsCommandSubstitution,
+            out documentReads, out bracketed, out separators, out renderedLineAdjustment, out error,
+            captureExpression, form, trackRenderedLines, trackIncompleteDelimiter, ref selector);
+    }
+
+    private static ShellScanStatus ScanCore(
+        ShellScanContext context,
+        ShellSource text,
+        int startIndex,
+        out int endIndex,
+        out SourceSpelling expression,
+        out bool containsCommandSubstitution,
+        out SubscriptDocumentReads documentReads,
+        out bool bracketed,
+        out ArithmeticForSeparators separators,
+        out int renderedLineAdjustment,
+        out ParserFailure? error,
+        bool captureExpression,
+        ArithmeticForm form,
+        bool trackRenderedLines,
+        bool trackIncompleteDelimiter,
+        ref SubscriptDelimiterSpans selector)
+    {
         endIndex = startIndex;
         expression = default;
         containsCommandSubstitution = false;
@@ -390,9 +423,11 @@ internal static class ArithmeticExpansionScanner
                     continue;
                 }
 
+                var nestedEdits = new BracedParameterScanner.ParameterSpellingEdits();
                 var nestedResult = cursor.SkipNestedExpansion(isCommand
                     ? BracedParameterRecognition.DoubleQuotedOnly
-                    : BracedParameterRecognition.All, trackRenderedLines);
+                    : BracedParameterRecognition.All, trackRenderedLines, resolveLateSubscripts: false,
+                    BracedParameterScanner.LexicalQuotes.Preserve, ref nestedEdits, ref selector);
                 if (nestedResult is ShellNestedExpansionScan.Complete nested)
                 {
                     containsCommandSubstitution |= nested.ContainsCommandSubstitution;

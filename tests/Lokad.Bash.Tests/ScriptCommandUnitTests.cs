@@ -471,7 +471,20 @@ public sealed class ScriptCommandUnitTests
     [InlineData("${array[$[FIRST+SECOND]]}", "<three><>", "\t1\n\tI\nran\n\t2\n\tJ\nran2\n", "AB")]
     [InlineData("${array[FIRST-1]:-SECOND}", "<2><>",
         "\t1\n\tI\nran\n\t2\n\tJ\n\t2\n\tJ\n\t2\n\tJ\nran2\n", "AB")]
-    public async Task VerboseDirectHereDocumentSelectorsEchoInEvaluationOrder(
+    [InlineData("${array[\"FIRST\"+SECOND]}", "<three><>",
+        "\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\nran\n\t2\n\tJ\nran2\n\t1\n\tI\n\t1\n\tI\n", "AB")]
+    [InlineData("${array[FIRST+\"SECOND\"]}", "<three><>",
+        "\t2\n\tJ\n\t2\n\tJ\n\t2\n\tJ\n\t2\n\tJ\n\t2\n\tJ\n\t1\n\tI\nran\n\t2\n\tJ\n\t2\n\tJ\nran2\n\t2\n\tJ\n\t2\n\tJ\n", "AB")]
+    [InlineData("${array[\"FIRST\"+1]:=SECOND}", "<2><2>",
+        "\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\nran\n\t1\n\tI\n\t1\n\tI\n"
+        + "\t2\n\tJ\n\t2\n\tJ\n\t2\n\tJ\nran2\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\nran\n", "ABA")]
+    [InlineData("${#unknown[FIRST+\"SECOND\"]}", "<0><>", "\t2\n\tJ\n\t2\n\tJ\n\t2\n\tJ\n\t2\n\tJ\n", null)]
+    [InlineData("${array[$[\"FIRST\"+0]]}", "<one><>",
+        "\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\nran\n\t1\n\tI\n\t1\n\tI\n", "A")]
+    [InlineData("${array[$[$((\"FIRST\"))+SECOND]]}", "<three><>",
+        "\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n"
+        + "ran\n\t2\n\tJ\nran2\n\t1\n\tI\n\t1\n\tI\n", "AB")]
+    public async Task VerboseHereDocumentSelectorsEchoInEvaluationOrder(
         string operand, string output, string echo, string? events)
     {
         const string First = "$(printf 'ran\\n' >&2; printf A >>events; read -r item <<-I\n\t1\n\tI\nprintf '%s' \"$item\")";
@@ -510,7 +523,10 @@ public sealed class ScriptCommandUnitTests
     [InlineData(false, "read -r result <<<${array[$((0))+FIRST]}; printf '<%s>\\n' \"$result\"", "<one>\n",
         "1\nI\nranA\n", "A")]
     [InlineData(false, "result=${#unknown[$[$[FIRST]+0]]}; printf '<%s>\\n' \"$result\"", "<0>\n", "", null)]
-    public async Task VerboseBareSelectorsFollowTheWordReaders(
+    [InlineData(true, "printf '<%s>\\n' \"${array[\"FIRST\"+SECOND]}\"", "<three>\n",
+        "1\nI\n2\nJ\n1\nI\n1\nI\n1\nI\n1\nI\n1\nI\n1\nI\n1\nI\n1\nI\nranA\n2\nJ\nranB\n1\nI\n1\nI\n", "AB")]
+    [InlineData(false, "index=([1]=1); printf '<%s>\\n' \"${#unknown[${index[FIRST]}+SECOND]}\"", "<0>\n", "2\nJ\n", null)]
+    public async Task VerboseSelectorsFollowTheWordReaders(
         bool braceExpansion, string command, string output, string echo, string? events)
     {
         const string First = "$(printf 'ranA\\n' >&2; printf A >>events; read -r item <<-I\n\t1\n\tI\nprintf '%s' \"$item\")";

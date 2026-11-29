@@ -1002,7 +1002,10 @@ Parenthesized arithmetic also echoes during the reached operand read.
 Each echo uses the stderr mapping active at that point.
 Direct captures in bare array selectors echo through the reached
 selector reader before the enclosing parameter operand. Length queries
-that skip the selector leave these captures unread.
+that skip the selector leave these captures unread. Quotes, parenthesized
+arithmetic and parameter expansions within a selector can also echo their
+documents during array-reference validation. These reads follow the lookup,
+including later validation and a default assignment's second selection.
 
 `set -x` and `set -o xtrace` trace subsequent reached commands. The trace
 includes expanded arguments, assignment records and reached structured
