@@ -83,16 +83,17 @@ expectations for known deviations. The native verifier checks every applicable
 case's GNU expectation, retaining each deviation's reason. Run it with PowerShell 7:
 
 ```powershell
-./scripts/Verify-GnuBash.ps1 -ReferencePath /usr/bin/bash
+./scripts/Verify-GnuBash.ps1 -ReferencePath /usr/bin/bash -OutputPath artifacts/conformance/linux.json
 # Windows with the pinned Ubuntu/WSL reference:
-./scripts/Verify-GnuBash.ps1 -ReferencePath /usr/bin/bash -WslDistribution Ubuntu
+./scripts/Verify-GnuBash.ps1 -ReferencePath /usr/bin/bash -WslDistribution Ubuntu -OutputPath artifacts/conformance/linux.json
+# Windows with the pinned MSYS reference:
+./scripts/Verify-GnuBash.ps1 -ReferencePath 'C:\Program Files\Git\usr\bin\bash.exe' -OutputPath artifacts/conformance/msys.json
 ```
 
-The verifier rejects an unexpected reference binary and writes results under
-`artifacts/conformance/`. These are correctness controls, not a conformance score
-or performance measurements. The MSYS reference covers byte/C-locale controls;
-Linux `C.utf8` is the character-semantics reference. Broader compatibility gaps
-remain documented in [compatibility].
+The verifier checks the reference binary and creates a fresh correctness report
+at the requested path. Use an unused `-OutputPath` for each rerun. The MSYS
+reference covers byte/C-locale controls. Linux `C.utf8` is the character-semantics
+reference. Broader compatibility gaps remain documented in [compatibility].
 
 [changelog]: https://github.com/Lokad/Bash/blob/master/CHANGELOG.md
 [test-host]: https://github.com/Lokad/Bash/blob/master/tests/Lokad.Bash.Tests/EndToEnd/EndToEndHarness.cs
