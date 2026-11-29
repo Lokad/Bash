@@ -344,6 +344,83 @@ public sealed class ParameterSubstringTests
     }
 
     [Fact]
+    public async Task ScalarSliceArgumentsPreserveSourceAndExpansionDelimiters()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            show() { printf '%s' "$#"; printf '[%s]' "$@"; printf '\n'; }
+            v=$'ab\001\001 cd'
+            delimiter=:
+            IFS=$':\001'
+            show :${v:0}:
+            show $delimiter${v:0}$delimiter
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("5[][][ab][ cd][]\n3[][ab][ cd]\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task ArgumentSliceQuotingFollowsTheSelectedSource()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            show() { printf '%s' "$#"; printf '[%s]' "$@"; printf '\n'; }
+            v=$'ab\001\001cd'
+            a=("$v")
+            declare -n ref='a[0]'
+            IFS=$'\001'
+            show ${v:1:3}
+            show ${a[0]:1:3}
+            show ${ref:1:3}
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("2[b][c]\n2[b][]\n2[b][c]\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task LaterIfsChangePreservesQuoteProvenanceForGlobbing()
+    {
+        var tree = EndToEndHarness.BuildTree([("/one.txt", ""), ("/two.txt", ""), ("/none.bin", "")]);
+        var result = await EvaluationTestHelper.RunAsync("""
+            show() { printf '%s' "$#"; printf '[%s]' "$@"; printf '\n'; }
+            v=$'\001*.txt\001'
+            IFS=$'\001'
+            show ${v:0}
+            show ${v:0}$((IFS=58))
+            """, tree);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("3[][one.txt][two.txt]\n1[*.txt5]\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task SliceAndAggregateOperandsRetainTheirSeparateFieldSelectionStages()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            show() { printf '%s' "$#"; printf '[%s]' "$@"; printf '\n'; }
+            set -- a '' '*.txt'
+            a=("$@")
+            v=$'\001*.txt\001'
+            IFS=$'\001'
+            show ${missing:-${a[@]:0:4}${v:0}}
+            set -- a '' b
+            a=("$@")
+            v=$'c\001\001d\177'
+            IFS=$'\177'
+            show ${missing:-"${a[@]:0:4}"${v:0}}
+            IFS=$'\001'
+            show ${a[@]:0:4}"${v:0}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("1[a  *.txt *.txt]\n10[a][][][][][][][][][bc\u0001\u0001d]\n9[a][][b][c][][][][][d\u007f]\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
     public async Task AssociativeQuotedValuesRemovePairsAcrossAdjacentSegments()
     {
         var result = await EvaluationTestHelper.RunAsync("""

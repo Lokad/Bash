@@ -34,7 +34,10 @@ internal enum AtFieldSource { Other, Array, Positional, Projected }
 internal enum CasePatternOperand { None, SelectFields, PreserveQuotedNulls }
 
 [Flags]
-internal enum CaseQuoteBytes : byte { None, Escape = 1, Null = 2, Captured = 4, IndexedExpansion = 8 }
+internal enum CaseQuoteBytes : byte
+{
+    None, Escape = 1, Null = 2, Captured = 4, Expansion = 8, ProtectSpace = 16, OperandField = 32,
+}
 
 internal static class CaseQuoting
 {
@@ -56,7 +59,7 @@ internal static class CaseQuoting
 /// <summary>Controls whether an unquoted positional star selects spaces with empty IFS.</summary>
 internal enum PositionalStarSplit { Default, WhenPresent, EvenWhenEmpty }
 
-internal enum SliceQuoteRemoval { Assignment, PrefixedAssignment, SplitOnSpaces }
+internal enum SliceQuoteRemoval { Assignment, PrefixedAssignment, SplitOnSpaces, SplitFields }
 
 /// <summary>Controls aggregate handling and operand syntax for values, diagnostics and arithmetic.</summary>
 internal enum ExpansionPurpose
@@ -126,6 +129,7 @@ internal sealed class ExpandedWordBuilder
     private IndexedOperandSelection _indexedSelection;
     private bool _decodeIndexedOperandJoin;
     private SliceQuoteRemoval? _scalarSliceQuoteRemoval;
+    private bool _hasQuotedScalarSlice;
     private bool _hasQuotedFieldlessAt;
     private bool _hasUnquotedAggregate;
     private bool _splitOnSpaces;
@@ -349,7 +353,8 @@ internal sealed class ExpandedWordBuilder
                     _current.HasUnquotedSpaces = true;
             }
             var quoteOrigin = Purpose == ExpansionPurpose.CasePattern && origin == PartOrigin.Expansion
-                ? CaseQuoteBytes.Captured : IsIndexedCompound && !globQuoted ? CaseQuoteBytes.IndexedExpansion : CaseQuoteBytes.None;
+                ? CaseQuoteBytes.Captured : (Purpose == ExpansionPurpose.Normal || IsIndexedCompound) && !globQuoted
+                    ? CaseQuoteBytes.Expansion : CaseQuoteBytes.None;
             var quoteBytes = quoteOrigin == CaseQuoteBytes.None ? CaseQuoteBytes.None : GetCaseQuoteBytes(value.Bytes.Span);
             if (quoteBytes != CaseQuoteBytes.None)
             {
@@ -424,7 +429,10 @@ internal sealed class ExpandedWordBuilder
             var protectFields = HasNonSpaceSeparator(separators);
             // Array @ references use the assignment join when their values require protection.
             var separator = source == AtFieldSource.Array && protectFields ? Space : AggregateSeparator(separators);
-            AppendOperandFields(fields, separator, separators.IsEmpty, protectFields);
+            var quoteBytes = source == AtFieldSource.Projected && separators.CaseQuoteDelimiters is not CaseQuoteBytes.None and var delimiters
+                ? CaseQuoteBytes.Captured | CaseQuoteBytes.OperandField | delimiters
+                : CaseQuoteBytes.None;
+            AppendOperandFields(fields, separator, separators.IsEmpty, protectFields, quoteBytes);
             return;
         }
         AppendFields(fields, allowWordSplitting, globQuoted, quoteContext, separators, positionalStarWithEmptyIfs: false, source);
@@ -676,7 +684,8 @@ internal sealed class ExpandedWordBuilder
                 _decodeIndexedOperandJoin = true;
             _scalarSliceQuoteRemoval ??= scalarSliceQuoteRemoval;
             var part = GetPart(PartOrigin.EncodedQuotedExpansion, globQuoted: true);
-            var join = (encodedQuotedOperand || encodedIndexedOperand && operand?._hasControlQuotedAggregate == true
+            var join = (encodedQuotedOperand || (encodedIndexedOperand || scalarSliceQuoteRemoval == SliceQuoteRemoval.SplitFields)
+                && operand?._hasControlQuotedAggregate == true
                 ? QuotedFieldJoin(separators) : Space).Bytes.Span;
             for (var index = 0; index < words.Count; index++)
             {
@@ -740,7 +749,8 @@ internal sealed class ExpandedWordBuilder
                     GetPart(PartOrigin.CaseQuotedNull, globQuoted: true).AppendValue(segment.Content);
                 else if (segment.IsCasePatternIfsProtected)
                     AppendValue(segment.Content, quoted);
-                else if (segment.CaseQuoteBytes != CaseQuoteBytes.None)
+                else if (segment.CaseQuoteBytes != CaseQuoteBytes.None
+                    && (IsIndexedCompound || (segment.CaseQuoteBytes & CaseQuoteBytes.Captured) != 0))
                     GetPart(ExpansionOrigin(allowWordSplitting: false, quoted), quoted,
                         UntrackedSourceSeparators, segment.CaseQuoteBytes).AppendValue(segment.Content);
                 else if (!quoted && segment.Spaces == OperandSpaces.Exposed)
@@ -799,7 +809,7 @@ internal sealed class ExpandedWordBuilder
         if (!globQuoted && fieldSeparators.IsEmpty && OperandFields == ParameterOperandFields.UnquotedWithEmptyIfs)
         {
             // At-like array stars retain their joins. Positional stars select spaces inside the operand.
-            var hasFields = AppendOperandFields(fields, Space, protectSpaces: true, protectFields: false);
+            var hasFields = AppendOperandFields(fields, Space, protectSpaces: true, protectFields: false, CaseQuoteBytes.None);
             if (positionalStar == PositionalStarSplit.Default)
                 _hasOperandAt = true;
             else
@@ -831,38 +841,43 @@ internal sealed class ExpandedWordBuilder
     }
 
     private bool AppendOperandFields(
-        IEnumerable<ShellValue> fields, ShellValue separator, bool protectSpaces, bool protectFields)
+        IEnumerable<ShellValue> fields, ShellValue separator, bool protectSpaces, bool protectFields, CaseQuoteBytes quoteBytes)
     {
         var first = true;
         foreach (var value in fields)
         {
             _cancellationToken.ThrowIfCancellationRequested();
             if (!first)
-                AppendExposedOperandValue(separator, allowWordSplitting: false);
+                AppendExposedOperandValue(separator, allowWordSplitting: false, quoteBytes);
             first = false;
             if (protectFields)
             {
                 if (value.IsEmpty)
                     AppendEmptyAggregateField();
                 else
-                    AppendValue(value, globQuoted: true);
+                    GetPart(PartOrigin.Protected, globQuoted: true, UntrackedSourceSeparators, quoteBytes).AppendValue(value);
             }
             else if (!value.IsEmpty)
             {
                 if (protectSpaces)
                     GetPart(PartOrigin.ExpansionWithProtectedSpaces, globQuoted: false).AppendValue(value);
                 else
-                    AppendExposedOperandValue(value, allowWordSplitting: false);
+                    AppendExposedOperandValue(value, allowWordSplitting: false, quoteBytes);
             }
         }
         return !first;
     }
 
-    private void AppendExposedOperandValue(ShellValue value, bool allowWordSplitting)
+    private void AppendExposedOperandValue(ShellValue value, bool allowWordSplitting) =>
+        AppendExposedOperandValue(value, allowWordSplitting, CaseQuoteBytes.None);
+
+    private void AppendExposedOperandValue(ShellValue value, bool allowWordSplitting, CaseQuoteBytes quoteBytes)
     {
         _current.NeedsSplitting |= allowWordSplitting;
         _current.HasUnquotedSpaces |= value.Bytes.Span.Contains((byte)' ');
-        GetPart(PartOrigin.Expansion, globQuoted: false).AppendValue(value);
+        var part = quoteBytes == CaseQuoteBytes.None ? GetPart(PartOrigin.Expansion, globQuoted: false)
+            : GetPart(PartOrigin.Expansion, globQuoted: false, UntrackedSourceSeparators, quoteBytes);
+        part.AppendValue(value);
     }
 
     /// <summary>Removes Bash quote bytes after selecting and joining the slice values.</summary>
@@ -933,11 +948,16 @@ internal sealed class ExpandedWordBuilder
         }
     }
 
-    internal void AppendScalarSlice(ShellValue value, SliceQuoteRemoval removal, CaseQuoteBytes delimiters)
+    internal void AppendScalarSlice(ShellValue value, SliceQuoteRemoval removal, FieldSeparators separators)
     {
         _scalarSliceQuoteRemoval = removal;
-        GetPart(PartOrigin.ScalarSlice, globQuoted: false, UntrackedSourceSeparators, CaseQuoteBytes.Captured | delimiters).AppendValue(value);
+        var quotes = separators.CaseQuoteDelimiters | CaseQuoteBytes.Captured;
+        if (removal == SliceQuoteRemoval.SplitFields && separators.IsEmpty)
+            quotes |= CaseQuoteBytes.ProtectSpace;
+        GetPart(PartOrigin.ScalarSlice, globQuoted: false, UntrackedSourceSeparators, quotes).AppendValue(value);
     }
+
+    internal void MarkQuotedScalarSlice() => _hasQuotedScalarSlice = true;
 
     internal void AppendIndexedSliceOperandFields(IEnumerable<ShellValue> fields, ShellValue separator, CaseQuoteBytes delimiters)
     {
@@ -1212,24 +1232,33 @@ internal sealed class ExpandedWordBuilder
             : Purpose == ExpansionPurpose.Normal && !IsUnbracedQuotedAt && _hasNormalQuotedAggregate;
         var splitIndexedOperand = !quotedGroup && (_indexedSelection == IndexedOperandSelection.Encoded
             || IsIndexedCompound && IsParameterOperand && _hasControlQuotedAggregate);
-        var quoteDelimiters = assembleCasePattern || maySplitQuotedAggregate || splitIndexedOperand
+        var quotedSliceWithAggregate = _hasUnquotedAggregate && _hasQuotedScalarSlice
+            && fieldSeparators.CaseQuoteDelimiters != CaseQuoteBytes.None;
+        var decodeScalarSlice = !quotedGroup && (_scalarSliceQuoteRemoval.HasValue || quotedSliceWithAggregate);
+        var commandSlice = decodeScalarSlice && (_scalarSliceQuoteRemoval == SliceQuoteRemoval.SplitFields || quotedSliceWithAggregate);
+        var selectOperandAt = commandSlice && preserveScalarSliceQuotes && _hasOperandAt && HasNonSpaceSeparator(fieldSeparators);
+        var splitScalarSlice = commandSlice && (!preserveScalarSliceQuotes || selectOperandAt);
+        var quoteDelimiters = assembleCasePattern || maySplitQuotedAggregate || splitIndexedOperand || splitScalarSlice
             ? fieldSeparators.CaseQuoteDelimiters : CaseQuoteBytes.None;
         // A group reached under control-byte IFS retains its encoded join until the final field selection.
         var splitQuotedAggregate = maySplitQuotedAggregate && (quoteDelimiters != CaseQuoteBytes.None
             || (quotedGroup ? _doubleQuoteHasControlAggregate : _hasControlQuotedAggregate));
+        var splitEncodedFields = splitQuotedAggregate || splitIndexedOperand || splitScalarSlice;
         var decodeQuotedGroup = quotedGroup && _doubleQuoteHasEncodedExpansion;
         var decodeIndexedValue = !quotedGroup && IsIndexedCompound && !IsParameterOperand
             && (_hasControlQuotedAggregate || _decodeIndexedOperandJoin);
-        var decodeScalarSlice = !quotedGroup && _scalarSliceQuoteRemoval.HasValue;
-        var decodeUnsplit = decodeIndexedValue || decodeScalarSlice && !splitIndexedOperand || decodeQuotedGroup && !splitQuotedAggregate;
+        var decodeUnsplit = decodeIndexedValue || decodeScalarSlice && !splitEncodedFields
+            || decodeQuotedGroup && !splitQuotedAggregate;
         var outputProtected = splitQuotedAggregate || decodeUnsplit;
-        var keepQuotedBytes = splitIndexedOperand || splitQuotedAggregate && !quotedGroup && InheritsDoubleQuotes;
-        var singleQuoteSeparator = (splitCasePattern || splitQuotedAggregate || splitIndexedOperand)
+        var protectDecodedValue = outputProtected && (quotedGroup || !splitQuotedAggregate);
+        var keepQuotedBytes = splitIndexedOperand || splitQuotedAggregate && !quotedGroup && InheritsDoubleQuotes
+            || commandSlice && preserveScalarSliceQuotes && splitEncodedFields;
+        var singleQuoteSeparator = (splitCasePattern || splitEncodedFields)
             && fieldSeparators.Bytes.Span is [var single] ? single : -1;
         var splitsEscape = (quoteDelimiters & CaseQuoteBytes.Escape) != 0;
         var splitsNull = (quoteDelimiters & CaseQuoteBytes.Null) != 0;
         var encodesCaseQuoting = assembleCasePattern && (_casePatternHasRawQuoteBytes || splitsEscape || splitsNull);
-        var encodesQuoting = outputProtected || encodesCaseQuoting || splitIndexedOperand;
+        var encodesQuoting = outputProtected || encodesCaseQuoting || splitIndexedOperand || splitScalarSlice;
         var splitHereDocument = !quotedGroup && _hereDocumentHasAt && !AssigningHereDocumentOperand;
         var splitAggregateOnSpace = (!quotedGroup && _splitOnSpaces)
             || (_hasUnquotedAggregate || _hasNormalQuotedAggregate) && fieldSeparators.IsEmpty;
@@ -1259,7 +1288,7 @@ internal sealed class ExpandedWordBuilder
             var joinWords = inputIndex > first + 1;
             if (!joinWords && word.Parts.Count == (first == firstWord ? firstPart : 0))
                 continue;
-            var split = assembleCasePattern || outputProtected || splitIndexedOperand || quotedGroup || joinWords || splitOperandAt
+            var split = assembleCasePattern || outputProtected || splitIndexedOperand || splitScalarSlice || quotedGroup || joinWords || splitOperandAt
                 || splitHereDocument && word.Parts.Exists(static part => part.Origin == PartOrigin.Expansion)
                 || (splitAggregateOnSpace ? word.HasUnquotedSpaces : !fieldSeparators.IsEmpty
                     && (word.NeedsSplitting || _hasNormalQuotedAggregate && HasExposedSource(word)));
@@ -1492,16 +1521,22 @@ internal sealed class ExpandedWordBuilder
                 }
 
                 // Bash's quote bytes become visible to the splitter when IFS contains them.
-                var quoteAll = decodeScalarSlice ? part.Segment.IsGlobQuoted : part.Origin == PartOrigin.Protected || decodeUnsplit
-                    || !splitIndexedOperand && part.Origin == PartOrigin.IndexedOperandExpansion
-                    || splitQuotedAggregate && !quotedGroup && part.Origin == PartOrigin.QuotedNumber;
                 var rawBytes = part.CaseQuoteBytes;
-                if ((rawBytes & CaseQuoteBytes.IndexedExpansion) != 0 && !decodeScalarSlice)
+                var quoteAll = decodeScalarSlice
+                    ? part.Segment.IsGlobQuoted && (rawBytes & CaseQuoteBytes.OperandField) == 0
+                    : part.Origin == PartOrigin.Protected || decodeUnsplit
+                        || !splitIndexedOperand && part.Origin == PartOrigin.IndexedOperandExpansion
+                        || splitQuotedAggregate && !quotedGroup && part.Origin == PartOrigin.QuotedNumber;
+                if ((rawBytes & CaseQuoteBytes.Expansion) != 0 && !decodeScalarSlice)
                     rawBytes = CaseQuoteBytes.None;
-                var protectedBytes = (splitQuotedAggregate || splitIndexedOperand) && (rawBytes & CaseQuoteBytes.Captured) == 0
+                var protectedBytes = (splitQuotedAggregate || splitIndexedOperand)
+                    && (rawBytes & (CaseQuoteBytes.Captured | CaseQuoteBytes.Expansion)) == 0
                     ? quoteDelimiters : rawBytes;
-                var earlier = splitQuotedAggregate && part.Origin == PartOrigin.Source ? EarlierSourceSeparators(part) : null;
-                if (!quoteAll && earlier == null && !bytes.ContainsAny(CaseQuoteEscape, CaseQuoteNull))
+                var sourceIfs = part.Origin != PartOrigin.Source ? null
+                    : splitScalarSlice ? SourceSeparators(part) : splitQuotedAggregate ? EarlierSourceSeparators(part) : null;
+                var protectSpace = commandSlice && (part.Origin == PartOrigin.ExpansionWithProtectedSpaces
+                    || (rawBytes & CaseQuoteBytes.ProtectSpace) != 0);
+                if (!quoteAll && sourceIfs == null && !protectSpace && !bytes.ContainsAny(CaseQuoteEscape, CaseQuoteNull))
                 {
                     pendingBytes.Append(bytes);
                     return;
@@ -1510,7 +1545,7 @@ internal sealed class ExpandedWordBuilder
                 {
                     _cancellationToken.ThrowIfCancellationRequested();
                     var length = Utf8Text.FirstCharacterLength(bytes[position..]);
-                    if (quoteAll || earlier?.Contains(bytes[position]) == true
+                    if (quoteAll || sourceIfs?.Contains(bytes[position]) == true || protectSpace && bytes[position] == (byte)' '
                         || bytes[position] == CaseQuoteEscape && (protectedBytes & CaseQuoteBytes.Escape) == 0
                         || bytes[position] == CaseQuoteNull && (protectedBytes & CaseQuoteBytes.Null) == 0)
                         pendingBytes.Append(CaseQuoteEscape);
@@ -1671,7 +1706,7 @@ internal sealed class ExpandedWordBuilder
                         // Adjacent expansions can contribute to the same whitespace boundary.
                         pendingBreak = true;
                         // After a completed field, a following non-whitespace IFS byte joins this delimiter.
-                        whitespaceAfterField |= (splitQuotedAggregate || splitIndexedOperand) && position > literalStart;
+                        whitespaceAfterField |= splitEncodedFields && position > literalStart;
                     }
                     else
                     {
@@ -1739,12 +1774,12 @@ internal sealed class ExpandedWordBuilder
                         var nextControl = span[start..end].IndexOfAny(CaseQuoteEscape, CaseQuoteNull);
                         if (nextControl < 0)
                         {
-                            AppendBytes(bytes[start..end], globQuoted: outputProtected, borrowInput: false);
+                            AppendBytes(bytes[start..end], globQuoted: protectDecodedValue, borrowInput: false);
                             return;
                         }
                         if (nextControl > 0)
                         {
-                            AppendBytes(bytes.Slice(start, nextControl), globQuoted: outputProtected, borrowInput: false);
+                            AppendBytes(bytes.Slice(start, nextControl), globQuoted: protectDecodedValue, borrowInput: false);
                             start += nextControl;
                             tokenHasBytes = true;
                         }
@@ -1752,7 +1787,7 @@ internal sealed class ExpandedWordBuilder
                         var spellingStart = start;
                         if (quote)
                             start++;
-                        else if ((splitCasePattern || splitQuotedAggregate || splitIndexedOperand || decodeIndexedValue || decodeScalarSlice)
+                        else if ((splitCasePattern || splitEncodedFields || decodeIndexedValue || decodeScalarSlice)
                             && span[start] == CaseQuoteNull)
                         {
                             if (splitCasePattern)
@@ -1761,13 +1796,13 @@ internal sealed class ExpandedWordBuilder
                             start++;
                             continue;
                         }
-                        else if (!keepQuotedBytes && outputProtected && span[start] == CaseQuoteEscape
+                        else if (!keepQuotedBytes && (outputProtected || splitScalarSlice) && span[start] == CaseQuoteEscape
                             && (decodeIndexedValue || tokenHasBytes || decodeScalarSlice
                                 && _scalarSliceQuoteRemoval == SliceQuoteRemoval.PrefixedAssignment))
                             return;
                         var length = Utf8Text.FirstCharacterLength(span[start..end]);
                         var begin = keepQuotedBytes ? spellingStart : start;
-                        AppendBytes(bytes[begin..(start + length)], globQuoted: quote || outputProtected, borrowInput: false);
+                        AppendBytes(bytes[begin..(start + length)], globQuoted: quote || protectDecodedValue, borrowInput: false);
                         tokenHasBytes = true;
                         start += length;
                     }
@@ -1825,18 +1860,21 @@ internal sealed class ExpandedWordBuilder
 
         FieldSeparators.ByteMembership? EarlierSourceSeparators(InputPart part)
         {
-            if (splitOnSpace || part.SourceSeparators == UntrackedSourceSeparators)
+            if (splitOnSpace || SourceSeparators(part) is not { } earlier)
                 return null;
-            var earlier = part.SourceSeparators switch
-            {
-                EmptySourceSeparators => default(FieldSeparators.ByteMembership),
-                DefaultSourceSeparators => FieldSeparators.ByteMembership.Default,
-                _ => _sourceSeparators?[part.SourceSeparators - 1],
-            };
             finalSourceSeparators ??= FieldSeparators.CaptureSourceBytes(
                 ref fieldSeparators, _variables, _memory, _cancellationToken);
             return earlier == finalSourceSeparators ? null : earlier;
         }
+
+        FieldSeparators.ByteMembership? SourceSeparators(InputPart part) =>
+            part.SourceSeparators switch
+            {
+                UntrackedSourceSeparators => null,
+                EmptySourceSeparators => default(FieldSeparators.ByteMembership),
+                DefaultSourceSeparators => FieldSeparators.ByteMembership.Default,
+                _ => _sourceSeparators?[part.SourceSeparators - 1],
+            };
 
         bool HasExposedSource(InputWord word)
         {
