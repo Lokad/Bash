@@ -142,6 +142,27 @@ public sealed class ShellTimeFormattingTests
         }
     }
 
+    [Theory]
+    [InlineData("printf 'payload\\n' | time -p :\nprintf '<%s>' \"$?\"", "[payload][-p][:]<7>")]
+    [InlineData("{ printf 'payload\\n' >&2; } |& time -p :\nprintf '<%s>' \"$?\"", "[payload][-p][:]<7>")]
+    [InlineData("value=$(printf 'payload\\n' | time -p :)\nprintf '[%s]<%s>' \"$value\" \"$?\"",
+        "[[payload][-p][:]]<7>")]
+    public async Task TimeAfterPipeResolvesAFunctionAndPassesThePortableFlag(string commands, string expectedOutput)
+    {
+        const string setup = "TIMEFORMAT=tick\n"
+            + "function time { IFS= read -r line; printf '[%s]' \"$line\" \"$@\"; return 7; }\n";
+        var source = setup + commands + "\n";
+
+        foreach (var prepared in new[] { false, true })
+        {
+            await using var host = new TestHost();
+            Assert.Equal(0, await RunTimedFixtureAsync(host, source, prepared));
+            Assert.Equal(expectedOutput, host.GetOutput(FileDescriptor.StdOut));
+            Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+            Assert.Equal(0, host.OpenFileCount);
+        }
+    }
+
     private static async Task<int> RunTimedFixtureAsync(MockFileSystem host, string source, bool prepared)
     {
         var result = prepared

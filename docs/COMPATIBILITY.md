@@ -1576,6 +1576,8 @@ Timing prefixes keep their authored side of a subshell's parentheses in a
 listing. An authored inner timer keeps its own `-p` spelling. A timed and
 negated command prints `time` or `time -p` before `!`. Timing for a sole
 subshell still runs inside it, with its active descriptors and `TIMEFORMAT`.
+At the start of a pipeline, `time` is a timing prefix. Immediately after `|`
+or `|&`, it uses ordinary command lookup and passes any `-p` as an argument.
 An invalid `TIMEFORMAT` reports the timer's reached reader location on the
 active stderr and preserves the timed command's status. A timer inside a
 function uses the body entry line unless an enclosing `for` or `case`
