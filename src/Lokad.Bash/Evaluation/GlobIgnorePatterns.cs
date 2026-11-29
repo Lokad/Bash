@@ -45,10 +45,14 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
         if (patterns.Count == 0)
             return false;
 
-        var length = Utf8Text.StrictUtf8.GetByteCount(path);
+        // Valid UTF-16 takes at most three UTF-8 bytes per code unit. Short paths
+        // can transcode once and use the returned byte count.
+        const int MaximumBytesPerChar = 3;
+        var length = path.Length <= ByteMemoryBuilder.DefaultCapacity / MaximumBytesPerChar
+            ? path.Length * MaximumBytesPerChar : Utf8Text.StrictUtf8.GetByteCount(path);
         Span<byte> bytes = length <= ByteMemoryBuilder.DefaultCapacity
             ? stackalloc byte[length] : LongPathBuffer(length);
-        Utf8Text.StrictUtf8.GetBytes(path, bytes);
+        bytes = bytes[..Utf8Text.StrictUtf8.GetBytes(path, bytes)];
         foreach (ref var pattern in CollectionsMarshal.AsSpan(patterns))
             if (pattern.Matches(bytes, cancellationToken))
                 return true;

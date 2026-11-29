@@ -539,6 +539,38 @@ public sealed class GlobPatternTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData("a", 256, false)]
+    [InlineData("a", 257, true)]
+    [InlineData("é", 128, false)]
+    [InlineData("é", 129, true)]
+    [InlineData("界", 85, false)]
+    [InlineData("界", 86, true)]
+    [InlineData("𐐷", 64, false)]
+    [InlineData("𐐷", 65, true)]
+    public void GlobIgnoreChargesTheReusablePathBufferOnlyBeyondTheUtf8Boundary(
+        string character, int count, bool usesReusableBuffer)
+    {
+        var governor = new MemoryGovernor(TestMemoryBudget.EvaluationBytes);
+        using var scope = governor.CreateScope();
+        var memory = new EvaluationMemory(scope);
+        var path = string.Concat(Enumerable.Repeat(character, count));
+        using (var ignore = new GlobIgnorePatterns(ShellValue.FromText(path + ":a?"), false, memory))
+        {
+            Assert.False(ignore.Excludes("miss", CancellationToken.None));
+            var prepared = governor.ReservedBytes;
+            Assert.True(ignore.Excludes(path, CancellationToken.None));
+
+            var reached = governor.ReservedBytes;
+            Assert.Equal(usesReusableBuffer, reached > prepared);
+            Assert.False(ignore.Excludes(path[..^character.Length] + "x", CancellationToken.None));
+            Assert.True(ignore.Excludes("ab", CancellationToken.None));
+            Assert.Equal(reached, governor.ReservedBytes);
+        }
+        memory.Finish(retainVariables: false);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Fact]
     public void GlobIgnoreCachedBracketsRespectMemberOrderAtSeparators()
     {
