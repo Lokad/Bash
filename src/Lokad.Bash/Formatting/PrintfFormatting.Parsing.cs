@@ -485,7 +485,12 @@ public static partial class PrintfFormatting
                         return;
                     }
 
-                    var bytes = GetTemporaryOutput(argument.Length, remaining, escapedSpecification.Precision);
+                    // Escape decoding consumes at least as many source bytes as it writes.
+                    // A field that fits without padding or truncation can use the final buffer.
+                    var writeDirectly = escapedSpecification.Width == 0
+                        && !escapedSpecification.Precision.HasValue && argument.Length <= remaining;
+                    var bytes = writeDirectly
+                        ? _output : GetTemporaryOutput(argument.Length, remaining, escapedSpecification.Precision);
                     if (literalEnd != 0 && !TryAppendBytes(bytes, argument[..literalEnd]))
                         return;
                     for (var index = literalEnd; index < argument.Length;)
@@ -524,13 +529,13 @@ public static partial class PrintfFormatting
 
                         if (stop)
                         {
-                            ApplyTextWithLength(escapedSpecification, bytes.RetainedBytes.Span, bytes.Length, ignorePrecision: false);
                             _stop = true;
-                            return;
+                            break;
                         }
                     }
 
-                    ApplyTextWithLength(escapedSpecification, bytes.RetainedBytes.Span, bytes.Length, ignorePrecision: false);
+                    if (!writeDirectly)
+                        ApplyTextWithLength(escapedSpecification, bytes.RetainedBytes.Span, bytes.Length, ignorePrecision: false);
                 }
 
                 void AppendQuotedString(FormatSpecification quotedSpecification)
