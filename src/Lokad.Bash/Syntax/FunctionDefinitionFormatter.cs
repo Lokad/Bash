@@ -48,6 +48,11 @@ internal static class FunctionDefinitionFormatter
     internal static bool TryAppendNameSpelling(Word word, IByteMemoryWriter output, IMemoryBudget? budget) =>
         TryAppend(new Step.Word(word), output, budget, Format.Name, CancellationToken.None);
 
+    internal static bool TryAppendNameArithmetic(ShellSourceCursor.ArithmeticSpelling spelling, IByteMemoryWriter output,
+        IMemoryBudget? budget) => output.TryAppend(spelling.Opening)
+        && AppendSpelling(spelling.Operand, 0, output, budget, CancellationToken.None, CaptureSpelling.Name)
+        && (spelling.Operand.EndsAtDecodedNul || output.TryAppend(spelling.Closing));
+
     internal static bool TryAppendBashCommand(ICommand command, ByteMemoryBuilder output, CancellationToken cancellationToken) =>
         TryAppend(new Step.Command(command, 0), output, output.Budget, Format.BashCommand, cancellationToken);
 
@@ -837,6 +842,9 @@ internal static class FunctionDefinitionFormatter
                     CountWordFunctionBraces(sourcePart, lines);
                 var success = part.Kind switch
                 {
+                    WordPartKind.Unquoted or WordPartKind.DoubleQuoted when captureSpelling == CaptureSpelling.Name
+                        && part is SourceWordPart source && (content.IndexOf("$(("u8) >= 0 || content.IndexOf("$["u8) >= 0
+                            || content.IndexOf("$\\\n"u8) >= 0) => AppendNameArithmeticPart(source, offset, quotedPart),
                     WordPartKind.Unquoted or WordPartKind.DoubleQuoted when !capture && part is SourceWordPart
                         { SpellingCaptures: { } nested } projected =>
                         AppendSpelling(new SourceSpelling(projected.Source.Slice(offset), nested), projected.SourceOffset + offset,
@@ -878,6 +886,33 @@ internal static class FunctionDefinitionFormatter
                 }
             }
             return !doubleQuoted || Append("\"");
+        }
+
+        bool AppendNameArithmeticPart(SourceWordPart part, int start, bool doubleQuoted)
+        {
+            using var scratch = budget == null ? null : new MemoryCapacity(budget, 0);
+            var context = new ShellScanContext
+            {
+                SyntaxMemory = scratch, ExtendedQuotesDisabled = part.ExtendedQuotesDisabled, ProjectNameArithmetic = true
+            };
+            var source = part.Source.Slice(start);
+            part.ReuseArithmeticCapturesForSpelling(context, source);
+            if (part.SpellingCaptures is { } captures)
+                foreach (var nested in captures)
+                {
+                    var offset = nested.Offset - part.SourceOffset - start;
+                    if (nested.DocumentRead == CaptureDocumentRead.Ordinary && offset >= 0 && nested.Length <= source.Length - offset)
+                        context.StoreCommandSubstitution(source, offset, nested.Length, nested.Syntax);
+                }
+            try
+            {
+                var spelling = ShellSourceCursor.ReadNameWordSpelling(context, source, doubleQuoted);
+                return AppendSpelling(spelling, 0, output, budget, cancellationToken, CaptureSpelling.Name);
+            }
+            catch (ByteMemoryBuilder.LimitExceededException)
+            {
+                return false;
+            }
         }
 
         bool AppendTimingPrefix(bool portable, bool negated) =>

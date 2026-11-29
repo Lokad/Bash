@@ -1761,6 +1761,8 @@ quotes and the normal command layout for nested `$(...)`. Function listings
 use the same name spelling. Name diagnostics use the authored reader location.
 Backtick spelling in these names removes active backslash-LF pairs. An accepted
 function keeps the resulting backtick spelling as part of its callable name.
+Arithmetic expansions in rejected names retain the matched-pair operand layout,
+including the lexical quote spelling and parsed substitutions inside that operand.
 When listing a definition, parsed `$(...)` bodies use Bash's command layout.
 Newlines between commands and in literal data remain part of the spelling.
 Trailing comments and blank lines are omitted, and a here-document keeps the

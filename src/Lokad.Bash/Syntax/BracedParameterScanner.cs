@@ -118,10 +118,12 @@ internal static class BracedParameterScanner
         bool trackRenderedLines,
         LexicalQuotes quotes,
         bool resolveLateSubscripts,
+        bool projectNameArithmetic,
         out bool hasSpellingEdits,
         out bool expandedQuoteSyntax)
     {
-        var edits = new ParameterSpellingEdits();
+        // Shape-only lookahead leaves these edits disabled, including inside arithmetic operands.
+        var edits = new ParameterSpellingEdits { ProjectNameArithmetic = projectNameArithmetic };
         try
         {
             var status = ScanCore(context, text, startIndex, out endIndex, out errorIndex, out var payload, out _, out _,
@@ -317,6 +319,12 @@ internal static class BracedParameterScanner
                         else if (readsDollarQuotes && selectorDepth == 0
                             && cached.Substitution is CommandSubstitutionSyntax.Legacy { RemovedLineContinuations: > 0 } legacy)
                             edits.AddCapture(context, nestedStart, cursor.Position, legacy);
+                    }
+                    else if (nested.Kind == ShellNestedExpansionKind.Arithmetic && edits.ProjectNameArithmetic)
+                    {
+                        var spelling = ShellSourceCursor.ReadArithmeticSpelling(context, text, nestedStart, cursor.Position,
+                            context.SyntaxMemory, nested.ContainsCommandSubstitution);
+                        edits.AddArithmetic(context, text, nestedStart, cursor.Position, spelling);
                     }
                     else if (quotes != LexicalQuotes.Preserve && (nested.Kind == ShellNestedExpansionKind.Arithmetic
                             || nested.Kind == ShellNestedExpansionKind.Parameter && selectorDepth != 0)
@@ -541,6 +549,7 @@ internal static class BracedParameterScanner
         internal readonly bool HasEdits => _edits != null;
         internal RejectedSelectorCapture RejectedSelector { get; set; }
         internal bool RetainSelectorDocuments { get; init; }
+        internal bool ProjectNameArithmetic { get; init; }
         internal SelectorDocumentSpelling? SelectorDocuments { get; set; }
         internal bool HasUnprotectedEdits { get; private set; }
         internal bool EndsAtDecodedNul { get; private set; }
@@ -568,6 +577,22 @@ internal static class BracedParameterScanner
             var endsAtNul = capture is CommandSubstitutionSyntax.Parsed { AdjacentSpelling.EndsAtDecodedNul: true };
             PrepareEdit(context).Add(new Edit(start, end, default, Protect: false, capture, endsAtNul));
             _endsAtCapture |= endsAtNul;
+        }
+
+        internal void AddArithmetic(ShellScanContext context, ShellSource source, int start, int end,
+            ShellSourceCursor.ArithmeticSpelling spelling)
+        {
+            if (spelling.Operand is { Captures: null, EndsAtDecodedNul: false }
+                && spelling.OperandStart == start + spelling.Opening.Length && end == spelling.OperandEnd + spelling.Closing.Length
+                && source.Bytes.Slice(spelling.OperandStart, spelling.OperandEnd - spelling.OperandStart).Equals(spelling.Operand.Source.Bytes))
+                return;
+            var edits = PrepareEdit(context);
+            using var output = _scratch == null ? ByteMemoryBuilder.CreateUnaccounted(0) : new ByteMemoryBuilder(0, _scratch);
+            if (!FunctionDefinitionFormatter.TryAppendNameArithmetic(spelling, output, _scratch?.Budget))
+                throw new ByteMemoryBuilder.LimitExceededException();
+            var endsAtNul = spelling.Operand.EndsAtDecodedNul;
+            edits.Add(new Edit(start, end, ShellValue.FromBytes(output.ToCompactMemory(_scratch)), Protect: false, null, endsAtNul));
+            _hasQuoteEdits = true;
         }
 
         internal void AddSelectorDocument(ShellScanContext context, int start, int end, CommandSubstitutionSyntax capture,

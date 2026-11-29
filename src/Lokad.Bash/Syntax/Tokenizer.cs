@@ -1998,7 +1998,7 @@ internal sealed class Tokenizer
             out var adjustment,
             out var error,
             out var incompleteSubscript,
-            trackRenderedLines: true, quotes, resolveLateSubscripts: false,
+            trackRenderedLines: true, quotes, resolveLateSubscripts: false, projectNameArithmetic: false,
             out var hasSpellingEdits,
             out var expandedQuotes);
         if (status == BracedParameterScanStatus.Found)
@@ -2014,7 +2014,7 @@ internal sealed class Tokenizer
                     var failure = _scanContext.SubstitutionFailure;
                     if (BracedParameterScanner.ScanWithPayload(_scanContext, source, start - quoteBounds.Start,
                             out var relativeEnd, out _, out var complete, out var completeAdjustment, out _, out var completeness,
-                            trackRenderedLines: true, quotes, resolveLateSubscripts: true,
+                            trackRenderedLines: true, quotes, resolveLateSubscripts: true, projectNameArithmetic: false,
                             out var completeEdits, out var completeQuotes) == BracedParameterScanStatus.Found
                         && completeness == ParameterSubscriptFailure.None && quoteBounds.Start + relativeEnd >= endIndex)
                     {

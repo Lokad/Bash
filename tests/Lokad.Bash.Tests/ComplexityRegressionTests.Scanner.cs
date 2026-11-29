@@ -44,6 +44,22 @@ public sealed partial class ComplexityRegressionTests
         }
     }
 
+    [Fact]
+    public void RejectedNameArithmeticSpellingBoundsAllocation()
+    {
+        const int Depth = 12;
+        const int Repeats = 3;
+        const string LocaleWord = "$\"2\"";
+        var name = "p" + Enumerable.Range(0, Depth).Aggregate(LocaleWord,
+            (operand, _) => "${hole:-$(( " + operand + " ))}");
+        var input = ShellSource.FromText("function " + name + " { :; }").Bytes;
+
+        var definition = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse(input).Commands));
+        Assert.True(definition.Name.Syntax.HasFlag(FunctionNameSyntax.Invalid));
+        Assert.Equal(name.Replace(LocaleWord, "\"2\""), definition.Name.Value.ToUtf8String());
+        AllocationAssert.SustainedReuse(() => _ = Parser.Parse(input), Repeats, maximumBytes: Repeats * 128 * 1024);
+    }
+
     [Theory]
     [InlineData(4, false)]
     [InlineData(4, true)]

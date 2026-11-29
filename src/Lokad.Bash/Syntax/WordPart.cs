@@ -200,6 +200,16 @@ public sealed class SourceWordPart : WordPart
         return false;
     }
 
+    internal void ReuseArithmeticCapturesForSpelling(ShellScanContext context, ShellSource source)
+    {
+        if (_arithmetic.Count == 0)
+            return;
+        foreach (var expansion in _arithmetic.Values)
+            if (expansion.Operand is { Captures: { } captures } operand && source.TryGetViewOffset(operand.Source, out var offset))
+                foreach (var capture in captures)
+                    context.StoreCommandSubstitution(source, offset + capture.Offset, capture.Parse);
+    }
+
     private static IReadOnlyDictionary<int, ArithmeticExpansion> PrepareArithmetic(
         WordPartKind kind, ShellSource source, MemoryCapacity? memory, bool extendedQuotesDisabled,
         ArithmeticReads scannedArithmetic)

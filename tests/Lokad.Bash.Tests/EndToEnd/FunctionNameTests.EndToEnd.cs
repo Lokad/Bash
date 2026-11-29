@@ -30,6 +30,8 @@ public sealed class FunctionNameTestsEndToEnd
     [InlineData("function prefix$( printf   $\"x\" ;   )suffix { printf body; }\nprintf 'status=<%s>\\n' \"$?\"\n", "status=<1>\n", "line 1: `prefix$(printf \"x\")suffix': not a valid identifier\n", 0)]
     [InlineData("function prefix$(printf part # comment\n) { printf body; }\nprintf 'status=<%s>\\n' \"$?\"\n", "status=<1>\n", "line 2: `prefix$(printf part)': not a valid identifier\n", 0)]
     [InlineData("function prefix$(printf ${hole:-$\"part\"}) { printf body; }\nprintf 'status=<%s>\\n' \"$?\"\n", "status=<1>\n", "line 1: `prefix$(printf ${hole:-\"part\"})': not a valid identifier\n", 0)]
+    [InlineData("function pre$(( $( printf $\"2\" ; ) + 1 ))post { printf body; }\nprintf 'status=<%s>\\n' \"$?\"\n", "status=<1>\n", "line 1: `pre$(( $(printf \"2\") + 1 ))post': not a valid identifier\n", 0)]
+    [InlineData("shopt -u extquote\nfunction pre$(printf \"$(( ${hole:-$\"2\"} + 1 ))\")post { printf body; }\nprintf 'status=<%s>\\n' \"$?\"\n", "status=<1>\n", "line 2: `pre$(printf \"$(( ${hole:-\"2\"} + 1 ))\")post': not a valid identifier\n", 0)]
     [InlineData("shopt -u extquote\nfunction prefix\"${hole:-$\"part\"}\" { printf body; }\nprintf 'status=<%s>\\n' \"$?\"\n", "status=<1>\n", "line 2: `prefix\"${hole:-$\"part\"}\"': not a valid identifier\n", 0)]
     [InlineData("function prefix$(cat <<-'END'\n\t$\"part\"\n\tEND\n)suffix { printf body; }\nprintf 'status=<%s>\\n' \"$?\"\n", "status=<1>\n", "line 4: `prefix$(cat <<-'END'\n$\"part\"\nEND\n)suffix': not a valid identifier\n", 0)]
     [InlineData("a`printf effect`() { :; }; printf 'definition=%s\\n' \"$?\"; declare -F", "definition=0\ndeclare -f a`printf effect`\n", "", 0)]

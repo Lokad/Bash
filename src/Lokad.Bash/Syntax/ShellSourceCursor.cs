@@ -333,10 +333,20 @@ internal sealed class ShellSourceCursor
     /// <summary>Preserves the matched-pair spelling of an adjacent capture, including its final connector.</summary>
     internal static SourceSpelling ReadAdjacentCaptureSpelling(ShellScanContext context, ShellSource input,
         int start, int end, MemoryCapacity? workspace, bool prepareReplay, out ShellSource projectedInput,
-        out IReadOnlyList<SourceLineAdjustment>? lineAdjustments, out int renderedLines)
+        out IReadOnlyList<SourceLineAdjustment>? lineAdjustments, out int renderedLines) =>
+        ReadMatchedPairSpelling(context, input, start, end, workspace, prepareReplay, ShellQuoteKind.None,
+            out projectedInput, out lineAdjustments, out renderedLines);
+
+    internal static SourceSpelling ReadNameWordSpelling(ShellScanContext context, ShellSource source, bool doubleQuoted) =>
+        ReadMatchedPairSpelling(context, source, 0, source.Length, context.SyntaxMemory, prepareReplay: false,
+            doubleQuoted ? ShellQuoteKind.Double : ShellQuoteKind.None, out _, out _, out _);
+
+    private static SourceSpelling ReadMatchedPairSpelling(ShellScanContext context, ShellSource input,
+        int start, int end, MemoryCapacity? workspace, bool prepareReplay, ShellQuoteKind initialQuote,
+        out ShellSource projectedInput, out IReadOnlyList<SourceLineAdjustment>? lineAdjustments, out int renderedLines)
     {
         var source = input.Slice(start, end - start);
-        var cursor = new ShellSourceCursor(source, 0, context);
+        var cursor = new ShellSourceCursor(source, 0, context) { _quote = initialQuote };
         ByteMemoryBuilder? output = null;
         List<SpellingCapture>? captures = null;
         List<SourceLineAdjustment>? changes = null;
@@ -390,7 +400,7 @@ internal sealed class ShellSourceCursor
                             out var payload, out _, out _, out _, trackRenderedLines: false,
                             cursor.IsDoubleQuoted ? BracedParameterScanner.LexicalQuotes.DoubleQuoted
                                 : BracedParameterScanner.LexicalQuotes.Unquoted,
-                            resolveLateSubscripts: false, out _, out _) == BracedParameterScanStatus.Found)
+                            resolveLateSubscripts: false, context.ProjectNameArithmetic, out _, out _) == BracedParameterScanStatus.Found)
                     {
                         cursor.Position = close + 1;
                         ProjectNested(first, payloadStart, close, cursor.Position, "${"u8, "}"u8, payload, CountLines(payload));
@@ -429,33 +439,11 @@ internal sealed class ShellSourceCursor
                         }
                         else if (expansion.Kind == ShellNestedExpansionKind.Arithmetic)
                         {
-                            var bracketed = TryMatchLogicalText(source.AsSpan(), first, "$[", out var operandStart);
-                            var operandEnd = cursor.Position - 1;
-                            if (!bracketed)
-                            {
-                                _ = TryMatchLogicalText(source.AsSpan(), first, "$((", out operandStart);
-                                // An expansion's final double closer can cross a line continuation.
-                                while (operandEnd >= operandStart + 2
-                                    && source[operandEnd - 2] == (byte)'\\' && source[operandEnd - 1] == (byte)'\n')
-                                    operandEnd -= 2;
-                                operandEnd--;
-                            }
-                            var body = source.Slice(operandStart, operandEnd - operandStart);
-                            var bytes = body.AsSpan();
-                            SourceSpelling operand;
-                            int lines;
-                            if (expansion.ContainsCommandSubstitution || bytes.IndexOf("\\\n"u8) >= 0
-                                || bytes.IndexOf("$'"u8) >= 0 || bytes.IndexOf("$\""u8) >= 0)
-                                operand = ReadAdjacentCaptureSpelling(context, source, operandStart, operandEnd, workspace,
-                                    prepareReplay: false, out _, out _, out lines);
-                            else
-                            {
-                                operand = new SourceSpelling(body, null);
-                                lines = bytes.Count((byte)'\n');
-                            }
-                            ProjectNested(first, operandStart, operandEnd, cursor.Position,
-                                bracketed ? "$["u8 : "$(("u8, bracketed ? "]"u8 : "))"u8, operand, lines);
-                            if (operand.EndsAtDecodedNul)
+                            var arithmetic = ReadArithmeticSpelling(context, source, first, cursor.Position, workspace,
+                                expansion.ContainsCommandSubstitution);
+                            ProjectNested(first, arithmetic.OperandStart, arithmetic.OperandEnd, cursor.Position,
+                                arithmetic.Opening, arithmetic.Closing, arithmetic.Operand, arithmetic.Lines);
+                            if (arithmetic.Operand.EndsAtDecodedNul)
                             {
                                 endsAtDecodedNul = true;
                                 break;
@@ -544,6 +532,40 @@ internal sealed class ShellSourceCursor
             workspace?.PrepareListCapacity(changes, 1);
             changes.Add(new SourceLineAdjustment(start + after, delta));
         }
+    }
+
+    /// <summary>Projects the operand of an arithmetic expansion whose delimiters have been matched.</summary>
+    internal static ArithmeticSpelling ReadArithmeticSpelling(ShellScanContext context, ShellSource source,
+        int start, int after, MemoryCapacity? workspace, bool containsCommandSubstitution)
+    {
+        var bracketed = TryMatchLogicalText(source.AsSpan(), start, "$[", out var operandStart);
+        var operandEnd = after - 1;
+        if (!bracketed)
+        {
+            _ = TryMatchLogicalText(source.AsSpan(), start, "$((", out operandStart);
+            // An expansion's final double closer can cross a line continuation.
+            while (operandEnd >= operandStart + 2
+                && source[operandEnd - 2] == (byte)'\\' && source[operandEnd - 1] == (byte)'\n')
+                operandEnd -= 2;
+            operandEnd--;
+        }
+        var body = source.Slice(operandStart, operandEnd - operandStart);
+        var bytes = body.AsSpan();
+        if (containsCommandSubstitution || bytes.IndexOf("\\\n"u8) >= 0
+            || bytes.IndexOf("$'"u8) >= 0 || bytes.IndexOf("$\""u8) >= 0)
+        {
+            var spelling = ReadAdjacentCaptureSpelling(context, source, operandStart, operandEnd, workspace,
+                prepareReplay: false, out _, out _, out var lines);
+            return new ArithmeticSpelling(operandStart, operandEnd, bracketed, spelling, lines);
+        }
+        return new ArithmeticSpelling(operandStart, operandEnd, bracketed, new SourceSpelling(body, null), bytes.Count((byte)'\n'));
+    }
+
+    internal readonly record struct ArithmeticSpelling(int OperandStart, int OperandEnd, bool Bracketed,
+        SourceSpelling Operand, int Lines)
+    {
+        internal ReadOnlySpan<byte> Opening => Bracketed ? "$["u8 : "$(("u8;
+        internal ReadOnlySpan<byte> Closing => Bracketed ? "]"u8 : "))"u8;
     }
 
     /// <summary>Finds separators while normalizing a loop header on its original source backing.</summary>
@@ -955,6 +977,7 @@ internal sealed class ShellScanContext
     internal bool RetainCaptureLookahead { get; set; }
     internal bool RetainCaptureEofDelimiter { get; init; }
     internal bool ReadPromptSubstitution { get; init; }
+    internal bool ProjectNameArithmetic { get; init; }
     internal bool ReadArithmeticExpansionComments { get; set; }
     internal bool ReadHereDocumentArithmeticDelimiters { get; set; }
 
@@ -1314,10 +1337,13 @@ internal sealed class ShellScanContext
     internal void StoreCommandSubstitution(
         ShellSource source, int startIndex, int length, CommandSubstitutionSyntax substitution)
     {
-        // A zero-length slice identifies a physical byte across source views.
         var required = new ScanDepth(_lookaheadPeak.Expansion - _nestedExpansionDepth, _lookaheadPeak.Command - _commandDepth);
-        (_commandSubstitutions ??= [])[source.Bytes.Slice(startIndex, 0)] = new CachedParse(length, substitution, required);
+        StoreCommandSubstitution(source, startIndex, new CachedParse(length, substitution, required));
     }
+
+    // A zero-length slice identifies a physical byte across source views.
+    internal void StoreCommandSubstitution(ShellSource source, int startIndex, CachedParse parsed) =>
+        (_commandSubstitutions ??= [])[source.Bytes.Slice(startIndex, 0)] = parsed;
 
     internal readonly record struct CachedParse(int Length, CommandSubstitutionSyntax Substitution, ScanDepth RequiredDepth);
     internal readonly record struct CaptureRead(int Offset, CachedParse Parse);
