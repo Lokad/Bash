@@ -2283,6 +2283,12 @@ fields are arithmetic expressions. If no expressions remain, `let` reports
 `expression expected` and returns status 1. The diagnostic includes the
 reached line and any active source filename. A quoted empty expression
 evaluates to zero and returns status 1 without a diagnostic.
+In `let`, a compound assignment to an explicit associative subscript reads
+the old value before evaluating the right-hand side and selects the key
+again for the write. Increment and decrement have the same selection
+boundary. Simple assignments select the destination once. When ordinary
+word expansion resolves the subscript before `let` runs, both selections
+use the expanded spelling.
 
 Associative arrays enumerate keys in ascending lexicographic order of unsigned
 bytes. Key and value aggregates follow that order, and value slices select

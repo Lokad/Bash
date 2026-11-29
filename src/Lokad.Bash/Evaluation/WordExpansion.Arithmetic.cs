@@ -311,7 +311,11 @@ internal static partial class WordExpansion
                 if (binding.Fallback == null && binding.Use == ArithmeticReferenceUse.Read)
                 {
                     var savedProjection = GetSavedOutputProjection(reference);
-                    if (savedProjection.HasValue || binding.Location == null || reference.Kind == VariableReferenceKind.Name
+                    // let consumes expanded words, so its associative subscript is still source at the write.
+                    var selectsAssociativeOutput = assignOutput != null && reference.Kind != VariableReferenceKind.Name
+                        && binding.Location is ResolvedVariableReference.Associative;
+                    if (savedProjection.HasValue || binding.Location == null || selectsAssociativeOutput
+                        || reference.Kind == VariableReferenceKind.Name
                         && (!scope.Variables.TryResolveBinding(reference.Name, selectOwner: null, out var resolved)
                             || resolved.Reference.Kind != VariableReferenceKind.Name || resolved.IsArrayNameref))
                         binding = await SelectAsync(selected, ArithmeticReferenceUse.Assign, savedProjection).ConfigureAwait(false);
