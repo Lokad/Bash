@@ -760,18 +760,31 @@ public sealed class ParameterOperatorTests
         Assert.Equal("line 1: a b: invalid variable name\n", result.StdErr);
     }
 
-    // Prompt expansion remains unsupported and skips selector effects.
     [Theory]
-    [InlineData("x@P")]
-    [InlineData("a[$(printf effect >&2; printf 0)]@P")]
-    public async Task Evaluation_UnsupportedParameterOperatorsFailBeforeSelection(string expression)
+    [InlineData("p='\\101:$x:$(printf tail)'; x=value; false; printf '<%s:%s>' \"${p@P}\" \"$?\"",
+        "<A:value:tail:1>", "", 0)]
+    [InlineData("shopt -u promptvars; p='\\101:$x:$(printf tail)'; x=value; printf '<%s>' \"${p@P}\"",
+        "<A:$x:$(printf tail)>", "", 0)]
+    [InlineData("a=('field $x'); x=value; i=0; printf '<%s:%s>' \"${a[i++]@P}\" \"$i\"",
+        "<field value:1>", "", 0)]
+    [InlineData("a=('${a[2]:=new}' second); printf '<%s>' \"${a[@]@P}\"; printf 'stored:%s' \"${a[2]}\"",
+        "<new><second>stored:new", "", 0)]
+    [InlineData("p='x$(exit 7)y'; out=$(exit 5)${p@P}; printf '<%s:%s>' \"$?\" \"$out\"",
+        "<5:xy>", "", 0)]
+    [InlineData("p='before:${missing:?needed}:end'; printf '<%s>' \"${p@P}\"; printf '<after:%s>' \"$?\"",
+        "<before:${missing:?needed}:end><after:0>", "line 1: missing: needed\n", 0)]
+    [InlineData("set -e; p='before:${missing:?needed}:end'; printf '<%s>' \"${p@P}\"; printf after",
+        "", "line 1: missing: needed\n", 1)]
+    public async Task Evaluation_PromptTransformUsesReachedFieldsAndPromptRules(
+        string script, string output, string error, int status)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
-            "x=hello; printf '%s' \"${" + expression + "}\"; printf after", EndToEndHarness.BuildTree([]));
+        await using var host = new TestHost();
+        var result = await EndToEndHarness.RunScriptAsync(script, host);
 
-        Assert.Equal(1, result.ExitCode);
-        Assert.Empty(result.StdOut);
-        Assert.Equal("${" + expression + "}: unsupported parameter operator\n", result.StdErr);
+        Assert.Equal(status, result.ExitCode);
+        Assert.Equal(output, result.StdOut);
+        Assert.Equal(error, result.StdErr);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]

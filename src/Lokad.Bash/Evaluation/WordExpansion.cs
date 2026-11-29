@@ -24,7 +24,7 @@ internal static partial class WordExpansion
     internal static Task<ShellValue> ExpandAssignmentValueAsync(Word word, ScopedEvaluation scope) =>
         ExpandUnsplitValueAsync(word, scope, ExpansionPurpose.Assignment, TildeExpansion.Assignment);
 
-    internal static async Task<ShellValue> ExpandTracePrefixAsync(ShellSource source, ScopedEvaluation scope)
+    internal static async Task<ShellValue> ExpandPromptStringAsync(ShellSource source, ScopedEvaluation scope)
     {
         scope = scope with { InTracePrefix = true };
         var builder = new ExpandedWordBuilder(scope.Variables, scope.Effects.Memory, ExpansionPurpose.Scalar,

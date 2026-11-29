@@ -1,16 +1,101 @@
 using System;
 using System.Buffers.Text;
+using System.Runtime.CompilerServices;
 using System.Text;
+using System.Threading.Tasks;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
+using Lokad.Bash.Syntax;
 
 namespace Lokad.Bash.Evaluation;
 
 public sealed partial class Evaluation
 {
-    private ByteMemoryBuilder DecodeTracePrefix(ReadOnlySpan<byte> bytes, int firstEscape, ScopedEvaluation scope, bool expandVariables)
+    internal async ValueTask<ShellValue> ExpandPromptParameterAsync(ShellValue value, ScopedEvaluation scope, MemoryCapacity storage)
     {
-        var result = new ByteMemoryBuilder(0, Memory.Budget);
+        CheckCancellation();
+        if (scope.PromptParameterDepth >= ShellSourceCursor.MaximumNestedExpansionDepth
+            || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+        {
+            await ReportFatalExpansionAsync(ShellValue.FromText("shell"),
+                ShellValue.FromText("prompt expansion nesting exceeds the expansion limit"), ExpansionFailureKind.Parameter)
+                .ConfigureAwait(false);
+            return value;
+        }
+
+        using var decoded = PreparePromptString(value, scope, storage, out var expand);
+        var prompt = decoded == null ? value : ShellValue.FromBytes(decoded.ToMemory());
+        if (!expand)
+            return prompt;
+
+        var lastStatus = _state.LastExitCode;
+        var captureStatus = _state.LastCommandSubstitutionExitCode;
+        var fatalExpansion = _state.FatalExpansion;
+        var expanded = false;
+        try
+        {
+            var result = await WordExpansion.ExpandPromptStringAsync(ShellSource.FromBytes(prompt.Bytes),
+                scope with { PromptParameterDepth = scope.PromptParameterDepth + 1 }).ConfigureAwait(false);
+            expanded = true;
+            return result;
+        }
+        finally
+        {
+            var failure = _state.TryConsumeExpansionError(out _, out var kind) && expanded
+                ? SelectPromptExpansionFailure(kind, scope) : null;
+            _state.FatalExpansion = fatalExpansion;
+            _state.LastExitCode = lastStatus;
+            _state.LastCommandSubstitutionExitCode = captureStatus;
+            if (failure is { } terminal)
+                SetFatalExpansionError(terminal);
+        }
+    }
+
+    private ExpansionFailure? SelectPromptExpansionFailure(ExpansionErrorKind kind, ScopedEvaluation scope)
+    {
+        var failure = _state.FatalExpansion;
+        if (failure is { Kind: ExpansionFailureKind.TracePrefix })
+            return failure;
+        if (failure is { Kind: ExpansionFailureKind.ParameterDefaultAssignment })
+            return new ExpansionFailure(ExpansionFailureKind.TracePrefix, _state.ErrexitEnabled ? 1 : 2);
+        if (failure is { InTraceOperand: true } operand)
+            return new ExpansionFailure(operand.Kind == ExpansionFailureKind.Arithmetic && scope.Context.ErrexitIgnored
+                ? ExpansionFailureKind.TraceOperandArithmetic : ExpansionFailureKind.TracePrefix);
+        return _state.ErrexitEnabled
+            && (failure is { IsTerminalParameterFailure: true }
+                or { Kind: ExpansionFailureKind.UnboundArrayLength or ExpansionFailureKind.WordSyntax or ExpansionFailureKind.ParameterTarget }
+                || kind is ExpansionErrorKind.HereDocumentWordSyntax or ExpansionErrorKind.HereDocumentMissingBrace)
+            ? new ExpansionFailure(ExpansionFailureKind.TracePrefix) : null;
+    }
+
+    private ByteMemoryBuilder? PreparePromptString(ShellValue value, ScopedEvaluation scope, MemoryCapacity? storage,
+        out bool shouldExpand)
+    {
+        var expandVariables = _state.HasOption(ShellOption.PromptVariables);
+        var bytes = value.Bytes.Span;
+        var firstMarker = expandVariables ? bytes.IndexOfAny("$`\\"u8) : bytes.IndexOf((byte)'\\');
+        var firstEscape = firstMarker;
+        shouldExpand = expandVariables && firstMarker >= 0 && bytes[firstMarker] != (byte)'\\';
+        if (shouldExpand)
+        {
+            var start = firstMarker + 1;
+            var offset = bytes[start..].IndexOf((byte)'\\');
+            firstEscape = offset < 0 ? -1 : start + offset;
+        }
+        if (firstEscape < 0)
+            return null;
+
+        // Expansion can borrow bytes from the decoded input.
+        var decoded = DecodePromptString(bytes, firstEscape, scope, expandVariables, storage);
+        // Decoding copies the bytes before the first escape unchanged.
+        shouldExpand = shouldExpand || expandVariables && decoded.ToMemory().Span[firstEscape..].ContainsAny("$`\\"u8);
+        return decoded;
+    }
+
+    private ByteMemoryBuilder DecodePromptString(ReadOnlySpan<byte> bytes, int firstEscape, ScopedEvaluation scope,
+        bool expandVariables, MemoryCapacity? storage)
+    {
+        var result = storage == null ? new ByteMemoryBuilder(0, Memory.Budget) : new ByteMemoryBuilder(0, storage);
         try
         {
             result.Append(bytes[..firstEscape]);

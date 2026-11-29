@@ -185,25 +185,9 @@ public sealed partial class Evaluation
         if (descriptor.IsClosed)
             descriptor = GetStdErrDescriptor();
         scope.Variables.TryGetScalar(TracePrefixName, out var prefix);
-        var expandVariables = _state.HasOption(ShellOption.PromptVariables);
-        var bytes = prefix.Bytes.Span;
-        var firstMarker = expandVariables ? bytes.IndexOfAny("$`\\"u8) : bytes.IndexOf((byte)'\\');
-        var firstEscape = firstMarker;
-        var shouldExpand = expandVariables && firstMarker >= 0 && bytes[firstMarker] != (byte)'\\';
-        if (shouldExpand)
-        {
-            var start = firstMarker + 1;
-            var offset = bytes[start..].IndexOf((byte)'\\');
-            firstEscape = offset < 0 ? -1 : start + offset;
-        }
-        // Expansion can borrow a literal slice of decoded input.
-        using var decoded = firstEscape >= 0 ? DecodeTracePrefix(bytes, firstEscape, scope, expandVariables) : null;
+        using var decoded = PreparePromptString(prefix, scope, storage: null, out var shouldExpand);
         if (decoded != null)
-        {
             prefix = ShellValue.FromBytes(decoded.ToMemory());
-            // Decoding copies the bytes before the first escape unchanged.
-            shouldExpand = shouldExpand || expandVariables && prefix.Bytes.Span[firstEscape..].ContainsAny("$`\\"u8);
-        }
         if (shouldExpand)
         {
             var lastStatus = _state.LastExitCode;
@@ -215,13 +199,13 @@ public sealed partial class Evaluation
             try
             {
                 var source = ShellSource.FromBytes(prefix.Bytes);
-                prefix = await WordExpansion.ExpandTracePrefixAsync(source, scope).ConfigureAwait(false);
+                prefix = await WordExpansion.ExpandPromptStringAsync(source, scope).ConfigureAwait(false);
                 expanded = true;
             }
             finally
             {
                 if (_state.TryConsumeExpansionError(out _, out var kind) && expanded)
-                    traceFailure = GetTracePrefixFailure(kind);
+                    traceFailure = SelectPromptExpansionFailure(kind, scope);
                 _state.FatalExpansion = fatalExpansion;
                 _state.LastExitCode = lastStatus;
                 _state.LastCommandSubstitutionExitCode = captureStatus;
@@ -243,23 +227,6 @@ public sealed partial class Evaluation
         if (!prefix.IsEmpty)
             PrependPrefix(record, prefix.Bytes.Span, scope.Context.TraceReaderDepth);
         await ExecuteWriteAsync(descriptor, record.ToMemory()).ConfigureAwait(false);
-
-        ExpansionFailure? GetTracePrefixFailure(ExpansionErrorKind kind)
-        {
-            var failure = _state.FatalExpansion;
-            if (failure is { Kind: ExpansionFailureKind.TracePrefix })
-                return failure;
-            if (failure is { Kind: ExpansionFailureKind.ParameterDefaultAssignment })
-                return new ExpansionFailure(ExpansionFailureKind.TracePrefix, _state.ErrexitEnabled ? 1 : 2);
-            if (failure is { InTraceOperand: true } operand)
-                return new ExpansionFailure(operand.Kind == ExpansionFailureKind.Arithmetic && scope.Context.ErrexitIgnored
-                    ? ExpansionFailureKind.TraceOperandArithmetic : ExpansionFailureKind.TracePrefix);
-            return _state.ErrexitEnabled
-                && (failure is { IsTerminalParameterFailure: true }
-                    or { Kind: ExpansionFailureKind.UnboundArrayLength or ExpansionFailureKind.WordSyntax or ExpansionFailureKind.ParameterTarget }
-                    || kind is ExpansionErrorKind.HereDocumentWordSyntax or ExpansionErrorKind.HereDocumentMissingBrace)
-                ? new ExpansionFailure(ExpansionFailureKind.TracePrefix) : null;
-        }
 
         static void PrependPrefix(ByteMemoryBuilder line, ReadOnlySpan<byte> prefix, int depth)
         {

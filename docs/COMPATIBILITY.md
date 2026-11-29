@@ -718,6 +718,11 @@ unknown operator. An absent value yields the ordinary empty expansion.
 An assigned empty value reaches validation. A rejected transformation
 reports the reached operand with status 1. Command substitutions in a
 rejected operator can appear in the diagnostic without running.
+`${value@P}` decodes the supported prompt escapes and applies `promptvars`
+using the same reader as `PS4`. It transforms each selected array or
+positional field before field joining. Prompt expansion preserves the
+enclosing command status and its prior command-substitution status.
+Recoverable errors report a diagnostic and yield the decoded prompt text.
 When a streamed command list encounters an unexpected closer or separator, the
 diagnostic shows the token and the physical source line. Missing conditional
 operands identify the unary or binary grammar role and any open parentheses.

@@ -108,12 +108,6 @@ internal static partial class WordExpansion
         var removesPattern = parsed.Kind is BracedParameterOperatorKind.RemovePrefixShortest
             or BracedParameterOperatorKind.RemovePrefixLongest or BracedParameterOperatorKind.RemoveSuffixShortest
             or BracedParameterOperatorKind.RemoveSuffixLongest;
-        if (transform == (byte)'P')
-        {
-            await ReportSubstitutionFailureAsync("unsupported parameter operator", ExpansionFailureKind.Parameter)
-                .ConfigureAwait(false);
-            return;
-        }
         // Only unquoted source arithmetic carries its ANSI-C quote rules into indices and bounds.
         var arithmeticPurpose = output.Purpose == ExpansionPurpose.ArithmeticSource
             && quoteContext == ExpansionQuoteContext.Unquoted
@@ -1065,6 +1059,36 @@ internal static partial class WordExpansion
         void EmitTransformedFields(Func<ShellValue, MemoryCapacity, ShellValue> project) =>
             EmitFields(ProjectParameterFields(parameter.SelectedFields, project, scope), projected: true);
 
+        async Task EmitPromptFieldsAsync()
+        {
+            var memory = scope.Effects.Memory;
+            using var storage = new MemoryCapacity(memory.Budget, 0);
+            if (parameter.Kind is not (VariableReferenceKind.At or VariableReferenceKind.Star))
+            {
+                var expanded = await scope.Effects.ExpandPromptParameterAsync(parameter.Value, scope, storage).ConfigureAwait(false);
+                if (scope.CanExpand)
+                    EmitFields([expanded], projected: true);
+                return;
+            }
+
+            // Reached prompt expansions can write bindings, including the source array.
+            var fields = new List<ShellValue>();
+            foreach (var field in parameter.SelectedFields)
+            {
+                scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+                memory.PrepareListCapacity(storage, fields, 1);
+                memory.Charge(storage, Variables.EstimateValueBytes(field));
+                fields.Add(field);
+            }
+            for (var index = 0; index < fields.Count; index++)
+            {
+                fields[index] = await scope.Effects.ExpandPromptParameterAsync(fields[index], scope, storage).ConfigureAwait(false);
+                if (!scope.CanExpand)
+                    return;
+            }
+            EmitFields(fields, projected: true);
+        }
+
         async Task EmitValueOperatorAsync()
         {
             if (!parameter.IsSet)
@@ -1077,6 +1101,11 @@ internal static partial class WordExpansion
             var cancellationToken = scope.Effects.CancellationToken;
             if (parsed.Kind == BracedParameterOperatorKind.Transform)
             {
+                if (transform == (byte)'P')
+                {
+                    await EmitPromptFieldsAsync().ConfigureAwait(false);
+                    return;
+                }
                 if (!"QEUuL"u8.Contains(transform))
                 {
                     await ReportInvalidTransformAsync().ConfigureAwait(false);
