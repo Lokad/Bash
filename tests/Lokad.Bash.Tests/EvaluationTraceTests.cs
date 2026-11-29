@@ -57,6 +57,38 @@ public sealed class EvaluationTraceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task RegexTraceQuotesPunctuationAcrossExpansionAndBracketBoundaries(bool prepared)
+    {
+        const string script = """
+            dot=.
+            set -x
+            [[ "$(printf once >>marks; printf 'a.b')" =~ ^a"$dot"b$ ]]
+            printf '<%s>' "$?"
+            [[ "+" =~ [a"+"] ]]
+            printf '<%s>' "$?"
+            [[ "a." =~ [[:alpha:]]"." ]]
+            printf '<%s>' "$?"
+            [[ "a" =~ [a"+" ]]
+            printf '<%s>' "$?"
+            [[ "a" =~ [[[[:alpha:]"+" ]]
+            printf '<%s>' "$?"
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("once", host.ReadFile("/marks"));
+        Assert.Equal("<0><0><0><2><2>", host.StandardOutput.TextContent);
+        Assert.Equal("++ printf once\n++ printf a.b\n+ [[ a.b =~ ^a\\.b$ ]]\n+ printf '<%s>' 0\n"
+            + "+ [[ + =~ [a+] ]]\n+ printf '<%s>' 0\n"
+            + "+ [[ a. =~ [[:alpha:]]\\. ]]\n+ printf '<%s>' 0\n"
+            + "+ [[ a =~ [a\\+ ]]\n+ printf '<%s>' 2\n"
+            + "+ [[ a =~ [[[[:alpha:]\\+ ]]\n+ printf '<%s>' 2\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task NamedAttributeAssignmentsTraceOnceInsideBuiltinRedirections(bool prepared)
     {
         const string script = """

@@ -171,12 +171,16 @@ public sealed partial class Evaluation
         var start = record.Length;
         var quotePattern = binary.Predicate.Operator is ShellPredicates.BinaryPredicateKind.StringEqual
             or ShellPredicates.BinaryPredicateKind.StringNotEqual;
-        for (var index = 0; index < right.Count; index++)
+        if (binary.Predicate.Operator != ShellPredicates.BinaryPredicateKind.RegexMatch
+            || !RegexTraceFormatter.TryAppendQuotedOperand(record, right, Memory))
         {
-            if (index != 0)
-                record.Append((byte)' ');
-            foreach (var part in right[index].Segments)
-                AppendConditionSegment(record, part, quotePattern);
+            for (var index = 0; index < right.Count; index++)
+            {
+                if (index != 0)
+                    record.Append((byte)' ');
+                foreach (var part in right[index].Segments)
+                    AppendConditionSegment(record, part, quotePattern);
+            }
         }
         if (record.Length == start)
             record.Append("''"u8);

@@ -1007,6 +1007,9 @@ selector expressions and the distinction between omitted and empty
 associative pair values.
 A conditional trace includes the negation authored on its reached
 predicate. Negation outside parentheses applies to the group's status.
+The right operand of `[[ ... =~ ... ]]` displays the expanded regular
+expression with backslashes before quoted ERE punctuation outside bracket
+expressions.
 `BASH_XTRACEFD` selects a logical descriptor instead. Invalid selections
 report a diagnostic and keep the previous selection. Unsetting the binding
 closes the selected descriptor and restores default routing.
