@@ -416,7 +416,7 @@ public sealed partial class Evaluation
         var output = announcement == null ? ReadOnlyMemory<byte>.Empty
             : announcement.Append(destination.Bytes).Append((byte)'\n').ToMemory();
         return await ExecuteDirectoryChangeAsync(kind, target, variables, bindings, context, output,
-            searchCdPath: selection == DirectoryOperandKind.Explicit).ConfigureAwait(false);
+            searchAlternatives: selection == DirectoryOperandKind.Explicit).ConfigureAwait(false);
     }
 
     private async Task<EvaluationResult> ChangeToSavedDirectoryAsync(
@@ -431,25 +431,43 @@ public sealed partial class Evaluation
         if (HasPendingExpansionError)
             return EvaluationResult.FromExitCode(1);
         return await ExecuteDirectoryChangeAsync(kind, target, variables, bindings, context, default,
-            searchCdPath: target != "-").ConfigureAwait(false);
+            searchAlternatives: target != "-").ConfigureAwait(false);
     }
 
     private async Task<EvaluationResult> ExecuteDirectoryChangeAsync(
         DirectoryChangeKind kind, string target, Variables variables, Variables.CommandBindings? bindings,
-        EvaluationContext context, ReadOnlyMemory<byte> announcement, bool searchCdPath)
+        EvaluationContext context, ReadOnlyMemory<byte> announcement, bool searchAlternatives)
     {
-        if (searchCdPath && target is not ("." or "..")
+        if (searchAlternatives && target is not ("." or "..")
             && !target.StartsWith('/') && !target.StartsWith("./", StringComparison.Ordinal)
             && !target.StartsWith("../", StringComparison.Ordinal)
             && variables.TryGetExpansionValue("CDPATH", out var cdPath) && !cdPath.IsEmpty
             && await TryChangeThroughCdPathAsync(cdPath.Bytes).ConfigureAwait(false) is { } searched)
             return searched;
 
-        if ((target.Length != 0 || kind is DirectoryChangeKind.ChangeDirectory or DirectoryChangeKind.PushDirectory)
-            && await ResolveDirectoryCandidateAsync(target, Memory.Workspace).ConfigureAwait(false) is { } resolved)
-            return await FinishDirectoryChangeAsync(kind, resolved.Path, target, resolved.Lookup,
-                variables, bindings, context, announcement)
-                .ConfigureAwait(false);
+        var resolved = target.Length != 0 || kind is DirectoryChangeKind.ChangeDirectory or DirectoryChangeKind.PushDirectory
+            ? await ResolveDirectoryCandidateAsync(target, Memory.Workspace).ConfigureAwait(false) : null;
+        ShellValue? alternateSpelling = null;
+        if (searchAlternatives && _state.HasOption(ShellOption.CdableVariables)
+            && (resolved == null || !IsDirectory(resolved.Value.Lookup))
+            && variables.TryGetExpansionValue(target, out var destination))
+        {
+            var alternate = await DecodeExpandedValueAsync(destination).ConfigureAwait(false);
+            if (HasPendingExpansionError)
+                return EvaluationResult.FromExitCode(1);
+            resolved = await ResolveDirectoryCandidateAsync(alternate, Memory.Workspace).ConfigureAwait(false);
+            alternateSpelling = destination;
+        }
+
+        if (resolved is { } candidate)
+        {
+            using var alternateOutput = alternateSpelling.HasValue && IsDirectory(candidate.Lookup)
+                ? new ByteMemoryBuilder(checked(alternateSpelling.Value.Bytes.Length + 1), Memory.Budget) : null;
+            if (alternateOutput != null)
+                announcement = alternateOutput.Append(alternateSpelling.GetValueOrDefault().Bytes).Append((byte)'\n').ToMemory();
+            return await FinishDirectoryChangeAsync(kind, candidate.Path, target, candidate.Lookup,
+                variables, bindings, context, announcement).ConfigureAwait(false);
+        }
         await ReportBuiltinOperationErrorAsync(ShellValue.FromText(DirectoryCommandName(kind)), string.Empty,
             target, new OperationError("invalid path\n"), GetBuiltinDiagnosticPrefix(context)).ConfigureAwait(false);
         return EvaluationResult.FromExitCode(1);

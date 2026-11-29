@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Support `shopt -s cdable_vars` and hosted `bash -O cdable_vars` for directory
+  variable fallback.
 - Reset the inherited `BASH_COMMAND` value when starting a fresh shell.
 - Preserve cached `BASH_COMMAND` exports through dynamic reads.
 - Preserve `BASH_COMMAND` projection when converting the binding to a nameref.

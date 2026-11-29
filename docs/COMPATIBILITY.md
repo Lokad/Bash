@@ -465,7 +465,14 @@ CDPATH components are tried in order with leading tilde expansion. An empty
 component tries cwd silently. A successful nonempty component announces the
 selected absolute directory. If all candidates fail, ordinary lookup supplies
 the result and any diagnostic. The same search applies to relative operands
-reached during stack navigation. The directory model uses one virtual absolute
+reached during stack navigation. With `shopt -s cdable_vars`, after these
+lookups fail an explicit operand can name a variable. The shell tries its
+scalar value or array element zero as a path and prints the value on success.
+The fallback also applies to reached stack operands. It tries the value once
+as written, without another CDPATH search or tilde pass. A failed fallback
+reports the original operand with the fallback lookup's error. HOME and
+OLDPWD operands skip variable fallback.
+The directory model uses one virtual absolute
 path. `-L` explicitly selects the default logical navigation, including in an
 option group. The last `-L` or `-P` selects the mode. Bash's `-e` flag checks
 the physical working directory. Logical navigation treats it as a no-op.
@@ -924,7 +931,7 @@ followed by usage. It returns status 2 during validation or status 1
 during application, preserving any changes already applied. After `-`,
 `--`, or the first positional operand, `--help` is a positional argument.
 
-`shopt` inspects and changes `dotglob`, `failglob`, `globskipdots`, `globstar`,
+`shopt` inspects and changes `cdable_vars`, `dotglob`, `failglob`, `globskipdots`, `globstar`,
 `inherit_errexit`, `localvar_inherit`, `nocaseglob`, `nocasematch`, `nullglob`,
 `patsub_replacement`, `promptvars`, `shift_verbose`, `sourcepath`, and `xpg_echo`.
 `-p` prints reusable settings and `-q` suppresses listing output.

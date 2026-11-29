@@ -72,7 +72,10 @@ failed candidate leaves navigation and the stack alone. Each candidate's
 temporary path budget stays live until its lookup settles and can be reused
 for the next component. The selected candidate enters the shared publication
 path once. If the search finds no directory, the ordinary destination
-supplies the final lookup and any diagnostic.
+supplies the next lookup. When `cdable_vars` is enabled and a reached explicit
+operand fails ordinary lookup, the selected variable value can supply one more
+candidate. This attempt uses the same path lookup and publication path. It
+reports the original operand on failure.
 
 Successful lookup publishes cwd and the stack head before variable bookkeeping.
 The shared assignment path retains the selected binding kind, owner and attributes;

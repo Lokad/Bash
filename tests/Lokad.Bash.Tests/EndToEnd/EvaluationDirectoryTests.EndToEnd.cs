@@ -62,6 +62,86 @@ public sealed class EvaluationDirectoryTestsEndToEnd
     }
 
     [Theory]
+    [InlineData("cd choice", "/mapped", "./mapped\n", "/choice,/mapped")]
+    [InlineData("CDPATH=lookup cd choice", "/lookup/choice", "/lookup/choice\n", "/lookup/choice")]
+    [InlineData("mapped=lookup cd mapped", "/mapped", "", "/mapped")]
+    [InlineData("choice= cd choice", "/", "\n", "/choice,/")]
+    public async Task CdableVarsTriesTheReachedVariableAfterOrdinaryDirectorySearch(
+        string command, string directory, string output, string requests)
+    {
+        await using var host = EndToEndHarness.BuildTree(["/mapped", "/lookup/choice"], []);
+        host.AddFile("/choice", "ordinary file");
+        var lookups = new List<string>();
+        host.BeforeGetPathInfo = path => lookups.Add(path.Path);
+
+        var result = await host.RunAsync("unset CDPATH; shopt -s cdable_vars; choice=./mapped\n" + command,
+            CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(directory, result.CurrentDirectory.Path);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(requests.Split(','), lookups);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("", "choice=missing", "Not a directory")]
+    [InlineData("shopt -s cdable_vars; ", "choice=missing", "No such file or directory")]
+    [InlineData("shopt -s cdable_vars; ", "choice=plain", "Not a directory")]
+    public async Task CdableVarsFailureKeepsTheOperandSpellingAndDirectory(
+        string option, string assignment, string reason)
+    {
+        await using var host = new TestHost();
+        host.AddFile("/choice", "ordinary file");
+        host.AddFile("/plain", "ordinary file");
+        var result = await host.RunAsync(option + assignment + "\ncd choice", CancellationToken.None);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal("/", result.CurrentDirectory.Path);
+        Assert.Empty(host.StandardOutput.Content.ToArray());
+        Assert.Equal($"line 2: cd: choice: {reason}\n", host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData("cd choice >&-", "", "line 2: cd: write error: Bad file descriptor\n", 1)]
+    [InlineData("pushd -n choice >/dev/null; popd", "mapped\n/mapped\n", "", 0)]
+    public async Task CdableVarsUsesTheSharedDirectoryPublication(
+        string command, string output, string error, int status)
+    {
+        await using var host = EndToEndHarness.BuildTree(["/mapped"], []);
+        var result = await host.RunAsync("shopt -s cdable_vars; choice=mapped\n" + command, CancellationToken.None);
+
+        Assert.Equal(status, result.ExitCode);
+        Assert.Equal("/mapped", result.CurrentDirectory.Path);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(error, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task CdableVarsUsesHostedOptionAndInheritedOptionState()
+    {
+        await using var host = EndToEndHarness.BuildTree(["/mapped"], []);
+        var result = await host.RunAsync("""
+            export choice=mapped
+            bash -O cdable_vars -c 'cd choice; printf "<%s>\n" "$PWD"'
+            shopt -s cdable_vars
+            bash +O cdable_vars -c 'shopt -p cdable_vars'
+            export BASHOPTS
+            bash +O cdable_vars -c 'shopt -p cdable_vars'
+            bash -c 'cd choice; printf "<%s>\n" "$PWD"'
+            """, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("/", result.CurrentDirectory.Path);
+        Assert.Equal("mapped\n</mapped>\nshopt -u cdable_vars\nshopt -s cdable_vars\nmapped\n</mapped>\n",
+            host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("absent", "No such file or directory")]
     [InlineData("plain", "Not a directory")]
     public async Task CdChecksComponentsBeforeRemovingThem(string component, string cause)
