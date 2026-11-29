@@ -242,6 +242,11 @@ public sealed class RegexCaptureTests
             prefix='^[a\'
             [[ 'ax]' =~ $prefix']'x]$ ]]
             printf '<%s,%s>' "$?" "${BASH_REMATCH[0]-unset}"
+            [[ '\' =~ $prefix']'$ ]]
+            printf '<%s,%s>' "$?" "${BASH_REMATCH[0]-unset}"
+            prefix='^[a\\'
+            [[ '\x]' =~ $prefix']'x]$ ]]
+            printf '<%s,%s>' "$?" "${BASH_REMATCH[0]-unset}"
             """;
 
         await using var host = new TestHost();
@@ -251,7 +256,7 @@ public sealed class RegexCaptureTests
             : await host.RunAsync(script, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("<0,7><1,unset><0,a><0,aa><0,ax]>", host.StandardOutput.TextContent);
+        Assert.Equal("<0,7><1,unset><0,a><0,aa><0,ax]><0,\\><0,\\x]>", host.StandardOutput.TextContent);
         Assert.True(host.StandardError.Content.IsEmpty);
     }
 

@@ -13,7 +13,6 @@ internal readonly struct RegexOperandQuoting
     private static readonly SearchValues<byte> Punctuation = SearchValues.Create(".[]\\()*+?{}|^$"u8);
     private const byte Quoted = 0;
     private const byte QuotedBracketMember = 2;
-    private const byte MatchOnlyBackslash = 3;
     private const int ScanSize = 4096;
 
     private readonly byte[]? _activity;
@@ -70,10 +69,6 @@ internal readonly struct RegexOperandQuoting
                 token.ThrowIfCancellationRequested();
                 if (activity[member] == Quoted)
                     activity[member] = QuotedBracketMember;
-                else if (bytes[member] == (byte)'\\' && member + 1 < end && activity[member + 1] == Quoted
-                    && Punctuation.Contains(bytes[member + 1]))
-                    // Retain the literal slash when removing the escape from its quoted neighbor.
-                    activity[member] = MatchOnlyBackslash;
             }
             index = end;
         }
@@ -119,19 +114,39 @@ internal readonly struct RegexOperandQuoting
                 for (var index = offset + first; index < end; index++)
                 {
                     var value = bytes[index];
-                    if (!Punctuation.Contains(value) || value is (byte)']' or (byte)'}')
+                    if (!Punctuation.Contains(value))
                         continue;
                     var activity = _activity == null ? Quoted : _activity[index];
-                    // .NET treats a backslash inside a bracket as an escape.
-                    if (activity != Quoted && !(forMatching
-                        && (activity == MatchOnlyBackslash || activity == QuotedBracketMember && value == (byte)'\\')))
+                    var escape = activity == Quoted && value is not ((byte)']' or (byte)'}')
+                        || forMatching && activity == QuotedBracketMember && value == (byte)'\\';
+                    // .NET can consume an active backslash together with the next member.
+                    // Preserve the member when quote projection removes the next escape.
+                    var preserveBackslash = forMatching && _activity != null
+                        && (activity == QuotedBracketMember || activity == Quoted && value == (byte)']')
+                        && HasUnpairedBackslash(bytes, _activity, index, token);
+                    if (!escape && !preserveBackslash)
                         continue;
-                    (output ??= new ByteMemoryBuilder(0, memory.Budget)).Append(bytes[copied..index]).Append((byte)'\\');
+                    var destination = output ??= new ByteMemoryBuilder(0, memory.Budget);
+                    destination.Append(bytes[copied..index]).Append((byte)'\\');
+                    if (escape && preserveBackslash)
+                        destination.Append((byte)'\\');
                     copied = index;
                 }
             offset = end;
         }
         output?.Append(bytes[copied..]);
+
+        static bool HasUnpairedBackslash(ReadOnlySpan<byte> bytes, ReadOnlySpan<byte> activity, int index,
+            CancellationToken token)
+        {
+            var start = index;
+            while (start > 0 && bytes[start - 1] == (byte)'\\' && activity[start - 1] == GlobMask.Active)
+            {
+                token.ThrowIfCancellationRequested();
+                start--;
+            }
+            return ((index - start) & 1) != 0;
+        }
     }
 
     private static bool TryFindBracketEnd(ReadOnlySpan<byte> bytes, GlobMaskSpan mask, int start,
