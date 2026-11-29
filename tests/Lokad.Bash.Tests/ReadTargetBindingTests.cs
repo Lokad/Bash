@@ -80,6 +80,36 @@ public sealed class ReadTargetBindingTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData(" \t\n", " \t", false)]
+    [InlineData(" :", " : ", false)]
+    [InlineData("é:", "é", false)]
+    [InlineData(" \t\n", " \t", true)]
+    public void NamedReadWithAtMostOneFieldReservesOnlyReachedSlots(string ifs, string ending, bool whitespaceOnly)
+    {
+        var governor = new MemoryGovernor(1024);
+        using var owner = governor.CreateScope();
+        using var scratch = new MemoryCapacity(owner, 0);
+        var memory = new EvaluationMemory(owner);
+        var variables = Variables.CreateEmpty();
+        Assert.True(variables.TrySetScalar("IFS", ShellValue.FromText(ifs)));
+        var value = new string(whitespaceOnly ? ' ' : 'x', 1024);
+        var record = ShellValue.FromText(value + ending);
+        var options = new ReadBuiltinOptions(FieldSeparators.FromVariables(variables),
+            ReadBackslashMode.Preserve, ReadFieldMode.Split);
+
+        var fields = ReadFieldSplitter.Split(record.Bytes, 256, options, scratch, variables, memory, CancellationToken.None);
+
+        if (whitespaceOnly)
+            Assert.Empty(fields);
+        else
+            Assert.Equal(ShellValue.FromText(value), Assert.Single(fields));
+        Assert.Equal(fields.Count, fields.Capacity);
+        memory.Finish(retainVariables: false);
+        scratch.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Fact]
     public async Task MissingReadFieldsStillAssignToReachedElementAndScalarTargets()
     {

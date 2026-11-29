@@ -15,12 +15,6 @@ internal static class ReadFieldSplitter
         MemoryCapacity scratch, Variables variables, EvaluationMemory memory, CancellationToken cancellationToken)
     {
         var fieldSeparators = options.FieldSeparators;
-        const int FieldListOverheadBytes = 32;
-        // Each reached field consumes at least one record byte, including explicit empty fields.
-        var capacity = options.FieldMode == ReadFieldMode.SplitAll ? 0 : Math.Min(fieldCount, content.Length);
-        if (fieldSeparators.IsEmpty)
-            capacity = Math.Min(capacity, 1);
-        scratch.Grow(FieldListOverheadBytes + MemoryCapacity.ArrayBackingBytes<ShellValue>(capacity));
         return SplitReadFields(content.Length);
 
         List<ShellValue> SplitReadFields(int contentEnd)
@@ -46,33 +40,43 @@ internal static class ReadFieldSplitter
                         whitespaceStorage[whitespaceLength++] = separator;
             var asciiWhitespace = whitespaceStorage[..whitespaceLength];
 
-            var splitFields = new List<ShellValue>(capacity);
             var position = 0;
             if (options.FieldMode == ReadFieldMode.SplitAll)
             {
+                var arrayFields = CreateFields(0);
                 while (TryReadField(ref position, boundaries, asciiWhitespace, out var start, out var end))
                 {
-                    scratch.PrepareListCapacity(splitFields, 1);
-                    splitFields.Add(BuildValue(start, end));
+                    scratch.PrepareListCapacity(arrayFields, 1);
+                    arrayFields.Add(BuildValue(start, end));
                 }
-                return splitFields;
+                return arrayFields;
             }
 
-            for (var fieldIndex = 0; fieldIndex < fieldCount - 1; fieldIndex++)
+            if (!TryReadField(ref position, boundaries, asciiWhitespace, out var fieldStart, out var fieldEnd))
+                return CreateFields(0);
+
+            // A field that exhausts the record needs no spare destination slots.
+            // Otherwise each field consumes at least one record byte, even an explicit empty field.
+            var splitFields = CreateFields(position == contentEnd ? 1 : Math.Min(fieldCount, contentEnd));
+            for (var fieldIndex = 1; fieldIndex < fieldCount; fieldIndex++)
             {
-                if (!TryReadField(ref position, boundaries, asciiWhitespace, out var start, out var end))
+                splitFields.Add(BuildValue(fieldStart, fieldEnd));
+                if (position == contentEnd
+                    || !TryReadField(ref position, boundaries, asciiWhitespace, out fieldStart, out fieldEnd))
                     return splitFields;
-                splitFields.Add(BuildValue(start, end));
             }
 
-            if (TryReadField(ref position, boundaries, asciiWhitespace, out var firstStart, out var firstEnd))
-            {
-                var end = TryReadCharacter(position, out _, out _)
-                    ? TrimRemainderEnd(firstStart, asciiWhitespace) : firstEnd;
-                splitFields.Add(BuildValue(firstStart, end));
-            }
-
+            var remainderEnd = TryReadCharacter(position, out _, out _)
+                ? TrimRemainderEnd(fieldStart, asciiWhitespace) : fieldEnd;
+            splitFields.Add(BuildValue(fieldStart, remainderEnd));
             return splitFields;
+
+            List<ShellValue> CreateFields(int capacity)
+            {
+                const int FieldListOverheadBytes = 32;
+                scratch.Grow(FieldListOverheadBytes + MemoryCapacity.ArrayBackingBytes<ShellValue>(capacity));
+                return new List<ShellValue>(capacity);
+            }
 
             bool TryReadField(ref int index, ReadOnlySpan<byte> scanBytes, ReadOnlySpan<byte> whitespace,
                 out int start, out int end)
