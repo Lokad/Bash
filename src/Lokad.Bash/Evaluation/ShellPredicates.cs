@@ -77,7 +77,8 @@ internal static class ShellPredicates
     internal static bool TryGetBinaryPredicate<T>(ReadOnlySpan<T> token, out BinaryPredicate predicate)
         where T : IBinaryInteger<T>
     {
-        BinaryPredicateKind? kind = AsciiToken(token) switch
+        var code = AsciiToken(token);
+        BinaryPredicateKind? kind = code switch
         {
             ('-', 'e', 'q') => BinaryPredicateKind.NumericEqual,
             ('-', 'n', 'e') => BinaryPredicateKind.NumericNotEqual,
@@ -97,7 +98,7 @@ internal static class ShellPredicates
             predicate = new(kind.Value, default);
             return true;
         }
-        FilePredicateKind? file = AsciiToken(token) switch
+        FilePredicateKind? file = code switch
         {
             ('-', 'e', 'f') => FilePredicateKind.SameFile,
             ('-', 'n', 't') => FilePredicateKind.NewerThan,

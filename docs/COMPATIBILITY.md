@@ -929,8 +929,9 @@ positions and negation suppress it through nested functions/groups and source/ev
 Command substitution clears errexit by default. It inherits the setting
 with `shopt -s inherit_errexit`. Parenthesized subshells inherit it directly.
 `$-` and `${-}` expose the supported mutable flags. `set -o` and `set +o`
-inspect `allexport`, `braceexpand`, `errexit`, `noexec`, `noglob`, `nounset`, `onecmd`, `verbose`, and `xtrace`. `test -o` and `[[ -o ]]` query
-the active settings. Unsupported option changes report a diagnostic.
+inspect the mutable options `allexport`, `braceexpand`, `errexit`, `keyword`,
+`noexec`, `noglob`, `nounset`, `onecmd`, `verbose`, and `xtrace`, along with
+the fixed `pipefail` setting. Unsupported option changes report a diagnostic.
 Downstream closure stops inspection output and diagnostics routed to the
 same handle. Option and positional processing continues.
 With shell-closed stdout, an inspection reports a write failure only when
@@ -954,9 +955,8 @@ during application, preserving any changes already applied. After `-`,
 `-p` prints reusable settings and `-q` suppresses listing output.
 Named queries return status 1 if a selected option is off or unrecognized.
 `-s` and `-u` with names set and unset the reached options. Without names
-they list enabled and disabled options respectively. `-o` selects the
-`set` option namespace. That namespace exposes mutable `allexport`, `braceexpand`,
-`errexit`, `noexec`, `noglob`, `nounset`, `onecmd`, `verbose`, and `xtrace`, along with the fixed `pipefail` setting.
+they list enabled and disabled options respectively. `-o` selects the same
+option names as `set -o`.
 
 `shopt -s assoc_expand_once` treats associative subscripts in expanded
 `let`, `test -v`, `unset`, `printf -v`, and `read` operands as literal keys
@@ -2367,9 +2367,8 @@ decimal. A nonnumeric token stays in the expression and the predicate is false. 
 `test` and `[` rules still take precedence. `[[ -t operand ]]` expands its
 required operand and returns false for an invalid descriptor.
 
-The unary `-o` predicate in `[[ … ]]`, `test` and `[` reports the current
-settings for `allexport`, `errexit`, `noexec`, `noglob`, `nounset`, `onecmd`, `verbose`, `xtrace`, and `braceexpand`, along with the fixed `pipefail` option.
-All other option names return false.
+The unary `-o` predicate in `[[ … ]]`, `test` and `[` queries the active
+settings for the same option names as `set -o`. All other names return false.
 
 `[[ … ]]`, `test` and `[` recognize `-v` and `-R`. An assigned empty value counts as
 set. `-v` accepts variable names, array selectors and numeric positional parameters.

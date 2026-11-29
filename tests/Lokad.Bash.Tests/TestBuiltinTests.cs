@@ -52,6 +52,9 @@ public sealed class TestBuiltinTests
     [InlineData("test -o errexit", 1)]
     [InlineData("set -e; test -o errexit", 0)]
     [InlineData("set -e; [[ -o errexit ]]", 0)]
+    [InlineData("test -o keyword", 1)]
+    [InlineData("set -k; [ -o keyword ]", 0)]
+    [InlineData("set -o keyword; [[ -o keyword ]]", 0)]
     public async Task OptionPredicates_ReportFixedAndMutableOptions(string script, int exitCode)
     {
         await using var host = new TestHost();
