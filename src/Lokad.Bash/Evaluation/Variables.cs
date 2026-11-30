@@ -32,7 +32,7 @@ internal readonly record struct VariableBinding(VariableReference Reference, Var
 internal readonly record struct VariableUnsetTarget(BindingName Name, bool RequiresSelector, BindingName ReadonlyName);
 
 /// <summary>Declarations include attributes/unset names; assignment listings include assigned values only.</summary>
-internal enum VariableDisplayStyle { Declaration, DeclarationWithoutScalarValues, Assignment }
+internal enum VariableDisplayStyle { Declaration, LocalDeclaration, DeclarationWithoutScalarValues, Assignment }
 
 /// <summary>
 /// Encapsulates shell variable state (scalars, arrays, namerefs, export/readonly flags, and positional parameters).
@@ -132,7 +132,8 @@ public sealed partial class Variables
         {
             LineNumberSlot or SubshellLevelSlot => EstimateValueBytes(11),
             CurrentShellIdentitySlot or UnassignedSlot { RestoresShellIdentity: true } => EstimateValueBytes(19),
-            ArgumentZeroSlot or ShellOptionsSlot => 0, // Borrow bytes outside the binding.
+            ArgumentZeroSlot argumentZero => EstimateValueBytes(argumentZero.StoredListingValue.GetValueOrDefault()),
+            ShellOptionsSlot => 0, // Borrow bytes outside the binding.
             IBashCommandSlot command => EstimateBashCommandValues(command.StoredValue, command.RetainedExport),
             ScalarSlot scalar => EstimateValueBytes(scalar.Value),
             IndexedSlot indexed => indexed.Value.EstimatedMemoryBytes + (indexed.DirectoryListing?.EstimatedMemoryBytes ?? 0),
@@ -293,6 +294,7 @@ public sealed partial class Variables
         if (!name.IsIdentifier)
             return false;
         RefreshBashCommandBinding(name);
+        RefreshListingScalar(name);
         DeclareUnassigned(name, AllexportEnabled ? BindingAttributes.Exported : BindingAttributes.None);
         return true;
     }
@@ -1104,6 +1106,8 @@ public sealed partial class Variables
                 var inherited = temporary ? command : inherit ? savedBinding : null;
                 if (inherited != null)
                 {
+                    if (inherit)
+                        inherited.RefreshListingScalar(name);
                     inherited.RefreshDirectoryStackListing(name);
                     memory.Charge(inherited.EstimateBindingBytes(name));
                     local.CopyBindingFrom(inherited, name, borrowedCopyAdmitted: true, shellOwner: null);
@@ -1367,10 +1371,27 @@ public sealed partial class Variables
             && (command.StoredValue is not { } previous || !previous.Bytes.Equals(value.Bytes)))
         {
             // A projection can outlive its source selection once it becomes the stored operand.
-            using (BashCommandBindingOwner().TrackBindingMemory(BashCommandName))
+            using (BindingOwner(BashCommandName).TrackBindingMemory(BashCommandName))
                 command.RefreshStoredValue(value);
         }
+        else if (scalar is ArgumentZeroSlot zero
+            && (zero.StoredListingValue is not { } stored || !stored.Bytes.Equals(value.Bytes)))
+        {
+            var growth = EstimateValueBytes(value) - EstimateValueBytes(zero.StoredListingValue.GetValueOrDefault());
+            if (growth > 0)
+                zero.Shell.VisibleShellState?.PrepareVariableValueStorage(growth);
+            using (BindingOwner(ArgumentZeroName).TrackBindingMemory(ArgumentZeroName))
+                zero.RememberValue(value);
+        }
         return value;
+    }
+
+    internal void RefreshListingScalar(BindingName name)
+    {
+        if ((name == LineNumberName || name == ArgumentZeroName || name == CurrentShellIdentityName || name == SubshellLevelName)
+            && TryGetBinding(name, detachBorrowed: false, out var slot)
+            && slot is LineNumberSlot or ArgumentZeroSlot or CurrentShellIdentitySlot or SubshellLevelSlot)
+            ReadScalarValue((ScalarSlot)slot);
     }
 
     internal bool TryReadStoredBashCommand(BindingName name, out ShellValue value)
@@ -1395,10 +1416,10 @@ public sealed partial class Variables
             ReadBashCommandNameref(reference);
     }
 
-    private Variables BashCommandBindingOwner()
+    private Variables BindingOwner(BindingName name)
     {
         var owner = this;
-        while (owner._commandSource is { } source && !owner._bindings.ContainsKey(BashCommandName))
+        while (owner._commandSource is { } source && !owner._bindings.ContainsKey(name))
             owner = source.Variables;
         return owner;
     }
@@ -1417,8 +1438,8 @@ public sealed partial class Variables
         var growth = EstimateBashCommandValues(value, command.CachedExport)
             - EstimateBashCommandValues(command.StoredValue, command.CachedExport);
         if (growth > 0)
-            state?.PrepareBashCommandValueStorage(growth);
-        using (BashCommandBindingOwner().TrackBindingMemory(BashCommandName))
+            state?.PrepareVariableValueStorage(growth);
+        using (BindingOwner(BashCommandName).TrackBindingMemory(BashCommandName))
             command.RefreshTarget(target);
         return target;
     }
@@ -2133,6 +2154,9 @@ public sealed partial class Variables
     /// <summary>Renders the raw binding, without following namerefs or changing attributes.</summary>
     /// <remarks>False leaves an incomplete row; the caller must discard it.</remarks>
     internal bool TryAppendVariable(BindingName name, ByteMemoryBuilder output, VariableDisplayStyle style)
+        => TryAppendVariable(name, output, style, named: true);
+
+    internal bool TryAppendVariable(BindingName name, ByteMemoryBuilder output, VariableDisplayStyle style, bool named)
     {
         TryGetBinding(name, detachBorrowed: false, out var slot);
         if (style == VariableDisplayStyle.Assignment && slot is not (null or AttributeSlot) && !IsAssigned(slot))
@@ -2140,7 +2164,8 @@ public sealed partial class Variables
         if (style != VariableDisplayStyle.Assignment)
         {
             Span<byte> flags = stackalloc byte[8];
-            var count = WriteDeclarationAttributes(slot, flags);
+            var count = style == VariableDisplayStyle.LocalDeclaration && slot is UnassignedSlot { RestoresShellIdentity: true }
+                ? 0 : WriteDeclarationAttributes(slot, flags);
             if (!output.TryAppend("declare -"u8)
                 || !output.TryAppend(count == 0 ? "-"u8 : flags[..count])
                 || !output.TryAppend((byte)' '))
@@ -2154,12 +2179,18 @@ public sealed partial class Variables
         var valueStyle = style == VariableDisplayStyle.Assignment ? ShellQuoteStyle.AssignmentValue : ShellQuoteStyle.DoubleQuoted;
         var appended = slot switch
         {
-            ScalarSlot scalar => !appendScalarValue || AppendValue(ReadScalarValue(scalar), valueStyle),
-            BashCommandNamerefSlot command => !appendScalarValue || AppendValue(ReadBashCommandNameref(command).Value, valueStyle),
+            ScalarSlot scalar => !appendScalarValue || AppendScalar(scalar),
+            BashCommandNamerefSlot command when named => !appendScalarValue || AppendValue(ReadBashCommandNameref(command).Value, valueStyle),
             NamerefSlot reference when !reference.Value.IsUnset => !appendScalarValue || AppendValue(reference.Value.Value, valueStyle),
             _ => TryAppendArrayAssignment(slot, output, CancellationToken.None)
         };
         return appended && output.TryAppend((byte)'\n');
+
+        bool AppendScalar(ScalarSlot scalar)
+        {
+            var value = named ? ReadScalarValue(scalar) : scalar.StoredListingValue;
+            return !value.HasValue || AppendValue(value.Value, valueStyle);
+        }
 
         bool AppendValue(ShellValue value, ShellQuoteStyle quoteStyle) => output.TryAppend((byte)'=')
             && ShellArgumentEscaping.TryAppendQuoted(output, value.Bytes.Span, quoteStyle);
@@ -2754,7 +2785,7 @@ public sealed partial class Variables
         TryGetBinding(BashCommandName, detachBorrowed: false, out var slot)
         && (slot.Attributes & BindingAttributes.Exported) != 0
         && slot is IBashCommandSlot { StoredValue: { } raw, CachedExport: null }
-            ? new BashCommandExport(BashCommandBindingOwner(), raw) : default;
+            ? new BashCommandExport(BindingOwner(BashCommandName), raw) : default;
 
     /// <summary>Projects a unique name sequence or selects the first assigned export from overlapping scopes.</summary>
     /// <remarks>Overlapping scopes supply an owner for the name selection backing.</remarks>
@@ -2787,7 +2818,7 @@ public sealed partial class Variables
                         continue;
                     value = raw;
                     if (command.CachedExport == null)
-                        bashCommandExport = new BashCommandExport(scope.BashCommandBindingOwner(), raw);
+                        bashCommandExport = new BashCommandExport(scope.BindingOwner(BashCommandName), raw);
                     break;
                 case ScalarSlot scalar:
                     value = scalar.Value;

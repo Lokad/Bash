@@ -188,7 +188,8 @@ public sealed class PrefixScopeOwnershipTests
             Assert.True(command.TryUnset("hidden"));
             Assert.False(command.HasBinding("hidden"));
             Assert.DoesNotContain((BindingName)"hidden",
-                command.EnumerateDeclarationNames(DeclarationListingAttributes.None, Variables.BindingAttributes.None));
+                command.EnumerateDeclarationNames(DeclarationListingAttributes.None, Variables.BindingAttributes.None,
+                    VariableDisplayStyle.Declaration));
             Assert.True(command.TryGetScalar("scalar", out var scalar));
             Assert.Equal("inner", scalar.ToUtf8String());
 
@@ -716,7 +717,7 @@ public sealed class PrefixScopeOwnershipTests
             Assert.True(command.TryGetScalar("retained_4095", out var retained));
             Assert.Equal(value, retained);
             Assert.Equal(4098, command.EnumerateDeclarationNames(
-                DeclarationListingAttributes.None, Variables.BindingAttributes.None).Count());
+                DeclarationListingAttributes.None, Variables.BindingAttributes.None, VariableDisplayStyle.Declaration).Count());
             Assert.Equal((BindingName)"unrelated_array", Assert.Single(command.IndexedArrays.Keys));
             Assert.Equal(4096, command.PositionalParameters.Count);
             Assert.InRange(governor.PeakBytes, 1, governor.LimitBytes);

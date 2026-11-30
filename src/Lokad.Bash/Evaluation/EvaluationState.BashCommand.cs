@@ -50,8 +50,6 @@ internal sealed partial class EvaluationState
     internal long ExportEnvironmentRevision { get; private set; }
     internal void InvalidateExportEnvironment() => ExportEnvironmentRevision++;
 
-    internal void PrepareBashCommandValueStorage(long bytes) => _shellMemory?.PrepareRetainedStorage(bytes);
-
     private ShellValue ProjectBashCommand(CancellationToken cancellationToken)
     {
         if (_shellMemory is not { } memory || _bashCommand.Node == null && !_bashCommand.WrapArithmetic)

@@ -2262,6 +2262,12 @@ refreshes the stored reference target, and an ordinary assignment follows that
 stored target. Named declarations display the live spelling. `declare +n`
 restores the dynamic scalar and `unset -n` removes the reference.
 
+Operand-free `declare -p` includes `BASHPID`, `BASH_ARGV0`, `BASH_COMMAND`,
+`BASH_SUBSHELL` and `LINENO` as declarations. `set` and bare `declare` show their
+stored values once materialized. A named lookup refreshes the live value.
+A change to the live shell name or subshell level can precede the read
+that updates its stored value.
+
 `BASH_VERSION` is initialized to the fixed GNU Bash compatibility version
 `5.2.21(1)-release` on a fresh launch. An inherited export attribute is
 preserved and the inherited value is replaced. Ordinary assignments and

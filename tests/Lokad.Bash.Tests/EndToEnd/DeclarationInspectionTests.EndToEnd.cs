@@ -8,6 +8,39 @@ namespace Lokad.Bash.Tests.EndToEnd;
 
 public sealed class DeclarationInspectionTestsEndToEnd
 {
+    [Fact]
+    public async Task ListsDynamicDeclarationsWithoutReadingTheirValues()
+    {
+        const string script = """
+            pick(){
+                while IFS= read -r row; do
+                    case $row in
+                        declare\ -*\ BASHPID*|declare\ -*\ BASH_ARGV0*|declare\ -*\ BASH_COMMAND*|declare\ -*\ BASH_SUBSHELL*|declare\ -*\ LINENO*|BASHPID=*|BASH_ARGV0=*|BASH_COMMAND=*|BASH_SUBSHELL=*|LINENO=*)
+                            printf '%s\n' "$row";;
+                    esac
+                done
+            }
+            declare -p | pick
+            set | pick
+            LINENO=42
+            : "$BASH_COMMAND"
+            set | pick
+            """;
+        const string expected = "declare -i BASHPID\ndeclare -- BASH_ARGV0\ndeclare -- BASH_COMMAND\n"
+            + "declare -- BASH_SUBSHELL\ndeclare -- LINENO\nBASH_COMMAND=': \"$BASH_COMMAND\"'\nLINENO=42\n";
+        foreach (var prepared in new[] { false, true })
+        {
+            await using var host = new TestHost();
+            var result = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+            Assert.Equal(0, result);
+            Assert.Equal(expected, host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.TextContent);
+            Assert.Equal(0, host.OpenFileCount);
+        }
+    }
+
     // Git Bash 5.2.37, omitting the synthetic root file name from diagnostics.
     [Theory]
     [InlineData("x='two words'; declare -p x", "declare -- x=\"two words\"\n", "")]

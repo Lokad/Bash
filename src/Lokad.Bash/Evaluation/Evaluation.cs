@@ -2586,7 +2586,8 @@ public sealed partial class Evaluation : IFileTester
                     || listing && options.Builtin == BuiltinKind.Declare && !options.Print
                     && options.ListingAttributes == DeclarationListingAttributes.None && options.CaseChange.Set == BindingAttributes.None;
                 var style = showAssignments ? VariableDisplayStyle.Assignment
-                    : options.FunctionNamesOnly ? VariableDisplayStyle.DeclarationWithoutScalarValues : VariableDisplayStyle.Declaration;
+                    : options.FunctionNamesOnly ? VariableDisplayStyle.DeclarationWithoutScalarValues
+                    : listing && localBuiltinFrame != null ? VariableDisplayStyle.LocalDeclaration : VariableDisplayStyle.Declaration;
                 var preserveStatusOnClosedOutput = listing && (options.Builtin is BuiltinKind.Declare or BuiltinKind.Local)
                     && style != VariableDisplayStyle.Assignment;
                 var deferClosedOutput = !listing && GetStdOutDescriptor().IsClosed;
@@ -2619,7 +2620,7 @@ public sealed partial class Evaluation : IFileTester
                     using var output = new ByteMemoryBuilder(0, Memory.Budget);
                     if (optionSnapshot)
                         output.Append(listing && localBuiltinFrame != null ? "local -\n"u8 : "declare -- -\n"u8);
-                    else if (!variables.TryAppendVariable(name, output, style))
+                    else if (!variables.TryAppendVariable(name, output, style, named: !listing))
                     {
                         printStatus = 1;
                         await ReportExpansionDiagnosticAsync(ShellValue.FromText(commandName), ShellValue.FromText("output limit exceeded")).ConfigureAwait(false);
@@ -2660,12 +2661,12 @@ public sealed partial class Evaluation : IFileTester
                     // Attribute options do not narrow a local listing.
                     var filters = localBuiltinFrame == null ? options.ListingAttributes : DeclarationListingAttributes.None;
                     var caseFilter = localBuiltinFrame == null ? options.CaseChange.Set : BindingAttributes.None;
-                    var names = declarationScope.Variables.EnumerateDeclarationNames(filters, caseFilter);
+                    var names = declarationScope.Variables.EnumerateDeclarationNames(filters, caseFilter, style);
                     if (bindings is { } savedBindings)
                     {
                         // Each store is unique. A saved prefix replaces the active entry for listing.
                         names = names.Where(name => !savedBindings.Contains(name))
-                            .Concat(savedBindings.SavedVariables.EnumerateDeclarationNames(filters, caseFilter));
+                            .Concat(savedBindings.SavedVariables.EnumerateDeclarationNames(filters, caseFilter, style));
                     }
                     // Uninstalled function prefixes can supply a separate view of visible names.
                     if (!ReferenceEquals(commandVars, declarationScope.Variables))
@@ -4219,12 +4220,19 @@ public sealed partial class Evaluation : IFileTester
                             }
                         }
                     }
-                    else if (!local && !(options.Builtin == BuiltinKind.Export && options.ExportChange == DeclarationAttributeChange.Clear)
-                        && !(global && !element && !name.IsIdentifier && targetVars.HasBinding(name))
-                        && !targetVars.TryDeclareName(resolvedName.IsEmpty ? name : resolvedName))
+                    else if (!local && !(global && !element && !name.IsIdentifier && targetVars.HasBinding(name)))
                     {
-                        RecordOperandFailure();
-                        continue;
+                        var selected = resolvedName.IsEmpty ? name : resolvedName;
+                        if (options.Builtin == BuiltinKind.Export && options.ExportChange == DeclarationAttributeChange.Clear)
+                        {
+                            targetVars.RefreshBashCommandBinding(selected);
+                            targetVars.RefreshListingScalar(selected);
+                        }
+                        else if (!targetVars.TryDeclareName(selected))
+                        {
+                            RecordOperandFailure();
+                            continue;
+                        }
                     }
                 }
 

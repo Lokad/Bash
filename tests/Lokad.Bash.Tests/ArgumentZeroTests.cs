@@ -20,6 +20,13 @@ public sealed class ArgumentZeroTests
     [InlineData("""BASH_ARGV0=base; BASH_ARGV0=prefix eval 'declare -g BASH_ARGV0=global; printf "<%s><%s>" "$0" "$BASH_ARGV0"'; printf '<%s><%s>' "$0" "$BASH_ARGV0" """, "<global><prefix><global><global>")]
     [InlineData("""BASH_ARGV0=base; BASH_ARGV0[0]=element; printf '<%s><%s>' "$0" "$BASH_ARGV0" """, "<base><element>")]
     [InlineData("""declare -i BASH_ARGV0=base; for BASH_ARGV0 in "2+3"; do printf '<%s><%s>' "$0" "$BASH_ARGV0"; done""", "<2+3><2+3>")]
+    [InlineData("""
+        BASH_ARGV0=first; : "$BASH_ARGV0"; BASH_ARGV0=second
+        set | while IFS= read -r row; do
+            case $row in BASH_ARGV0=*) printf '%s\n' "$row";; esac
+        done
+        printf '<%s>' "$BASH_ARGV0"
+        """, "BASH_ARGV0=first\n<second>")]
     public async Task ActiveBindingAndShellNameFollowTheirOwners(string script, string expected)
     {
         foreach (var prepared in new[] { false, true })
@@ -65,5 +72,29 @@ public sealed class ArgumentZeroTests
         Assert.False(variables.TryGetScalar("BASH_ARGV0", out _));
         Assert.Equal(name, variables.ArgumentZero);
         Assert.True(variables.EstimatedMemoryBytes >= Variables.EstimateValueBytes(name));
+    }
+
+    [Fact]
+    public void LastReadOwnsAnEarlierShellNameUntilTheNextReadOrUnset()
+    {
+        var variables = Variables.CreateEmpty();
+        variables.InitializeArgumentZero();
+        var baseline = variables.EstimatedMemoryBytes;
+        var original = ShellValue.FromText(new string('x', 8192));
+        var next = ShellValue.FromText("next");
+
+        Assert.True(variables.TrySetScalar("BASH_ARGV0", original));
+        Assert.True(variables.TryGetScalar("BASH_ARGV0", out var read));
+        Assert.Equal(original, read);
+        Assert.True(variables.TrySetScalar("BASH_ARGV0", next));
+        Assert.Equal(baseline + Variables.EstimateValueBytes(original) + Variables.EstimateValueBytes(next),
+            variables.EstimatedMemoryBytes);
+
+        Assert.True(variables.TryGetScalar("BASH_ARGV0", out read));
+        Assert.Equal(next, read);
+        Assert.Equal(baseline + 2 * Variables.EstimateValueBytes(next), variables.EstimatedMemoryBytes);
+        Assert.True(variables.TryUnset("BASH_ARGV0"));
+        Assert.Equal(0, variables.EstimateBindingBytes("BASH_ARGV0"));
+        Assert.Equal(next, variables.ArgumentZero);
     }
 }

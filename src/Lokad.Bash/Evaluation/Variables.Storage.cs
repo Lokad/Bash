@@ -101,35 +101,33 @@ public sealed partial class Variables
     private class ScalarSlot(ShellValue value) : VariableSlot
     {
         public virtual ShellValue Value { get; set; } = value;
+        public virtual ShellValue? StoredListingValue => Value;
         protected override VariableSlot CloneValue() => new ScalarSlot(Value);
     }
 
     private sealed class LineNumberSlot(int line) : ScalarSlot(ShellValue.Empty)
     {
-        private int _line = line;
-        private ShellValue _cachedValue;
-        public int Line
-        {
-            get => _line;
-            set
-            {
-                if (_line == value)
-                    return;
-                _line = value;
-                _cachedValue = ShellValue.Empty;
-            }
-        }
+        private (int Line, ShellValue Value) _cached;
+        public int Line { get; set; } = line;
+        public override ShellValue? StoredListingValue => _cached.Value.IsEmpty ? null : _cached.Value;
 
         public override ShellValue Value
         {
-            get => _cachedValue.IsEmpty
-                ? _cachedValue = ShellValue.FromInteger(Line)
-                : _cachedValue;
-            set => Line = Integers.TryParseNumber(Integers.TrimWhitespace(value.Bytes.Span), out var number)
-                ? unchecked((int)number) : 0;
+            get
+            {
+                if (_cached.Value.IsEmpty || _cached.Line != Line)
+                    _cached = (Line, ShellValue.FromInteger(Line));
+                return _cached.Value;
+            }
+            set
+            {
+                Line = Integers.TryParseNumber(Integers.TrimWhitespace(value.Bytes.Span), out var number)
+                    ? unchecked((int)number) : 0;
+                _cached = (Line, ShellValue.FromInteger(Line));
+            }
         }
 
-        protected override VariableSlot CloneValue() => new LineNumberSlot(Line);
+        protected override VariableSlot CloneValue() => new LineNumberSlot(Line) { _cached = _cached };
     }
 
     /// <summary>Projects shell state through a visible or saved binding.</summary>
@@ -142,18 +140,24 @@ public sealed partial class Variables
 
     private sealed class ArgumentZeroSlot(Variables shell) : ShellStateSlot(shell)
     {
+        private ShellValue? _stored;
+        public override ShellValue? StoredListingValue => _stored;
+
         public override ShellValue Value
         {
             get => Shell.ArgumentZero;
             set => Shell.ArgumentZero = value;
         }
 
-        public override ShellStateSlot CloneForShell(Variables owner) => new ArgumentZeroSlot(owner);
+        public void RememberValue(ShellValue value) => _stored = value;
+
+        public override ShellStateSlot CloneForShell(Variables owner) => new ArgumentZeroSlot(owner) { _stored = _stored };
     }
 
     private sealed class CurrentShellIdentitySlot(Variables shell) : ShellStateSlot(shell)
     {
         private (long Identity, ShellValue Value) _cached;
+        public override ShellValue? StoredListingValue => _cached.Value.IsEmpty ? null : _cached.Value;
 
         public override ShellValue Value
         {
@@ -167,7 +171,7 @@ public sealed partial class Variables
             set { } // The active identity comes from the evaluator fork.
         }
 
-        public override ShellStateSlot CloneForShell(Variables owner) => new CurrentShellIdentitySlot(owner);
+        public override ShellStateSlot CloneForShell(Variables owner) => new CurrentShellIdentitySlot(owner) { _cached = _cached };
     }
 
     private interface IBashCommandSlot
@@ -180,6 +184,7 @@ public sealed partial class Variables
     private sealed class BashCommandSlot(Variables shell, ShellValue? storedValue) : ShellStateSlot(shell), IBashCommandSlot
     {
         public ShellValue? StoredValue { get; private set; } = storedValue;
+        public override ShellValue? StoredListingValue => StoredValue;
         private ShellValue? _cachedExport;
         private long? _inheritedExportRevision;
 
@@ -214,7 +219,7 @@ public sealed partial class Variables
             var cached = keepExport ? CachedExport : null;
             var growth = EstimateBashCommandValues(value, cached) - EstimateBashCommandValues(StoredValue, _cachedExport);
             if (growth > 0)
-                Shell.VisibleShellState?.PrepareBashCommandValueStorage(growth);
+                Shell.VisibleShellState?.PrepareVariableValueStorage(growth);
             StoredValue = value;
             if (!cached.HasValue)
                 CachedExport = null;
@@ -227,6 +232,7 @@ public sealed partial class Variables
     private sealed class SubshellLevelSlot(Variables shell) : ShellStateSlot(shell)
     {
         private (int Level, ShellValue Value) _cached;
+        public override ShellValue? StoredListingValue => _cached.Value.IsEmpty ? null : _cached.Value;
 
         public override ShellValue Value
         {
@@ -241,7 +247,7 @@ public sealed partial class Variables
                 ? unchecked((int)level) : 0;
         }
 
-        public override ShellStateSlot CloneForShell(Variables owner) => new SubshellLevelSlot(owner);
+        public override ShellStateSlot CloneForShell(Variables owner) => new SubshellLevelSlot(owner) { _cached = _cached };
     }
 
     private sealed class ShellOptionsSlot(Variables shell, bool setOptions) : ShellStateSlot(shell)
@@ -422,7 +428,7 @@ public sealed partial class Variables
 
     /// <summary>Selects names from visible slots without taking ownership of their values.</summary>
     internal IEnumerable<BindingName> EnumerateDeclarationNames(
-        DeclarationListingAttributes filters, BindingAttributes caseFilter)
+        DeclarationListingAttributes filters, BindingAttributes caseFilter, VariableDisplayStyle style)
     {
         const DeclarationListingAttributes arrayFilters =
             DeclarationListingAttributes.Indexed | DeclarationListingAttributes.Associative;
@@ -430,7 +436,9 @@ public sealed partial class Variables
         foreach (var (name, slot) in EnumerateBindings())
         {
             if (slot is not AttributeSlot
-                && (slot is not ShellStateSlot or ShellOptionsSlot || attributes != BindingAttributes.None)
+                && (style != VariableDisplayStyle.Assignment
+                    || slot is ShellOptionsSlot
+                    || slot is not (LineNumberSlot { StoredListingValue: null } or ShellStateSlot { StoredListingValue: null }))
                 && (!filters.HasFlag(DeclarationListingAttributes.Indexed) || slot is IndexedSlot)
                 && (!filters.HasFlag(DeclarationListingAttributes.Associative) || slot is AssociativeSlot)
                 && (attributes == BindingAttributes.None || (slot.Attributes & attributes) != 0

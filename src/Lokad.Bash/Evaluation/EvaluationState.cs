@@ -579,6 +579,8 @@ internal sealed partial class EvaluationState
 
     internal void SetShellMemory(EvaluationMemory memory) => _shellMemory = memory;
 
+    internal void PrepareVariableValueStorage(long bytes) => _shellMemory?.PrepareRetainedStorage(bytes);
+
     /// <summary>Refreshes only the changed slots of the listing projection.</summary>
     internal DirectoryStackListing ReadDirectoryStackListing(DirectoryStackListing? previousRead)
     {
