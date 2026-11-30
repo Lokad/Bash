@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Files;
+using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
 using Lokad.Bash.Tests.EndToEnd;
@@ -17,6 +18,40 @@ public sealed class ExecutionLifetimeTests
     {
         var payload = new string('x', 4096);
         return VerifyPendingWriteAsync($"{command} '{payload}' >out; after=1", payload + suffix);
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(257)]
+    public async Task CallerKeepsOneExactRowUntilItsWriteSettles(int nameLength)
+    {
+        var name = new string('f', nameLength);
+        var state = new Eval(Parser.Parse($"{name}() {{ caller >out; }}; {name}"));
+        var expected = $"0 {name}\n";
+        var governor = new MemoryGovernor(128 * 1024);
+        using var owner = governor.CreateScope();
+        state.Memory.Budget = owner;
+        var descriptor = new FileDescriptor(9);
+
+        var open = Assert.IsType<OpenFileOperation>(await state.GetNextStep());
+        open.SetResult(FileOpenResult.Opened(descriptor, readSize: null));
+        var write = Assert.IsType<WriteOperation>(await state.GetNextStep());
+        Assert.Equal(descriptor, write.FileDescriptor);
+        Assert.Equal(expected, Utf8Text.Decode(write.Content));
+        Assert.True(MemoryMarshal.TryGetArray(write.Content, out var backing));
+        Assert.NotNull(backing.Array);
+        Assert.Equal(expected.Length, backing.Array.Length);
+        var pending = governor.ReservedBytes;
+        write.SetResult(DescriptorWriteResult.Open);
+
+        var close = Assert.IsType<CloseDescriptorOperation>(await state.GetNextStep());
+        Assert.Equal(descriptor, close.Descriptor);
+        Assert.Equal(pending - expected.Length, governor.ReservedBytes);
+        close.SetResult(null);
+        Assert.Null(await state.GetNextStep());
+        Assert.Equal(0, state.LastExitCode);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Fact]

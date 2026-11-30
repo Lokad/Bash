@@ -78,7 +78,14 @@ public sealed partial class Evaluation
         else
             name = variables.GetCallerEntry((int)(index + 1), CallerArrayKind.FunctionName);
 
-        using var output = new ByteMemoryBuilder(0, Memory.Budget);
+        var length = line.Bytes.Length + 1L;
+        if (name.HasValue)
+            length += name.Value.Bytes.Length + 1L;
+        if (source.HasValue)
+            length += source.Value.Bytes.Length + 1L;
+        if (length >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
+            throw new ByteMemoryBuilder.LimitExceededException();
+        using var output = new ByteMemoryBuilder((int)length, Memory.Budget);
         output.Append(line.Bytes);
         if (name is { } functionName)
             output.Append((byte)' ').Append(functionName.Bytes);
