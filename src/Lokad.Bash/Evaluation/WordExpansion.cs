@@ -1433,6 +1433,8 @@ internal static partial class WordExpansion
                     checkArithmeticComments = hereDocumentParameters?.HasPossibleArithmeticComment(content)
                         ?? ArithmeticExpansionScanner.HasPossibleExpansionComment(content.AsSpan());
                 }
+                if (inHereDocumentBody)
+                    hereDocumentParameters?.RetireExtents();
                 parameterScan.ReadArithmeticExpansionComments = checkArithmeticComments;
                 var echoParameter = !scope.PreserveCommandSubstitutionSpelling && scope.Effects.CanEchoCaptureSource;
                 var parameterStatus = BracedParameterScanner.ScanExpansion(parameterScan, content, index,

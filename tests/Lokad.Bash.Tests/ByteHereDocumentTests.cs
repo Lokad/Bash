@@ -656,6 +656,36 @@ public sealed class ByteHereDocumentTests
         Assert.Equal(0, budget.ReservedBytes);
     }
 
+    [Fact]
+    public void HereDocumentReadsRetireSiblingEntriesAndReuseCapacity()
+    {
+        const int siblings = 48;
+        var budget = new MemoryGovernor(4096);
+        var source = ShellSource.FromText(new string('x', 4 * siblings));
+        using var reads = new HereDocumentParameterReads(source, budget);
+        var reserved = 0L;
+        for (var sibling = 0; sibling < siblings; sibling++)
+        {
+            var view = source.Slice(4 * sibling, sibling % 2 == 0 ? 4 : 2);
+            reads.Remember(view, 0, view.Length, depth: 2);
+            reads.Remember(view, 1, view.Length - 1, depth: 1);
+            Assert.True(reads.TryGet(view, 0, out var outer));
+            Assert.True(reads.TryGet(view, 1, out var inner));
+            Assert.Equal(view.Length, outer.Length);
+            Assert.Equal(view.Length - 1, inner.Length);
+            if (sibling == 0)
+                reserved = budget.ReservedBytes;
+            Assert.True(reserved > 0);
+            Assert.Equal(reserved, budget.ReservedBytes);
+
+            reads.RetireExtents();
+            Assert.False(reads.TryGet(view, 0, out _));
+            Assert.False(reads.TryGet(view, 1, out _));
+        }
+        reads.Dispose();
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
     public static IEnumerable<object[]> MalformedSubstitutions()
     {
         foreach (var body in new[] { "${v", "$(printf sub", "`printf sub", "\\`printf sub`", "\\\\\\`printf sub`", "$((1+2)", "$(if)" })

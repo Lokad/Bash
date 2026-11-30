@@ -773,11 +773,21 @@ internal static class BracedParameterScanner
 internal sealed class HereDocumentParameterReads(ShellSource source, IMemoryBudget budget) : IDisposable
 {
     private readonly MemoryCapacity _memory = new(budget, 0);
-    private Dictionary<int, Extent>? _extents;
+    private Dictionary<int, Entry>? _extents;
+    private int _lastOffset = -1;
     private bool _sourceHasNoPossibleComment;
     private bool? _sourceHasDoubleQuote;
 
     internal readonly record struct Extent(int Length, int Depth);
+    private readonly record struct Entry(Extent Extent, int PreviousOffset);
+
+    internal void RetireExtents()
+    {
+        // Remove just the previous parameter's entries and reuse the dictionary's existing capacity.
+        for (var offset = _lastOffset; offset >= 0 && _extents?.Remove(offset, out var entry) == true;)
+            offset = entry.PreviousOffset;
+        _lastOffset = -1;
+    }
 
     internal bool HasPossibleArithmeticComment(ShellSource view)
     {
@@ -800,8 +810,11 @@ internal sealed class HereDocumentParameterReads(ShellSource source, IMemoryBudg
     internal bool TryGet(ShellSource view, int start, out Extent extent)
     {
         if (_extents is { Count: > 0 } extents && source.TryGetViewOffset(view, out var offset)
-            && extents.TryGetValue(offset + start, out extent) && extent.Length <= view.Length - start)
+            && extents.TryGetValue(offset + start, out var entry) && entry.Extent.Length <= view.Length - start)
+        {
+            extent = entry.Extent;
             return true;
+        }
         extent = default;
         return false;
     }
@@ -813,7 +826,10 @@ internal sealed class HereDocumentParameterReads(ShellSource source, IMemoryBudg
         var extents = _extents ??= [];
         var key = offset + start;
         if (!extents.ContainsKey(key) && _memory.TryPrepareDictionaryCapacity(extents, bytesPerEntry: 32))
-            extents.Add(key, new Extent(length, depth));
+        {
+            extents.Add(key, new Entry(new Extent(length, depth), _lastOffset));
+            _lastOffset = key;
+        }
     }
 
     public void Dispose() => _memory.Dispose();
