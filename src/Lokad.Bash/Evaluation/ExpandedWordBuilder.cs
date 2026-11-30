@@ -2255,18 +2255,34 @@ internal sealed class ExpandedWordBuilder
                 var literalStart = 0;
                 var position = 0;
                 var whitespaceAfterField = false;
-                while (position < bytes.Length)
+                var searchAsciiSeparator = hereDocumentOperand && !splitOnSpace && singleQuoteSeparator is >= 0 and < 0x80;
+                var span = bytes.Span;
+                while (position < span.Length)
                 {
                     _cancellationToken.ThrowIfCancellationRequested();
-                    if (encodesQuoting && bytes.Span[position] == CaseQuoteEscape
-                        && position + 1 < bytes.Length
-                        && (!splitsEscape || !whitespaceAfterField && !splitsNull && bytes.Span[position + 1] == CaseQuoteNull))
+                    var firstByte = span[position];
+                    if (searchAsciiSeparator && span.Length - position >= 16
+                        && firstByte != singleQuoteSeparator && firstByte != CaseQuoteEscape)
                     {
+                        // An ASCII separator cannot be part of a multibyte scalar. Keep the original
+                        // bytes for emission and stop before either the separator or a quote escape.
+                        // Bound the search so cancellation is checked between windows.
+                        var window = span.Slice(position, Math.Min(span.Length - position, 4096));
+                        var next = window.IndexOfAny((byte)singleQuoteSeparator, CaseQuoteEscape);
+                        position += next >= 0 ? next : window.Length;
                         whitespaceAfterField = false;
-                        position += 1 + Utf8Text.FirstCharacterLength(bytes.Span[(position + 1)..]);
                         continue;
                     }
-                    var status = Rune.DecodeFromUtf8(bytes.Span[position..], out var character, out var length);
+
+                    if (encodesQuoting && firstByte == CaseQuoteEscape
+                        && position + 1 < span.Length
+                        && (!splitsEscape || !whitespaceAfterField && !splitsNull && span[position + 1] == CaseQuoteNull))
+                    {
+                        whitespaceAfterField = false;
+                        position += 1 + Utf8Text.FirstCharacterLength(span[(position + 1)..]);
+                        continue;
+                    }
+                    var status = Rune.DecodeFromUtf8(span[position..], out var character, out var length);
                     var isCharacter = status == OperationStatus.Done;
                     if (!isCharacter)
                         length = 1;
@@ -2278,7 +2294,7 @@ internal sealed class ExpandedWordBuilder
                     else if (singleQuoteSeparator >= 0)
                     {
                         // A single byte serves as its own membership index.
-                        isDelimiter = length == 1 && bytes.Span[position] == singleQuoteSeparator;
+                        isDelimiter = length == 1 && firstByte == singleQuoteSeparator;
                     }
                     else
                     {
@@ -2286,7 +2302,7 @@ internal sealed class ExpandedWordBuilder
                             ? fieldSeparators.PrepareCharacters(_variables, _memory, _cancellationToken)
                             : fieldSeparators.PrepareBytes(_variables, _memory, _cancellationToken);
                         isDelimiter = isCharacter ? fieldSeparators.Contains(character)
-                            : fieldSeparators.Contains(bytes.Span[position]);
+                            : fieldSeparators.Contains(firstByte);
                     }
                     if (!isDelimiter)
                     {

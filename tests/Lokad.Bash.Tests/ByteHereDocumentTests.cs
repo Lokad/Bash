@@ -466,6 +466,44 @@ public sealed class ByteHereDocumentTests
     }
 
     [Theory]
+    [BothExecutionModes(4094, @"\001", @"\303\251\001\342\202\254\177tail", true,
+        "C3A97F7F20E282AC7F207420612069206C7F7F206C206120732074200A")]
+    [BothExecutionModes(4095, @"\001", @"\303\001\377\177tail", true,
+        "C37F7F20FF7F207420612069206C7F7F206C206120732074200A")]
+    [BothExecutionModes(4096, @"\001", @"\303\251\001\342\202\254\177tail", true,
+        "C3A97F7F20E282AC7F207420612069206C7F7F206C206120732074200A")]
+    [BothExecutionModes(4095, @"\177", @"\303\001\377\177tail", false,
+        "C301FF7F7461696C2020202020202020206C6173740A")]
+    [BothExecutionModes(4095, ":", @"\303\001\377\177tail", false, "C301FF7F7461696C20206C6173740A")]
+    public async Task SelectedHereDocumentFieldsPreserveBytesAcrossSearchWindows(
+        bool prepared, int prefixWidth, string separator, string suffix, bool spacedPrefix, string outputTailHex)
+    {
+        var prefix = new string('x', prefixWidth);
+        var source = $$$"""
+            set -- $'{{{prefix}}}{{{suffix}}}' '' last
+            IFS=$'{{{separator}}}'
+            cat <<END
+            ${missing:-${missing:-start $@}}
+            END
+            """;
+        var outputPrefix = spacedPrefix ? " s t a r t   " + string.Concat(Enumerable.Repeat("x ", prefixWidth)) : "start " + prefix;
+        byte[] expected = [.. Utf8Text.Encode(outputPrefix).Span, .. Convert.FromHexString(outputTailHex)];
+        var governor = new MemoryGovernor(4 * 1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
+
+        Assert.True(result.ExitCode == 0, host.StandardError.TextContent);
+        Assert.Equal(expected, host.StandardOutput.Content.ToArray());
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [BothExecutionModes("''", @"\177", "${missing:-$@}", "LR\n")]
     [BothExecutionModes("''", @"\177", "${missing:-\"$@\"}", "LR\n")]
     [BothExecutionModes("''", @"\001\177", "${outer:-${missing:-$@}}", " L R \n")]
