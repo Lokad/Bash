@@ -2218,13 +2218,16 @@ internal sealed class Tokenizer
                     continue;
                 }
 
-                if (escaped is (byte)'$' or (byte)'`' or (byte)'"' or (byte)'\\')
+                // Inner quotes in an already quoted parameter value leave backslashes active.
+                if ((inheritsQuotes && syntax == ExpansionWordSyntax.Parameter)
+                    || escaped is (byte)'$' or (byte)'`' or (byte)'"' or (byte)'\\')
                 {
                     Flush(allowEmpty: false);
                     if (!TryReserveSyntax())
                         return parts;
-                    AddPart(CreateEscapedLiteral(Position + 1, 1));
-                    Position += 2;
+                    var length = Utf8Text.FirstCharacterLength(span[(Position + 1)..]);
+                    AddPart(CreateEscapedLiteral(Position + 1, length));
+                    Position += 1 + length;
                     continue;
                 }
 

@@ -485,6 +485,28 @@ public sealed class ParameterOperatorTests
     }
 
     [Theory]
+    [BothExecutionModes("""unset x; printf '<%s>' "${x:-"a\ b"}" """, "<a b>", "", 0)]
+    [BothExecutionModes("""x=set; printf '<%s>' "${x:+"\q"}" """, "<q>", "", 0)]
+    [BothExecutionModes("""unset x; printf '<%s>' "${x:="\q"}" "$x" """, "<q><q>", "", 0)]
+    [BothExecutionModes("""set +B; unset x; printf '<%s>' "${x:-"\{1,2}"}" """, "<{1,2}>", "", 0)]
+    [BothExecutionModes("""unset x; printf '<%s>' ${x:-"\q"} "${x:-\q}" """, """<\q><\q>""", "", 0)]
+    [BothExecutionModes("""x=qxyz; printf '<%s>' "${x#"\q"}" "${x/x/"\q"}" """, """<qxyz><q\qyz>""", "", 0)]
+    [BothExecutionModes("""unset x; printf '<%s>' "${x:?"\q"}" """, "", "line 1: x: \\q\n", 1)]
+    public async Task NestedQuoteEscapesFollowTheParameterOperandRole(
+        bool prepared, string script, string output, string error, int status)
+    {
+        await using var host = new TestHost();
+        var exitCode = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(status, exitCode);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(error, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("set --; v=; show \"$@${v^^$(printf p >&2; printf a)}\"; show \"${v^^}$@\"",
         "[1]<>[1]<>", "p", 0)]
     [InlineData("set --; v=; unset u; show \"$@${v}\"; show \"${u^^$(printf p >&2; printf a)}$@\"",

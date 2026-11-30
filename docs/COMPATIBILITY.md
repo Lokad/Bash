@@ -148,6 +148,12 @@ leading unquoted tilde and continues expanding its suffix. Subsequent tilde
 prefixes after colons in its own operand stay literal. Nested unquoted default
 and alternate words use the assignment tilde rules.
 
+Within a double-quoted parameter expansion, an explicit double-quoted
+default, alternate or assigning operand consumes backslashes as escapes.
+The enclosing quote still protects the result from word splitting and
+pathname expansion. Required-parameter messages, replacement operands
+and pattern operands use their respective quoting rules.
+
 Function-call prefixes such as `x=prefix f` supply the initial value of a first
 local declaration, including through unprefixed helper calls. Unsetting that
 temporary binding reveals the saved caller; subsequent assignments can survive
