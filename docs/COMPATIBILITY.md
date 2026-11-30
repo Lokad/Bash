@@ -1722,9 +1722,9 @@ a literal pattern. Lokad.Bash applies that grammar inside command substitutions
 and captures the selected arm's output and status. In the recorded conformance
 case, both GNU Bash pins produce text from the arm's source inside the capture.
 
-Quoted `$@` and `${array[@]}` in a case subject join fields with spaces. An
-empty field contributes an empty payload, and a literal DEL byte (`0x7F`)
-remains data. In the recorded multi-field comparisons, both GNU Bash pins
+In an ordinary case-subject join, quoted `$@` and `${array[@]}` join fields with
+spaces. An empty field contributes an empty payload, and a literal DEL byte
+(`0x7F`) remains data. In the recorded multi-field comparisons, both GNU Bash pins
 select the same DEL-containing pattern for an empty field and a field that
 contains DEL.
 
@@ -1751,10 +1751,11 @@ field, and a lone synthesized DEL is removed. A selected parameter default
 or alternate can join fields before the enclosing pattern splits them.
 Quoted `$*` uses the first IFS character as its separator.
 
-Case selection also follows Bash's quoting rules when IFS contains SOH
-(`0x01`) or DEL (`0x7F`). Those bytes can participate in field selection
-as delimiters or as part of the quoting representation. This applies to
-quoted groups and selected parameter operands before the final match.
+Case subjects and patterns, and conditional operands, also follow Bash's
+quoting rules when IFS contains SOH (`0x01`) or DEL (`0x7F`). Those bytes can
+participate in field selection as delimiters or as part of the quoting
+representation. This applies to quoted groups and selected parameter
+operands before the final match.
 Each expansion uses its current IFS to record which quote bytes are
 exposed, and the later selection uses the IFS in effect at that point.
 

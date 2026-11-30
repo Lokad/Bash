@@ -37,6 +37,35 @@ public sealed class ConditionalExpansionTests
         }
     }
 
+    [Theory]
+    [InlineData("one '' two", "\\177", "\"L$@M${!ref@E}R\"", "Lone     twoMone   twoR")]
+    [InlineData("'' ''", "\\001", "$@", @"\177")]
+    [InlineData("''", " \\177", "L${missing:-\"${!ref@E}\"}R", "LR")]
+    [InlineData("$'\\177'", " \\177", "$@", "")]
+    public async Task PositionalFieldsReachBothOperandsOfConditionalComparison(
+        string positionals, string separator, string operand, string expected)
+    {
+        var script = $$"""
+            set -- {{positionals}}
+            IFS=$'{{separator}}'
+            ref='@'
+            expected=$'{{expected}}'
+            [[ {{operand}} == "$expected" && "$expected" == {{operand}} ]]
+            """;
+
+        foreach (var prepared in new[] { false, true })
+        {
+            await using var host = new TestHost();
+            var result = prepared
+                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, CancellationToken.None)
+                : await host.RunAsync(script, CancellationToken.None);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Empty(host.StandardOutput.Content.ToArray());
+            Assert.Empty(host.StandardError.Content.ToArray());
+        }
+    }
+
     [Fact]
     public async Task RawInvalidUtf8SourceOperandsRemainByteValues()
     {

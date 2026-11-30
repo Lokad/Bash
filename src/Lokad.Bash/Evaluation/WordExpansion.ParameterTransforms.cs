@@ -87,7 +87,7 @@ internal static partial class WordExpansion
     {
         var ifs = FieldSeparators.FromVariables(scope.Variables);
         return TryAppendHereDocumentTransformedAt(fields, output, scope, quoteContext, ifs)
-            || output.SelectsScalarTransformedAt && output.TryAppendQuotedTransformedAtWithControlIfs(
+            || output.SelectsScalarAtFields && output.TryAppendQuotedTransformedAtWithControlIfs(
                 fields, quoteContext, ifs, ParameterFieldJoin.Space, markSingleEmpty: false);
     }
 

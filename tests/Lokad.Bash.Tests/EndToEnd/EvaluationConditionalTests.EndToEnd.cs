@@ -11,21 +11,28 @@ namespace Lokad.Bash.Tests.EndToEnd;
 public sealed class EvaluationConditionalTestsEndToEnd
 {
     [Theory]
-    [InlineData("one '' two", "\\001", "P", "", "", @"\177 \177 o \177 n \177 e     \177 t \177 w \177 o")]
-    [InlineData("one '' two", "\\177", "E", "", "", "one   two")]
-    [InlineData("''", "\\001", "P", "", "", "")]
-    [InlineData("'' ''", "\\001", "E", "", "", @"\177  ")]
-    [InlineData("", "\\001", "P", "L", "R", @"\177 \177 L \177 R")]
+    [InlineData("one '' two", "\\001", "\"${!ref@P}\"", @"\177 \177 o \177 n \177 e     \177 t \177 w \177 o")]
+    [InlineData("one '' two", "\\177", "\"${!ref@E}\"", "one   two")]
+    [InlineData("''", "\\001", "\"${!ref@P}\"", "")]
+    [InlineData("'' ''", "\\001", "\"${!ref@E}\"", @"\177  ")]
+    [InlineData("", "\\001", "\"L${!ref@P}R\"", @"\177 \177 L \177 R")]
+    [InlineData("one '' two", "\\177", "$@", @"one \177 \177 two")]
+    [InlineData("one '' two", "\\177", "${items[@]}", "one   two")]
+    [InlineData("''", "\\177", "\"L$@R\"", "L R")]
+    [InlineData("''", "\\177", "\"L${@}R\"", "LR")]
+    [InlineData("''", " \\177", "L${missing:-\"${!ref@E}\"}R", @"L\177R")]
+    [InlineData("", "\\177", "L${missing:-\"$other\"}R", @"L\177R")]
     public async Task CaseSubjectRetainsReachedQuoteMarkersBetweenFields(
-        string positionals, string separator, string transform, string prefix, string suffix, string expected)
+        string positionals, string separator, string subject, string expected)
     {
         var script = $$"""
             shopt -u promptvars
             set -- {{positionals}}
+            items=("$@")
             ref='@'
             IFS=$'{{separator}}'
             expected=$'{{expected}}'
-            case "{{prefix}}${!ref@{{transform}}}{{suffix}}" in
+            case {{subject}} in
                 "$expected") printf matched;;
                 *) printf different;;
             esac

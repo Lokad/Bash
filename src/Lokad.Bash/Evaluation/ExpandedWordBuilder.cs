@@ -29,7 +29,7 @@ internal enum HereDocumentJoin
 
 internal enum ParameterFieldJoin { Default, IfsOrSpace, Space, AssignmentSpace, SpaceWithEmptyIfs, QuotedAtAssignment }
 
-internal enum AtFieldSource { Other, Array, Positional, Projected }
+internal enum AtFieldSource { Other, Array, Positional, UnbracedPositional, Projected }
 
 internal enum CasePatternOperand { None, SelectFields, PreserveQuotedNulls }
 
@@ -132,7 +132,8 @@ internal sealed class ExpandedWordBuilder
     private bool _hasQuotedAggregate;
     private bool _hasNormalQuotedAggregate;
     private bool _hasControlQuotedAggregate;
-    private bool _hasScalarTransformedAt;
+    private bool _hasScalarControlAt;
+    private bool _decodeScalarAtJoin;
     private IndexedOperandSelection _indexedSelection;
     private bool _decodeIndexedOperandJoin;
     private SliceQuoteRemoval? _sliceQuoteRemoval;
@@ -201,13 +202,13 @@ internal sealed class ExpandedWordBuilder
     internal bool RefreshedIndexedIfs { get; set; }
     internal AssignmentContext? AssociativeInitializer { get; init; }
     internal bool IsUnbracedQuotedAt { get; init; }
-    internal bool SelectsScalarTransformedAt =>
+    internal bool SelectsScalarAtFields =>
         Purpose is ExpansionPurpose.CaseSubject or ExpansionPurpose.ConditionalScalar or ExpansionPurpose.ConditionalPattern;
     private bool SelectsHereDocumentFields => Purpose == ExpansionPurpose.Assignment && !IsParameterOperand;
     private bool IsIndexedCompound => Purpose is ExpansionPurpose.IndexedCompound or ExpansionPurpose.IndexedCompoundOperand;
     // Associative initializers select quoted fields before joining them with spaces.
     private bool SplitsControlQuotedFields => Purpose == ExpansionPurpose.Normal && !IsUnbracedQuotedAt
-        || AssociativeInitializer.HasValue || _hasScalarTransformedAt;
+        || AssociativeInitializer.HasValue || _hasScalarControlAt;
     private bool UsesControlQuotedFields => SplitsControlQuotedFields
         || IsIndexedCompound && !InheritsDoubleQuotes;
     private bool LeavesCasePatternUnsplit => _casePatternStartsWithEmptyIfs && CaseOperand == CasePatternOperand.None;
@@ -480,8 +481,31 @@ internal sealed class ExpandedWordBuilder
     {
         if (Purpose == ExpansionPurpose.CasePattern)
             return AppendCaseFields();
-        if (TryAppendQuotedAtWithControlIfs(fields, quoteContext, fieldSeparators, ParameterFieldJoin.Default,
-                markSingleEmpty: source == AtFieldSource.Projected))
+        var directAt = source is AtFieldSource.Array or AtFieldSource.Positional or AtFieldSource.UnbracedPositional;
+        var scalarAt = SelectsScalarAtFields && directAt;
+        if (scalarAt && quoteContext == ExpansionQuoteContext.Unquoted && !fieldSeparators.HasNonSpaceFirst
+            && fieldSeparators.CaseQuoteDelimiters is not CaseQuoteBytes.None and var delimiters)
+        {
+            // With a leading space, the scalar expansion bypasses field selection.
+            _decodeScalarAtJoin = true;
+            var part = GetPart(PartOrigin.Expansion, globQuoted: false, UntrackedSourceSeparators,
+                CaseQuoteBytes.Captured | delimiters);
+            var firstField = true;
+            foreach (var value in fields)
+            {
+                _cancellationToken.ThrowIfCancellationRequested();
+                if (!firstField)
+                    part.AppendValue(Space);
+                firstField = false;
+                part.AppendValue(value);
+            }
+            return !firstField;
+        }
+        var scalarJoin = scalarAt && source == AtFieldSource.Array && quoteContext == ExpansionQuoteContext.Unquoted
+            ? ParameterFieldJoin.Space : ParameterFieldJoin.Default;
+        if (TryAppendControlAtFields(fields, quoteContext, fieldSeparators, scalarJoin,
+                markSingleEmpty: source == AtFieldSource.Projected || scalarAt && source == AtFieldSource.UnbracedPositional,
+                scalarAt))
             return true;
         if (Purpose == ExpansionPurpose.IndexedCompound
             || Purpose == ExpansionPurpose.IndexedCompoundOperand && quoteContext == ExpansionQuoteContext.DoubleQuoted)
@@ -504,7 +528,7 @@ internal sealed class ExpandedWordBuilder
             && fieldSeparators.HasNonSpaceFirst;
         var protectFields = quoteContext == ExpansionQuoteContext.DoubleQuoted
             || (Purpose == ExpansionPurpose.ErrorMessage && !allowWordSplitting && fieldSeparators.HasNonSpaceFirst)
-            || (conditionalFields && source is AtFieldSource.Array or AtFieldSource.Positional);
+            || conditionalFields && directAt;
         var dropEmptyFields = conditionalFields && !protectFields;
         var quotedAggregate = Purpose == ExpansionPurpose.Normal && quoteContext == ExpansionQuoteContext.DoubleQuoted
             && _doubleQuote != DoubleQuoteState.Outside;
@@ -585,22 +609,27 @@ internal sealed class ExpandedWordBuilder
 
     internal bool TryAppendQuotedAtWithControlIfs(IEnumerable<ShellValue> fields, ExpansionQuoteContext quoteContext,
         FieldSeparators separators, ParameterFieldJoin join, bool markSingleEmpty) =>
-        TryAppendQuotedAtWithControlIfs(fields, quoteContext, separators, join, markSingleEmpty, scalarTransform: false);
+        TryAppendControlAtFields(fields, quoteContext, separators, join, markSingleEmpty, scalarAt: false);
 
     internal bool TryAppendQuotedTransformedAtWithControlIfs(IEnumerable<ShellValue> fields, ExpansionQuoteContext quoteContext,
         FieldSeparators separators, ParameterFieldJoin join, bool markSingleEmpty) =>
-        TryAppendQuotedAtWithControlIfs(fields, quoteContext, separators, join, markSingleEmpty,
-            scalarTransform: SelectsScalarTransformedAt);
+        quoteContext == ExpansionQuoteContext.DoubleQuoted
+        && TryAppendControlAtFields(fields, quoteContext, separators, join, markSingleEmpty, scalarAt: SelectsScalarAtFields);
 
-    private bool TryAppendQuotedAtWithControlIfs(IEnumerable<ShellValue> fields, ExpansionQuoteContext quoteContext,
-        FieldSeparators separators, ParameterFieldJoin join, bool markSingleEmpty, bool scalarTransform)
+    private bool TryAppendControlAtFields(IEnumerable<ShellValue> fields, ExpansionQuoteContext quoteContext,
+        FieldSeparators separators, ParameterFieldJoin join, bool markSingleEmpty, bool scalarAt)
     {
-        if (!(UsesControlQuotedFields || scalarTransform) || quoteContext != ExpansionQuoteContext.DoubleQuoted
-            || _doubleQuote == DoubleQuoteState.Outside || !separators.UsesQuoteBytesInAggregateJoin(_variables))
+        var quoted = quoteContext == ExpansionQuoteContext.DoubleQuoted && _doubleQuote != DoubleQuoteState.Outside;
+        var unquotedScalar = scalarAt && quoteContext == ExpansionQuoteContext.Unquoted && separators.HasNonSpaceFirst;
+        if (!(UsesControlQuotedFields || scalarAt) || !(quoted || unquotedScalar)
+            || !separators.UsesQuoteBytesInAggregateJoin(_variables))
             return false;
 
-        _hasScalarTransformedAt |= scalarTransform;
-        MarkControlQuotedAggregate();
+        _hasScalarControlAt |= scalarAt;
+        if (quoted)
+            MarkControlQuotedAggregate();
+        else
+            _hasNormalQuotedAggregate = _hasControlQuotedAggregate = true;
         var separator = join is ParameterFieldJoin.Space or ParameterFieldJoin.AssignmentSpace ? Space : QuotedFieldJoin(separators);
         var first = true;
         var emptyFirst = false;
@@ -627,7 +656,7 @@ internal sealed class ExpandedWordBuilder
         }
         if (emptyFirst)
             AppendEmptyQuotedAggregateField(omitFromNonemptyGroup: !markSingleEmpty);
-        if (first)
+        if (first && quoted)
         {
             _hasQuotedFieldlessAt = true;
             _doubleQuote = DoubleQuoteState.EmptyAggregate;
@@ -806,7 +835,6 @@ internal sealed class ExpandedWordBuilder
                 PromotedIndexedIfsInOperand |= operand.PromotedIndexedIfsInArithmetic || operand.PromotedIndexedIfsInOperand;
             RefreshedIndexedIfs |= operand.RefreshedIndexedIfs;
             _hasAggregateFieldSplit |= !globQuoted && (operand._hasOperandAt || operand._hasAggregateFieldSplit);
-            _hasScalarTransformedAt |= operand._hasScalarTransformedAt;
         }
         var words = operand == null ? [] : SelectFields(operand);
         if (words.Count == 0)
@@ -815,8 +843,11 @@ internal sealed class ExpandedWordBuilder
             if (quoteContext == ExpansionQuoteContext.DoubleQuoted && operand?._hasQuotedFieldlessAt == true)
             {
                 MarkAggregateFieldSplit();
-                if (operand._hasScalarTransformedAt)
+                if (operand._hasScalarControlAt)
+                {
+                    _hasScalarControlAt = true;
                     MarkControlQuotedAggregate();
+                }
                 AppendEmptyAggregateField();
             }
             else
@@ -825,15 +856,44 @@ internal sealed class ExpandedWordBuilder
         }
         _hasUnquotedAggregateSlice |= quoteContext == ExpansionQuoteContext.Unquoted && operand?._hasUnquotedAggregateSlice == true;
 
-        var encodedQuotedOperand = SplitsControlQuotedFields && quoteContext == ExpansionQuoteContext.DoubleQuoted
+        if (quoteContext == ExpansionQuoteContext.Unquoted && Purpose == ExpansionPurpose.CaseSubject
+            && operand is { _hasScalarControlAt: false, _decodeScalarAtJoin: false }
+            && separators.CaseQuoteDelimiters != CaseQuoteBytes.None
+            && words.Count == 1 && IsQuotedEmpty(words[0]))
+        {
+            // An explicitly quoted empty operand can reach the subject as a null marker.
+            _decodeScalarAtJoin = true;
+            GetPart(PartOrigin.CaseQuotedNull, globQuoted: true).AppendValue(QuotedNullByte);
+            return;
+        }
+
+        var encodedQuotedOperand = (SplitsControlQuotedFields || operand?._hasScalarControlAt == true)
+            && quoteContext == ExpansionQuoteContext.DoubleQuoted
             && operand is { InheritsDoubleQuotes: true, _hasControlQuotedAggregate: true };
+        var encodedScalarOperand = quoteContext == ExpansionQuoteContext.Unquoted
+            && operand is { _hasScalarControlAt: true } or { _decodeScalarAtJoin: true };
         var encodedIndexedOperand = IsIndexedCompound && quoteContext == ExpansionQuoteContext.Unquoted
             && (operand?._indexedSelection == IndexedOperandSelection.Encoded || operand?._hasControlQuotedAggregate == true);
-        if (encodedQuotedOperand || encodedIndexedOperand || sliceQuoteRemoval != null)
+        if (encodedQuotedOperand || encodedScalarOperand || encodedIndexedOperand || sliceQuoteRemoval != null)
         {
             // The enclosing expansion receives the selected fields with their quote bytes intact.
             if (encodedQuotedOperand)
+            {
+                _hasScalarControlAt |= operand?._hasScalarControlAt == true;
                 MarkControlQuotedAggregate();
+                if (operand?._hasScalarControlAt == true && words.Count == 1 && words[0].Segments.Count == 0)
+                {
+                    AppendEmptyQuotedAggregateField(omitFromNonemptyGroup: true);
+                    return;
+                }
+            }
+            if (encodedScalarOperand)
+            {
+                if (words.Count == 1 && (!separators.HasNonSpaceFirst || operand?._decodeScalarAtJoin == true))
+                    _decodeScalarAtJoin = true;
+                else
+                    _hasScalarControlAt = _hasNormalQuotedAggregate = _hasControlQuotedAggregate = true;
+            }
             if (encodedIndexedOperand && IsParameterOperand)
             {
                 _indexedSelection = IndexedOperandSelection.Encoded;
@@ -843,7 +903,7 @@ internal sealed class ExpandedWordBuilder
                 _decodeIndexedOperandJoin = true;
             _sliceQuoteRemoval ??= sliceQuoteRemoval;
             var preserveRuns = sliceQuoteRemoval != null && AssociativeInitializer == AssignmentContext.Declaration;
-            var join = (encodedQuotedOperand || (encodedIndexedOperand || sliceQuoteRemoval == SliceQuoteRemoval.SplitFields)
+            var join = (encodedQuotedOperand || encodedScalarOperand || (encodedIndexedOperand || sliceQuoteRemoval == SliceQuoteRemoval.SplitFields)
                 && operand?._hasControlQuotedAggregate == true
                 ? QuotedFieldJoin(separators) : Space).Bytes.Span;
             for (var index = 0; index < words.Count; index++)
@@ -935,6 +995,18 @@ internal sealed class ExpandedWordBuilder
                     return selected.Build(separators, CaseFieldSelection.All);
             }
             return selected.Build(separators, CaseFieldSelection.None, preserveSliceQuotes: sliceQuoteRemoval != null);
+        }
+
+        static bool IsQuotedEmpty(ExpandedWord word)
+        {
+            var quoted = false;
+            foreach (var segment in word.Segments)
+            {
+                if (!segment.Content.IsEmpty)
+                    return false;
+                quoted |= segment.IsGlobQuoted;
+            }
+            return quoted;
         }
     }
 
@@ -1428,8 +1500,8 @@ internal sealed class ExpandedWordBuilder
         var results = new List<ExpandedWord>();
         AppendTo(results, fieldSeparators, selection, cursor: default, FieldSelection.Word, preserveSliceQuotes, _storage);
         // The case subject preserves empty-field markers between fields. A lone marker dequotes to empty.
-        if (Purpose == ExpansionPurpose.CaseSubject && _hasScalarTransformedAt
-            && !InheritsDoubleQuotes && results.Count == 1 && ReferenceEquals(results[0], QuotedNullField))
+        if (Purpose == ExpansionPurpose.CaseSubject && !IsParameterOperand
+            && results.Count == 1 && ReferenceEquals(results[0], QuotedNullField))
             return [];
         return results;
     }
@@ -1470,21 +1542,24 @@ internal sealed class ExpandedWordBuilder
         // A group reached under control-byte IFS retains its encoded join until the final field selection.
         var splitQuotedAggregate = maySplitQuotedAggregate && (quoteDelimiters != CaseQuoteBytes.None
             || (quotedGroup ? _doubleQuoteHasControlAggregate : _hasControlQuotedAggregate));
+        var decodeScalarJoin = !quotedGroup && !splitQuotedAggregate && _decodeScalarAtJoin;
         var splitEncodedFields = splitQuotedAggregate || splitIndexedOperand || splitCommandSlice || splitEncodedHereDocument;
-        var keepCaseSubjectNull = splitQuotedAggregate && !quotedGroup && !InheritsDoubleQuotes
+        var keepCaseSubjectNull = splitQuotedAggregate && !quotedGroup && !IsParameterOperand
             && Purpose == ExpansionPurpose.CaseSubject;
         var decodeQuotedGroup = quotedGroup && _doubleQuoteHasEncodedExpansion;
         var decodeIndexedValue = !quotedGroup && IsIndexedCompound && !IsParameterOperand
             && (_hasControlQuotedAggregate || _decodeIndexedOperandJoin);
         // Assignment quote removal drops unescaped null markers before dequoting the value.
         var removeQuoteNulls = splitCasePattern || splitEncodedFields || decodeIndexedValue || decodeSlice
-            || decodeQuotedGroup && Purpose == ExpansionPurpose.Assignment;
+            || decodeQuotedGroup && Purpose == ExpansionPurpose.Assignment
+            || decodeScalarJoin && Purpose != ExpansionPurpose.CaseSubject && !IsParameterOperand;
         var decodeUnsplit = decodeIndexedValue || decodeSlice && !splitEncodedFields
-            || decodeQuotedGroup && !splitQuotedAggregate;
+            || decodeQuotedGroup && !splitQuotedAggregate || decodeScalarJoin;
         var outputProtected = splitQuotedAggregate || splitEncodedHereDocument || decodeUnsplit;
-        var protectDecodedValue = outputProtected && (quotedGroup || !splitQuotedAggregate);
-        var keepQuotedBytes = hereDocumentOperand || splitIndexedOperand || splitQuotedAggregate && !quotedGroup && InheritsDoubleQuotes
-            || commandSlice && preserveSliceQuotes && splitEncodedFields;
+        var protectDecodedValue = outputProtected && !decodeScalarJoin && (quotedGroup || !splitQuotedAggregate);
+        var keepQuotedBytes = hereDocumentOperand || splitIndexedOperand
+            || splitQuotedAggregate && !quotedGroup && (InheritsDoubleQuotes || IsParameterOperand && _hasScalarControlAt)
+            || commandSlice && preserveSliceQuotes && splitEncodedFields || decodeScalarJoin && IsParameterOperand;
         var singleQuoteSeparator = (splitCasePattern || splitEncodedFields)
             && fieldSeparators.Bytes.Span is [var single] ? single : -1;
         var splitsEscape = (quoteDelimiters & CaseQuoteBytes.Escape) != 0;
@@ -1798,7 +1873,8 @@ internal sealed class ExpandedWordBuilder
                 var rawBytes = part.CaseQuoteBytes;
                 var quoteAll = decodeSlice
                     ? part.Segment.IsGlobQuoted && (rawBytes & CaseQuoteBytes.OperandField) == 0
-                    : part.Origin == PartOrigin.Protected || decodeUnsplit
+                    : part.Origin == PartOrigin.Protected && (!decodeScalarJoin || part.Segment.IsGlobQuoted)
+                        || decodeUnsplit && !decodeScalarJoin
                         || !splitIndexedOperand && part.Origin == PartOrigin.IndexedOperandExpansion
                         || splitQuotedAggregate && !quotedGroup && part.Origin == PartOrigin.QuotedNumber;
                 if (quoteAll)
@@ -1939,7 +2015,7 @@ internal sealed class ExpandedWordBuilder
                 {
                     if (decodeSlice && preserveSliceQuotes)
                         AppendDecodedBytes(0, bytes.Length, globQuoted: true);
-                    else if (bytes.Span is [CaseQuoteNull])
+                    else if (bytes.Span is [CaseQuoteNull] && !(decodeScalarJoin && IsParameterOperand))
                     {
                         emitEmpty = true;
                         caseNullCount = 1;

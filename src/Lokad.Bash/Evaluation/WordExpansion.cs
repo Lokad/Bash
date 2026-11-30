@@ -1374,7 +1374,7 @@ internal static partial class WordExpansion
                 if (quoteContext == ExpansionQuoteContext.HereDocument)
                     output.AppendUnbracedHereDocumentAt(positional);
                 else
-                    output.AppendFields(positional, allowWordSplitting, globQuoted, quoteContext, AtFieldSource.Positional);
+                    output.AppendFields(positional, allowWordSplitting, globQuoted, quoteContext, AtFieldSource.UnbracedPositional);
                 index++;
                 continue;
             }
