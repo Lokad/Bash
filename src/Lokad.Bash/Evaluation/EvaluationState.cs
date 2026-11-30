@@ -1464,11 +1464,21 @@ internal sealed partial class EvaluationState
         var start = selected ?? 0;
         var end = selected.HasValue ? start + 1 : _directoryStack.Count;
         var homeBytes = home.BeforeFirstNul().Bytes.Span;
+        var numbered = layout == DirectoryStackLayout.Numbered;
         long bytes = end - start;
+        if (numbered)
+        {
+            // Two index columns and two spaces are always present. Each crossed
+            // decimal boundary adds one column to the entries at or above it.
+            bytes += 4L * (end - start);
+            for (long boundary = 100; boundary < end; boundary *= 10)
+                bytes += end - Math.Max(start, boundary);
+        }
         for (var index = start; index < end; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            bytes += FormatEntry(index, homeBytes, default);
+            var path = GetDisplayPath(index, homeBytes, out var abbreviated);
+            bytes += path.Length + (abbreviated ? 1L : 0);
         }
         if (bytes >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
             throw new ByteMemoryBuilder.LimitExceededException();
@@ -1479,41 +1489,31 @@ internal sealed partial class EvaluationState
         for (var index = start; index < end; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            offset += FormatEntry(index, homeBytes, output.AsSpan(offset));
+            if (numbered)
+            {
+                if (index < 10)
+                    output[offset++] = (byte)' ';
+                if (!Utf8Formatter.TryFormat(index, output.AsSpan(offset), out var written))
+                    throw new InvalidOperationException("The directory stack index exceeds the output buffer.");
+                offset += written;
+                output[offset++] = (byte)' ';
+                output[offset++] = (byte)' ';
+            }
+            var path = GetDisplayPath(index, homeBytes, out var abbreviated);
+            if (abbreviated)
+                output[offset++] = (byte)'~';
+            path.CopyTo(output.AsSpan(offset));
+            offset += path.Length;
             output[offset++] = layout == DirectoryStackLayout.Compact && index + 1 < end ? (byte)' ' : (byte)'\n';
         }
         return output;
 
-        int FormatEntry(int index, ReadOnlySpan<byte> homePrefix, Span<byte> destination)
+        ReadOnlySpan<byte> GetDisplayPath(int index, ReadOnlySpan<byte> homePrefix, out bool abbreviated)
         {
-            var writing = !destination.IsEmpty;
-            var position = 0;
-            if (layout == DirectoryStackLayout.Numbered)
-            {
-                Span<byte> digits = stackalloc byte[10];
-                if (!Utf8Formatter.TryFormat(index, digits, out var written))
-                    throw new InvalidOperationException("The directory stack index exceeds the decimal buffer.");
-                var padding = written == 1 ? 1 : 0;
-                position = padding + written + 2;
-                if (writing)
-                {
-                    destination[..position].Fill((byte)' ');
-                    digits[..written].CopyTo(destination[padding..]);
-                }
-            }
-
             var path = GetDirectoryStackEntry(index).Value.Bytes.Span;
             var homeLength = PathResolution.MatchingHomePrefixLength(path, homePrefix);
-            if (homeLength != 0)
-            {
-                if (writing)
-                    destination[position] = (byte)'~';
-                position++;
-                path = path[homeLength..];
-            }
-            if (writing)
-                path.CopyTo(destination[position..]);
-            return checked(position + path.Length);
+            abbreviated = homeLength != 0;
+            return path[homeLength..];
         }
     }
 }

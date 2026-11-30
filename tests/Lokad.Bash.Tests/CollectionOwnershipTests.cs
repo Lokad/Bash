@@ -431,6 +431,41 @@ public sealed class CollectionOwnershipTests
         Assert.Equal(0, budget.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(9)]
+    [InlineData(1000)]
+    public void NumberedDirectoryOutputAdmitsTheExactLengthAcrossDecimalBoundaries(int? selected)
+    {
+        const int savedCount = 1000;
+        var home = ShellValue.FromText("/home");
+        var state = new EvaluationState(Parser.Parse(":"), new ShellPath("/home"), inheritedDescriptorTable: null);
+        var setup = new EvaluationMemory(new MemoryGovernor(1024 * 1024));
+        try
+        {
+            var saved = ShellValue.FromText("/home/saved");
+            for (var index = 0; index < savedCount; index++)
+                state.PushDeferredDirectory(saved, setup);
+
+            var entries = selected.HasValue ? Enumerable.Range(selected.Value, 1) : Enumerable.Range(0, savedCount + 1);
+            var expected = string.Concat(entries.Select(index =>
+                index.ToString(System.Globalization.CultureInfo.InvariantCulture).PadLeft(2)
+                + (index == 0 ? "  ~\n" : "  ~/saved\n")));
+            var budget = new MemoryGovernor(32 + expected.Length);
+            var memory = new EvaluationMemory(budget);
+            try
+            {
+                var output = state.FormatDirectoryStack(selected, DirectoryStackLayout.Numbered, home, memory, CancellationToken.None);
+
+                Assert.Equal(expected, Utf8Text.Decode(output));
+                Assert.Equal(32 + expected.Length, memory.Workspace.Bytes);
+            }
+            finally { memory.Finish(retainVariables: false); }
+            Assert.Equal(0, budget.ReservedBytes);
+        }
+        finally { setup.Finish(retainVariables: false); }
+    }
+
     [Fact]
     public void DirectoryListingSharesUntouchedEntriesAfterADistantWrite()
     {
