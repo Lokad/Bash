@@ -222,7 +222,7 @@ public sealed class SourceReadCompletionTests
         const int TracePrefixBytes = 42;
         var memory = new MemoryGovernor(2 * WindowBytes + TracePrefixBytes
             + TestMemoryBudget.BashVersionBindingBytes + TestMemoryBudget.BashVersionInfoBindingBytes
-            + TestMemoryBudget.BashCommandBindingBytes);
+            + TestMemoryBudget.BashCommandBindingBytes + TestMemoryBudget.BashPidBindingBytes);
         using var evaluationMemory = memory.CreateScope();
         using var readMemory = memory.CreateScope();
         var first = Record("value=prefix", 8 * 1024);

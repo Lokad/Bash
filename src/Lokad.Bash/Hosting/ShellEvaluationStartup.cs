@@ -39,7 +39,7 @@ public static class ShellEvaluationStartup
             command.CommandName, command.Environment, argumentZero, positionalParameters, launch.EnabledOptions,
             launch.CommandString);
         if (inherited.ReplacementShellIdentity is { } identity)
-            evaluation.ShellIdentity = identity;
+            evaluation.InheritReplacementShellIdentity(identity);
         evaluation.SetInheritedFunctions(command.CommandName, command.Functions, inherited.Imports);
         if (launch.Error == ShellLaunchError.None && launch.ReaderIndex < command.Arguments.Count)
         {

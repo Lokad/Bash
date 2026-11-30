@@ -62,7 +62,8 @@ public sealed class NestedDescriptorCollectionTests
         // A capture overlaps the parent's fork charge with the child's execution baseline.
         var bindingCopies = route == "substitution" ? 3 : 2;
         var governor = new MemoryGovernor(24 * 1024 + 2 * (290 + TracePrefixBytes + TestMemoryBudget.BashVersionBindingBytes)
-            + bindingCopies * (TestMemoryBudget.BashCommandBindingBytes + TestMemoryBudget.BashVersionInfoBindingBytes));
+            + bindingCopies * (TestMemoryBudget.BashCommandBindingBytes + TestMemoryBudget.BashVersionInfoBindingBytes
+                + TestMemoryBudget.BashPidBindingBytes));
         using var owner = governor.CreateScope();
         var evaluation = new Eval(Parser.Parse("set -e; " + body + "; printf tail"),
             new EvaluationDescriptorSetup(DescriptorTable.Snapshot.Standard, borrowed), null, null,

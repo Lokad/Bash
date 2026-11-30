@@ -375,8 +375,11 @@ internal sealed partial class EvaluationState
 
     private static long _lastShellIdentity;
 
-    // The original shell's identity is inherited by in-process forks for $$.
-    internal long ShellIdentity { get; set; }
+    // A fork keeps the original identity for $$ and receives its own BASHPID.
+    internal long ShellIdentity { get; private set; }
+    internal long CurrentShellIdentity { get; private set; }
+
+    internal void InheritReplacementShellIdentity(long identity) => ShellIdentity = CurrentShellIdentity = identity;
 
     private static long EstimateFunctionMemoryBytes(int capacity, int count) =>
         FunctionCapacityBytesPerSlot * capacity + FunctionBindingBytes * count;
@@ -388,7 +391,6 @@ internal sealed partial class EvaluationState
         : this(script, new RedirectionState(inheritedDescriptorTable), new List<DirectoryStackEntry>(1) { DirectoryStackEntry.Resolved(currentDirectory) })
     {
         _ownedDirectoryPathBytes = _directoryStack[^1].OwnedBytes;
-        ShellIdentity = Interlocked.Increment(ref _lastShellIdentity);
     }
 
     private EvaluationState(ParsedScript script, RedirectionState redirections, List<DirectoryStackEntry> directoryStack)
@@ -396,6 +398,7 @@ internal sealed partial class EvaluationState
         Script = script;
         _redirections = redirections;
         _directoryStack = directoryStack;
+        InheritReplacementShellIdentity(Interlocked.Increment(ref _lastShellIdentity));
     }
 
     /// <summary> Stores the parsed script for the lifetime of the evaluation. </summary>

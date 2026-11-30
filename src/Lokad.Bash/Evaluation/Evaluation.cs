@@ -183,6 +183,7 @@ public sealed partial class Evaluation : IFileTester
         _vars.InitializeLineNumber();
         _vars.InitializeBashCommand();
         _vars.InitializeArgumentZero();
+        _vars.InitializeCurrentShellIdentity();
         _vars.InitializeSubshellLevel();
         _vars.InitializeShellOptions();
         _vars.InitializeDirectoryStack(_state);
@@ -286,7 +287,8 @@ public sealed partial class Evaluation : IFileTester
     public EvaluationOptions Options { get; }
 
     internal ShellValue ShellOptionFlags => ShellOptions.Flags(_state.EnabledOptions);
-    internal long ShellIdentity { get => _state.ShellIdentity; set => _state.ShellIdentity = value; }
+    internal long ShellIdentity => _state.ShellIdentity;
+    internal void InheritReplacementShellIdentity(long identity) => _state.InheritReplacementShellIdentity(identity);
     internal bool ExtendedQuotesDisabled => !_state.HasOption(ShellOption.ExtendedQuotes);
     internal bool BraceExpansionEnabled => _state.HasOption(ShellOption.BraceExpand);
     internal bool NounsetEnabled => _state.HasOption(ShellOption.Nounset);
@@ -2134,8 +2136,7 @@ public sealed partial class Evaluation : IFileTester
                 CaptureDescriptorBindings().Bindings,
                 functions,
                 functionImports,
-                executable.Completion == CommandCompletion.ExitEvaluation && _state.ForkKind == null
-                    ? _state.ShellIdentity : null);
+                executable.Completion == CommandCompletion.ExitEvaluation ? _state.CurrentShellIdentity : null);
             var execution = await ExecuteRunCommandAsync(commandInvocation, invocationScope,
                 executable.Completion == CommandCompletion.ExitEvaluation,
                 deferredLevel?.Diagnostic ?? adjustment.Diagnostic, deferredLevel?.Descriptor).ConfigureAwait(false);

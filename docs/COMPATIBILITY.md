@@ -1180,13 +1180,25 @@ status 127 for a terminal unbound read, or 1 when errexit is active.
 `$$` and `${$}` expand to the interpreter's positive decimal shell identity.
 Functions, loaded readers, subshells, pipeline stages and command substitutions
 keep the original shell's identity. A new hosted Bash evaluation gets its own
-identity. A hosted Bash started by `exec` keeps the identity when replacing the
-original shell and gets a distinct one when replacing a descendant subshell.
+identity. A hosted Bash started by `exec` uses the replaced shell's active
+identity for both `$$` and `BASHPID`.
 In an ordinary unquoted word, `$$` consumes both dollar signs before
 the reader considers the next byte. A following brace or bracket is word
 text. The usual command grammar applies to a following opening parenthesis.
 A bracket following `$$` in a quoted word or a braced operand belongs to
 the surrounding word. With `$$$[`, the third dollar starts bracketed arithmetic.
+
+`BASHPID` exposes the active shell's positive decimal identity through an
+integer binding. Functions, loaded readers and caller-run pipeline stages
+keep that identity. Subshells, captures and isolated pipeline stages get
+their own identity from the interpreter. A simple isolated stage uses its
+identity during argument, prefix and redirection expansion.
+The caller-side file capture uses the caller's identity.
+Ordinary scalar writes leave the dynamic value in place. A local or
+temporary binding can shadow it. An inherited local retains its dynamic
+behavior, including when it is reassigned after an unset. Global unset
+allows an ordinary binding of the same name. A fresh hosted shell
+initializes the dynamic binding and retains any inherited export attribute.
 
 The background parameter `$!` starts unset. Its length `${#!}` is zero
 even under `nounset`, and `${!-}` selects an empty default. An indirect

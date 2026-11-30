@@ -13,4 +13,6 @@ internal static class TestMemoryBudget
     // The fixed BASH_VERSINFO cells are shared. Each namespace accounts for the slot and name.
     public const int BashVersionInfoBindingBytes = 154;
     public const int BashCommandBindingBytes = 152;
+    // Slot and name plus the largest positive decimal shell identity.
+    public const int BashPidBindingBytes = 212;
 }

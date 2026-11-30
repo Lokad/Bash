@@ -52,6 +52,7 @@ public sealed partial class Variables
     private static readonly BindingName LineNumberName = "LINENO";
     internal static readonly BindingName BashCommandName = "BASH_COMMAND";
     private static readonly BindingName ArgumentZeroName = "BASH_ARGV0";
+    private static readonly BindingName CurrentShellIdentityName = "BASHPID";
     private static readonly BindingName DirectoryStackName = "DIRSTACK";
     private IndexedArray? _directoryStack;
     private static readonly BindingName SubshellLevelName = "BASH_SUBSHELL";
@@ -130,6 +131,7 @@ public sealed partial class Variables
         return overhead + (slot switch
         {
             LineNumberSlot or SubshellLevelSlot => EstimateValueBytes(11),
+            CurrentShellIdentitySlot or UnassignedSlot { RestoresShellIdentity: true } => EstimateValueBytes(19),
             ArgumentZeroSlot or ShellOptionsSlot => 0, // Borrow bytes outside the binding.
             IBashCommandSlot command => EstimateBashCommandValues(command.StoredValue, command.RetainedExport),
             ScalarSlot scalar => EstimateValueBytes(scalar.Value),
@@ -144,6 +146,9 @@ public sealed partial class Variables
     internal void InitializeBashCommand() => StoreBinding(BashCommandName, new BashCommandSlot(this, storedValue: null));
 
     internal void InitializeArgumentZero() => StoreBinding(ArgumentZeroName, new ArgumentZeroSlot(this));
+
+    internal void InitializeCurrentShellIdentity() =>
+        StoreBinding(CurrentShellIdentityName, new CurrentShellIdentitySlot(this), BindingAttributes.Integer);
 
     internal void InitializeSubshellLevel() => StoreBinding(SubshellLevelName, new SubshellLevelSlot(this));
 
@@ -211,9 +216,11 @@ public sealed partial class Variables
     internal bool UsesDirectShellStateAssignment(BindingName name) => IsShellStateName(name)
         && TryGetBinding(name, detachBorrowed: false, out var slot) && UsesDirectShellStateAssignment(slot);
 
-    private static bool UsesDirectShellStateAssignment(VariableSlot? slot) => slot is ShellStateSlot and not BashCommandSlot;
+    private static bool UsesDirectShellStateAssignment(VariableSlot? slot) =>
+        slot is ShellStateSlot and not BashCommandSlot or UnassignedSlot { RestoresShellIdentity: true };
 
-    private static bool IsShellStateName(BindingName name) => name == ArgumentZeroName || name == SubshellLevelName || name == BashCommandName;
+    private static bool IsShellStateName(BindingName name) => name == ArgumentZeroName || name == SubshellLevelName
+        || name == BashCommandName || name == CurrentShellIdentityName;
 
     internal bool IsDynamicArgumentZero(BindingName name) => name == ArgumentZeroName
         && TryGetBinding(name, detachBorrowed: false, out var slot) && slot is ArgumentZeroSlot;
@@ -1575,7 +1582,7 @@ public sealed partial class Variables
         AssignmentOperator? prefixOperator, bool export)
     {
         TryGetBinding(resolved, out var slot);
-        if (prefixOperator.HasValue && slot is LineNumberSlot or ShellStateSlot)
+        if (prefixOperator.HasValue && slot is LineNumberSlot or ShellStateSlot or UnassignedSlot { RestoresShellIdentity: true })
         {
             ReplaceValue(resolved, new ScalarSlot(value));
             return value;
@@ -1598,7 +1605,9 @@ public sealed partial class Variables
             return;
         if (export || (slot?.Attributes & BindingAttributes.Exported) == BindingAttributes.Exported)
             VisibleShellState?.InvalidateExportEnvironment();
-        if (slot is ScalarSlot scalar)
+        if (slot is UnassignedSlot { RestoresShellIdentity: true })
+            StoreBinding(resolved, new CurrentShellIdentitySlot(this), slot.Attributes | (export ? BindingAttributes.Exported : 0));
+        else if (slot is ScalarSlot scalar)
         {
             if (export && (scalar.Attributes & BindingAttributes.Exported) == 0)
                 StoreBinding(resolved, scalar, scalar.Attributes | BindingAttributes.Exported);
@@ -1645,9 +1654,10 @@ public sealed partial class Variables
         BindingName ReadonlyName(BindingName selected) => IsReadonlyBinding(selected) ? selected : BindingName.Empty;
     }
 
-    internal bool TryUnsetSelected(VariableUnsetTarget target, UnsetFlags flags) => TryUnsetSelected(target, flags, removeArrayNameref: false);
+    internal bool TryUnsetSelected(VariableUnsetTarget target, UnsetFlags flags) =>
+        TryUnsetSelected(target, flags, removeArrayNameref: false, keepLocalDeclaration: false);
 
-    internal bool TryUnsetSelected(VariableUnsetTarget target, UnsetFlags flags, bool removeArrayNameref)
+    internal bool TryUnsetSelected(VariableUnsetTarget target, UnsetFlags flags, bool removeArrayNameref, bool keepLocalDeclaration)
     {
         if (target.RequiresSelector || !target.ReadonlyName.IsEmpty)
             return false;
@@ -1694,6 +1704,13 @@ public sealed partial class Variables
 
         void RemoveVariable()
         {
+            if (keepLocalDeclaration && name == CurrentShellIdentityName
+                && TryGetBinding(name, detachBorrowed: false, out var local)
+                && local is CurrentShellIdentitySlot or UnassignedSlot { RestoresShellIdentity: true })
+            {
+                StoreBinding(name, new UnassignedSlot(restoresShellIdentity: true), local.Attributes & ~BindingAttributes.Exported);
+                return;
+            }
             if (name == DirectoryStackName && TryGetBinding(name, detachBorrowed: false, out var entry)
                 && entry is IndexedSlot { Value.DirectoryStack: { } stack } && !IsBorrowedBinding(name))
                 stack.ClearDirectoryListingTracking();

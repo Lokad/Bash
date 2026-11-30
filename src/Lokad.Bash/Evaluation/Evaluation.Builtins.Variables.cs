@@ -160,7 +160,9 @@ public sealed partial class Evaluation
                 continue;
             var keepExport = commandVars.IsExported(removedName)
                 && context.FunctionContext?.Locals.IsDeclaredPrefix(removedName) == true;
-            if (!commandVars.TryUnsetSelected(target, unsetFlags, removesProjectedReference))
+            var commandBinding = bindings?.Contains(removedName) == true;
+            var keepLocalDeclaration = !commandBinding && context.FunctionContext?.IsLocal(removedName) == true;
+            if (!commandVars.TryUnsetSelected(target, unsetFlags, removesProjectedReference, keepLocalDeclaration))
             {
                 exitCode = 1;
                 if (!target.ReadonlyName.IsEmpty)
@@ -171,11 +173,11 @@ public sealed partial class Evaluation
             if (unsetName != removedName)
                 commandVars.ReselectGetoptsIndex(unsetName);
 
-            if (bindings?.Contains(removedName) != true)
+            if (!commandBinding)
             {
                 if (ExposeUnsetPrefix(removedName))
                     continue;
-                if (context.FunctionContext?.IsLocal(removedName) == true)
+                if (keepLocalDeclaration)
                     commandVars.DeclareUnassigned(removedName);
                 // A declared prefix keeps its current export flag, including an earlier +x/export -n.
                 if (keepExport) commandVars.SetExported(removedName, true);

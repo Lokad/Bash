@@ -366,7 +366,7 @@ public partial class EvaluationTests
         // Include the caller argument, shell option, and version bindings in the shell baseline.
         var budget = new MemoryGovernor(16 * 1024 + 582
             + TestMemoryBudget.BashVersionBindingBytes + TestMemoryBudget.BashVersionInfoBindingBytes
-            + TestMemoryBudget.BashCommandBindingBytes);
+            + TestMemoryBudget.BashCommandBindingBytes + TestMemoryBudget.BashPidBindingBytes);
         using var owner = budget.CreateScope();
         var host = new TestOperationVisitor([]) { MemoryBudget = owner, RecordAppends = true };
         host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.File));

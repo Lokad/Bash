@@ -30,7 +30,7 @@ public sealed class PrintfByteValueTests
             Assert.True(evaluation.Variables["saved"].Bytes.Span.SequenceEqual(value));
             Assert.InRange(governor.ReservedBytes, 2L * PrefixBytes,
                 2L * PrefixBytes + 4096 + TestMemoryBudget.BashCommandBindingBytes
-                + TestMemoryBudget.BashVersionInfoBindingBytes);
+                + TestMemoryBudget.BashVersionInfoBindingBytes + TestMemoryBudget.BashPidBindingBytes);
             Assert.True(governor.PeakBytes >= OutputBytes + PrefixBytes);
         }
         else
@@ -42,7 +42,8 @@ public sealed class PrintfByteValueTests
             Assert.Null(await evaluation.GetNextStep());
             Assert.Equal(1, evaluation.LastExitCode);
             Assert.False(evaluation.Variables.ContainsKey("saved"));
-            Assert.InRange(governor.ReservedBytes, 1, 4096 + TestMemoryBudget.BashVersionInfoBindingBytes);
+            Assert.InRange(governor.ReservedBytes, 1,
+                4096 + TestMemoryBudget.BashVersionInfoBindingBytes + TestMemoryBudget.BashPidBindingBytes);
             Assert.True(governor.PeakBytes >= OutputBytes);
         }
     }

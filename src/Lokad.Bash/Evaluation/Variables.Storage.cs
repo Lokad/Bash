@@ -90,9 +90,12 @@ public sealed partial class Variables
         protected override VariableSlot CloneValue() => new AttributeSlot();
     }
 
-    private sealed class UnassignedSlot : VariableSlot
+    private sealed class UnassignedSlot(bool restoresShellIdentity) : VariableSlot
     {
-        protected override VariableSlot CloneValue() => new UnassignedSlot();
+        public UnassignedSlot() : this(false) { }
+
+        public bool RestoresShellIdentity { get; } = restoresShellIdentity;
+        protected override VariableSlot CloneValue() => new UnassignedSlot(RestoresShellIdentity);
     }
 
     private class ScalarSlot(ShellValue value) : VariableSlot
@@ -146,6 +149,25 @@ public sealed partial class Variables
         }
 
         public override ShellStateSlot CloneForShell(Variables owner) => new ArgumentZeroSlot(owner);
+    }
+
+    private sealed class CurrentShellIdentitySlot(Variables shell) : ShellStateSlot(shell)
+    {
+        private (long Identity, ShellValue Value) _cached;
+
+        public override ShellValue Value
+        {
+            get
+            {
+                var identity = Shell.VisibleShellState?.CurrentShellIdentity ?? 0;
+                if (_cached.Value.IsEmpty || _cached.Identity != identity)
+                    _cached = (identity, ShellValue.FromInteger(identity));
+                return _cached.Value;
+            }
+            set { } // The active identity comes from the evaluator fork.
+        }
+
+        public override ShellStateSlot CloneForShell(Variables owner) => new CurrentShellIdentitySlot(owner);
     }
 
     private interface IBashCommandSlot
