@@ -116,26 +116,23 @@ public sealed class CommandSubstitutionSyntaxTests
     }
 
     [Theory]
-    [InlineData("cat <<DOC; printf same; printf last\nbody\nDOC", "leftbody\nsamelast")]
-    [InlineData("{ cat; } <<DOC; printf same\nbody\nDOC", "leftbody\nsame")]
-    [InlineData("printf unused | cat <<DOC; printf same\nbody\nDOC", "leftbody\nsame")]
-    [InlineData("{ cat <<DOC; printf same; printf last\nbody\nDOC\n}; printf after", "leftbody\nsameafter")]
-    public async Task CaptureExecutesLaterCommandsAfterDrainingHereDocument(string commands, string expectedCapture)
+    [BothExecutionModes("cat <<DOC; printf same; printf last\nbody\nDOC", "leftbody\nsamelast")]
+    [BothExecutionModes("{ cat; } <<DOC; printf same\nbody\nDOC", "leftbody\nsame")]
+    [BothExecutionModes("printf unused | cat <<DOC; printf same\nbody\nDOC", "leftbody\nsame")]
+    [BothExecutionModes("{ cat <<DOC; printf same; printf last\nbody\nDOC\n}; printf after", "leftbody\nsameafter")]
+    public async Task CaptureExecutesLaterCommandsAfterDrainingHereDocument(bool prepared, string commands, string expectedCapture)
     {
         var source = "value=$(\nprintf left\n" + commands + "\n); printf '<%s:%s>' \"$?\" \"$value\"";
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            Assert.Equal(0, await RunAsync(source, host, prepared));
-            Assert.Equal("<0:" + expectedCapture + ">", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-            Assert.Empty(host.CaptureEntries());
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        Assert.Equal(0, await RunAsync(source, host, prepared));
+        Assert.Equal("<0:" + expectedCapture + ">", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Empty(host.CaptureEntries());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
@@ -154,79 +151,69 @@ public sealed class CommandSubstitutionSyntaxTests
     }
 
     [Theory]
-    [InlineData("value=\"${missing:-", "}tail\"", " } printf extra)}tail\"", 9)]
-    [InlineData("value='first\nsecond'\"", "tail\"", " } printf extra)tail\"", 10)]
-    [InlineData("value=$(( ", " + \\\n1 ))", " } printf extra) + 1 ))", 10)]
-    [InlineData("value=x$[ ", " + 1 ]tail", " } printf extra) + 1 ", 9)]
-    [InlineData("value=\"x$[ ", " + 1 ]tail\"", " } printf extra) + 1 ]tail\"", 9)]
-    [InlineData("value=\"${map[1+", "+2]:-fallback}tail\"", " } printf extra)+2", 9)]
-    [InlineData("declare \\\n value=\"", "tail\"", " } printf extra)tail\"", 10)]
-    [InlineData("declare earlier='one\ntwo' value=\"", "tail\"", " } printf extra)tail\"", 7)]
-    [InlineData("printf \"", "tail\"", " } printf extra)tail\"", 9)]
-    public async Task RejectedCaptureReportsTheReachedWordSpelling(string prefix, string suffix, string lineText, int line)
+    [BothExecutionModes("value=\"${missing:-", "}tail\"", " } printf extra)}tail\"", 9)]
+    [BothExecutionModes("value='first\nsecond'\"", "tail\"", " } printf extra)tail\"", 10)]
+    [BothExecutionModes("value=$(( ", " + \\\n1 ))", " } printf extra) + 1 ))", 10)]
+    [BothExecutionModes("value=x$[ ", " + 1 ]tail", " } printf extra) + 1 ", 9)]
+    [BothExecutionModes("value=\"x$[ ", " + 1 ]tail\"", " } printf extra) + 1 ]tail\"", 9)]
+    [BothExecutionModes("value=\"${map[1+", "+2]:-fallback}tail\"", " } printf extra)+2", 9)]
+    [BothExecutionModes("declare \\\n value=\"", "tail\"", " } printf extra)tail\"", 10)]
+    [BothExecutionModes("declare earlier='one\ntwo' value=\"", "tail\"", " } printf extra)tail\"", 7)]
+    [BothExecutionModes("printf \"", "tail\"", " } printf extra)tail\"", 9)]
+    public async Task RejectedCaptureReportsTheReachedWordSpelling(bool prepared, string prefix, string suffix, string lineText, int line)
     {
         var source = "value=initial\n" + prefix + "$({ cat <<DATA\nbody\nDATA\n}; printf extra)" + suffix
             + "\nprintf 'after:%s:<%s>\\n' \"$?\" \"$value\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = await RunAsync(source, host, prepared);
+        await using var host = new TestHost();
+        var status = await RunAsync(source, host, prepared);
 
-            Assert.Equal(0, status);
-            Assert.Equal("after:1:<initial>\n", host.StandardOutput.TextContent);
-            Assert.Equal($"command substitution: line {line}: syntax error near unexpected token `printf'\n"
-                + $"command substitution: line {line}: `{lineText}'\n", host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("after:1:<initial>\n", host.StandardOutput.TextContent);
+        Assert.Equal($"command substitution: line {line}: syntax error near unexpected token `printf'\n"
+            + $"command substitution: line {line}: `{lineText}'\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("", "<inside><body><stop>", "line 2: warning: here-document at line 2 delimited by end-of-file (wanted `STOP')\n")]
-    [InlineData("false && ", "<body><stop>", "")]
+    [BothExecutionModes("", "<inside><body><stop>", "line 2: warning: here-document at line 2 delimited by end-of-file (wanted `STOP')\n")]
+    [BothExecutionModes("false && ", "<body><stop>", "")]
     public async Task AdjacentCaptureLeavesPendingDocumentLinesToTheOuterReader(
-        string condition, string expectedOutput, string expectedError)
+        bool prepared, string condition, string expectedOutput, string expectedError)
     {
         var source = "body(){ printf '<body>'; }; STOP(){ printf '<stop>'; }\n"
             + condition + "printf '<%s>' \"$((printf inside); cat <<STOP)\"\nbody\nSTOP\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunAsync(source, host, prepared));
-            Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
-            Assert.Equal(expectedError, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(source, host, prepared));
+        Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
+        Assert.Equal(expectedError, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task AdjacentCaptureLeavesTheRestOfItsEnclosingHereDocumentToExpansion()
+    [Theory]
+    [BothExecutionModes]
+    public async Task AdjacentCaptureLeavesTheRestOfItsEnclosingHereDocumentToExpansion(bool prepared)
     {
         const string source = ":\ncat <<OUTER\n$((printf inside); cat <<STOP)\nbody\nSTOP\nOUTER\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunAsync(source, host, prepared));
-            Assert.Equal("inside\nbody\nSTOP\n", host.StandardOutput.TextContent);
-            Assert.Equal("line 2: warning: here-document at line 2 delimited by end-of-file (wanted `STOP')\n",
-                host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(source, host, prepared));
+        Assert.Equal("inside\nbody\nSTOP\n", host.StandardOutput.TextContent);
+        Assert.Equal("line 2: warning: here-document at line 2 delimited by end-of-file (wanted `STOP')\n",
+            host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task AdjacentCaptureWarningUsesTheSourcedLineAndReachedDescriptor()
+    [Theory]
+    [BothExecutionModes]
+    public async Task AdjacentCaptureWarningUsesTheSourcedLineAndReachedDescriptor(bool prepared)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/fixture", ":\nprintf '<%s>' \"$(\\\n(printf inside); cat <<STOP)\"\n");
-            Assert.Equal(0, await RunAsync("source ./fixture 2>log\n", host, prepared));
-            Assert.Equal("<inside>", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal("./fixture: line 2: warning: here-document at line 2 delimited by end-of-file (wanted `STOP')\n",
-                host.ReadFile("/log"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        host.AddFile("/fixture", ":\nprintf '<%s>' \"$(\\\n(printf inside); cat <<STOP)\"\n");
+        Assert.Equal(0, await RunAsync("source ./fixture 2>log\n", host, prepared));
+        Assert.Equal("<inside>", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal("./fixture: line 2: warning: here-document at line 2 delimited by end-of-file (wanted `STOP')\n",
+            host.ReadFile("/log"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
@@ -373,40 +360,37 @@ public sealed class CommandSubstitutionSyntaxTests
     }
 
     [Theory]
-    [InlineData("\n", "for ((i=7)); do : >loop; break; done", "2:early/EXIT:2", true, 5, false)]
-    [InlineData("; ", "for ((i=7)); do : >loop; break; done", "2:/EXIT:2", false, 3, false)]
-    [InlineData("\n", "inner=$(for ((i=7)); do : >loop; break; done)", "1:early/EXIT:1", true, 5, false)]
-    [InlineData("\n", "inner=\"$(for ((i=7)); do : >loop; break; done)\"", "2:early/EXIT:2", true, 5, true)]
-    [InlineData("; ", "inner=\"$(for ((i=7)); do : >loop; break; done)\"", "0:early/EXIT:0", true, 3, true)]
+    [BothExecutionModes("\n", "for ((i=7)); do : >loop; break; done", "2:early/EXIT:2", true, 5, false)]
+    [BothExecutionModes("; ", "for ((i=7)); do : >loop; break; done", "2:/EXIT:2", false, 3, false)]
+    [BothExecutionModes("\n", "inner=$(for ((i=7)); do : >loop; break; done)", "1:early/EXIT:1", true, 5, false)]
+    [BothExecutionModes("\n", "inner=\"$(for ((i=7)); do : >loop; break; done)\"", "2:early/EXIT:2", true, 5, true)]
+    [BothExecutionModes("; ", "inner=\"$(for ((i=7)); do : >loop; break; done)\"", "0:early/EXIT:0", true, 3, true)]
     public async Task FailedBacktickCaptureKeepsEarlierCompleteUnits(
-        string separator, string malformed, string output, bool earlierUnit, int line, bool quoteRecovery)
+        bool prepared, string separator, string malformed, string output, bool earlierUnit, int line, bool quoteRecovery)
     {
         var script = "value=`trap 'printf \"/EXIT:%s\" \"$?\"' EXIT\nprintf early; : >early"
             + separator + malformed + "`\nprintf '%s:%s' \"$?\" \"$value\"";
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(256 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new EndToEnd.TestHost { MemoryBudget = owner };
-            var result = prepared
-                ? await new Engine().RunAsync(new global::Lokad.Bash.Evaluation.Evaluation(Parser.Parse(script)),
-                    host, owner, CancellationToken.None)
-                : await BashScript.RunAsync(host, script, EvaluationOptions.Default, CancellationToken.None);
+        var governor = new MemoryGovernor(256 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new EndToEnd.TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new global::Lokad.Bash.Evaluation.Evaluation(Parser.Parse(script)),
+                host, owner, CancellationToken.None)
+            : await BashScript.RunAsync(host, script, EvaluationOptions.Default, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            var diagnostics = $"command substitution: line {line}: syntax error: arithmetic expression required\n"
-                + $"command substitution: line {line}: syntax error: `((i=7))'\n";
-            if (quoteRecovery)
-                diagnostics += $"command substitution: line {line}: unexpected EOF while looking for matching `\"'\n";
-            Assert.Equal(diagnostics, host.StandardError.TextContent);
-            Assert.Equal(earlierUnit ? new[] { "early" } : [], host.CaptureEntries().Keys);
-            Assert.Equal(0, host.OpenFileCount);
-            if (!prepared)
-                Assert.Equal(0, governor.ReservedBytes);
-            owner.Dispose();
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        var diagnostics = $"command substitution: line {line}: syntax error: arithmetic expression required\n"
+            + $"command substitution: line {line}: syntax error: `((i=7))'\n";
+        if (quoteRecovery)
+            diagnostics += $"command substitution: line {line}: unexpected EOF while looking for matching `\"'\n";
+        Assert.Equal(diagnostics, host.StandardError.TextContent);
+        Assert.Equal(earlierUnit ? new[] { "early" } : [], host.CaptureEntries().Keys);
+        Assert.Equal(0, host.OpenFileCount);
+        if (!prepared)
             Assert.Equal(0, governor.ReservedBytes);
-        }
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Fact]
@@ -421,12 +405,12 @@ public sealed class CommandSubstitutionSyntaxTests
     }
 
     [Theory]
-    [InlineData(1, "<\"left><right\">", "<left right>")]
-    [InlineData(2, "<\"left><right\">", "<\"left><right\">")]
-    [InlineData(3, "<\\left right\\>", "<\"left><right\">")]
-    [InlineData(4, "<\\left right\\>", "<\\left right\\>")]
-    [InlineData(5, "<\\\"left><right\\\">", "<\\left right\\>")]
-    public async Task BacktickPayloadEscapesFollowExplicitDoubleQuotes(int slashes, string bare, string quoted)
+    [BothExecutionModes(1, "<\"left><right\">", "<left right>")]
+    [BothExecutionModes(2, "<\"left><right\">", "<\"left><right\">")]
+    [BothExecutionModes(3, "<\\left right\\>", "<\"left><right\">")]
+    [BothExecutionModes(4, "<\\left right\\>", "<\\left right\\>")]
+    [BothExecutionModes(5, "<\\\"left><right\\\">", "<\\left right\\>")]
+    public async Task BacktickPayloadEscapesFollowExplicitDoubleQuotes(bool prepared, int slashes, string bare, string quoted)
     {
         var escape = new string('\\', slashes);
         var capture = $"""`printf '<%s>' {escape}"left right{escape}"`""";
@@ -439,13 +423,10 @@ public sealed class CommandSubstitutionSyntaxTests
             printf '%s\n' "$bare" "$quoted" "$inherited" "$explicit" "$embedded"
             """;
 
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new EndToEnd.TestHost();
-            Assert.Equal(0, await RunAsync(source, host, prepared));
-            Assert.Equal($"{bare}\n{quoted}\n{bare}\n{quoted}\n{bare}\n", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-        }
+        await using var host = new EndToEnd.TestHost();
+        Assert.Equal(0, await RunAsync(source, host, prepared));
+        Assert.Equal($"{bare}\n{quoted}\n{bare}\n{quoted}\n{bare}\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
     }
 
     [Fact]
@@ -765,99 +746,93 @@ public sealed class CommandSubstitutionSyntaxTests
     private const string ReadAheadWarning = "line 1: " + PendingDocumentWarning;
 
     [Theory]
-    [InlineData("v=$(cat <<END); printf '<%s:%s>' \"$v\" \"$LINENO\"\nbody\nEND\nprintf '<%s>' \"$LINENO\"", "<body:3><4>", ReadAheadWarning, 0)]
-    [InlineData("false && v=$(cat <<END)\nprintf tail\n", "", ReadAheadWarning
+    [BothExecutionModes("v=$(cat <<END); printf '<%s:%s>' \"$v\" \"$LINENO\"\nbody\nEND\nprintf '<%s>' \"$LINENO\"", "<body:3><4>", ReadAheadWarning, 0)]
+    [BothExecutionModes("false && v=$(cat <<END)\nprintf tail\n", "", ReadAheadWarning
         + "line 2: warning: here-document at line 1 delimited by end-of-file (wanted `END')\n", 1)]
-    [InlineData("false && v=$(cat <<END)\n$(printf forbidden >&2)\nEND\nprintf tail", "tail", ReadAheadWarning, 0)]
-    [InlineData("exit 7\nv=$(cat <<END)\nbody\nEND", "", "", 7)]
-    [InlineData("exit 7; v=$(cat <<END)\nbody\nEND", "", ReadAheadWarning, 7)]
-    [InlineData("a=$(cat <<A) b=$(cat <<B); printf '<%s:%s>' \"$a\" \"$b\"\none\nA\ntwo\nB\nprintf tail", "<one:two>tail",
+    [BothExecutionModes("false && v=$(cat <<END)\n$(printf forbidden >&2)\nEND\nprintf tail", "tail", ReadAheadWarning, 0)]
+    [BothExecutionModes("exit 7\nv=$(cat <<END)\nbody\nEND", "", "", 7)]
+    [BothExecutionModes("exit 7; v=$(cat <<END)\nbody\nEND", "", ReadAheadWarning, 7)]
+    [BothExecutionModes("a=$(cat <<A) b=$(cat <<B); printf '<%s:%s>' \"$a\" \"$b\"\none\nA\ntwo\nB\nprintf tail", "<one:two>tail",
         ReadAheadWarning + "line 3: " + PendingDocumentWarning, 0)]
-    [InlineData("v=$(cat <<FIRST <<SECOND); printf '<%s>' \"$v\"\none\nFIRST\ntwo\nSECOND", "<two>",
+    [BothExecutionModes("v=$(cat <<FIRST <<SECOND); printf '<%s>' \"$v\"\none\nFIRST\ntwo\nSECOND", "<two>",
         "line 1: warning: command substitution: 2 unterminated here-documents\n", 0)]
-    [InlineData("v=$(cat <<A <<B); printf '<%s:%s>' \"$v\" \"$LINENO\"\na\\\nb\nA\nx\\\ny\nB\nprintf '<%s>' \"$LINENO\"",
+    [BothExecutionModes("v=$(cat <<A <<B); printf '<%s:%s>' \"$v\" \"$LINENO\"\na\\\nb\nA\nx\\\ny\nB\nprintf '<%s>' \"$LINENO\"",
         "<xy:7><8>", "line 1: warning: command substitution: 2 unterminated here-documents\n", 0)]
-    [InlineData("a=$(cat <<A) b=$(cat <<B); printf '<%s:%s:%s>' \"$a\" \"$b\" \"$LINENO\"\na\\\nb\nA\nx\\\ny\nB\nprintf '<%s>' \"$LINENO\"",
+    [BothExecutionModes("a=$(cat <<A) b=$(cat <<B); printf '<%s:%s:%s>' \"$a\" \"$b\" \"$LINENO\"\na\\\nb\nA\nx\\\ny\nB\nprintf '<%s>' \"$LINENO\"",
         "<ab:xy:7><8>", ReadAheadWarning + "line 4: " + PendingDocumentWarning, 0)]
-    [InlineData("cat <<OUTER; v=$(cat <<INNER); printf '<%s>' \"$v\"\nin\nINNER\nout\nOUTER\nprintf tail", "out\n<in>tail",
+    [BothExecutionModes("cat <<OUTER; v=$(cat <<INNER); printf '<%s>' \"$v\"\nin\nINNER\nout\nOUTER\nprintf tail", "out\n<in>tail",
         ReadAheadWarning, 0)]
-    [InlineData("printf '<%s>' \"$(cat <<A)\"\none\nA\nprintf '<%s>' \"$(cat <<B)\"\ntwo\nB", "<one><two>",
+    [BothExecutionModes("printf '<%s>' \"$(cat <<A)\"\none\nA\nprintf '<%s>' \"$(cat <<B)\"\ntwo\nB", "<one><two>",
         ReadAheadWarning + "line 4: " + PendingDocumentWarning, 0)]
-    [InlineData("f() { printf '<%s>' \"$(cat <<END)\"; }\nbody\nEND\nf; f", "<body><body>", ReadAheadWarning, 0)]
-    [InlineData("f() { printf '<%s>' \"$(cat <<END)\"; }; declare -f f\nbody\nEND",
+    [BothExecutionModes("f() { printf '<%s>' \"$(cat <<END)\"; }\nbody\nEND\nf; f", "<body><body>", ReadAheadWarning, 0)]
+    [BothExecutionModes("f() { printf '<%s>' \"$(cat <<END)\"; }; declare -f f\nbody\nEND",
         "f () \n{ \n    printf '<%s>' \"$(cat <<END\nbody\nEND\n)\"\n}\n", ReadAheadWarning, 0)]
-    [InlineData("printf '<%s>' \"${missing:-$(cat <<END)\nbody\nEND\nsuffix}\"", "<body\nsuffix>", ReadAheadWarning, 0)]
-    [InlineData("v=$((1 + $(cat <<END)\n4\nEND\n)); printf '<%s>' \"$v\"", "<5>", ReadAheadWarning, 0)]
-    [InlineData("v=$(cat <<END) &\\\nbody\nEND\n& printf '<%s>' \"$v\"", "<body>", ReadAheadWarning, 0)]
-    [InlineData("v=$((1 + $(cat <<END) )\\\n4\nEND\n); printf '<%s>' \"$v\"", "<5>", ReadAheadWarning, 0)]
-    [InlineData("v=$(cat <<END); printf '<%s:%s>' \"$v\" 'head\nbody\nEND\nsuffix'", "<body:head\nsuffix>", ReadAheadWarning, 0)]
-    [InlineData("arr[$(cat <<END)]=item\n0\nEND\nprintf '<%s>' \"${arr[0]}\"", "<item>", ReadAheadWarning, 0)]
-    [InlineData("declare arr[\"$(cat <<END)\"]=item extra=other\n0\nEND\nprintf '<%s:%s>' \"${arr[0]}\" \"$extra\"",
+    [BothExecutionModes("printf '<%s>' \"${missing:-$(cat <<END)\nbody\nEND\nsuffix}\"", "<body\nsuffix>", ReadAheadWarning, 0)]
+    [BothExecutionModes("v=$((1 + $(cat <<END)\n4\nEND\n)); printf '<%s>' \"$v\"", "<5>", ReadAheadWarning, 0)]
+    [BothExecutionModes("v=$(cat <<END) &\\\nbody\nEND\n& printf '<%s>' \"$v\"", "<body>", ReadAheadWarning, 0)]
+    [BothExecutionModes("v=$((1 + $(cat <<END) )\\\n4\nEND\n); printf '<%s>' \"$v\"", "<5>", ReadAheadWarning, 0)]
+    [BothExecutionModes("v=$(cat <<END); printf '<%s:%s>' \"$v\" 'head\nbody\nEND\nsuffix'", "<body:head\nsuffix>", ReadAheadWarning, 0)]
+    [BothExecutionModes("arr[$(cat <<END)]=item\n0\nEND\nprintf '<%s>' \"${arr[0]}\"", "<item>", ReadAheadWarning, 0)]
+    [BothExecutionModes("declare arr[\"$(cat <<END)\"]=item extra=other\n0\nEND\nprintf '<%s:%s>' \"${arr[0]}\" \"$extra\"",
         "<item:other>", ReadAheadWarning, 0)]
-    [InlineData("declare -a arr=([$(cat <<END)]=item)\n0\nEND\nprintf '<%s>' \"${arr[0]}\"", "<item>", ReadAheadWarning, 0)]
-    [InlineData("false && declare arr[$(cat <<END)]=unused\n$(printf skipped >&2)\nEND\nprintf '<%s:%s>' \"$?\" \"${arr[0]}\"",
+    [BothExecutionModes("declare -a arr=([$(cat <<END)]=item)\n0\nEND\nprintf '<%s>' \"${arr[0]}\"", "<item>", ReadAheadWarning, 0)]
+    [BothExecutionModes("false && declare arr[$(cat <<END)]=unused\n$(printf skipped >&2)\nEND\nprintf '<%s:%s>' \"$?\" \"${arr[0]}\"",
         "<1:>", ReadAheadWarning, 0)]
-    [InlineData("declare arr[$(cat <<A)]=first arr[$(cat <<B)]=second\n0\nA\n1\nB\nprintf '<%s:%s>' \"${arr[0]}\" \"${arr[1]}\"",
+    [BothExecutionModes("declare arr[$(cat <<A)]=first arr[$(cat <<B)]=second\n0\nA\n1\nB\nprintf '<%s:%s>' \"${arr[0]}\" \"${arr[1]}\"",
         "<first:second>", ReadAheadWarning + "line 3: " + PendingDocumentWarning, 0)]
-    [InlineData("f() { arr[$(cat <<END)]=item\n0\nEND\nprintf '<%s>' \"${arr[0]}\"; }\ntext=$(declare -f f); unset -f f; eval \"$text\"; f",
+    [BothExecutionModes("f() { arr[$(cat <<END)]=item\n0\nEND\nprintf '<%s>' \"${arr[0]}\"; }\ntext=$(declare -f f); unset -f f; eval \"$text\"; f",
         "<item>", ReadAheadWarning, 0)]
-    [InlineData("arr[$(printf selector >&2; cat <<A)]=$(printf value; printf rhs >&2; cat <<B)\n0\nA\n!\nB\nprintf '<%s>' \"${arr[0]}\"",
+    [BothExecutionModes("arr[$(printf selector >&2; cat <<A)]=$(printf value; printf rhs >&2; cat <<B)\n0\nA\n!\nB\nprintf '<%s>' \"${arr[0]}\"",
         "<value!>", ReadAheadWarning + "line 3: " + PendingDocumentWarning + "rhsselector", 0)]
-    [InlineData("cat <<OUTER\n<$(cat <<INNER)>\nbody\nINNER\nOUTER\nprintf tail", "tail", "line 1: " + MatchingParenthesisEof, 0)]
+    [BothExecutionModes("cat <<OUTER\n<$(cat <<INNER)>\nbody\nINNER\nOUTER\nprintf tail", "tail", "line 1: " + MatchingParenthesisEof, 0)]
     public async Task PendingCaptureBodiesAreCollectedWhileReadingTheHeader(
-        string source, string output, string diagnostics, int exitCode)
+        bool prepared, string source, string output, string diagnostics, int exitCode)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
-                : await host.RunAsync(source, CancellationToken.None);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
 
-            Assert.Equal(exitCode, result.ExitCode);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal(diagnostics, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(exitCode, result.ExitCode);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(diagnostics, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
-    [InlineData("printf before\n\ncat <<OUTER\nhead\n$(cat <<END)\nbody\nOUTER\nprintf '<%s>' \"$?\"",
+    [BothExecutionModes("printf before\n\ncat <<OUTER\nhead\n$(cat <<END)\nbody\nOUTER\nprintf '<%s>' \"$?\"",
         "before<1>", "line 5: warning: here-document at line 4 delimited by end-of-file (wanted `END')\n"
         + "line 3: " + MatchingParenthesisEof)]
-    [InlineData("cat <<OUTER\n$(cat <<END\nbody\nOUTER\nprintf '<%s>' \"$?\"",
+    [BothExecutionModes("cat <<OUTER\n$(cat <<END\nbody\nOUTER\nprintf '<%s>' \"$?\"",
         "<1>", "line 3: " + MissingCaptureBodyOnLineTwo + "command substitution: line 4: " + MatchingParenthesisEof)]
-    [InlineData("cat <<OUTER\n<$(cat <<END)>\nOUTER\nprintf '<%s>' \"$?\"",
+    [BothExecutionModes("cat <<OUTER\n<$(cat <<END)>\nOUTER\nprintf '<%s>' \"$?\"",
         "<>\n<0>", "line 2: " + MissingCaptureBodyOnLineTwo
         + "line 1: warning: here-document at line 1 delimited by end-of-file (wanted `END')\n")]
-    [InlineData("cat <<OUTER\n$(cat <<END)\n\nOUTER\nprintf tail",
+    [BothExecutionModes("cat <<OUTER\n$(cat <<END)\n\nOUTER\nprintf tail",
         "\n\ntail", "line 3: " + MissingCaptureBodyOnLineTwo
         + "line 1: warning: here-document at line 1 delimited by end-of-file (wanted `END')\n")]
-    [InlineData("printf before\neval 'cat <<OUTER\nhead\n$(cat <<END)\ntext\nOUTER\nprintf tail'\nprintf after",
+    [BothExecutionModes("printf before\neval 'cat <<OUTER\nhead\n$(cat <<END)\ntext\nOUTER\nprintf tail'\nprintf after",
         "beforetailafter", "line 9: warning: here-document at line 8 delimited by end-of-file (wanted `END')\n"
         + "eval: line 7: " + MatchingParenthesisEof)]
-    public async Task ExpandedHereDocumentCaptureUsesTheReaderThatReachedEof(string source, string output, string diagnostics)
+    public async Task ExpandedHereDocumentCaptureUsesTheReaderThatReachedEof(bool prepared, string source, string output, string diagnostics)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
-                : await host.RunAsync(source, CancellationToken.None);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal(diagnostics, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(diagnostics, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     private const string RejectedDocumentBody = "\n$(cat <<INNER)\nbody\nOUTER\n";
@@ -870,76 +845,73 @@ public sealed class CommandSubstitutionSyntaxTests
         "line 7: warning: here-document at line 6" + InnerDocumentWarning + "line 5: " + MatchingParenthesisEof;
 
     [Theory]
-    [InlineData("{ cat; } <<OUTER; printf same" + RejectedDocumentBody + "printf '<next:%s>' \"$?\"",
+    [BothExecutionModes("{ cat; } <<OUTER; printf same" + RejectedDocumentBody + "printf '<next:%s>' \"$?\"",
         "<next:1>", CompoundDocumentOnFirstLine, 0)]
-    [InlineData("if :; then cat; fi <<OUTER || printf same" + RejectedDocumentBody + "printf '<next:%s>' \"$?\"",
+    [BothExecutionModes("if :; then cat; fi <<OUTER || printf same" + RejectedDocumentBody + "printf '<next:%s>' \"$?\"",
         "<next:1>", CompoundDocumentOnFirstLine, 0)]
-    [InlineData("! for x in one; do cat; done <<OUTER; printf same" + RejectedDocumentBody + "printf '<next:%s>' \"$?\"",
+    [BothExecutionModes("! for x in one; do cat; done <<OUTER; printf same" + RejectedDocumentBody + "printf '<next:%s>' \"$?\"",
         "<next:1>", CompoundDocumentOnFirstLine, 0)]
-    [InlineData("(cat) <<OUTER; printf '<same:%s>' \"$?\"" + RejectedDocumentBody + "printf '<next:%s>' \"$?\"",
+    [BothExecutionModes("(cat) <<OUTER; printf '<same:%s>' \"$?\"" + RejectedDocumentBody + "printf '<next:%s>' \"$?\"",
         "<same:1><next:0>", DocumentOnFirstLine, 0)]
-    [InlineData("(exit 7) | (exit 4)\n{ cat; } <<OUTER" + RejectedDocumentBody
+    [BothExecutionModes("(exit 7) | (exit 4)\n{ cat; } <<OUTER" + RejectedDocumentBody
         + "printf '<next:%s:%s>' \"$?\" \"${PIPESTATUS[*]}\"",
         "<next:4:7 4>", CompoundDocumentOnSecondLine, 0)]
-    [InlineData("f() { { cat; } <<OUTER; printf same" + RejectedDocumentBody + "printf function; }\nf || printf caller\n"
+    [BothExecutionModes("f() { { cat; } <<OUTER; printf same" + RejectedDocumentBody + "printf function; }\nf || printf caller\n"
         + "printf '<next:%s:%s>' \"$?\" \"${PIPESTATUS[*]}\"",
         "<next:1:1>", DocumentOnFirstLine, 0)]
-    [InlineData("printf prior\n\nf() {\n:\n{ cat; } <<OUTER; printf same" + RejectedDocumentBody
+    [BothExecutionModes("printf prior\n\nf() {\n:\n{ cat; } <<OUTER; printf same" + RejectedDocumentBody
         + "}\nf\nprintf '<next:%s>' \"$?\"",
         "prior<next:1>", "line 5: warning: here-document at line 4" + InnerDocumentWarning + "line 3: " + MatchingParenthesisEof, 0)]
-    [InlineData("printf prior\n\n((\n1\n)) <<OUTER; printf same" + RejectedDocumentBody + "printf '<next:%s>' \"$?\"",
+    [BothExecutionModes("printf prior\n\n((\n1\n)) <<OUTER; printf same" + RejectedDocumentBody + "printf '<next:%s>' \"$?\"",
         "prior<next:1>", "line 5: warning: here-document at line 9" + InnerDocumentWarning + "line 8: " + MatchingParenthesisEof, 0)]
-    [InlineData("printf prior\n[[ x ]] <<OUTER; printf same\n$(cat <<INNER)\n\n\nOUTER\nprintf '<next:%s>' \"$?\"",
+    [BothExecutionModes("printf prior\n[[ x ]] <<OUTER; printf same\n$(cat <<INNER)\n\n\nOUTER\nprintf '<next:%s>' \"$?\"",
         "priorsame<next:0>", "line 2: warning: here-document at line 7" + InnerDocumentWarning
         + "line 2: warning: here-document at line 6" + InnerDocumentWarning, 0)]
-    [InlineData("v=$(\n{ cat; } <<OUTER" + RejectedDocumentBody + "{ cat; } <<SECOND\n$(cat <<OTHER)\nmore\nSECOND\n"
+    [BothExecutionModes("v=$(\n{ cat; } <<OUTER" + RejectedDocumentBody + "{ cat; } <<SECOND\n$(cat <<OTHER)\nmore\nSECOND\n"
         + "printf inside\n); printf '<capt:%s:%s>' \"$?\" \"$v\"",
         "<capt:1:>", "line 16: warning: here-document at line 15" + InnerDocumentWarning
         + "command substitution: line 14: " + MatchingParenthesisEof, 0)]
-    [InlineData("v=$( if :; then { cat; } <<OUTER; printf same" + RejectedDocumentBody + "printf inner; fi\n"
+    [BothExecutionModes("v=$( if :; then { cat; } <<OUTER; printf same" + RejectedDocumentBody + "printf inner; fi\n"
         + "printf inside ); printf '<capt:%s:%s>' \"$?\" \"$v\"",
         "<capt:1:>", "line 15: warning: here-document at line 14" + InnerDocumentWarning
         + "command substitution: line 13: " + MatchingParenthesisEof, 0)]
-    [InlineData("f() {\nv=$(\n{ cat; } <<OUTER; printf same" + RejectedDocumentBody
+    [BothExecutionModes("f() {\nv=$(\n{ cat; } <<OUTER; printf same" + RejectedDocumentBody
         + "printf inside\n); printf '<capt:%s:%s>' \"$?\" \"$v\"\n}\nf\n",
         "<capt:1:>", "line 13: warning: here-document at line 12" + InnerDocumentWarning
         + "command substitution: line 11: " + MatchingParenthesisEof, 0)]
-    [InlineData("cat <<FIRST\n$( { cat; } <<OUTER; printf same" + RejectedDocumentBody
+    [BothExecutionModes("cat <<FIRST\n$( { cat; } <<OUTER; printf same" + RejectedDocumentBody
         + "printf inside )\nFIRST\nprintf '<next:%s>' \"$?\"",
         "\n<next:0>", "line 6: warning: here-document at line 5" + InnerDocumentWarning
         + "command substitution: line 4: " + MatchingParenthesisEof, 0)]
-    [InlineData("set -e; trap 'printf \"<exit:%s>\" \"$?\"' EXIT\n{ cat; } <<OUTER || printf same"
+    [BothExecutionModes("set -e; trap 'printf \"<exit:%s>\" \"$?\"' EXIT\n{ cat; } <<OUTER || printf same"
         + RejectedDocumentBody + "printf next", "<exit:2>", CompoundDocumentOnSecondLine, 2)]
-    [InlineData("set -e; trap 'printf \"<exit:%s>\" \"$?\" >&2' EXIT\n{ cat; } 2>errors <<OUTER"
+    [BothExecutionModes("set -e; trap 'printf \"<exit:%s>\" \"$?\" >&2' EXIT\n{ cat; } 2>errors <<OUTER"
         + RejectedDocumentBody + "printf next", "", "", 2, CompoundDocumentOnSecondLine + "<exit:2>")]
-    [InlineData("(exit 5)\nsource ./part; printf '<caller:%s>' \"$?\"\nprintf '<next:%s:%s>' \"$?\" \"${PIPESTATUS[*]}\"",
+    [BothExecutionModes("(exit 5)\nsource ./part; printf '<caller:%s>' \"$?\"\nprintf '<next:%s:%s>' \"$?\" \"${PIPESTATUS[*]}\"",
         "<loaded:1:1><caller:0><next:0:0>",
         "./part: line 7: warning: here-document at line 6" + InnerDocumentWarning + "./part: line 5: " + MatchingParenthesisEof,
         0, null, "\n{ cat; } <<OUTER; printf same" + RejectedDocumentBody
             + "printf '<loaded:%s:%s>' \"$?\" \"${PIPESTATUS[*]}\"\n")]
     public async Task RejectedHereDocumentUsesItsCommandUnitBoundary(
-        string source, string output, string diagnostics, int exitCode, string? redirectedDiagnostics = null, string? loadedSource = null)
+        bool prepared, string source, string output, string diagnostics, int exitCode, string? redirectedDiagnostics = null, string? loadedSource = null)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            if (loadedSource != null)
-                host.AddFile("/part", loadedSource);
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
-                : await host.RunAsync(source, CancellationToken.None);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        if (loadedSource != null)
+            host.AddFile("/part", loadedSource);
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
 
-            Assert.Equal(exitCode, result.ExitCode);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal(diagnostics, host.StandardError.TextContent);
-            if (redirectedDiagnostics != null)
-                Assert.Equal(redirectedDiagnostics, host.ReadFile("/errors"));
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(exitCode, result.ExitCode);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(diagnostics, host.StandardError.TextContent);
+        if (redirectedDiagnostics != null)
+            Assert.Equal(redirectedDiagnostics, host.ReadFile("/errors"));
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Fact]
@@ -954,24 +926,22 @@ public sealed class CommandSubstitutionSyntaxTests
         Assert.Equal(ReadAheadWarning, host.StandardError.TextContent);
     }
 
-    [Fact]
-    public async Task ReadAheadBodyBytesSurviveAssignmentSelectorRendering()
+    [Theory]
+    [BothExecutionModes]
+    public async Task ReadAheadBodyBytesSurviveAssignmentSelectorRendering(bool prepared)
     {
         byte[] source = [.. "declare -A arr; arr[$(cat <<'END')]=item\n"u8, 0xff, 0x0d,
             .. "\nEND\nprintf '<%s:%s>' \"${!arr[@]}\" \"${arr[$'\\377\\r']}\""u8];
         byte[] expected = [(byte)'<', 0xff, 0x0d, .. ":item>"u8];
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var script = prepared ? Parser.Parse(source)
-                : new ParsedScript([new ScriptCommand(ShellSource.FromBytes(source))]);
-            var result = await new Engine().RunAsync(
-                ShellEvaluationStartup.CreateForNewHost(script, EvaluationOptions.Default), host, CancellationToken.None);
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(expected, host.StandardOutput.Content.ToArray());
-            Assert.Equal(ReadAheadWarning, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        var script = prepared ? Parser.Parse(source)
+            : new ParsedScript([new ScriptCommand(ShellSource.FromBytes(source))]);
+        var result = await new Engine().RunAsync(
+            ShellEvaluationStartup.CreateForNewHost(script, EvaluationOptions.Default), host, CancellationToken.None);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.Content.ToArray());
+        Assert.Equal(ReadAheadWarning, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]

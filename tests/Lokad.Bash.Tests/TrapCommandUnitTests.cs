@@ -18,12 +18,12 @@ public sealed class TrapCommandUnitTests
         "printf \"<exit:%s:%s:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\" \"$1\" \"${x-unset}\"; printf handler >&2";
 
     [Theory]
-    [InlineData(false, false, "<exit:1:1:reader:unset>", "timed\n", "timed\n", "handler")]
-    [InlineData(true, false, "<exit:1:1:inner:unset>", "handler", "", "")]
-    [InlineData(false, true, "<exit:1:1:reader:unset>", "timed\n", "timed\n", "handler")]
-    [InlineData(true, true, "<exit:1:1:inner:unset>", "handler", "", "")]
+    [BothExecutionModes(false, false, "<exit:1:1:reader:unset>", "timed\n", "timed\n", "handler")]
+    [BothExecutionModes(true, false, "<exit:1:1:inner:unset>", "handler", "", "")]
+    [BothExecutionModes(false, true, "<exit:1:1:reader:unset>", "timed\n", "timed\n", "handler")]
+    [BothExecutionModes(true, true, "<exit:1:1:inner:unset>", "handler", "", "")]
     public async Task TerminalParameterFailureSelectsTheReaderAndSettlesItsTimers(
-        bool errexit, bool invalidTransform, string output, string reachedSuffix, string invocationTiming, string readerOutput)
+        bool prepared, bool errexit, bool invalidTransform, string output, string reachedSuffix, string invocationTiming, string readerOutput)
     {
         var expansion = invalidTransform ? "${value@Z}" : "${missing:?required}";
         var diagnostic = invalidTransform ? "./inner.sh: line 1: ${value@Z}: bad substitution\n"
@@ -36,29 +36,26 @@ public sealed class TrapCommandUnitTests
             label=value source ./sample.sh reader 2>reader-error
             printf skipped
             """;
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(256 * 1024);
-            await using var host = new TestHost { MemoryBudget = governor };
-            host.AddFile("/sample.sh", $"trap '{PrintParserExitFrame}; return 8' EXIT\n"
-                + "time { source ./inner.sh inner 2>invocation-error; } 2>outer-error\nprintf skipped\n");
-            host.AddFile("/inner.sh", $"time {{ : \"{expansion}\"; }} 2>reached-error\nprintf skipped\n");
-            using var owner = governor.CreateScope();
-            var result = prepared
-                ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
-                : await host.RunAsync(script, CancellationToken.None);
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+        host.AddFile("/sample.sh", $"trap '{PrintParserExitFrame}; return 8' EXIT\n"
+            + "time { source ./inner.sh inner 2>invocation-error; } 2>outer-error\nprintf skipped\n");
+        host.AddFile("/inner.sh", $"time {{ : \"{expansion}\"; }} 2>reached-error\nprintf skipped\n");
+        using var owner = governor.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
 
-            Assert.Equal(8, result.ExitCode);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(diagnostic + reachedSuffix, host.ReadFile("/reached-error"));
-            Assert.Equal(invocationTiming, host.ReadFile("/invocation-error"));
-            Assert.Empty(host.ReadFileBytes("/outer-error"));
-            Assert.Equal(readerOutput, host.ReadFile("/reader-error"));
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(8, result.ExitCode);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(diagnostic + reachedSuffix, host.ReadFile("/reached-error"));
+        Assert.Equal(invocationTiming, host.ReadFile("/invocation-error"));
+        Assert.Empty(host.ReadFileBytes("/outer-error"));
+        Assert.Equal(readerOutput, host.ReadFile("/reader-error"));
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
@@ -276,37 +273,34 @@ public sealed class TrapCommandUnitTests
     }
 
     [Theory]
-    [InlineData("true | prefix=value source ./sample.sh reader 2>reader-error", "false 2>inner-error",
+    [BothExecutionModes("true | prefix=value source ./sample.sh reader 2>reader-error", "false 2>inner-error",
         "<exit:1:1:reader:unset><prefix:value>", "reader-error")]
-    [InlineData("true | prefix=value source ./sample.sh reader 2>reader-error", "fail() { return 7; }; fail",
+    [BothExecutionModes("true | prefix=value source ./sample.sh reader 2>reader-error", "fail() { return 7; }; fail",
         "<exit:1:7:reader:unset><prefix:value>", "reader-error")]
-    [InlineData("true | prefix=value source ./sample.sh reader 2>reader-error", "(exit 7)",
+    [BothExecutionModes("true | prefix=value source ./sample.sh reader 2>reader-error", "(exit 7)",
         "<exit:1:7:reader:unset><prefix:value>", "reader-error")]
-    [InlineData("run() { local x=local; true | prefix=value source ./sample.sh reader 2>reader-error; }; run function",
+    [BothExecutionModes("run() { local x=local; true | prefix=value source ./sample.sh reader 2>reader-error; }; run function",
         "{ false; } 2>inner-error", "<exit:1:1:reader:unset><prefix:unset>", "inner-error")]
-    [InlineData("run() { local x=local; prefix=value source ./sample.sh reader 2>reader-error; }; true | run function 2>stage-error",
+    [BothExecutionModes("run() { local x=local; prefix=value source ./sample.sh reader 2>reader-error; }; true | run function 2>stage-error",
         "false", "<exit:1:1:function:unset><prefix:unset>", "stage-error")]
-    [InlineData("(prefix=value source ./sample.sh reader 2>reader-error) 2>stage-error",
+    [BothExecutionModes("(prefix=value source ./sample.sh reader 2>reader-error) 2>stage-error",
         "source ./nested.sh leaf 2>inner-error", "<exit:1:1:reader:unset><prefix:value>", "reader-error")]
     public async Task LoadedErrexitUsesTheReachedReaderAndDescriptorOwners(
-        string invocation, string failure, string expectedOutput, string expectedFile)
+        bool prepared, string invocation, string failure, string expectedOutput, string expectedFile)
     {
         var script = $"set -e\nset -- outer\n{invocation}\nprintf skipped\n";
         var body = $"trap '{PrintParserExitFrame}; printf \"<prefix:%s>\" \"${{prefix-unset}}\"' EXIT\n:\n{failure}\nprintf skipped\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/sample.sh", body);
-            host.AddFile("/nested.sh", "false\n");
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        host.AddFile("/sample.sh", body);
+        host.AddFile("/nested.sh", "false\n");
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(1, status);
-            Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal("handler", host.ReadFile("/" + expectedFile));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(1, status);
+        Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal("handler", host.ReadFile("/" + expectedFile));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
@@ -577,11 +571,11 @@ public sealed class TrapCommandUnitTests
     }
 
     [Theory]
-    [InlineData("true | stage inner", "", "<exit:7:0:inner:local><parent:7:0 7>")]
-    [InlineData("true | stage inner", "; return 9", "<exit:7:0:inner:local><parent:9:0 9>")]
-    [InlineData("(stage inner)", "", "<exit:7:7:outer:unset><parent:7:7>")]
+    [BothExecutionModes("true | stage inner", "", "<exit:7:0:inner:local><parent:7:0 7>")]
+    [BothExecutionModes("true | stage inner", "; return 9", "<exit:7:0:inner:local><parent:9:0 9>")]
+    [BothExecutionModes("(stage inner)", "", "<exit:7:7:outer:unset><parent:7:7>")]
     public async Task FunctionStageRunsExitWhileItsReturnTargetIsActive(
-        string invocation, string actionSuffix, string expectedOutput)
+        bool prepared, string invocation, string actionSuffix, string expectedOutput)
     {
         var script = $$"""
             set -- outer
@@ -594,27 +588,24 @@ public sealed class TrapCommandUnitTests
             {{invocation}} 2>stage-error
             printf "<parent:%s:%s>" "$?" "${PIPESTATUS[*]}"
             """;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, exitCode);
-            Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal("handler", host.ReadFile("/stage-error"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, exitCode);
+        Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal("handler", host.ReadFile("/stage-error"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData(false, "return 7", 7, 0, "")]
-    [InlineData(false, "false", 1, 1, "")]
-    [InlineData(false, ")", 2, 257, "./sample.sh: line 3: syntax error near unexpected token `)'\n./sample.sh: line 3: `)'\n")]
-    [InlineData(true, ")", 2, 257, "eval: line 4: syntax error near unexpected token `)'\neval: line 4: `)'\n")]
+    [BothExecutionModes(false, "return 7", 7, 0, "")]
+    [BothExecutionModes(false, "false", 1, 1, "")]
+    [BothExecutionModes(false, ")", 2, 257, "./sample.sh: line 3: syntax error near unexpected token `)'\n./sample.sh: line 3: `)'\n")]
+    [BothExecutionModes(true, ")", 2, 257, "eval: line 4: syntax error near unexpected token `)'\neval: line 4: `)'\n")]
     public async Task OrdinaryPipelineReaderRestoresReaderArgumentsBeforeStageBindings(
-        bool eval, string lastCommand, int status, int pipelineStatus, string diagnostic)
+        bool prepared, bool eval, string lastCommand, int status, int pipelineStatus, string diagnostic)
     {
         var body = $"trap '{PrintParserExitFrame}; printf \"<%s>\" \"$prefix\"' EXIT\n:\n{lastCommand}\n";
         var invocation = eval ? "eval '" + body.Replace("'", "'\\''", StringComparison.Ordinal) + "'" : "source ./sample.sh inner";
@@ -623,21 +614,18 @@ public sealed class TrapCommandUnitTests
             true | prefix=local {{invocation}} 2>stage-error
             printf "<parent:%s:%s>" "$?" "${PIPESTATUS[*]}"
             """;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            if (!eval)
-                host.AddFile("/sample.sh", body);
-            var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        if (!eval)
+            host.AddFile("/sample.sh", body);
+        var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, exitCode);
-            Assert.Equal($"<exit:{status}:{pipelineStatus}:outer:unset><local><parent:{status}:0 {status}>",
-                host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(diagnostic + "handler", host.ReadFile("/stage-error"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, exitCode);
+        Assert.Equal($"<exit:{status}:{pipelineStatus}:outer:unset><local><parent:{status}:0 {status}>",
+            host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(diagnostic + "handler", host.ReadFile("/stage-error"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]
@@ -663,65 +651,59 @@ public sealed class TrapCommandUnitTests
     }
 
     [Theory]
-    [InlineData(false, false, 1, "trap:257:<inner>:<>\n")]
-    [InlineData(true, false, 1, "trap:257:<outer>:<>\n")]
-    [InlineData(false, true, 2, "trap:2:<inner>:<>\n")]
-    [InlineData(true, true, 2, "trap:2:<outer>:<>\n")]
+    [BothExecutionModes(false, false, 1, "trap:257:<inner>:<>\n")]
+    [BothExecutionModes(true, false, 1, "trap:257:<outer>:<>\n")]
+    [BothExecutionModes(false, true, 2, "trap:2:<inner>:<>\n")]
+    [BothExecutionModes(true, true, 2, "trap:2:<outer>:<>\n")]
     public async Task LoadedNestedCaptureSyntaxPassesTheReaderStatusToExit(
-        bool eval, bool errexit, int expectedStatus, string expectedOutput)
+        bool prepared, bool eval, bool errexit, int expectedStatus, string expectedOutput)
     {
         var body = (errexit ? "set -e\n" : "") + "if " + RejectedNestedCapture + "; then printf unreached; fi\n";
         var reader = eval ? "eval '" + body + "'\n" : "source ./fixture inner\n";
         var script = "trap '" + PrintExitFrame + "' EXIT\nset -- outer\n" + reader + "printf unreached\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            if (!eval)
-                host.AddFile("/fixture", body);
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        if (!eval)
+            host.AddFile("/fixture", body);
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(expectedStatus, status);
-            Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
-            Assert.Contains("syntax error near unexpected token `printf'", host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(expectedStatus, status);
+        Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
+        Assert.Contains("syntax error near unexpected token `printf'", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData(false, ")", "./sample.sh: line 2: syntax error near unexpected token `)'\n")]
-    [InlineData(true, ")", "eval: line 5: syntax error near unexpected token `)'\n")]
-    [InlineData(false, "v=$(printf hidden |)", "./sample.sh: line 2: syntax error near unexpected token `)'\n")]
-    [InlineData(false, "if true; then :", "./sample.sh: line 3: syntax error: unexpected end of file\n")]
-    [InlineData(true, "printf \"unclosed", "eval: line 5: unexpected EOF while looking for matching `\"'\n")]
-    [InlineData(true, "printf prefix; v=\"$(for ((1;)); do :; done)\"",
+    [BothExecutionModes(false, ")", "./sample.sh: line 2: syntax error near unexpected token `)'\n")]
+    [BothExecutionModes(true, ")", "eval: line 5: syntax error near unexpected token `)'\n")]
+    [BothExecutionModes(false, "v=$(printf hidden |)", "./sample.sh: line 2: syntax error near unexpected token `)'\n")]
+    [BothExecutionModes(false, "if true; then :", "./sample.sh: line 3: syntax error: unexpected end of file\n")]
+    [BothExecutionModes(true, "printf \"unclosed", "eval: line 5: unexpected EOF while looking for matching `\"'\n")]
+    [BothExecutionModes(true, "printf prefix; v=\"$(for ((1;)); do :; done)\"",
         "eval: line 5: syntax error: arithmetic expression required\n")]
-    public async Task ErrexitParserFailureKeepsTheLoadedFrameAndRedirection(bool eval, string syntax, string diagnostic)
+    public async Task ErrexitParserFailureKeepsTheLoadedFrameAndRedirection(bool prepared, bool eval, string syntax, string diagnostic)
     {
         var body = "printf reached\n" + syntax + "\n";
         var invocation = eval ? $"eval '{body}'" : "source ./sample.sh inner";
         var script = $"set -e\nrun() {{ local x=local; trap '{PrintParserExitFrame}' EXIT; {invocation} 2>error\n"
             + "printf skipped\n}\nrun function\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(256 * 1024);
-            await using var host = new TestHost { MemoryBudget = governor };
-            if (!eval)
-                host.AddFile("/sample.sh", body);
-            using var owner = governor.CreateScope();
-            var result = prepared
-                ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
-                : await host.RunAsync(script, CancellationToken.None);
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+        if (!eval)
+            host.AddFile("/sample.sh", body);
+        using var owner = governor.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
 
-            Assert.Equal(2, result.ExitCode);
-            Assert.Equal(eval ? "reached<exit:2:0:function:local>" : "reached<exit:2:0:inner:local>",
-                host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(diagnostic + "handler", host.ReadFile("/error"));
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal(eval ? "reached<exit:2:0:function:local>" : "reached<exit:2:0:inner:local>",
+            host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(diagnostic + "handler", host.ReadFile("/error"));
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Fact]
@@ -774,12 +756,12 @@ public sealed class TrapCommandUnitTests
     }
 
     [Theory]
-    [InlineData(true, false, 1, 2, 1)]
-    [InlineData(false, false, 2, 2, 2)]
-    [InlineData(true, true, 1, 257, 1)]
-    [InlineData(false, true, 257, 257, 1)]
+    [BothExecutionModes(true, false, 1, 2, 1)]
+    [BothExecutionModes(false, false, 2, 2, 2)]
+    [BothExecutionModes(true, true, 1, 257, 1)]
+    [BothExecutionModes(false, true, 257, 257, 1)]
     public async Task LoadedParserFailureKeepsTheActivePipelineInvocation(
-        bool direct, bool grammar, int exitStatus, int pipelineStatus, int stageStatus)
+        bool prepared, bool direct, bool grammar, int exitStatus, int pipelineStatus, int stageStatus)
     {
         var syntax = grammar ? "value=$(printf hidden |)" : "items=($(for ((1;)); do :; done))";
         var diagnostic = grammar ? "./sample.sh: line 3: syntax error near unexpected token `)'\n"
@@ -791,26 +773,23 @@ public sealed class TrapCommandUnitTests
             : "stage() { local x=local;\n" + Call + "\nprintf skipped\n}\ntrue | stage child")
             + "\nprintf '<caller:%s>' \"${PIPESTATUS[*]}\"\n";
 
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(256 * 1024);
-            await using var host = new TestHost { MemoryBudget = governor };
-            host.AddFile("/sample.sh", $"trap '{PrintParserExitFrame}' EXIT\nprintf earlier\n{syntax}\nprintf skipped\n");
-            using var owner = governor.CreateScope();
-            var result = prepared
-                ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
-                : await host.RunAsync(script, CancellationToken.None);
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+        host.AddFile("/sample.sh", $"trap '{PrintParserExitFrame}' EXIT\nprintf earlier\n{syntax}\nprintf skipped\n");
+        using var owner = governor.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            var local = direct ? "unset" : "local";
-            Assert.Equal($"earlier<exit:{exitStatus}:{pipelineStatus}:reader:{local}><caller:0 {stageStatus}>",
-                host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(diagnostic + "handler", host.ReadFile("/error"));
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, result.ExitCode);
+        var local = direct ? "unset" : "local";
+        Assert.Equal($"earlier<exit:{exitStatus}:{pipelineStatus}:reader:{local}><caller:0 {stageStatus}>",
+            host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(diagnostic + "handler", host.ReadFile("/error"));
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Fact]
@@ -913,24 +892,22 @@ public sealed class TrapCommandUnitTests
         Assert.Contains("syntax error near unexpected token `printf'", result.StdErr);
     }
 
-    [Fact]
-    public async Task InheritedStageExitRestoresTheLoadedReadersFunctionFrame()
+    [Theory]
+    [BothExecutionModes]
+    public async Task InheritedStageExitRestoresTheLoadedReadersFunctionFrame(bool prepared)
     {
         var script = "trap '" + PrintExitFrame + "' EXIT\nset -- outer\nx=global\n"
             + "f() { local x=local; source ./fixture sourced; }\nf fun\n";
         var body = "g() { local x=local-inner; " + RejectedNestedCapture + " | cat" + PrintStages + "}\ng inner-fun\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/fixture", body);
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        host.AddFile("/fixture", body);
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("trap:257:<sourced>:<local>\nstages:1 0\ntrap:0:<outer>:<global>\n", host.StandardOutput.TextContent);
-            Assert.Contains("./fixture: command substitution: line", host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("trap:257:<sourced>:<local>\nstages:1 0\ntrap:0:<outer>:<global>\n", host.StandardOutput.TextContent);
+        Assert.Contains("./fixture: command substitution: line", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]
@@ -991,30 +968,27 @@ public sealed class TrapCommandUnitTests
     }
 
     [Theory]
-    [InlineData("trap \\\n-pz EXIT", 2, "",
+    [BothExecutionModes("trap \\\n-pz EXIT", 2, "",
         "line 3: trap: -z: invalid option\ntrap: usage: trap [-p] [--] [action condition ...]\n")]
-    [InlineData("command trap \\\n-pz EXIT", 2, "",
+    [BothExecutionModes("command trap \\\n-pz EXIT", 2, "",
         "line 2: trap: -z: invalid option\ntrap: usage: trap [-p] [--] [action condition ...]\n")]
-    [InlineData("trap -p \\\nUNKNOWN EXIT", 1, "trap -- ':' EXIT\n",
+    [BothExecutionModes("trap -p \\\nUNKNOWN EXIT", 1, "trap -- ':' EXIT\n",
         "line 2: trap: UNKNOWN: invalid signal specification\n")]
-    [InlineData("trap -p EXIT UNKNOWN TERM 1>&-", 1, "",
+    [BothExecutionModes("trap -p EXIT UNKNOWN TERM 1>&-", 1, "",
         "line 2: trap: UNKNOWN: invalid signal specification\nline 2: trap: write error: Bad file descriptor\n")]
-    [InlineData("trap UNKNOWN", 2, "", "trap: usage: trap [-p] [--] [action condition ...]\n")]
-    public async Task UnnamedTrapDiagnosticsUseTheReachedStderr(string command, int status, string output, string diagnostic)
+    [BothExecutionModes("trap UNKNOWN", 2, "", "trap: usage: trap [-p] [--] [action condition ...]\n")]
+    public async Task UnnamedTrapDiagnosticsUseTheReachedStderr(bool prepared, string command, int status, string output, string diagnostic)
     {
         var script = "trap ':' EXIT\n" + command + " 2>errs\nprintf '<%s>' \"$?\"\ntrap - EXIT\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, exitCode);
-            Assert.Equal(output + $"<{status}>", host.StandardOutput.TextContent);
-            Assert.True(host.StandardError.Content.IsEmpty);
-            Assert.Equal(diagnostic, host.ReadFile("/errs"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, exitCode);
+        Assert.Equal(output + $"<{status}>", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal(diagnostic, host.ReadFile("/errs"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]
@@ -1056,45 +1030,42 @@ public sealed class TrapCommandUnitTests
     }
 
     [Theory]
-    [InlineData("printf earlier\n)\n", "exit 7", 7,
+    [BothExecutionModes("printf earlier\n)\n", "exit 7", 7,
         "exit trap: line 2: syntax error near unexpected token `)'\nexit trap: line 2: `)'\n")]
-    [InlineData("printf earlier\n)\n", "set -e\nexit 7", 2,
+    [BothExecutionModes("printf earlier\n)\n", "set -e\nexit 7", 2,
         "exit trap: line 2: syntax error near unexpected token `)'\n")]
-    [InlineData("set -e\nprintf earlier\n)\n", "exit 7", 2,
+    [BothExecutionModes("set -e\nprintf earlier\n)\n", "exit 7", 2,
         "exit trap: line 3: syntax error near unexpected token `)'\n")]
-    [InlineData("set +e\nprintf earlier\n)\n", "set -e\nfalse", 1,
+    [BothExecutionModes("set +e\nprintf earlier\n)\n", "set -e\nfalse", 1,
         "exit trap: line 3: syntax error near unexpected token `)'\nexit trap: line 3: `)'\n")]
-    [InlineData("printf earlier\nset -e; )\n", "exit 7", 7,
+    [BothExecutionModes("printf earlier\nset -e; )\n", "exit 7", 7,
         "exit trap: line 2: syntax error near unexpected token `)'\nexit trap: line 2: `set -e; )'\n")]
-    [InlineData("printf earlier\n[[ ( ( -z ]]\n", "set -e\nfalse", 2,
+    [BothExecutionModes("printf earlier\n[[ ( ( -z ]]\n", "set -e\nfalse", 2,
         "exit trap: line 2: unexpected argument `]]' to conditional unary operator\n")]
-    [InlineData("printf earlier\n[[ ( ( ]]\n", "set -e\nfalse", 2,
+    [BothExecutionModes("printf earlier\n[[ ( ( ]]\n", "set -e\nfalse", 2,
         "exit trap: line 2: expected `)'\n")]
-    [InlineData("printf earlier\n[[ -z \"\n", "set -e\nfalse", 2,
+    [BothExecutionModes("printf earlier\n[[ -z \"\n", "set -e\nfalse", 2,
         "exit trap: line 2: unexpected EOF while looking for matching `\"'\n")]
-    [InlineData("printf earlier\nif true; then :\n", "exit 7", 7,
+    [BothExecutionModes("printf earlier\nif true; then :\n", "exit 7", 7,
         "exit trap: line 3: syntax error: unexpected end of file\n")]
-    [InlineData("printf earlier\nvalue=$(printf hidden |)\n", "set -e\nfalse", 2,
+    [BothExecutionModes("printf earlier\nvalue=$(printf hidden |)\n", "set -e\nfalse", 2,
         "exit trap: line 2: syntax error near unexpected token `)'\n")]
-    public async Task ExitActionParserUsesTheReachedOptionState(string action, string ending, int status, string error)
+    public async Task ExitActionParserUsesTheReachedOptionState(bool prepared, string action, string ending, int status, string error)
     {
         var script = $"trap '{action}' EXIT\n{ending}\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(256 * 1024);
-            await using var host = new TestHost { MemoryBudget = governor };
-            using var owner = governor.CreateScope();
-            var result = prepared
-                ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
-                : await host.RunAsync(script, CancellationToken.None);
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+        using var owner = governor.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
 
-            Assert.Equal(status, result.ExitCode);
-            Assert.Equal("earlier", host.StandardOutput.TextContent);
-            Assert.Equal(error, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(status, result.ExitCode);
+        Assert.Equal("earlier", host.StandardOutput.TextContent);
+        Assert.Equal(error, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
