@@ -313,6 +313,43 @@ public sealed class EvaluationGetoptsTestsEndToEnd
     }
 
     [Theory]
+    [BothExecutionModes(true, "-dcyb -y", ":abcdxy", "<0:y:1:unset><0:b:2:unset>")]
+    [BothExecutionModes(false, "-dcyb -y", ":abcdxy", "<0:y:1:unset><0:b:2:unset>")]
+    [BothExecutionModes(true, "-ab -y", ":abcdxy", "<0:a:1:unset><0:b:2:unset>")]
+    [BothExecutionModes(false, "-ab -y", ":abcdxy", "<0:a:1:unset><0:b:2:unset>")]
+    [BothExecutionModes(true, "-abdx -y", ":d:dx", "<0:d:2:x><0:y:3:unset>")]
+    [BothExecutionModes(false, "-abdx -y", ":d:dx", "<0:d:2:x><0:y:3:unset>")]
+    public async Task GetoptsKeepsTheCursorWhenSwitchingArgumentSources(
+        bool prepared, bool explicitFirst, string replacement, string replacementSpecification, string expected)
+    {
+        const string initial = "-abcd -x";
+        var initialSetup = explicitFirst ? "" : $"set -- {initial}\n";
+        var initialArguments = explicitFirst ? $" {initial}" : "";
+        var replacementSetup = explicitFirst ? $"set -- {replacement}\n" : "";
+        var replacementArguments = explicitFirst ? "" : $" {replacement}";
+        var script = $$"""
+            OPTIND=1
+            {{initialSetup}}getopts :abcdxy flag{{initialArguments}}
+            printf '<%s:%s:%s:%s>' "$?" "$flag" "$OPTIND" "${OPTARG-unset}"
+            getopts :abcdxy flag{{initialArguments}}
+            printf '<%s:%s:%s:%s>' "$?" "$flag" "$OPTIND" "${OPTARG-unset}"
+            {{replacementSetup}}getopts '{{replacementSpecification}}' flag{{replacementArguments}}
+            printf '<%s:%s:%s:%s>' "$?" "$flag" "$OPTIND" "${OPTARG-unset}"
+            getopts :abcdxy flag{{replacementArguments}}
+            printf '<%s:%s:%s:%s>' "$?" "$flag" "$OPTIND" "${OPTARG-unset}"
+            """;
+
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("<0:a:1:unset><0:b:1:unset>" + expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("target=1; declare -n OPTIND=target", "unset OPTIND", "<0:unset:unset><0:a:1:1>")]
     [InlineData("target=(x 1); declare -n OPTIND='target[1]'", "unset -v OPTIND", "<0:unset:x><0:a:1:x>")]
     [InlineData("unset OPTIND; declare -a OPTIND=([0]=1 [1]=keep)", "unset -v 'OPTIND[1]'", "<0:1:unset><0:a:1:unset>")]
