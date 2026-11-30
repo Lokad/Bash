@@ -258,6 +258,25 @@ public sealed class PrintfTimeFormatTests
     }
 
     [Theory]
+    [InlineData(GnuDateFormatDialect.Date, 8196, false, 4)]
+    [InlineData(GnuDateFormatDialect.Date, 8210, true, 18)]
+    [InlineData(GnuDateFormatDialect.Strftime, 8196, false, 4)]
+    [InlineData(GnuDateFormatDialect.Strftime, 8210, true, 18)]
+    public void LiteralDateRunsKeepTheAdmissionSequenceAcrossGrowth(
+        GnuDateFormatDialect dialect, int limit, bool succeeds, int lastReservation)
+    {
+        var literal = new string('x', 8191) + "\U0001F642" + new string('y', 7);
+        var reservations = new List<int>();
+
+        var success = GnuDateFormatting.TryFormat(DateTimeOffset.UnixEpoch, literal + "%Y-tail",
+            dialect, limit, out var result, reservations.Add);
+
+        Assert.Equal(succeeds, success);
+        Assert.Equal(succeeds ? literal + "1970-tail" : "", result);
+        Assert.Equal(new[] { 4096, 4096, lastReservation }, reservations);
+    }
+
+    [Theory]
     [InlineData(GnuDateFormatDialect.Date, "%_a", "%1a")]
     [InlineData(GnuDateFormatDialect.Date, "%#H", "%1H")]
     [InlineData(GnuDateFormatDialect.Date, "%_H", "%1H")]

@@ -20,6 +20,7 @@ public static class GnuDateFormatting
     // Covers padded directives, UTF-16 builder growth, and the completed text/UTF-8 output.
     public const long EstimatedBytesPerCharacter = 8;
     private const int MaximumInitialCapacity = 4096;
+    private const int LiteralRunBatchThreshold = 16;
 
     private static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
 
@@ -122,6 +123,7 @@ public static class GnuDateFormatting
             reserveCharacters(initialCapacity);
         var builder = new StringBuilder(initialCapacity);
         var strftime = dialect == GnuDateFormatDialect.Strftime;
+        long nextLiteralBatch = LiteralRunBatchThreshold - 1;
         // Generated fields fit even with a signed Unix timestamp, a long year, or a numeric zone.
         Span<char> field = stackalloc char[48];
 
@@ -130,14 +132,21 @@ public static class GnuDateFormatting
             var ch = format[index];
             if (ch != '%')
             {
-                if (!TryAppend(ch))
+                bool appended;
+                if (index == nextLiteralBatch)
+                {
+                    appended = TryAppendLiteralRun(format.AsSpan(index), out var copied);
+                    index += copied - 1;
+                }
+                else
+                    appended = TryAppend(ch);
+                if (!appended)
                 {
                     result = string.Empty;
                     return false;
                 }
                 continue;
             }
-
             if (index + 1 >= format.Length)
             {
                 if (!TryAppend('%'))
@@ -226,6 +235,7 @@ public static class GnuDateFormatting
 
             var complete = index < format.Length;
             var specifier = complete ? format[index] : '\0';
+            nextLiteralBatch = (long)index + LiteralRunBatchThreshold;
             if (strftime && (!complete || !IsStrftimeSpecifier(specifier, modifier)))
             {
                 var end = complete ? index + 1 : index;
@@ -304,6 +314,22 @@ public static class GnuDateFormatting
             EnsureCharacters(builder.Length + 1);
             builder.Append(appended);
             return true;
+        }
+
+        bool TryAppendLiteralRun(ReadOnlySpan<char> tail, out int length)
+        {
+            var available = maximumLength - builder.Length;
+            // Look one character past the limit to distinguish a directive from excess text.
+            var search = tail.Length > available ? tail[..(available + 1)] : tail;
+            var nextDirective = search.IndexOf('%');
+            var literal = nextDirective < 0 ? search : search[..nextDirective];
+            length = Math.Min(literal.Length, available);
+            var required = builder.Length + length;
+            // Keep the same admission increments as copying each character in turn.
+            while (required > admittedCharacters)
+                EnsureCharacters(admittedCharacters + 1);
+            builder.Append(literal[..length]);
+            return length == literal.Length;
         }
 
         bool TryAppendText(ReadOnlySpan<char> appended)
