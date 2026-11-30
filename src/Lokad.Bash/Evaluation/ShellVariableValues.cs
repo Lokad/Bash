@@ -426,21 +426,25 @@ internal sealed class IndexedArray
     internal static IndexedArray FromForegroundStatuses(
         IReadOnlyList<int> statuses, IndexedArray? previous, CancellationToken cancellationToken)
     {
-        var array = new IndexedArray(isInitialized: true);
-        var index = 0;
+        var count = statuses.Count;
         // When the old array fits, Bash updates its existing elements in index order before
         // appending at ordinal positions. A shorter status list rebuilds from position zero.
-        if (previous != null && previous._elements.Count <= statuses.Count && previous._maximumIndex >= previous._elements.Count)
+        var preserved = previous != null && previous._elements.Count <= count && previous._maximumIndex >= previous._elements.Count
+            ? previous : null;
+        var capacity = count;
+        if (preserved != null)
         {
-            foreach (var position in previous._positions)
-                array.Set(position + previous._positionOffset, FormatStatusAt(index++), memory: null, prepaidBytes: 0);
+            // An appended ordinal can overwrite a preserved position. Only the final entry needs a slot.
+            var firstAppend = preserved._elements.Count;
+            capacity -= preserved.CountPresentPositions(firstAppend, count - firstAppend, cancellationToken);
         }
-        else if (statuses.Count > 1)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            array._elements.EnsureCapacity(statuses.Count);
-        }
-        for (; index < statuses.Count; index++)
+        cancellationToken.ThrowIfCancellationRequested();
+        var array = new IndexedArray(isInitialized: true, capacity: capacity <= 1 ? 0 : capacity);
+        var index = 0;
+        if (preserved != null)
+            foreach (var position in preserved._positions)
+                array.Set(position + preserved._positionOffset, FormatStatusAt(index++), memory: null, prepaidBytes: 0);
+        for (; index < count; index++)
             array.Set(index, FormatStatusAt(index), memory: null, prepaidBytes: 0);
         array.IsInitialized = previous?.IsInitialized ?? true;
         return array;
@@ -509,33 +513,35 @@ internal sealed class IndexedArray
 
         int CountNewPositions()
         {
-            var minimum = _positions.Min;
-            var maximum = _maximumIndex.GetValueOrDefault(-1);
-            var contiguous = maximum - minimum == _elements.Count - 1L;
             var beforeWrap = (int)Math.Min(count, (long)uint.MaxValue + 1 - origin);
-            return count - CountExisting(origin, beforeWrap) - CountExisting(0, count - beforeWrap);
-
-            int CountExisting(uint first, int length)
-            {
-                var start = Math.Max(minimum, (long)first - _positionOffset);
-                var last = Math.Min(maximum, (long)first + length - 1 - _positionOffset);
-                if (start > last)
-                    return 0;
-                if (contiguous)
-                    return (int)(last - start + 1);
-                if (start == last)
-                    return _elements.ContainsKey(start) ? 1 : 0;
-
-                var positions = start == minimum && last == maximum ? _positions : _positions.GetViewBetween(start, last);
-                var existing = 0;
-                foreach (var _ in positions)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    existing++;
-                }
-                return existing;
-            }
+            return count - CountPresentPositions(origin, beforeWrap, cancellationToken)
+                - CountPresentPositions(0, count - beforeWrap, cancellationToken);
         }
+    }
+
+    private int CountPresentPositions(long first, int length, CancellationToken cancellationToken)
+    {
+        var firstPosition = first - _positionOffset;
+        if (length == 0 || _maximumIndex is not { } maximum || firstPosition > maximum)
+            return 0;
+        var minimum = _positions.Min;
+        var start = Math.Max(minimum, firstPosition);
+        var last = Math.Min(maximum, firstPosition + length - 1);
+        if (start > last)
+            return 0;
+        if (maximum - minimum == _elements.Count - 1L)
+            return (int)(last - start + 1);
+        if (start == last)
+            return _elements.ContainsKey(start) ? 1 : 0;
+
+        var positions = start == minimum && last == maximum ? _positions : _positions.GetViewBetween(start, last);
+        var existing = 0;
+        foreach (var _ in positions)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            existing++;
+        }
+        return existing;
     }
 
     private (int Capacity, long Overlap) EstimateDictionaryGrowth(int capacity, int required, long prepaidBytes)

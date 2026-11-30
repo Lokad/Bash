@@ -257,6 +257,21 @@ public partial class EvaluationTests
     }
 
     [Fact]
+    public void PipelineStatusOverwritesOnlyPreservedPositionsReachedByTheAppend()
+    {
+        var previous = new IndexedArray(isInitialized: true);
+        foreach (var position in new uint[] { 2, 5, 9 })
+            previous.Set(IndexedArrayIndex.FromUnsigned(position), ShellValue.FromText("old"));
+
+        var result = IndexedArray.FromForegroundStatuses([2, 3, 5, 7, 11, 13, 17, 19], previous, CancellationToken.None);
+
+        Assert.Equal([2L, 3L, 4L, 5L, 6L, 7L, 9L], result.EntriesByPosition.Select(entry => entry.Key));
+        Assert.Equal(["2", "7", "11", "13", "17", "19", "5"], result.PresentValues.Select(value => value.ToUtf8String()));
+        Assert.Equal([2L, 5L, 9L], previous.EntriesByPosition.Select(entry => entry.Key));
+        Assert.All(previous.PresentValues, value => Assert.Equal(ShellValue.FromText("old"), value));
+    }
+
+    [Fact]
     public void PipelineStatusCancellationDuringTheLastResultKeepsThePreviousArray()
     {
         var variables = Variables.CreateEmpty();
