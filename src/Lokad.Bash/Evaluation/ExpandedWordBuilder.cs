@@ -745,6 +745,13 @@ internal sealed class ExpandedWordBuilder
     internal void IncludeOperand(ExpandedWordBuilder operand)
     {
         _hereDocumentHasAt |= operand._hereDocumentHasAt;
+        if (SelectsHereDocumentFields && operand.AssigningHereDocumentOperand && operand._hereDocumentHasAt)
+        {
+            // The assignment stores an unsplit value. The enclosing body still selects its quoted fields.
+            _hereDocumentAtCount++;
+            if (FieldSeparators.FromVariables(_variables).CaseQuoteDelimiters != CaseQuoteBytes.None)
+                _hereDocumentEncodedAtCount++;
+        }
         _casePatternHasAt |= operand._casePatternHasAt;
         _hasQuotedAggregate |= operand._hasQuotedAggregate;
         _doubleQuoteHasAggregate |= operand._casePatternHasAt && _doubleQuote != DoubleQuoteState.Outside;
@@ -840,6 +847,11 @@ internal sealed class ExpandedWordBuilder
 
     internal bool TryAppendHereDocumentTransformedAt(IEnumerable<ShellValue> fields, FieldSeparators ifs)
     {
+        if (AssigningHereDocumentOperand)
+        {
+            _hereDocumentHasAt = true;
+            return false;
+        }
         _hereDocumentAtCount++;
         if (ifs.CaseQuoteDelimiters == CaseQuoteBytes.None)
             return false;

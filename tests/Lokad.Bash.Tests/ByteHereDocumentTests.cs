@@ -386,6 +386,43 @@ public sealed class ByteHereDocumentTests
         }
     }
 
+    [Theory]
+    [InlineData("one '' two", @"\001", "$@", " L o n e     t w o R \n|x|one  two")]
+    [InlineData("abc", @"\001", "${!ref@E}", " L a b c R \n|x|abc")]
+    [InlineData("''", @"\001", "${@}", " L R \n|x|")]
+    [InlineData(@"$'a\001b' $'c\177d'", @"\001", "${!ref@E}", " L a   b   c\u007f d R \n|x|a\u0001b c\u007fd")]
+    [InlineData(@"$'a\001b' $'c\177d'", @"\177", "${items[@]}", "La\u0001b c\u007fdR\n|x|a\u0001b c\u007fd")]
+    public async Task HereDocumentDefaultAssignmentStoresTheValueBeforeSelectingBodyFields(
+        string positionals, string separator, string operand, string expected)
+    {
+        var source = $$"""
+            set -- {{positionals}}
+            items=("$@")
+            ref=@
+            IFS=$'{{separator}}'
+            read -r -d '' <<END
+            L${saved:={{operand}}}R
+            END
+            printf '%s|%s|%s' "$REPLY" "${saved+x}" "$saved"
+            """;
+        foreach (var prepared in new[] { false, true })
+        {
+            var governor = new MemoryGovernor(1024 * 1024);
+            using var owner = governor.CreateScope();
+            await using var host = new TestHost { MemoryBudget = owner };
+            var result = prepared
+                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+                : await host.RunAsync(source, CancellationToken.None);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(expected, host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.Content.ToArray());
+            Assert.Equal(0, host.OpenFileCount);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+        }
+    }
+
     public static IEnumerable<object[]> MalformedSubstitutions()
     {
         foreach (var body in new[] { "${v", "$(printf sub", "`printf sub", "\\`printf sub`", "\\\\\\`printf sub`", "$((1+2)", "$(if)" })

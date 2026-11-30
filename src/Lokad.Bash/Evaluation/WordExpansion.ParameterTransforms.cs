@@ -80,7 +80,8 @@ internal static partial class WordExpansion
         ScopedEvaluation scope, ExpansionQuoteContext quoteContext, FieldSeparators ifs) =>
         quoteContext == ExpansionQuoteContext.HereDocument
         && scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument
-        && !output.IsParameterOperand && output.TryAppendHereDocumentTransformedAt(fields, ifs);
+        && (!output.IsParameterOperand || output.AssigningHereDocumentOperand)
+        && output.TryAppendHereDocumentTransformedAt(fields, ifs);
 
     private static bool TryAppendFieldlessTransformedAt(IEnumerable<ShellValue> fields, ExpandedWordBuilder output,
         ScopedEvaluation scope, ExpansionQuoteContext quoteContext)

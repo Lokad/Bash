@@ -799,6 +799,8 @@ the resulting bytes can form a new expansion. In ordinary IFS selection, a
 final exposed separator in an operand that reaches an at expansion is consumed
 before the enclosing text is appended. Assignment defaults use the
 same rules and form their stored value before the enclosing body is split.
+An at expansion reached while computing that stored value still enables
+field selection in the enclosing body.
 For unquoted delimiters, escaped LF is removed while collecting the body, before
 delimiter recognition. Continued lines can form a delimiter; a physical line that
 only resembles one inside continued data does not end the body. The `<<-` mode
