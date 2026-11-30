@@ -56,7 +56,7 @@ internal static partial class WordExpansion
                 {
                     // A lone empty field keeps its marker when SOH is the only quote byte in a non-space IFS.
                     var markSingleEmpty = ifs.HasNonSpaceFirst && ifs.CaseQuoteDelimiters == CaseQuoteBytes.Escape;
-                    if (output.TryAppendQuotedAtWithControlIfs(fields, quoteContext, ifs, join, markSingleEmpty))
+                    if (output.TryAppendQuotedTransformedAtWithControlIfs(fields, quoteContext, ifs, join, markSingleEmpty))
                         return true;
                 }
             }
@@ -86,6 +86,15 @@ internal static partial class WordExpansion
         // Here-document expansion selects fields from the complete quoted body.
         output.AppendHereDocumentTransformedAt(fields);
         return true;
+    }
+
+    private static bool TryAppendFieldlessTransformedAt(IEnumerable<ShellValue> fields, ExpandedWordBuilder output,
+        ScopedEvaluation scope, ExpansionQuoteContext quoteContext)
+    {
+        var ifs = FieldSeparators.FromVariables(scope.Variables);
+        return TryAppendHereDocumentTransformedAt(fields, output, scope, quoteContext, ifs)
+            || output.SelectsScalarTransformedAt && output.TryAppendQuotedTransformedAtWithControlIfs(
+                fields, quoteContext, ifs, ParameterFieldJoin.Space, markSingleEmpty: false);
     }
 
     private static ShellValue MarkEmptyJoinedField(ShellValue value) =>
@@ -118,7 +127,8 @@ internal static partial class WordExpansion
     {
         var assignmentContext = output.Purpose is ExpansionPurpose.Assignment or ExpansionPurpose.AssociativeCompound
             or ExpansionPurpose.IndexedCompound or ExpansionPurpose.IndexedCompoundOperand;
-        var scalarContext = output.Purpose == ExpansionPurpose.Scalar || assignmentContext;
+        var scalarContext = output.Purpose is ExpansionPurpose.Scalar or ExpansionPurpose.CaseSubject
+            or ExpansionPurpose.ConditionalScalar || assignmentContext;
         var hereDocument = quoteContext == ExpansionQuoteContext.HereDocument;
         var cancellationToken = scope.Effects.CancellationToken;
         var budget = scope.Effects.Memory.Budget;
@@ -139,8 +149,7 @@ internal static partial class WordExpansion
             if (!parameter.IsSet)
             {
                 if (!indirectPositional || kind != VariableReferenceKind.At
-                    || !TryAppendHereDocumentTransformedAt(parameter.Fields, output, scope, quoteContext,
-                        FieldSeparators.FromVariables(scope.Variables)))
+                    || !TryAppendFieldlessTransformedAt(parameter.Fields, output, scope, quoteContext))
                     Emit(parameter.Fields);
             }
             else if (entireArray)

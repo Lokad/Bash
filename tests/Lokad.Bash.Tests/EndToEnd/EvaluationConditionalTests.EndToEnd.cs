@@ -10,6 +10,40 @@ namespace Lokad.Bash.Tests.EndToEnd;
 
 public sealed class EvaluationConditionalTestsEndToEnd
 {
+    [Theory]
+    [InlineData("one '' two", "\\001", "P", "", "", @"\177 \177 o \177 n \177 e     \177 t \177 w \177 o")]
+    [InlineData("one '' two", "\\177", "E", "", "", "one   two")]
+    [InlineData("''", "\\001", "P", "", "", "")]
+    [InlineData("'' ''", "\\001", "E", "", "", @"\177  ")]
+    [InlineData("", "\\001", "P", "L", "R", @"\177 \177 L \177 R")]
+    public async Task CaseSubjectRetainsReachedQuoteMarkersBetweenFields(
+        string positionals, string separator, string transform, string prefix, string suffix, string expected)
+    {
+        var script = $$"""
+            shopt -u promptvars
+            set -- {{positionals}}
+            ref='@'
+            IFS=$'{{separator}}'
+            expected=$'{{expected}}'
+            case "{{prefix}}${!ref@{{transform}}}{{suffix}}" in
+                "$expected") printf matched;;
+                *) printf different;;
+            esac
+            """;
+
+        foreach (var prepared in new[] { false, true })
+        {
+            await using var host = new TestHost();
+            var result = prepared
+                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, CancellationToken.None)
+                : await host.RunAsync(script, CancellationToken.None);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal("matched", host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.Content.ToArray());
+        }
+    }
+
     [Fact]
     public async Task NocasematchPreservesQuotingAndTheReachedOptionState()
     {

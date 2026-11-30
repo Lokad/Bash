@@ -88,13 +88,13 @@ public sealed partial class Evaluation
             switch (expression)
             {
                 case ConditionalExpression.NonEmpty nonempty:
-                    var expanded = await ExpandAsync(nonempty.Operand, ExpansionPurpose.Scalar).ConfigureAwait(false);
+                    var expanded = await ExpandAsync(nonempty.Operand, ExpansionPurpose.ConditionalScalar).ConfigureAwait(false);
                     if (Tracing && !_state.HasPendingExpansionError)
                         await TraceUnaryConditionAsync(NonEmptyTraceOperator, ExpandedWord.JoinValuesWithSpaces(expanded, Memory),
                             scope, traceNegated).ConfigureAwait(false);
                     return ExpandedWord.IsJoinedValueEmpty(expanded) ? 1 : 0;
                 case ConditionalExpression.Unary unary:
-                    var fields = await ExpandAsync(unary.Operand, ExpansionPurpose.Scalar).ConfigureAwait(false);
+                    var fields = await ExpandAsync(unary.Operand, ExpansionPurpose.ConditionalScalar).ConfigureAwait(false);
                     if (_state.HasPendingExpansionError)
                         return 1;
                     var traced = Tracing;
@@ -124,14 +124,14 @@ public sealed partial class Evaluation
                     return await WordExpansion.TestVariableElementAsync(element.Name, element.Selector, scope, traceNegated)
                         .ConfigureAwait(false) ? 0 : 1;
                 case ConditionalExpression.Binary binary:
-                    var leftFields = await ExpandAsync(binary.Left, ExpansionPurpose.Scalar).ConfigureAwait(false);
+                    var leftFields = await ExpandAsync(binary.Left, ExpansionPurpose.ConditionalScalar).ConfigureAwait(false);
                     if (_state.HasPendingExpansionError)
                         return 1;
                     var predicate = binary.Predicate;
                     var patternOperand = predicate.Operator is BinaryPredicateKind.RegexMatch
                         or BinaryPredicateKind.StringEqual or BinaryPredicateKind.StringNotEqual;
                     var rightFields = await ExpandAsync(binary.Right,
-                        patternOperand ? ExpansionPurpose.ConditionalPattern : ExpansionPurpose.Scalar).ConfigureAwait(false);
+                        patternOperand ? ExpansionPurpose.ConditionalPattern : ExpansionPurpose.ConditionalScalar).ConfigureAwait(false);
                     if (_state.HasPendingExpansionError)
                         return 1;
                     var left = ExpandedWord.JoinValuesWithSpaces(leftFields, Memory);

@@ -506,7 +506,8 @@ internal static partial class WordExpansion
             var emptyPolicy = purpose switch
             {
                 ExpansionPurpose.Scalar when output.EmptyPolicy == ImplicitEmptyPolicy.PreserveAggregate => output.EmptyPolicy,
-                ExpansionPurpose.Scalar or ExpansionPurpose.ConditionalPattern or ExpansionPurpose.CasePattern
+                ExpansionPurpose.Scalar or ExpansionPurpose.CaseSubject or ExpansionPurpose.ConditionalScalar
+                    or ExpansionPurpose.ConditionalPattern or ExpansionPurpose.CasePattern
                     or ExpansionPurpose.Assignment or ExpansionPurpose.AssociativeCompound
                     or ExpansionPurpose.IndexedCompoundOperand or ExpansionPurpose.Arithmetic
                     or ExpansionPurpose.ArithmeticSource => ImplicitEmptyPolicy.Preserve,
@@ -1490,8 +1491,7 @@ internal static partial class WordExpansion
             if (!parameter.IsSet)
             {
                 if (!(transformsValue || transform == (byte)'P') || !indirectPositionalTransform || parameter.Kind != VariableReferenceKind.At
-                    || !TryAppendHereDocumentTransformedAt(parameter.Fields, output, scope, quoteContext,
-                        FieldSeparators.FromVariables(scope.Variables)))
+                    || !TryAppendFieldlessTransformedAt(parameter.Fields, output, scope, quoteContext))
                     Emit(parameter.Fields);
                 return;
             }

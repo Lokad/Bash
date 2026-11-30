@@ -6,6 +6,37 @@ namespace Lokad.Bash.Tests;
 
 public sealed class ConditionalExpansionTests
 {
+    [Theory]
+    [InlineData("\\001", "P", "  ", "0 0 1")]
+    [InlineData("\\177", "E", "", "0 1 0")]
+    [InlineData(":", "P", "", "0 1 0")]
+    public async Task IndirectPositionalTransformSelectsConditionalBytesAndPatternCharacters(
+        string separator, string transform, string padding, string expected)
+    {
+        var script = $$"""
+            shopt -u promptvars
+            set -- '*'
+            ref='@'
+            IFS=$'{{separator}}'
+            [[ "${!ref@{{transform}}}" == '{{padding}}*' ]]; left=$?
+            [[ '{{padding}}Z' == "${!ref@{{transform}}}" ]]; glob=$?
+            [[ '{{padding}}*' =~ ^"${!ref@{{transform}}}"$ ]]; regex=$?
+            printf '%s %s %s' "$left" "$glob" "$regex"
+            """;
+
+        foreach (var prepared in new[] { false, true })
+        {
+            await using var host = new TestHost();
+            var result = prepared
+                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, CancellationToken.None)
+                : await host.RunAsync(script, CancellationToken.None);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(expected, host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.Content.ToArray());
+        }
+    }
+
     [Fact]
     public async Task RawInvalidUtf8SourceOperandsRemainByteValues()
     {

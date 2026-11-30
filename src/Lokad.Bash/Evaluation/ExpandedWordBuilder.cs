@@ -68,6 +68,8 @@ internal enum ExpansionPurpose
 {
     Normal,
     Scalar,
+    CaseSubject,
+    ConditionalScalar,
     ConditionalPattern,
     CasePattern,
     ParameterReplacement,
@@ -129,6 +131,7 @@ internal sealed class ExpandedWordBuilder
     private bool _hasQuotedAggregate;
     private bool _hasNormalQuotedAggregate;
     private bool _hasControlQuotedAggregate;
+    private bool _hasScalarTransformedAt;
     private IndexedOperandSelection _indexedSelection;
     private bool _decodeIndexedOperandJoin;
     private SliceQuoteRemoval? _sliceQuoteRemoval;
@@ -197,10 +200,12 @@ internal sealed class ExpandedWordBuilder
     internal bool RefreshedIndexedIfs { get; set; }
     internal AssignmentContext? AssociativeInitializer { get; init; }
     internal bool IsUnbracedQuotedAt { get; init; }
+    internal bool SelectsScalarTransformedAt =>
+        Purpose is ExpansionPurpose.CaseSubject or ExpansionPurpose.ConditionalScalar or ExpansionPurpose.ConditionalPattern;
     private bool IsIndexedCompound => Purpose is ExpansionPurpose.IndexedCompound or ExpansionPurpose.IndexedCompoundOperand;
     // Associative initializers select quoted fields before joining them with spaces.
     private bool SplitsControlQuotedFields => Purpose == ExpansionPurpose.Normal && !IsUnbracedQuotedAt
-        || AssociativeInitializer.HasValue;
+        || AssociativeInitializer.HasValue || _hasScalarTransformedAt;
     private bool UsesControlQuotedFields => SplitsControlQuotedFields
         || IsIndexedCompound && !InheritsDoubleQuotes;
     private bool LeavesCasePatternUnsplit => _casePatternStartsWithEmptyIfs && CaseOperand == CasePatternOperand.None;
@@ -571,14 +576,23 @@ internal sealed class ExpandedWordBuilder
     }
 
     internal bool TryAppendQuotedAtWithControlIfs(IEnumerable<ShellValue> fields, ExpansionQuoteContext quoteContext,
-        FieldSeparators separators, ParameterFieldJoin join, bool markSingleEmpty)
+        FieldSeparators separators, ParameterFieldJoin join, bool markSingleEmpty) =>
+        TryAppendQuotedAtWithControlIfs(fields, quoteContext, separators, join, markSingleEmpty, scalarTransform: false);
+
+    internal bool TryAppendQuotedTransformedAtWithControlIfs(IEnumerable<ShellValue> fields, ExpansionQuoteContext quoteContext,
+        FieldSeparators separators, ParameterFieldJoin join, bool markSingleEmpty) =>
+        TryAppendQuotedAtWithControlIfs(fields, quoteContext, separators, join, markSingleEmpty,
+            scalarTransform: SelectsScalarTransformedAt);
+
+    private bool TryAppendQuotedAtWithControlIfs(IEnumerable<ShellValue> fields, ExpansionQuoteContext quoteContext,
+        FieldSeparators separators, ParameterFieldJoin join, bool markSingleEmpty, bool scalarTransform)
     {
-        if (!UsesControlQuotedFields || quoteContext != ExpansionQuoteContext.DoubleQuoted
+        if (!(UsesControlQuotedFields || scalarTransform) || quoteContext != ExpansionQuoteContext.DoubleQuoted
             || _doubleQuote == DoubleQuoteState.Outside || !separators.UsesQuoteBytesInAggregateJoin(_variables))
             return false;
 
-        _doubleQuoteHasAggregate = _hasNormalQuotedAggregate = true;
-        _doubleQuoteHasControlAggregate = true;
+        _hasScalarTransformedAt |= scalarTransform;
+        MarkControlQuotedAggregate();
         var separator = join is ParameterFieldJoin.Space or ParameterFieldJoin.AssignmentSpace ? Space : QuotedFieldJoin(separators);
         var first = true;
         var emptyFirst = false;
@@ -617,6 +631,12 @@ internal sealed class ExpandedWordBuilder
     {
         _current.HasEmptyAggregateField = true;
         GetPart(omitFromNonemptyGroup ? PartOrigin.SingleEmptyQuotedAt : PartOrigin.QuotedAggregateNull, globQuoted: true);
+    }
+
+    private void MarkControlQuotedAggregate()
+    {
+        _doubleQuoteHasAggregate = _hasNormalQuotedAggregate = true;
+        _doubleQuoteHasControlAggregate = true;
     }
 
     /// <summary>Records the protected text and exposed separators until the complete body is expanded.</summary>
@@ -704,6 +724,7 @@ internal sealed class ExpandedWordBuilder
                 PromotedIndexedIfsInOperand |= operand.PromotedIndexedIfsInArithmetic || operand.PromotedIndexedIfsInOperand;
             RefreshedIndexedIfs |= operand.RefreshedIndexedIfs;
             _hasAggregateFieldSplit |= !globQuoted && (operand._hasOperandAt || operand._hasAggregateFieldSplit);
+            _hasScalarTransformedAt |= operand._hasScalarTransformedAt;
         }
         var words = operand == null ? [] : SelectFields(operand);
         if (words.Count == 0)
@@ -712,6 +733,8 @@ internal sealed class ExpandedWordBuilder
             if (quoteContext == ExpansionQuoteContext.DoubleQuoted && operand?._hasQuotedFieldlessAt == true)
             {
                 MarkAggregateFieldSplit();
+                if (operand._hasScalarTransformedAt)
+                    MarkControlQuotedAggregate();
                 AppendEmptyAggregateField();
             }
             else
@@ -728,10 +751,7 @@ internal sealed class ExpandedWordBuilder
         {
             // The enclosing expansion receives the selected fields with their quote bytes intact.
             if (encodedQuotedOperand)
-            {
-                _doubleQuoteHasAggregate = _hasNormalQuotedAggregate = true;
-                _doubleQuoteHasControlAggregate = true;
-            }
+                MarkControlQuotedAggregate();
             if (encodedIndexedOperand && IsParameterOperand)
             {
                 _indexedSelection = IndexedOperandSelection.Encoded;
@@ -1314,6 +1334,10 @@ internal sealed class ExpandedWordBuilder
     {
         var results = new List<ExpandedWord>();
         AppendTo(results, fieldSeparators, selection, firstWord: 0, firstPart: 0, quotedGroup: false, preserveSliceQuotes, _storage);
+        // The case subject preserves empty-field markers between fields. A lone marker dequotes to empty.
+        if (Purpose == ExpansionPurpose.CaseSubject && _hasScalarTransformedAt
+            && !InheritsDoubleQuotes && results.Count == 1 && ReferenceEquals(results[0], QuotedNullField))
+            return [];
         return results;
     }
 
@@ -1348,6 +1372,8 @@ internal sealed class ExpandedWordBuilder
         var splitQuotedAggregate = maySplitQuotedAggregate && (quoteDelimiters != CaseQuoteBytes.None
             || (quotedGroup ? _doubleQuoteHasControlAggregate : _hasControlQuotedAggregate));
         var splitEncodedFields = splitQuotedAggregate || splitIndexedOperand || splitCommandSlice || splitEncodedHereDocument;
+        var keepCaseSubjectNull = splitQuotedAggregate && !quotedGroup && !InheritsDoubleQuotes
+            && Purpose == ExpansionPurpose.CaseSubject;
         var decodeQuotedGroup = quotedGroup && _doubleQuoteHasEncodedExpansion;
         var decodeIndexedValue = !quotedGroup && IsIndexedCompound && !IsParameterOperand
             && (_hasControlQuotedAggregate || _decodeIndexedOperandJoin);
@@ -1853,7 +1879,7 @@ internal sealed class ExpandedWordBuilder
                         else
                         {
                             emitEmpty = true;
-                            if (splitCasePattern && field.Count == 0 && caseNullCount == 0)
+                            if ((splitCasePattern || keepCaseSubjectNull) && field.Count == 0 && caseNullCount == 0)
                                 caseNullCount = 1;
                             StartNewField();
                             if (HasFirstCasePatternField())
@@ -1920,6 +1946,8 @@ internal sealed class ExpandedWordBuilder
                 void AppendDecodedQuoteBytes(int start, int end)
                 {
                     var span = bytes.Span;
+                    if (keepCaseSubjectNull && end - start == 1 && span[start] == CaseQuoteNull)
+                        caseNullCount = Math.Min(2, caseNullCount + 1);
                     if (splitQuotedAggregate || splitIndexedOperand)
                         emitEmpty = true;
                     var tokenHasBytes = false;
@@ -1992,6 +2020,8 @@ internal sealed class ExpandedWordBuilder
                     _memory.PrepareListCapacity(fieldStorage, results, 1);
                 if (assembleCasePattern && field.Count == 0 && caseNullCount == 1)
                     results.Add(CaseQuotedNullField);
+                else if (keepCaseSubjectNull && field.Count == 0 && caseNullCount == 1)
+                    results.Add(QuotedNullField);
                 else
                 {
                     if (assembleCasePattern)
