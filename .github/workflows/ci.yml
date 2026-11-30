@@ -98,4 +98,8 @@ jobs:
             artifacts/benchmarks/prepared/measurements/**/manifest.json
             artifacts/benchmarks/prepared/measurements/**/validation.json
             artifacts/benchmarks/prepared/builds/**
+            !artifacts/benchmarks/prepared/builds/*/catalog.json
+            !artifacts/benchmarks/prepared/builds/*/micro-catalog.json
+            !artifacts/benchmarks/prepared/builds/*/wrapper-builds/*/bin/**
+            !artifacts/benchmarks/prepared/builds/*/wrapper-builds/*/obj/**
           if-no-files-found: ignore

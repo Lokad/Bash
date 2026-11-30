@@ -56,6 +56,8 @@ and checks every copied assembly against the qualified binary's hash. It invokes
 neither an executor nor a timing runner. Reports under `builds/` retain generated
 code/project files, asset hashes, build logs and completion status. CI exercises
 this path on Windows/Linux and .NET 10/.NET 11.
+The CI correctness artifact includes the prepared catalogs and each wrapper
+build's contexts, generated inputs, log, manifest and frozen qualified binaries.
 
 Generated wrappers reference private snapshots of the Release assemblies.
 Each wrapper build checks the frozen assembly hashes against the built output
