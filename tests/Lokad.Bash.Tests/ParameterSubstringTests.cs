@@ -653,11 +653,11 @@ public sealed class ParameterSubstringTests
     }
 
     [Theory]
-    [InlineData("", "257", "IFS=58", "5[a][][ b\u007fz][5][8]\n")]
-    [InlineData(":", "383", "IFS=58", "7[a][][ b][][z][5][8]\n")]
-    [InlineData("", "257", "58", "1[a\u0001 b\u007fz58]\n")]
+    [BothExecutionModes("", "257", "IFS=58", "5[a][][ b\u007fz][5][8]\n")]
+    [BothExecutionModes(":", "383", "IFS=58", "7[a][][ b][][z][5][8]\n")]
+    [BothExecutionModes("", "257", "58", "1[a\u0001 b\u007fz58]\n")]
     public async Task QuotedArithmeticSuffixUsesTheReachedSeparatorsForScalarSliceSpaces(
-        string initialIfs, string index, string suffix, string expected)
+        bool prepared, string initialIfs, string index, string suffix, string expected)
     {
         var script = $$"""
             value=$'a\001 b\177z'
@@ -668,18 +668,15 @@ public sealed class ParameterSubstringTests
             printf '%s' "$#"; for item; do printf '[%s]' "$item"; done; printf '\n'
             """;
 
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, CancellationToken.None)
-                : await host.RunAsync(script, CancellationToken.None);
+        await using var host = new TestHost();
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.True(host.StandardError.Content.IsEmpty);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]
@@ -1235,28 +1232,25 @@ public sealed class ParameterSubstringTests
     }
 
     [Theory]
-    [InlineData("${value:$(printf off >offset; printf 1)+(1:2}",
+    [BothExecutionModes("${value:$(printf off >offset; printf 1)+(1:2}",
         "bad substitution: no closing `)' in $(printf off > offset; printf 1)+(1:2", null)]
-    [InlineData("${value:4:$(printf ran >>length; printf -- -7)}",
+    [BothExecutionModes("${value:4:$(printf ran >>length; printf -- -7)}",
         "$(printf ran >> length; printf -- -7): substring expression < 0", "ran")]
-    public async Task SourcedSubstringDiagnosticsKeepTheirPrefixThroughRedirection(string expansion, string diagnostic, string? lengthEffect)
+    public async Task SourcedSubstringDiagnosticsKeepTheirPrefixThroughRedirection(bool prepared, string expansion, string diagnostic, string? lengthEffect)
     {
         const string script = ". ./part 2>diagnostic\nprintf '<outer:%s>' \"$?\"\n";
         var body = "value=abcdef\nprintf '<%s>' \"" + expansion + "\"\nprintf '<inner:%s>' \"$?\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/part", body);
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
-            Assert.Equal(0, status);
-            Assert.Equal("<inner:1><outer:0>", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-            Assert.Equal("./part: line 2: " + diagnostic + "\n", host.ReadFile("/diagnostic"));
-            Assert.False(host.FileExists("/offset"));
-            Assert.Equal(lengthEffect, host.FileExists("/length") ? host.ReadFile("/length") : null);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        host.AddFile("/part", body);
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        Assert.Equal(0, status);
+        Assert.Equal("<inner:1><outer:0>", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal("./part: line 2: " + diagnostic + "\n", host.ReadFile("/diagnostic"));
+        Assert.False(host.FileExists("/offset"));
+        Assert.Equal(lengthEffect, host.FileExists("/length") ? host.ReadFile("/length") : null);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]

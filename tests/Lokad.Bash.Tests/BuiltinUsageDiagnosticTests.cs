@@ -90,24 +90,22 @@ public sealed class BuiltinUsageDiagnosticTests
         Assert.Equal("line 1: printf: `--help': not a valid identifier\n", result.StdErr);
     }
 
-    [Fact]
-    public async Task PrintfPositionsTheOptionErrorThroughTheSourcedRedirection()
+    [Theory]
+    [BothExecutionModes]
+    public async Task PrintfPositionsTheOptionErrorThroughTheSourcedRedirection(bool prepared)
     {
         const string source = "source ./loaded\nprintf '<%s>' \"$?\"";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/loaded", ":\nprintf -q \\\n2>log\n");
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(source, host)).ExitCode
-                : (await host.RunAsync(source, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        host.AddFile("/loaded", ":\nprintf -q \\\n2>log\n");
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(source, host)).ExitCode
+            : (await host.RunAsync(source, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("<2>", host.StandardOutput.TextContent);
-            Assert.Equal(string.Empty, host.StandardError.TextContent);
-            Assert.Equal("./loaded: line 2: printf: -q: invalid option\nprintf: usage: printf [-v var] format [arguments]\n",
-                host.ReadFile("/log"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("<2>", host.StandardOutput.TextContent);
+        Assert.Equal(string.Empty, host.StandardError.TextContent);
+        Assert.Equal("./loaded: line 2: printf: -q: invalid option\nprintf: usage: printf [-v var] format [arguments]\n",
+            host.ReadFile("/log"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
@@ -130,52 +128,46 @@ public sealed class BuiltinUsageDiagnosticTests
     }
 
     [Theory]
-    [InlineData("eval \\\n-xyz 2>log", 3, "eval: -x: invalid option", "eval: usage: eval [arg ...]\n", 2)]
-    [InlineData("command eval \\\n-xyz 2>log", 2, "eval: -x: invalid option", "eval: usage: eval [arg ...]\n", 2)]
-    [InlineData("caller nope \\\n2>log", 2, "caller: nope: invalid number", "caller: usage: caller [expr]\n", 2)]
-    [InlineData("builtin source -- 2>log", 2, "source: filename argument required", "source: usage: source filename [arguments]\n", 2)]
-    [InlineData(". \\\n./absent 2>log", 3, "./absent: No such file or directory", "", 1)]
+    [BothExecutionModes("eval \\\n-xyz 2>log", 3, "eval: -x: invalid option", "eval: usage: eval [arg ...]\n", 2)]
+    [BothExecutionModes("command eval \\\n-xyz 2>log", 2, "eval: -x: invalid option", "eval: usage: eval [arg ...]\n", 2)]
+    [BothExecutionModes("caller nope \\\n2>log", 2, "caller: nope: invalid number", "caller: usage: caller [expr]\n", 2)]
+    [BothExecutionModes("builtin source -- 2>log", 2, "source: filename argument required", "source: usage: source filename [arguments]\n", 2)]
+    [BothExecutionModes(". \\\n./absent 2>log", 3, "./absent: No such file or directory", "", 1)]
     public async Task ScriptingReportsTheReachedLineInAnUnnamedScript(
-        string invocation, int line, string diagnostic, string usage, int failureStatus)
+        bool prepared, string invocation, int line, string diagnostic, string usage, int failureStatus)
     {
         var script = ":\n" + invocation + "\nprintf '<%s>' \"$?\"";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal($"<{failureStatus}>", host.StandardOutput.TextContent);
-            Assert.True(host.StandardError.Content.IsEmpty);
-            Assert.Equal($"line {line}: {diagnostic}\n{usage}", host.ReadFile("/log"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal($"<{failureStatus}>", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal($"line {line}: {diagnostic}\n{usage}", host.ReadFile("/log"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("help \\\n-Z", 2, "line 3: help: -Z: invalid option\nhelp: usage: help [-dms] [pattern ...]\n")]
-    [InlineData("help -s : 1>&-", 1, "line 2: help: write error: Bad file descriptor\n")]
-    [InlineData("let \\\n--", 1, "line 3: let: expression expected\n")]
-    [InlineData("let ''", 1, "")]
-    [InlineData("command set \\\n-Z", 2, "line 2: set: -Z: invalid option\n"
+    [BothExecutionModes("help \\\n-Z", 2, "line 3: help: -Z: invalid option\nhelp: usage: help [-dms] [pattern ...]\n")]
+    [BothExecutionModes("help -s : 1>&-", 1, "line 2: help: write error: Bad file descriptor\n")]
+    [BothExecutionModes("let \\\n--", 1, "line 3: let: expression expected\n")]
+    [BothExecutionModes("let ''", 1, "")]
+    [BothExecutionModes("command set \\\n-Z", 2, "line 2: set: -Z: invalid option\n"
         + "set: usage: set [-aefkntuvxB|+aefkntuvxB] [-o name|+o name] [-|+|--] [arg ...]\n")]
-    [InlineData("set -o \\\nsynthetic_missing", 2, "line 2: set: synthetic_missing: invalid option name\n")]
-    public async Task BuiltinDiagnosticsUseTheReachedLineInAnUnnamedScript(string invocation, int failureStatus, string diagnostic)
+    [BothExecutionModes("set -o \\\nsynthetic_missing", 2, "line 2: set: synthetic_missing: invalid option name\n")]
+    public async Task BuiltinDiagnosticsUseTheReachedLineInAnUnnamedScript(bool prepared, string invocation, int failureStatus, string diagnostic)
     {
         var script = "set -- kept\n" + invocation + " 2>log\nprintf '<%s><%s>' \"$?\" \"$1\"";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal($"<{failureStatus}><kept>", host.StandardOutput.TextContent);
-            Assert.True(host.StandardError.Content.IsEmpty);
-            Assert.Equal(diagnostic, host.ReadFile("/log"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal($"<{failureStatus}><kept>", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal(diagnostic, host.ReadFile("/log"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]

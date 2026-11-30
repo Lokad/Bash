@@ -284,15 +284,15 @@ public sealed class ArithmeticOperandTests
     }
 
     [Theory]
-    [InlineData("-A", "let 'values[$((i++))]+=7'", "0:2:unset:10/17/30")]
-    [InlineData("-A", "let 'values[$((i++))]+=(i=2)'", "0:3:unset:10/20/12")]
-    [InlineData("-A", "let 'result=values[$((i++))]++'", "0:2:10:10/11/30")]
-    [InlineData("-A", "let 'values[$((i++))]=7'", "0:1:unset:7/20/30")]
-    [InlineData("-A", "let \"values[$((i++))]+=7\"", "0:1:unset:17/20/30")]
-    [InlineData("-A", "(( values[$((i++))]+=7 ))", "0:1:unset:17/20/30")]
-    [InlineData("-a", "let 'values[$((i++))]+=7'", "0:1:unset:17/20/30")]
-    [InlineData("-A", "operand='values[$((i++))]+=7'; (( operand ))", "0:2:unset:10/17/30")]
-    public async Task LetReselectsAnAssociativeElementForItsWrite(string arrayKind, string command, string expected)
+    [BothExecutionModes("-A", "let 'values[$((i++))]+=7'", "0:2:unset:10/17/30")]
+    [BothExecutionModes("-A", "let 'values[$((i++))]+=(i=2)'", "0:3:unset:10/20/12")]
+    [BothExecutionModes("-A", "let 'result=values[$((i++))]++'", "0:2:10:10/11/30")]
+    [BothExecutionModes("-A", "let 'values[$((i++))]=7'", "0:1:unset:7/20/30")]
+    [BothExecutionModes("-A", "let \"values[$((i++))]+=7\"", "0:1:unset:17/20/30")]
+    [BothExecutionModes("-A", "(( values[$((i++))]+=7 ))", "0:1:unset:17/20/30")]
+    [BothExecutionModes("-a", "let 'values[$((i++))]+=7'", "0:1:unset:17/20/30")]
+    [BothExecutionModes("-A", "operand='values[$((i++))]+=7'; (( operand ))", "0:2:unset:10/17/30")]
+    public async Task LetReselectsAnAssociativeElementForItsWrite(bool prepared, string arrayKind, string command, string expected)
     {
         var source = $$"""
             declare {{arrayKind}} values=([0]=10 [1]=20 [2]=30)
@@ -301,23 +301,20 @@ public sealed class ArithmeticOperandTests
             printf '%s:%s:%s:%s/%s/%s' "$?" "$i" "${result-unset}" "${values[0]}" "${values[1]}" "${values[2]}"
             """;
 
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(TestMemoryBudget.EvaluationBytes);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
+        var governor = new MemoryGovernor(TestMemoryBudget.EvaluationBytes);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
 
-            var result = prepared
-                ? await new Engine().RunAsync(new Eval(Parser.Parse(source)), host, owner, CancellationToken.None)
-                : await host.RunAsync(source, CancellationToken.None);
+        var result = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
@@ -342,34 +339,31 @@ public sealed class ArithmeticOperandTests
     }
 
     [Theory]
-    [InlineData("printf '<%s>\\n' \"$(( $(case x in (x) printf inner >>events; printf unit;; esac) + 1 ))\"", "picked", "innerouter")]
-    [InlineData("printf '<%s>\\n' \"${missing:-$(( $(case x in x) printf inner >>events; printf unit;; esac) + 1 ))}\"", "picked", "innerouter")]
-    [InlineData("cat <<EOF\n<$(( $(case x in x) printf inner >>events; printf unit;; esac) + 1 ))>\nEOF", "picked", "innerouter")]
-    [InlineData("cat <<EOF\n<$(( $(case x in (x) printf inner >>events; printf unit;; esac) + 1 ))>\nEOF", "4", "inner")]
-    [InlineData("cat <<EOF\n<${missing:-$(( $(case x in (x) printf inner >>events; printf unit;; esac) + 1 ))}>\nEOF", "4", "inner")]
-    [InlineData("printf '<%s>\\n' \"$[ $(case x in x) printf inner >>events; printf unit;; esac) + 1 ]\"", "4", "inner")]
-    [InlineData("printf '<%s>\\n' \"$(( $(printf %s \"$(case x in x) printf inner >>events; printf unit;; esac)\") + 1 ))\"", "4", "inner")]
-    public async Task NestedCaseParenthesesUseTheReachedOperandSpelling(string command, string value, string effects)
+    [BothExecutionModes("printf '<%s>\\n' \"$(( $(case x in (x) printf inner >>events; printf unit;; esac) + 1 ))\"", "picked", "innerouter")]
+    [BothExecutionModes("printf '<%s>\\n' \"${missing:-$(( $(case x in x) printf inner >>events; printf unit;; esac) + 1 ))}\"", "picked", "innerouter")]
+    [BothExecutionModes("cat <<EOF\n<$(( $(case x in x) printf inner >>events; printf unit;; esac) + 1 ))>\nEOF", "picked", "innerouter")]
+    [BothExecutionModes("cat <<EOF\n<$(( $(case x in (x) printf inner >>events; printf unit;; esac) + 1 ))>\nEOF", "4", "inner")]
+    [BothExecutionModes("cat <<EOF\n<${missing:-$(( $(case x in (x) printf inner >>events; printf unit;; esac) + 1 ))}>\nEOF", "4", "inner")]
+    [BothExecutionModes("printf '<%s>\\n' \"$[ $(case x in x) printf inner >>events; printf unit;; esac) + 1 ]\"", "4", "inner")]
+    [BothExecutionModes("printf '<%s>\\n' \"$(( $(printf %s \"$(case x in x) printf inner >>events; printf unit;; esac)\") + 1 ))\"", "4", "inner")]
+    public async Task NestedCaseParenthesesUseTheReachedOperandSpelling(bool prepared, string command, string value, string effects)
     {
         var source = "unit=3\nunit() { printf outer >>events; printf picked; }\n" + command + "\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(TestMemoryBudget.EvaluationBytes);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
+        var governor = new MemoryGovernor(TestMemoryBudget.EvaluationBytes);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
 
-            var result = prepared
-                ? await new Engine().RunAsync(new Eval(Parser.Parse(source)), host, owner, CancellationToken.None)
-                : await host.RunAsync(source, CancellationToken.None);
+        var result = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal($"<{value}>\n", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(effects, host.ReadFile("/events"));
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal($"<{value}>\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(effects, host.ReadFile("/events"));
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]

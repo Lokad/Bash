@@ -42,28 +42,25 @@ public sealed class ByteValuedSubstitutionTests
     }
 
     [Theory]
-    [InlineData("v=$(\n printf 'a\\0b'\n)\nprintf '<%s>' \"$v\"", "<ab>",
+    [BothExecutionModes("v=$(\n printf 'a\\0b'\n)\nprintf '<%s>' \"$v\"", "<ab>",
         "line 3: " + NulWarning)]
-    [InlineData(":\nsource ./reader\nprintf '<%s>' \"$v\"", "<ab>",
+    [BothExecutionModes(":\nsource ./reader\nprintf '<%s>' \"$v\"", "<ab>",
         "./reader: line 2: " + NulWarning)]
-    [InlineData("case \\\n \"$(printf 'a\\0b')${v:=$LINENO}\"\nin\n \"$(printf 'a\\0b')${w:=$LINENO}\") printf '<%s:%s>' \"$v\" \"$w\";;\nesac",
+    [BothExecutionModes("case \\\n \"$(printf 'a\\0b')${v:=$LINENO}\"\nin\n \"$(printf 'a\\0b')${w:=$LINENO}\") printf '<%s:%s>' \"$v\" \"$w\";;\nesac",
         "<2:2>", "line 2: " + NulWarning + "line 2: " + NulWarning)]
-    [InlineData("result=$(\n case \"first\n $(printf 'a\\0b')${v:=$LINENO}\" in\n *) printf '<%s>' \"$v\";;\n esac\n)\nprintf '<%s>' \"$result\"\n",
+    [BothExecutionModes("result=$(\n case \"first\n $(printf 'a\\0b')${v:=$LINENO}\" in\n *) printf '<%s>' \"$v\";;\n esac\n)\nprintf '<%s>' \"$result\"\n",
         "<<7>>", "line 7: " + NulWarning)]
-    public async Task SubstitutionWarningUsesTheReachedCommandLine(string script, string output, string diagnostic)
+    public async Task SubstitutionWarningUsesTheReachedCommandLine(bool prepared, string script, string output, string diagnostic)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = EndToEndHarness.BuildTree([("/reader", ":\nv=$(printf 'a\\0b')\n")]);
-            var status = prepared
-                ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = EndToEndHarness.BuildTree([("/reader", ":\nv=$(printf 'a\\0b')\n")]);
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal(diagnostic, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(diagnostic, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     private const string NulWarning = "warning: command substitution: ignored null byte in input\n";

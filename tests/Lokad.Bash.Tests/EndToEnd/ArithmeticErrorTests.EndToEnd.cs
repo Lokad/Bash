@@ -96,85 +96,79 @@ public sealed class ArithmeticErrorTestsEndToEnd
     }
 
     [Theory]
-    [InlineData("(( 1 + ))", "line 1: ((: 1 + : syntax error: operand expected (error token is \"+ \")\n")]
-    [InlineData("let '08 + 2'", "line 1: let: 08: value too great for base (error token is \"08\")\n")]
-    [InlineData("let '1 / 0 @'", "line 1: let: 1 / 0 @: syntax error: invalid arithmetic operator (error token is \"@\")\n")]
-    [InlineData("let '10 / (2 - 2) + 8'", "line 1: let: 10 / (2 - 2) + 8: division by 0 (error token is \"(2 - 2) + 8\")\n")]
-    [InlineData("let '(1 = 2)'", "line 1: let: (1 = 2): attempted assignment to non-variable (error token is \"= 2)\")\n")]
-    [InlineData("let '1 ? 2'", "line 1: let: 1 ? 2: `:' expected for conditional expression (error token is \"2\")\n")]
-    [InlineData("let 'i=2,a['", "line 1: let: i=2,a[: bad array subscript (error token is \"a[\")\n")]
-    [InlineData("x='2 / 0'; let 'x + 3'", "line 1: let: 2 / 0: division by 0 (error token is \"0\")\n")]
-    [InlineData("[[ '2 / 0' -eq 0 ]]", "line 1: [[: 2 / 0: division by 0 (error token is \"0\")\n")]
-    [InlineData("x=abcd; r=x; printf '%s' \"${!r:1/0}\"", "line 1: !r: 1/0: division by 0 (error token is \"0\")\n")]
-    public async Task ArithmeticDiagnosticsPreserveTheReachedRoleAndToken(string script, string expectedError)
+    [BothExecutionModes("(( 1 + ))", "line 1: ((: 1 + : syntax error: operand expected (error token is \"+ \")\n")]
+    [BothExecutionModes("let '08 + 2'", "line 1: let: 08: value too great for base (error token is \"08\")\n")]
+    [BothExecutionModes("let '1 / 0 @'", "line 1: let: 1 / 0 @: syntax error: invalid arithmetic operator (error token is \"@\")\n")]
+    [BothExecutionModes("let '10 / (2 - 2) + 8'", "line 1: let: 10 / (2 - 2) + 8: division by 0 (error token is \"(2 - 2) + 8\")\n")]
+    [BothExecutionModes("let '(1 = 2)'", "line 1: let: (1 = 2): attempted assignment to non-variable (error token is \"= 2)\")\n")]
+    [BothExecutionModes("let '1 ? 2'", "line 1: let: 1 ? 2: `:' expected for conditional expression (error token is \"2\")\n")]
+    [BothExecutionModes("let 'i=2,a['", "line 1: let: i=2,a[: bad array subscript (error token is \"a[\")\n")]
+    [BothExecutionModes("x='2 / 0'; let 'x + 3'", "line 1: let: 2 / 0: division by 0 (error token is \"0\")\n")]
+    [BothExecutionModes("[[ '2 / 0' -eq 0 ]]", "line 1: [[: 2 / 0: division by 0 (error token is \"0\")\n")]
+    [BothExecutionModes("x=abcd; r=x; printf '%s' \"${!r:1/0}\"", "line 1: !r: 1/0: division by 0 (error token is \"0\")\n")]
+    public async Task ArithmeticDiagnosticsPreserveTheReachedRoleAndToken(bool prepared, string script, string expectedError)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared
-                ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(1, status);
-            Assert.Empty(host.StandardOutput.TextContent);
-            Assert.Equal(expectedError, host.StandardError.TextContent);
-        }
+        Assert.Equal(1, status);
+        Assert.Empty(host.StandardOutput.TextContent);
+        Assert.Equal(expectedError, host.StandardError.TextContent);
     }
 
     [Theory]
-    [InlineData("v=0\nprintf \"%s\" \"$((++v + # note))\"\nprintf \"<%s:%s>\" \"$?\" \"$v\"",
+    [BothExecutionModes("v=0\nprintf \"%s\" \"$((++v + # note))\"\nprintf \"<%s:%s>\" \"$?\" \"$v\"",
         0, "<1:0>", "line 2: bad substitution: no closing `)' in \"$((++v + # note))\"\n")]
-    [InlineData("present=kept; v=0\nprintf \"<%s>\" $((v=7))\"$((1 # note))\"\nprintf \"[after:%s:%s]\" \"$?\" \"$v\"",
+    [BothExecutionModes("present=kept; v=0\nprintf \"<%s>\" $((v=7))\"$((1 # note))\"\nprintf \"[after:%s:%s]\" \"$?\" \"$v\"",
         0, "[after:1:7]", "line 2: bad substitution: no closing `)' in $((v=7))\"$((1 # note))\"\n")]
-    [InlineData("present=kept; v=0\nprintf \"<%s>\" \"${present:-$((1 # note))}\"\nprintf \"[after:%s:%s]\" \"$?\" \"$v\"",
+    [BothExecutionModes("present=kept; v=0\nprintf \"<%s>\" \"${present:-$((1 # note))}\"\nprintf \"[after:%s:%s]\" \"$?\" \"$v\"",
         0, "[after:1:0]", "line 2: bad substitution: no closing `)' in \"${present:-$((1 # note))}\"\n")]
-    [InlineData("present=kept\nprintf \"<%s>\" \"${present:-$(printf %s \"$((2 + $((1 # note))))\")}\"\nprintf \"[after:%s]\" \"$?\"",
+    [BothExecutionModes("present=kept\nprintf \"<%s>\" \"${present:-$(printf %s \"$((2 + $((1 # note))))\")}\"\nprintf \"[after:%s]\" \"$?\"",
         0, "<kept>[after:0]", "")]
-    [InlineData("present=kept; v=0\nprintf \"<%s>\" \"$((1 # note) )\"\nprintf \"[after:%s:%s]\" \"$?\" \"$v\"",
+    [BothExecutionModes("present=kept; v=0\nprintf \"<%s>\" \"$((1 # note) )\"\nprintf \"[after:%s:%s]\" \"$?\" \"$v\"",
         0, "[after:1:0]", "line 2: bad substitution: no closing `)' in \"$((1 # note) )\"\n")]
-    [InlineData("present=kept\nprintf \"<%s>\" \"$((1 # hidden ))\n2 ))\"\nprintf \"[after:%s]\" \"$?\"",
+    [BothExecutionModes("present=kept\nprintf \"<%s>\" \"$((1 # hidden ))\n2 ))\"\nprintf \"[after:%s]\" \"$?\"",
         0, "<>[after:0]", "line 2: 1: command not found\nline 3: 2: command not found\n")]
-    [InlineData("{ IFS= read -r value; printf \"<%s>\" \"$value\"; } <<DOC\n$((1 # note))\nDOC\nprintf \"<%s>\" \"$?\"",
+    [BothExecutionModes("{ IFS= read -r value; printf \"<%s>\" \"$value\"; } <<DOC\n$((1 # note))\nDOC\nprintf \"<%s>\" \"$?\"",
         0, "<1>", "line 3: bad substitution: no closing `)' in $((1 # note))\n\n")]
-    [InlineData("set -e\ntrap 'printf \"exit:%s\" \"$?\"' EXIT\nprintf \"%s\" \"$((1 # note))\"\nprintf later",
+    [BothExecutionModes("set -e\ntrap 'printf \"exit:%s\" \"$?\"' EXIT\nprintf \"%s\" \"$((1 # note))\"\nprintf later",
         1, "exit:1", "line 3: bad substitution: no closing `)' in \"$((1 # note))\"\n")]
-    [InlineData("v=0\nprintf '<%s>' \"$(( $((v=5)) + " + QuotedChild + " ))\"\nprintf '[after:%s:%s]' \"$?\" \"$v\"",
+    [BothExecutionModes("v=0\nprintf '<%s>' \"$(( $((v=5)) + " + QuotedChild + " ))\"\nprintf '[after:%s:%s]' \"$?\" \"$v\"",
         0, "[after:1:0]", "line 2: bad substitution: no closing `)' in  $((v=5)) + " + QuotedChild + " \n")]
-    [InlineData("v=0\nprintf '<%s>' \"$(( $((v=5)) + $(printf 3; printf %s $((1 # note))) ))\"\nprintf '[after:%s:%s]' \"$?\" \"$v\"",
+    [BothExecutionModes("v=0\nprintf '<%s>' \"$(( $((v=5)) + $(printf 3; printf %s $((1 # note))) ))\"\nprintf '[after:%s:%s]' \"$?\" \"$v\"",
         0, "<8>[after:0:5]", "line 2: bad substitution: no closing `)' in $((1 # note))\n")]
-    [InlineData("v=0\nprintf '<%s>' \"pre$((v=5))$[1+" + QuotedChild + "]tail\"\nprintf '[after:%s:%s]' \"$?\" \"$v\"",
+    [BothExecutionModes("v=0\nprintf '<%s>' \"pre$((v=5))$[1+" + QuotedChild + "]tail\"\nprintf '[after:%s:%s]' \"$?\" \"$v\"",
         0, "[after:1:5]", "line 2: bad substitution: no closing `)' in pre$((v=5))$[1+" + QuotedChild + "]tail\n")]
-    [InlineData("v=0; text=abcdef\nprintf '<%s>' \"${text:" + QuotedChild + ":2}\"\nprintf '[after:%s:%s]' \"$?\" \"$v\"",
+    [BothExecutionModes("v=0; text=abcdef\nprintf '<%s>' \"${text:" + QuotedChild + ":2}\"\nprintf '[after:%s:%s]' \"$?\" \"$v\"",
         0, "[after:1:0]", "line 2: bad substitution: no closing `)' in " + QuotedChild + ":2\n")]
-    [InlineData("v=0; text=abcdef\nprintf '<%s>' \"${text:$((v=1)):" + QuotedChild + "}\"\nprintf '[after:%s:%s]' \"$?\" \"$v\"",
+    [BothExecutionModes("v=0; text=abcdef\nprintf '<%s>' \"${text:$((v=1)):" + QuotedChild + "}\"\nprintf '[after:%s:%s]' \"$?\" \"$v\"",
         0, "<bcd>[after:0:1]", "line 2: bad substitution: no closing `)' in \"$((1 # note))\"\n")]
-    [InlineData("v=0; text=abcdef\nprintf '<%s>' \"${text:$((v=5)) + (" + QuotedChild + ")}\"\nprintf '[after:%s:%s]' \"$?\" \"$v\"",
+    [BothExecutionModes("v=0; text=abcdef\nprintf '<%s>' \"${text:$((v=5)) + (" + QuotedChild + ")}\"\nprintf '[after:%s:%s]' \"$?\" \"$v\"",
         0, "[after:1:0]", "line 2: bad substitution: no closing `)' in $((v=5)) + (" + QuotedChild + ")\n")]
-    [InlineData("text=abcdef\nprintf '<%s>' \"${text:($(printf 3; printf %s $((1 # note))))}\"\nprintf '[after:%s]' \"$?\"",
+    [BothExecutionModes("text=abcdef\nprintf '<%s>' \"${text:($(printf 3; printf %s $((1 # note))))}\"\nprintf '[after:%s]' \"$?\"",
         0, "<def>[after:0]", "line 2: bad substitution: no closing `)' in $((1 # note))\n")]
-    [InlineData("v=0; text=abcdef\nprintf '<%s>' \"${text:$((v=1)):(" + QuotedChild + ")}\"\nprintf '[after:%s:%s]' \"$?\" \"$v\"",
+    [BothExecutionModes("v=0; text=abcdef\nprintf '<%s>' \"${text:$((v=1)):(" + QuotedChild + ")}\"\nprintf '[after:%s:%s]' \"$?\" \"$v\"",
         0, "<bcd>[after:0:1]", "line 2: bad substitution: no closing `)' in \"$((1 # note))\"\n")]
-    [InlineData("set -- a b c d e f\nprintf '<%s>' \"${@:(" + QuotedChild + "):2}\"\nprintf '[after:%s]' \"$?\"",
+    [BothExecutionModes("set -- a b c d e f\nprintf '<%s>' \"${@:(" + QuotedChild + "):2}\"\nprintf '[after:%s]' \"$?\"",
         0, "[after:1]", "line 2: bad substitution: no closing `)' in (" + QuotedChild + "):2\n")]
-    [InlineData("present=kept\nprintf '<%s>' \"${present:-$((1+" + QuotedChild + "))}\"\nprintf '[after:%s]' \"$?\"",
+    [BothExecutionModes("present=kept\nprintf '<%s>' \"${present:-$((1+" + QuotedChild + "))}\"\nprintf '[after:%s]' \"$?\"",
         0, "<kept>[after:0]", "")]
-    [InlineData("v=0\nfor ((v=0; v<1; v=1+" + QuotedChild + ")); do printf body; done\nprintf '[after:%s:%s]' \"$?\" \"$v\"",
+    [BothExecutionModes("v=0\nfor ((v=0; v<1; v=1+" + QuotedChild + ")); do printf body; done\nprintf '[after:%s:%s]' \"$?\" \"$v\"",
         0, "body[after:0:4]", "line 2: bad substitution: no closing `)' in \"$((1 # note))\"\n")]
     public async Task ArithmeticCommentDelimitersPreserveExpansionBoundaries(
-        string script, int expectedStatus, string expectedOutput, string expectedError)
+        bool prepared, string script, int expectedStatus, string expectedOutput, string expectedError)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared
-                ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(expectedStatus, status);
-            Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
-            Assert.Equal(expectedError, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(expectedStatus, status);
+        Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
+        Assert.Equal(expectedError, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     private const string QuotedChild = "$(printf 3; printf \"%s\" \"$((1 # note))\")";
@@ -182,31 +176,28 @@ public sealed class ArithmeticErrorTestsEndToEnd
     private const string LegacyBraceWord = "\"${present:-" + LegacyCapture + "}\"";
 
     [Theory]
-    [InlineData("printf '<%s>' \"$((v=7))\" " + LegacyBraceWord, "[1:0:zero]", LegacyBraceWord)]
-    [InlineData("printf '<%s>' \"$((v=7))\" \"${present:-$((1 # note))}\"", "[1:0:zero]", "\"${present:-$((1 # note))}\"")]
-    [InlineData("printf '<%s>' \"" + LegacyCapture + "\"", "<3>[0:0:zero]", "")]
-    [InlineData("printf '<%s>' {a,b}" + LegacyBraceWord, "[1:0:zero]", LegacyBraceWord)]
-    [InlineData("for item in \"$((v=7))\" " + LegacyBraceWord + "; do printf '<%s>' \"$item\"; done", "[1:0:zero]", LegacyBraceWord)]
-    [InlineData("a=(\"$((v=7))\" " + LegacyBraceWord + ")", "[1:0:zero]", LegacyBraceWord)]
-    [InlineData("a=([1]=" + LegacyBraceWord + ")", "[1:0:zero]", "\\[1\\]=" + LegacyBraceWord)]
-    [InlineData("printf '<%s>' \"${present:-`printf 3; : '$((1\\\n# note))'`}\"", "<kept>[0:0:zero]", "")]
-    [InlineData("x=" + LegacyBraceWord, "[0:0:kept]", "")]
-    public async Task BraceDelimiterChecksPrecedeValueExpansion(string command, string output, string spelling)
+    [BothExecutionModes("printf '<%s>' \"$((v=7))\" " + LegacyBraceWord, "[1:0:zero]", LegacyBraceWord)]
+    [BothExecutionModes("printf '<%s>' \"$((v=7))\" \"${present:-$((1 # note))}\"", "[1:0:zero]", "\"${present:-$((1 # note))}\"")]
+    [BothExecutionModes("printf '<%s>' \"" + LegacyCapture + "\"", "<3>[0:0:zero]", "")]
+    [BothExecutionModes("printf '<%s>' {a,b}" + LegacyBraceWord, "[1:0:zero]", LegacyBraceWord)]
+    [BothExecutionModes("for item in \"$((v=7))\" " + LegacyBraceWord + "; do printf '<%s>' \"$item\"; done", "[1:0:zero]", LegacyBraceWord)]
+    [BothExecutionModes("a=(\"$((v=7))\" " + LegacyBraceWord + ")", "[1:0:zero]", LegacyBraceWord)]
+    [BothExecutionModes("a=([1]=" + LegacyBraceWord + ")", "[1:0:zero]", "\\[1\\]=" + LegacyBraceWord)]
+    [BothExecutionModes("printf '<%s>' \"${present:-`printf 3; : '$((1\\\n# note))'`}\"", "<kept>[0:0:zero]", "")]
+    [BothExecutionModes("x=" + LegacyBraceWord, "[0:0:kept]", "")]
+    public async Task BraceDelimiterChecksPrecedeValueExpansion(bool prepared, string command, string output, string spelling)
     {
         var script = "v=0; x=zero; present=kept\n" + command + "\nprintf '[%s:%s:%s]' \"$?\" \"$v\" \"$x\"";
         var error = spelling.Length == 0 ? "" : "line 2: bad substitution: no closing `)' in " + spelling + "\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared
-                ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal(error, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(error, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]

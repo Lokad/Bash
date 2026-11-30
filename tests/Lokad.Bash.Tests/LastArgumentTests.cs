@@ -9,41 +9,38 @@ namespace Lokad.Bash.Tests;
 public sealed class LastArgumentTests
 {
     [Theory]
-    [InlineData("v='first last'; : $v; printf '<%s>' \"$_\"", "<last>", 0)]
-    [InlineData("v='first last'; : \"$v\"; printf '<%s>' \"$_\"", "<first last>", 0)]
-    [InlineData("unset missing; true $missing; printf '<%s>' \"$_\"", "<true>", 0)]
-    [InlineData("unset missing; builtin : 'quoted*' $missing; printf '<%s>' \"$_\"", "<quoted*>", 0)]
-    [InlineData("pwd -LP -- \"$(printf -- -z)\" ''; printf '<%s:%s>' \"$?\" \"$_\"", "/\n<0:>", 0)]
-    [InlineData(": first ''; printf '<%s>' \"$_\"; _=manual; printf '<%s>' \"$_\"", "<><>", 0)]
-    [InlineData("f(){ printf '<%s>' \"$_\"; : body; }; : earlier; f call; printf '<%s>' \"$_\"", "<earlier><call>", 0)]
-    [InlineData(": outer; (: inner); : first | : last; printf '<%s>' \"$_\"", "<outer>", 0)]
-    [InlineData("declare -a v=(one two); printf '<%s>' \"$_\"; command --; printf '<%s>' \"$_\"", "<v><-->", 0)]
-    [InlineData("builtin declare v='two words'; printf '<%s:%s>' \"$_\" \"$v\"", "<v=two words:two words>", 0)]
-    [InlineData("v=old; declare v+=; printf '<%s:%s>' \"$_\" \"$v\"", "<v+=:old>", 0)]
-    [InlineData("declare -a scratch=(one) v+='* $x $(ghost)'; printf '<%s>' \"$_\"", "<v+=* $x $(ghost)>", 0)]
-    [InlineData("f(){ local; printf '<%s>' \"$_\"; }; f", "<local>", 0)]
-    [InlineData("builtin test; printf '<%s:%s>' \"$?\" \"$_\"", "<1:test>", 0)]
-    [InlineData("declare -n _=target; : tail; printf '<%s:%s>' \"$_\" \"$target\"", "<tail:tail>", 0)]
-    [InlineData("trap 'printf \"<%s>\" \"$_\"' EXIT; set -e; false last", "<last>", 1)]
-    [InlineData("trap 'printf \"<%s>\" \"$_\"' EXIT; : prior; exit 7", "<prior>", 7)]
-    public async Task CompletedCommandsPublishTheirLastExpandedArgument(string script, string output, int status)
+    [BothExecutionModes("v='first last'; : $v; printf '<%s>' \"$_\"", "<last>", 0)]
+    [BothExecutionModes("v='first last'; : \"$v\"; printf '<%s>' \"$_\"", "<first last>", 0)]
+    [BothExecutionModes("unset missing; true $missing; printf '<%s>' \"$_\"", "<true>", 0)]
+    [BothExecutionModes("unset missing; builtin : 'quoted*' $missing; printf '<%s>' \"$_\"", "<quoted*>", 0)]
+    [BothExecutionModes("pwd -LP -- \"$(printf -- -z)\" ''; printf '<%s:%s>' \"$?\" \"$_\"", "/\n<0:>", 0)]
+    [BothExecutionModes(": first ''; printf '<%s>' \"$_\"; _=manual; printf '<%s>' \"$_\"", "<><>", 0)]
+    [BothExecutionModes("f(){ printf '<%s>' \"$_\"; : body; }; : earlier; f call; printf '<%s>' \"$_\"", "<earlier><call>", 0)]
+    [BothExecutionModes(": outer; (: inner); : first | : last; printf '<%s>' \"$_\"", "<outer>", 0)]
+    [BothExecutionModes("declare -a v=(one two); printf '<%s>' \"$_\"; command --; printf '<%s>' \"$_\"", "<v><-->", 0)]
+    [BothExecutionModes("builtin declare v='two words'; printf '<%s:%s>' \"$_\" \"$v\"", "<v=two words:two words>", 0)]
+    [BothExecutionModes("v=old; declare v+=; printf '<%s:%s>' \"$_\" \"$v\"", "<v+=:old>", 0)]
+    [BothExecutionModes("declare -a scratch=(one) v+='* $x $(ghost)'; printf '<%s>' \"$_\"", "<v+=* $x $(ghost)>", 0)]
+    [BothExecutionModes("f(){ local; printf '<%s>' \"$_\"; }; f", "<local>", 0)]
+    [BothExecutionModes("builtin test; printf '<%s:%s>' \"$?\" \"$_\"", "<1:test>", 0)]
+    [BothExecutionModes("declare -n _=target; : tail; printf '<%s:%s>' \"$_\" \"$target\"", "<tail:tail>", 0)]
+    [BothExecutionModes("trap 'printf \"<%s>\" \"$_\"' EXIT; set -e; false last", "<last>", 1)]
+    [BothExecutionModes("trap 'printf \"<%s>\" \"$_\"' EXIT; : prior; exit 7", "<prior>", 7)]
+    public async Task CompletedCommandsPublishTheirLastExpandedArgument(bool prepared, string script, string output, int status)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(256 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            var actual = prepared
-                ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
-                : await host.RunAsync(script, CancellationToken.None);
+        var governor = new MemoryGovernor(256 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var actual = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
 
-            Assert.Equal(status, actual.ExitCode);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(status, actual.ExitCode);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Fact]

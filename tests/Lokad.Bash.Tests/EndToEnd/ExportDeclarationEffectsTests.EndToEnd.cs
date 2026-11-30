@@ -183,10 +183,10 @@ public sealed class ExportDeclarationEffectsTestsEndToEnd
     }
 
     [Theory]
-    [InlineData("x=nested inner")]
-    [InlineData("x=nested eval 'inner'")]
-    [InlineData("x=nested . body")]
-    public async Task ExposedPrefixesFromOneOperandDoNotCrossTheNextOperandsLocalBoundary(string invocation)
+    [BothExecutionModes("x=nested inner")]
+    [BothExecutionModes("x=nested eval 'inner'")]
+    [BothExecutionModes("x=nested . body")]
+    public async Task ExposedPrefixesFromOneOperandDoNotCrossTheNextOperandsLocalBoundary(bool prepared, string invocation)
     {
         var script = """
             x=base-x; y=base-y
@@ -204,24 +204,21 @@ public sealed class ExportDeclarationEffectsTestsEndToEnd
             x=prefix-x y=prefix-y outer
             printf 'final:<%s>:<%s>' "${x-unset}" "${y-unset}"
             """.Replace("INVOKE", invocation, StringComparison.Ordinal);
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(TestMemoryBudget.EvaluationBytes);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            host.AddFile("/body", "inner\n");
-            var status = prepared
-                ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        var governor = new MemoryGovernor(TestMemoryBudget.EvaluationBytes);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        host.AddFile("/body", "inner\n");
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("inner:<base-x>:<unset>/outer:<base-x>:<prefix-y>/final:<base-x>:<base-y>",
-                host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("inner:<base-x>:<unset>/outer:<base-x>:<prefix-y>/final:<base-x>:<base-y>",
+            host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]

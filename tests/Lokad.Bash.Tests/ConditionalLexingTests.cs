@@ -11,67 +11,61 @@ namespace Lokad.Bash.Tests;
 public sealed partial class ConditionalLexingTests
 {
     [Theory]
-    [InlineData("$'body\\nsuffix' == $'body\\nsuffix'", "'body\nsuffix' == 'body\nsuffix'")]
-    [InlineData("-z $'\\0tail'", "-z ''")]
-    [InlineData("$'\\x27' == $'\\x27'", "\\' == \\'")]
-    [InlineData("'a.b' =~ ^$'a.b'$", "'a.b' =~ ^'a.b'$")]
-    [InlineData("$\\\n'hello\\nworld' == $'hello\\nworld'", "'hello\nworld' == 'hello\nworld'")]
-    [InlineData("\"$'marked\\ntext'\" == \"$'marked\\ntext'\"", "\"$'marked\\ntext'\" == \"$'marked\\ntext'\"")]
-    [InlineData("\"$(printf %s $'a\\nb')\" == $'a\\nb'", "\"$(printf %s 'a\nb')\" == 'a\nb'")]
-    [InlineData("! ! (yes&&yes) || no", "( -n yes && -n yes ) || -n no")]
-    [InlineData("yes && # comment\n yes", "-n yes && -n yes")]
-    [InlineData("$\\\n\"yes\" == yes", "\"yes\" == yes")]
-    [InlineData("! ! ! \"\"", "! -n \"\"")]
-    [InlineData("\"$([[ x ]]; printf a)$([[ $\"y\" == y ]] && printf b)\" == ab",
+    [BothExecutionModes("$'body\\nsuffix' == $'body\\nsuffix'", "'body\nsuffix' == 'body\nsuffix'")]
+    [BothExecutionModes("-z $'\\0tail'", "-z ''")]
+    [BothExecutionModes("$'\\x27' == $'\\x27'", "\\' == \\'")]
+    [BothExecutionModes("'a.b' =~ ^$'a.b'$", "'a.b' =~ ^'a.b'$")]
+    [BothExecutionModes("$\\\n'hello\\nworld' == $'hello\\nworld'", "'hello\nworld' == 'hello\nworld'")]
+    [BothExecutionModes("\"$'marked\\ntext'\" == \"$'marked\\ntext'\"", "\"$'marked\\ntext'\" == \"$'marked\\ntext'\"")]
+    [BothExecutionModes("\"$(printf %s $'a\\nb')\" == $'a\\nb'", "\"$(printf %s 'a\nb')\" == 'a\nb'")]
+    [BothExecutionModes("! ! (yes&&yes) || no", "( -n yes && -n yes ) || -n no")]
+    [BothExecutionModes("yes && # comment\n yes", "-n yes && -n yes")]
+    [BothExecutionModes("$\\\n\"yes\" == yes", "\"yes\" == yes")]
+    [BothExecutionModes("! ! ! \"\"", "! -n \"\"")]
+    [BothExecutionModes("\"$([[ x ]]; printf a)$([[ $\"y\" == y ]] && printf b)\" == ab",
         "\"$([[ -n x ]]; printf a)$([[ \"y\" == y ]] && printf b)\" == ab")]
-    [InlineData("${missing:-$'a\\nb'} == $'a\\nb'", "${missing:-'a\nb'} == 'a\nb'")]
-    [InlineData("\"${missing:-$'a\\nb'}\" == $'a\\nb'", "\"${missing:-a\nb}\" == 'a\nb'")]
-    [InlineData("\"${missing:-$'$(printf value)'}\" == value", "\"${missing:-$(printf value)}\" == value")]
-    [InlineData("\"${missing:-$([[ value ]]; printf value)}\"", "-n \"${missing:-$([[ -n value ]]; printf value)}\"")]
-    public async Task ConditionalDisplayRendersDecodedOperandsAndKeepsTheirMeaning(string condition, string spelling)
+    [BothExecutionModes("${missing:-$'a\\nb'} == $'a\\nb'", "${missing:-'a\nb'} == 'a\nb'")]
+    [BothExecutionModes("\"${missing:-$'a\\nb'}\" == $'a\\nb'", "\"${missing:-a\nb}\" == 'a\nb'")]
+    [BothExecutionModes("\"${missing:-$'$(printf value)'}\" == value", "\"${missing:-$(printf value)}\" == value")]
+    [BothExecutionModes("\"${missing:-$([[ value ]]; printf value)}\"", "-n \"${missing:-$([[ -n value ]]; printf value)}\"")]
+    public async Task ConditionalDisplayRendersDecodedOperandsAndKeepsTheirMeaning(bool prepared, string condition, string spelling)
     {
         var script = "f(){ [[ " + condition + " ]] && printf hit; }; declare -f f; d=$(declare -f f); unset -f f; eval \"$d\"; f";
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            var result = prepared
-                ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
-                : await host.RunAsync(script, CancellationToken.None);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal("f () \n{ \n    [[ " + spelling + " ]] && printf hit\n}\nhit", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("f () \n{ \n    [[ " + spelling + " ]] && printf hit\n}\nhit", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
-    [InlineData("\"${v:-$'a\\0hidden'}\"\"$(printf dropped)\"$'tail' == a || x == x", "", "\"${v:-a == a || x == x", "")]
-    [InlineData("\"${v:-$'a\\0hidden'}\" == \"${v:-$'a}\\0hidden'}\"", "", "\"${v:-a == \"${v:-a}", "")]
-    [InlineData("x == x || \"${v:-$'a\\0hidden'}\" == a", "; f; printf '[%s]' \"$?\"", "x == x || \"${v:-a == a", "[0]")]
-    [InlineData("\"$(((1)); printf %s \"${v:-$'a\\0hidden'}\")\"tail$(printf drop) == \"x\"", "",
+    [BothExecutionModes("\"${v:-$'a\\0hidden'}\"\"$(printf dropped)\"$'tail' == a || x == x", "", "\"${v:-a == a || x == x", "")]
+    [BothExecutionModes("\"${v:-$'a\\0hidden'}\" == \"${v:-$'a}\\0hidden'}\"", "", "\"${v:-a == \"${v:-a}", "")]
+    [BothExecutionModes("x == x || \"${v:-$'a\\0hidden'}\" == a", "; f; printf '[%s]' \"$?\"", "x == x || \"${v:-a == a", "[0]")]
+    [BothExecutionModes("\"$(((1)); printf %s \"${v:-$'a\\0hidden'}\")\"tail$(printf drop) == \"x\"", "",
         "\"$(((1)); printf %s \"${v:-a == \"x\"", "")]
-    [InlineData("\"$(((1)); printf %s \"${v:-$'a\\0hidden'}\")\" == \"$(((1)); printf %s \"${v:-$'a}\\0hidden'}\")\"", "",
+    [BothExecutionModes("\"$(((1)); printf %s \"${v:-$'a\\0hidden'}\")\" == \"$(((1)); printf %s \"${v:-$'a}\\0hidden'}\")\"", "",
         "\"$(((1)); printf %s \"${v:-a == \"$(((1)); printf %s \"${v:-a}", "")]
-    public async Task ConditionalDisplayEndsTheOperandAtDecodedNul(string condition, string invocation, string spelling, string output)
+    public async Task ConditionalDisplayEndsTheOperandAtDecodedNul(bool prepared, string condition, string invocation, string spelling, string output)
     {
         var script = "unset v\nf(){ [[ " + condition + " ]]; }; declare -f f" + invocation;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var exitCode = prepared
-                ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var exitCode = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, exitCode);
-            Assert.Equal("f () \n{ \n    [[ " + spelling + " ]]\n}\n" + output, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, exitCode);
+        Assert.Equal("f () \n{ \n    [[ " + spelling + " ]]\n}\n" + output, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]

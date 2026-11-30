@@ -124,25 +124,22 @@ public sealed class DeclarationFunctionTestsEndToEnd
     }
 
     [Theory]
-    [InlineData("f(){\nprintf new\n}\n", "line 5: f: readonly function\n")]
-    [InlineData("for item in a b; do\n  f(){ printf new; }\ndone\n", "line 3: f: readonly function\nline 3: f: readonly function\n")]
-    [InlineData("outer(){\n  f(){ printf new; }\n}\nouter\n", "line 4: f: readonly function\n")]
-    [InlineData("source ./fixture\n", "./fixture: line 3: f: readonly function\n")]
-    [InlineData("value=$(\n  f(){ printf new; }\n)\n", "line 8: f: readonly function\n")]
-    public async Task ReadonlyRedefinitionUsesTheReachedDefinitionLocation(string replacement, string diagnostic)
+    [BothExecutionModes("f(){\nprintf new\n}\n", "line 5: f: readonly function\n")]
+    [BothExecutionModes("for item in a b; do\n  f(){ printf new; }\ndone\n", "line 3: f: readonly function\nline 3: f: readonly function\n")]
+    [BothExecutionModes("outer(){\n  f(){ printf new; }\n}\nouter\n", "line 4: f: readonly function\n")]
+    [BothExecutionModes("source ./fixture\n", "./fixture: line 3: f: readonly function\n")]
+    [BothExecutionModes("value=$(\n  f(){ printf new; }\n)\n", "line 8: f: readonly function\n")]
+    public async Task ReadonlyRedefinitionUsesTheReachedDefinitionLocation(bool prepared, string replacement, string diagnostic)
     {
         var script = "f(){ printf old; }\nreadonly -f f\n" + replacement + "printf 'status=%s\\n' \"$?\"\nf\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/fixture", "f(){\n  printf new\n}\n");
-            var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        host.AddFile("/fixture", "f(){\n  printf new\n}\n");
+        var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, exitCode);
-            Assert.Equal("status=1\nold", host.StandardOutput.TextContent);
-            Assert.Equal(diagnostic, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, exitCode);
+        Assert.Equal("status=1\nold", host.StandardOutput.TextContent);
+        Assert.Equal(diagnostic, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 }

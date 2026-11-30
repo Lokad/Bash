@@ -283,32 +283,29 @@ public sealed class CommandSubstitutionCaptureTests
     }
 
     [Theory]
-    [InlineData("$(<missing\nprintf skip\n<\"$((i+=1))\")", "<0:input:1>", "")]
-    [InlineData("$(0<missing\n<\"$((i+=1))\")", "<0:input:1>", "")]
-    [InlineData("$(printf prefix\n<\"$((i+=1))\")", "<0:prefixinput:0>", "")]
-    [InlineData("$(printf prefix; <1)", "<0:prefix:0>", "")]
-    [InlineData("$(printf prefix\n! <missing)", "<1:prefix:0>", "line 4: missing: No such file or directory\n")]
-    [InlineData("$(! <\"$((i+=1))\")", "<0:input:0>", "")]
-    [InlineData("`0<\"$((i+=1))\"`", "<0:input:0>", "")]
-    [InlineData("`printf prefix\n<1 # inline\n`", "<0:prefixinput:0>", "")]
-    [InlineData("`printf prefix\n<1\n# after\n`", "<0:prefix:0>", "")]
-    [InlineData("$(exec >&-\n<1)", "<1::0>", "")]
-    [InlineData("$(exec >&-\n</dev/null)", "<0::0>", "")]
-    public async Task FinalInputFileUsesTheReachedReaderAndBindings(string substitution, string stdout, string stderr)
+    [BothExecutionModes("$(<missing\nprintf skip\n<\"$((i+=1))\")", "<0:input:1>", "")]
+    [BothExecutionModes("$(0<missing\n<\"$((i+=1))\")", "<0:input:1>", "")]
+    [BothExecutionModes("$(printf prefix\n<\"$((i+=1))\")", "<0:prefixinput:0>", "")]
+    [BothExecutionModes("$(printf prefix; <1)", "<0:prefix:0>", "")]
+    [BothExecutionModes("$(printf prefix\n! <missing)", "<1:prefix:0>", "line 4: missing: No such file or directory\n")]
+    [BothExecutionModes("$(! <\"$((i+=1))\")", "<0:input:0>", "")]
+    [BothExecutionModes("`0<\"$((i+=1))\"`", "<0:input:0>", "")]
+    [BothExecutionModes("`printf prefix\n<1 # inline\n`", "<0:prefixinput:0>", "")]
+    [BothExecutionModes("`printf prefix\n<1\n# after\n`", "<0:prefix:0>", "")]
+    [BothExecutionModes("$(exec >&-\n<1)", "<1::0>", "")]
+    [BothExecutionModes("$(exec >&-\n</dev/null)", "<0::0>", "")]
+    public async Task FinalInputFileUsesTheReachedReaderAndBindings(bool prepared, string substitution, string stdout, string stderr)
     {
         var script = $"i=0\nv={substitution}\nprintf '<%s:%s:%s>' \"$?\" \"$v\" \"$i\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = EndToEndHarness.BuildTree([("/1", "input\n")]);
-            var exitCode = prepared
-                ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = EndToEndHarness.BuildTree([("/1", "input\n")]);
+        var exitCode = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, exitCode);
-            Assert.Equal(stdout, host.StandardOutput.TextContent);
-            Assert.Equal(stderr, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, exitCode);
+        Assert.Equal(stdout, host.StandardOutput.TextContent);
+        Assert.Equal(stderr, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]

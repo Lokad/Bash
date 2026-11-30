@@ -33,151 +33,145 @@ public sealed class ArrayAssignmentTargetTestsEndToEnd
     }
 
     [Theory]
-    [InlineData("a[\\\n-3\n]=no", "<after:1>", "line 3: a[-3\n]: bad array subscript\n", null)]
-    [InlineData("2>log declare 'a[-3]=first\nlast'", "<after:1>", "", "line 1: a[-3]: bad array subscript\n")]
-    [InlineData("2>log declare +a -a arr", "<after:1>", "", "line 1: declare: arr: cannot destroy array variables in this way\n")]
-    [InlineData("a[$(printf forbidden >&2)]='value' true", "<after:0>",
+    [BothExecutionModes("a[\\\n-3\n]=no", "<after:1>", "line 3: a[-3\n]: bad array subscript\n", null)]
+    [BothExecutionModes("2>log declare 'a[-3]=first\nlast'", "<after:1>", "", "line 1: a[-3]: bad array subscript\n")]
+    [BothExecutionModes("2>log declare +a -a arr", "<after:1>", "", "line 1: declare: arr: cannot destroy array variables in this way\n")]
+    [BothExecutionModes("a[$(printf forbidden >&2)]='value' true", "<after:0>",
         "line 1: `a[$(printf forbidden 1>&2)]': not a valid identifier\n", null)]
     public async Task RejectedArrayTargetsRetainTheirSourceLineAndSpelling(
-        string body, string output, string error, string? redirectedError)
+        bool prepared, string body, string output, string error, string? redirectedError)
     {
         var script = body + "\nprintf '<after:%s>' \"$?\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal(error, host.StandardError.TextContent);
-            if (redirectedError is not null)
-                Assert.Equal(ShellValue.FromText(redirectedError).Bytes.ToArray(), host.ReadFileBytes("/log"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(error, host.StandardError.TextContent);
+        if (redirectedError is not null)
+            Assert.Equal(ShellValue.FromText(redirectedError).Bytes.ToArray(), host.ReadFileBytes("/log"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("values=(\n new\n) other=(\n more\n)", "line 5: values: readonly variable\n")]
-    [InlineData("first=\"one\ntwo\" \\\nvalues=(\n new\n)", "line 4: values: readonly variable\n")]
-    [InlineData("2>\"first\nsecond\" values=(\n new\n)", "line 4: values: readonly variable\n")]
-    [InlineData("values=(\n new\n) |& cat", "line 5: values: readonly variable\n")]
-    [InlineData("declare -n ref=values\ndeclare -a ref=(\n new\n)", "line 4: ref: readonly variable\n")]
-    public async Task AssignmentDiagnosticUsesTheFirstCommandElement(string body, string diagnostic)
+    [BothExecutionModes("values=(\n new\n) other=(\n more\n)", "line 5: values: readonly variable\n")]
+    [BothExecutionModes("first=\"one\ntwo\" \\\nvalues=(\n new\n)", "line 4: values: readonly variable\n")]
+    [BothExecutionModes("2>\"first\nsecond\" values=(\n new\n)", "line 4: values: readonly variable\n")]
+    [BothExecutionModes("values=(\n new\n) |& cat", "line 5: values: readonly variable\n")]
+    [BothExecutionModes("declare -n ref=values\ndeclare -a ref=(\n new\n)", "line 4: ref: readonly variable\n")]
+    public async Task AssignmentDiagnosticUsesTheFirstCommandElement(bool prepared, string body, string diagnostic)
     {
         var script = "printf 'before\\n'\nvalues=(old); readonly values\n" + body
             + "\nprintf '<%s>:<%s>\\n' \"$?\" \"${values[0]}\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("before\n<1>:<old>\n", host.StandardOutput.TextContent);
-            Assert.Equal(diagnostic, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("before\n<1>:<old>\n", host.StandardOutput.TextContent);
+        Assert.Equal(diagnostic, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("arr[\n0]=value", "<0:value>", "")]
-    [InlineData("declare arr[ 0 ]=value", "<1:>", "line 1: declare: `arr[': not a valid identifier\nline 1: declare: `0': not a valid identifier\nline 1: declare: `]=value': not a valid identifier\n")]
-    [InlineData("declare -a arr[\n0]=value", "<127:>", "line 1: declare: `arr[': not a valid identifier\nline 2: 0]=value: command not found\n")]
-    [InlineData("typeset arr[\nprintf '<next>'; ]=value", "<next><127:>", "line 1: typeset: `arr[': not a valid identifier\nline 2: ]=value: command not found\n")]
-    [InlineData("declare arr[\\\n0]=value", "<0:value>", "")]
-    [InlineData("declare arr[\"\n0\"]=value", "<0:value>", "")]
-    [InlineData("declare arr[$(cat <<EOF\n0\nEOF\n)]=value", "<0:value>", "")]
-    [InlineData("declare -a arr=([\n0]=value)", "<0:value>", "")]
-    public Task DeclarationSelectorsRespectTheLexicalWord(string body, string output, string error) =>
-        AssertDeclarationAsync(body + "\nprintf '<%s:%s>' \"$?\" \"${arr[0]}\"\n", output, error);
+    [BothExecutionModes("arr[\n0]=value", "<0:value>", "")]
+    [BothExecutionModes("declare arr[ 0 ]=value", "<1:>", "line 1: declare: `arr[': not a valid identifier\nline 1: declare: `0': not a valid identifier\nline 1: declare: `]=value': not a valid identifier\n")]
+    [BothExecutionModes("declare -a arr[\n0]=value", "<127:>", "line 1: declare: `arr[': not a valid identifier\nline 2: 0]=value: command not found\n")]
+    [BothExecutionModes("typeset arr[\nprintf '<next>'; ]=value", "<next><127:>", "line 1: typeset: `arr[': not a valid identifier\nline 2: ]=value: command not found\n")]
+    [BothExecutionModes("declare arr[\\\n0]=value", "<0:value>", "")]
+    [BothExecutionModes("declare arr[\"\n0\"]=value", "<0:value>", "")]
+    [BothExecutionModes("declare arr[$(cat <<EOF\n0\nEOF\n)]=value", "<0:value>", "")]
+    [BothExecutionModes("declare -a arr=([\n0]=value)", "<0:value>", "")]
+    public Task DeclarationSelectorsRespectTheLexicalWord(bool prepared, string body, string output, string error) =>
+        AssertDeclarationAsync(prepared, body + "\nprintf '<%s:%s>' \"$?\" \"${arr[0]}\"\n", output, error);
 
     [Theory]
-    [InlineData("declare arr[]; printf '<%s>' \"$?\"; declare -p arr 2>/dev/null || :",
+    [BothExecutionModes("declare arr[]; printf '<%s>' \"$?\"; declare -p arr 2>/dev/null || :",
         "<1>", "line 1: declare: `arr[]': not a valid identifier\n")]
-    [InlineData("declare -a arr=(seed); command declare arr[\"\"]; printf '<%s:%s>' \"$?\" \"${arr[0]}\"",
+    [BothExecutionModes("declare -a arr=(seed); command declare arr[\"\"]; printf '<%s:%s>' \"$?\" \"${arr[0]}\"",
         "<1:seed>", "line 1: declare: `arr[]': not a valid identifier\n")]
-    [InlineData("f() { local arr[$empty]; printf '<%s>' \"$?\"; }; f",
+    [BothExecutionModes("f() { local arr[$empty]; printf '<%s>' \"$?\"; }; f",
         "<1>", "line 1: local: `arr[]': not a valid identifier\n")]
-    [InlineData("declare -A arr; declare arr[\"]\"\n]=item; printf '<%s>' \"${arr[\"]\"]}\"",
+    [BothExecutionModes("declare -A arr; declare arr[\"]\"\n]=item; printf '<%s>' \"${arr[\"]\"]}\"",
         "<>", "line 1: declare: `arr[]': not a valid identifier\nline 2: ]=item: command not found\n")]
-    [InlineData("declare -a arr=(seed); declare arr[]=new; printf '<%s:%s>' \"$?\" \"${arr[0]}\"",
+    [BothExecutionModes("declare -a arr=(seed); declare arr[]=new; printf '<%s:%s>' \"$?\" \"${arr[0]}\"",
         "<1:seed>", "line 1: arr[]: bad array subscript\n")]
-    public Task DeclarationWithEmptySelectorUsesTheReachedOperandKind(string body, string output, string error) =>
-        AssertDeclarationAsync(body + "\n", output, error);
+    public Task DeclarationWithEmptySelectorUsesTheReachedOperandKind(bool prepared, string body, string output, string error) =>
+        AssertDeclarationAsync(prepared, body + "\n", output, error);
 
     [Theory]
-    [InlineData("i=0; declare 'arr[i++]'; printf '<%s:%s>\\n' \"$?\" \"$i\"; declare -p arr",
+    [BothExecutionModes("i=0; declare 'arr[i++]'; printf '<%s:%s>\\n' \"$?\" \"$i\"; declare -p arr",
         "<0:0>\ndeclare -a arr\n", "")]
-    [InlineData("readonly arr=seed; typeset arr[3]; declare -p arr",
+    [BothExecutionModes("readonly arr=seed; typeset arr[3]; declare -p arr",
         "declare -ar arr=([0]=\"seed\")\n", "")]
-    [InlineData("declare -A arr=([key]=seed); builtin declare arr[0]; declare -p arr",
+    [BothExecutionModes("declare -A arr=([key]=seed); builtin declare arr[0]; declare -p arr",
         "declare -A arr=([key]=\"seed\" )\n", "")]
-    [InlineData("arr=seed; declare -n r=arr; command declare -r r[4]; declare -p r arr",
+    [BothExecutionModes("arr=seed; declare -n r=arr; command declare -r r[4]; declare -p r arr",
         "declare -n r=\"arr\"\ndeclare -ar arr=([0]=\"seed\")\n", "")]
-    [InlineData("declare -n r=arr; declare r[0] arr[1]; declare -p r arr",
+    [BothExecutionModes("declare -n r=arr; declare r[0] arr[1]; declare -p r arr",
         "declare -a r\ndeclare -a arr\n", "")]
-    [InlineData("declare -n r=arr; declare +n r[0]; declare -p r; declare -p arr 2>/dev/null || :",
+    [BothExecutionModes("declare -n r=arr; declare +n r[0]; declare -p r; declare -p arr 2>/dev/null || :",
         "declare -- r=\"arr\"\n", "")]
-    [InlineData("arr=seed; f() { local arr=inner; declare -g arr[0]; declare -p arr; }; f; declare -p arr",
+    [BothExecutionModes("arr=seed; f() { local arr=inner; declare -g arr[0]; declare -p arr; }; f; declare -p arr",
         "declare -- arr=\"inner\"\ndeclare -a arr=([0]=\"seed\")\n", "")]
-    [InlineData("arr=seed; declare -n r='arr[0]'; declare -g r[1]; printf '<%s>\\n' \"$?\"; declare -p r arr",
+    [BothExecutionModes("arr=seed; declare -n r='arr[0]'; declare -g r[1]; printf '<%s>\\n' \"$?\"; declare -p r arr",
         "<1>\ndeclare -n r=\"arr[0]\"\ndeclare -- arr=\"seed\"\n",
         "line 1: declare: `arr[0][1]': not a valid identifier\n")]
-    [InlineData("declare -n r=s s=r; declare r[0]; declare -p r s",
+    [BothExecutionModes("declare -n r=s s=r; declare r[0]; declare -p r s",
         "declare -a r\ndeclare -n s=\"r\"\n", "line 1: warning: r: circular name reference\n")]
-    [InlineData("arr=seed; declare -an arr[0]; printf '<%s>\\n' \"$?\"; declare -p arr",
+    [BothExecutionModes("arr=seed; declare -an arr[0]; printf '<%s>\\n' \"$?\"; declare -p arr",
         "<1>\ndeclare -- arr=\"seed\"\n", "line 1: declare: arr[0]: reference variable cannot be an array\n")]
-    public Task NameOnlyDeclarationSelectorsPublishTheSelectedArray(string body, string output, string error) =>
-        AssertDeclarationAsync(body + "\n", output, error);
+    public Task NameOnlyDeclarationSelectorsPublishTheSelectedArray(bool prepared, string body, string output, string error) =>
+        AssertDeclarationAsync(prepared, body + "\n", output, error);
 
     [Theory]
-    [InlineData("declare +a arr[2]; printf '<%s>\\n' \"$?\"; declare -p arr",
+    [BothExecutionModes("declare +a arr[2]; printf '<%s>\\n' \"$?\"; declare -p arr",
         "<1>\ndeclare -a arr\n", "line 1: declare: arr: cannot destroy array variables in this way\n")]
-    [InlineData("readonly arr=seed; typeset +a arr[2]; printf '<%s>\\n' \"$?\"; declare -p arr",
+    [BothExecutionModes("readonly arr=seed; typeset +a arr[2]; printf '<%s>\\n' \"$?\"; declare -p arr",
         "<0>\ndeclare -r arr=\"\"\n", "")]
-    [InlineData("arr=seed; i=4; declare +a 'arr[i++]'; printf '<%s:%s>\\n' \"$?\" \"$i\"; declare -p arr",
+    [BothExecutionModes("arr=seed; i=4; declare +a 'arr[i++]'; printf '<%s:%s>\\n' \"$?\" \"$i\"; declare -p arr",
         "<0:4>\ndeclare -- arr=\"\"\n", "")]
-    [InlineData("arr=seed; i=4; declare +a \"arr[$((i++))]\"; printf '<%s:%s>\\n' \"$?\" \"$i\"; declare -p arr",
+    [BothExecutionModes("arr=seed; i=4; declare +a \"arr[$((i++))]\"; printf '<%s:%s>\\n' \"$?\" \"$i\"; declare -p arr",
         "<0:5>\ndeclare -- arr=\"\"\n", "")]
-    [InlineData("i=3; declare +a 'arr[i++]=value'; printf '<%s:%s>\\n' \"$?\" \"$i\"; declare -p arr",
+    [BothExecutionModes("i=3; declare +a 'arr[i++]=value'; printf '<%s:%s>\\n' \"$?\" \"$i\"; declare -p arr",
         "<1:3>\ndeclare -a arr=()\n", "line 1: declare: arr: cannot destroy array variables in this way\n")]
-    [InlineData("declare -i arr=7; declare +a 'arr[2]=5'; printf '<%s>\\n' \"$?\"; declare -p arr",
+    [BothExecutionModes("declare -i arr=7; declare +a 'arr[2]=5'; printf '<%s>\\n' \"$?\"; declare -p arr",
         "<0>\ndeclare -ai arr=([0]=\"\" [2]=\"5\")\n", "")]
-    [InlineData("target=([3]=seed); declare -n arr=target; declare +a arr[2]; printf '<%s>\\n' \"$?\"; declare -p arr target",
+    [BothExecutionModes("target=([3]=seed); declare -n arr=target; declare +a arr[2]; printf '<%s>\\n' \"$?\"; declare -p arr target",
         "<1>\ndeclare -n arr=\"target\"\ndeclare -a target=([3]=\"seed\")\n", "line 1: declare: arr: cannot destroy array variables in this way\n")]
-    [InlineData("declare -n arr=target; declare +a arr[2]; printf '<%s>\\n' \"$?\"; declare -p arr target",
+    [BothExecutionModes("declare -n arr=target; declare +a arr[2]; printf '<%s>\\n' \"$?\"; declare -p arr target",
         "<1>\ndeclare -n arr=\"target\"\ndeclare -a target\n", "line 1: declare: target: cannot destroy array variables in this way\n")]
-    [InlineData("target=([3]=seed); declare -n arr='target[3]'; declare +a arr[2]; printf '<%s>\\n' \"$?\"; declare -p arr target",
+    [BothExecutionModes("target=([3]=seed); declare -n arr='target[3]'; declare +a arr[2]; printf '<%s>\\n' \"$?\"; declare -p arr target",
         "<1>\ndeclare -n arr=\"target[3]\"\ndeclare -a target=([3]=\"seed\")\n", "line 1: declare: `target[3][2]': not a valid identifier\n")]
-    [InlineData("arr=seed; f(){ local arr=near; declare -g +a 'arr[2]=new'; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
+    [BothExecutionModes("arr=seed; f(){ local arr=near; declare -g +a 'arr[2]=new'; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
         "<0>\ndeclare -a arr=([0]=\"near\" [2]=\"new\")\ndeclare -- arr=\"\"\n", "")]
-    [InlineData("arr=outer; f(){ local arr=old; local +a arr[2]; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
+    [BothExecutionModes("arr=outer; f(){ local arr=old; local +a arr[2]; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
         "<1>\ndeclare -a arr=()\ndeclare -- arr=\"outer\"\n", "line 1: local: arr: cannot destroy array variables in this way\n")]
-    [InlineData("arr=seed; declare +A arr[2]; printf '<%s>\\n' \"$?\"; declare -p arr",
+    [BothExecutionModes("arr=seed; declare +A arr[2]; printf '<%s>\\n' \"$?\"; declare -p arr",
         "<0>\ndeclare -a arr=([0]=\"seed\")\n", "")]
-    public Task ClearingIndexedAttributeUsesTheSelectedBindingBeforeTheSelector(string body, string output, string error) =>
-        AssertDeclarationAsync(body + "\n", output, error);
+    public Task ClearingIndexedAttributeUsesTheSelectedBindingBeforeTheSelector(bool prepared, string body, string output, string error) =>
+        AssertDeclarationAsync(prepared, body + "\n", output, error);
 
     [Theory]
-    [InlineData(":", "+a", "item[i++]", "declare -a item=()")]
-    [InlineData("item=(old)", "+a -A", "item[i++]", "declare -a item=([0]=\"old\")")]
-    [InlineData("declare -A item=([fixed]=old)", "+A", "item[$(printf reached >&2; printf fixed)]",
+    [BothExecutionModes(":", "+a", "item[i++]", "declare -a item=()")]
+    [BothExecutionModes("item=(old)", "+a -A", "item[i++]", "declare -a item=([0]=\"old\")")]
+    [BothExecutionModes("declare -A item=([fixed]=old)", "+A", "item[$(printf reached >&2; printf fixed)]",
         "declare -A item=([fixed]=\"old\" )")]
     public Task ArrayAttributeRemovalRejectsTheReachedKindBeforeSelection(
-        string setup, string flags, string reference, string expectedDeclaration) =>
-        AssertDeclarationAsync($"""
+        bool prepared, string setup, string flags, string reference, string expectedDeclaration) =>
+        AssertDeclarationAsync(prepared, $"""
             i=0; {setup}; declare -n link='{reference}'
             declare {flags} link=new
             printf '<%s:%s>\n' "$?" "$i"; declare -p item
             """ + "\n", $"<1:0>\n{expectedDeclaration}\n", "line 2: declare: item: cannot destroy array variables in this way\n");
 
     [Theory]
-    [InlineData("+a", true, "declare -- item=\"\"", "new")]
-    [InlineData("+A", true, "declare -a item=([0]=\"old\")", "oldnew")]
-    [InlineData("+A", false, "declare -a item=([0]=\"old\")", "oldnew")]
+    [BothExecutionModes("+a", true, "declare -- item=\"\"", "new")]
+    [BothExecutionModes("+A", true, "declare -a item=([0]=\"old\")", "oldnew")]
+    [BothExecutionModes("+A", false, "declare -a item=([0]=\"old\")", "oldnew")]
     public Task ArrayAttributeRemovalExposesThePreparedBindingToASelector(
-        string flag, bool useNameref, string beforeAppend, string appended)
+        bool prepared, string flag, bool useNameref, string beforeAppend, string appended)
     {
         const string reference = "item[$(declare -p item >during; printf 0)]";
         var target = useNameref ? "link" : $"'{reference}'";
@@ -186,49 +180,50 @@ public sealed class ArrayAssignmentTargetTestsEndToEnd
             declare {flag} {target}+=new
             printf '<%s>\n' "$?"; IFS= read -r earlier <during; printf '%s\n' "$earlier"; declare -p item
             """;
-        return AssertDeclarationAsync(script + "\n", $"<0>\n{beforeAppend}\ndeclare -a item=([0]=\"{appended}\")\n", "");
+        return AssertDeclarationAsync(prepared, script + "\n", $"<0>\n{beforeAppend}\ndeclare -a item=([0]=\"{appended}\")\n", "");
     }
 
     [Theory]
-    [InlineData("+a", 1, "line 2: declare: item: cannot destroy array variables in this way\n")]
-    [InlineData("+A", 0, "")]
-    public Task NameOnlyArrayAttributeRemovalPreparesAnUninitializedBinding(string flag, int status, string error) =>
-        AssertDeclarationAsync($"""
+    [BothExecutionModes("+a", 1, "line 2: declare: item: cannot destroy array variables in this way\n")]
+    [BothExecutionModes("+A", 0, "")]
+    public Task NameOnlyArrayAttributeRemovalPreparesAnUninitializedBinding(bool prepared, string flag, int status, string error) =>
+        AssertDeclarationAsync(prepared, $"""
             i=0; declare -n link='item[i++]'
             declare {flag} link
             printf '<%s:%s>\n' "$?" "$i"; declare -p item
             """ + "\n", $"<{status}:0>\ndeclare -a item\n", error);
 
     [Theory]
-    [InlineData(":", "declare -a +a item", "<1:0>\ndeclare -a item\n",
+    [BothExecutionModes(":", "declare -a +a item", "<1:0>\ndeclare -a item\n",
         "line 2: declare: item: cannot destroy array variables in this way\n")]
-    [InlineData(":", "declare +A -A item", "<1:0>\ndeclare -A item\n",
+    [BothExecutionModes(":", "declare +A -A item", "<1:0>\ndeclare -A item\n",
         "line 2: declare: item: cannot destroy array variables in this way\n")]
-    [InlineData(":", "declare +a -a item=new", "<1:0>\ndeclare -a item=()\n",
+    [BothExecutionModes(":", "declare +a -a item=new", "<1:0>\ndeclare -a item=()\n",
         "line 2: declare: item: cannot destroy array variables in this way\n")]
-    [InlineData("readonly item=old", "declare +a -a item", "<0:0>\ndeclare -r item=\"\"\n", "")]
-    [InlineData("item=old", "declare -a +a item+=new", "<0:0>\ndeclare -a item=([0]=\"new\")\n", "")]
-    [InlineData("item=old", "declare -a +a item='(new)'", "<0:0>\ndeclare -- item=\"\"\n", "")]
-    [InlineData("item=old", "declare -a +a item=(new)", "<1:0>\ndeclare -a item=([0]=\"new\")\n",
+    [BothExecutionModes("readonly item=old", "declare +a -a item", "<0:0>\ndeclare -r item=\"\"\n", "")]
+    [BothExecutionModes("item=old", "declare -a +a item+=new", "<0:0>\ndeclare -a item=([0]=\"new\")\n", "")]
+    [BothExecutionModes("item=old", "declare -a +a item='(new)'", "<0:0>\ndeclare -- item=\"\"\n", "")]
+    [BothExecutionModes("item=old", "declare -a +a item=(new)", "<1:0>\ndeclare -a item=([0]=\"new\")\n",
         "line 2: declare: item: cannot destroy array variables in this way\n")]
-    [InlineData("declare -A item=([fixed]=old)", "declare -a +a 'item[i++]=new'",
+    [BothExecutionModes("declare -A item=([fixed]=old)", "declare -a +a 'item[i++]=new'",
         "<1:0>\ndeclare -A item=([fixed]=\"old\" )\n", "line 2: declare: item: cannot convert associative to indexed array\n")]
-    [InlineData("declare -A item=([fixed]=old); declare -n link=item", "declare +a -a link",
+    [BothExecutionModes("declare -A item=([fixed]=old); declare -n link=item", "declare +a -a link",
         "<1:0>\ndeclare -A item=([fixed]=\"old\" )\n", "line 2: declare: link: cannot convert associative to indexed array\n")]
-    [InlineData("declare -n link='item[i++]'", "declare -a +a link=new", "<1:0>\ndeclare -a item=()\n",
+    [BothExecutionModes("declare -n link='item[i++]'", "declare -a +a link=new", "<1:0>\ndeclare -a item=()\n",
         "line 2: declare: item: cannot destroy array variables in this way\n")]
-    [InlineData("declare -n item", "declare +A -A item=next", "<1:0>\ndeclare -A item=()\n",
+    [BothExecutionModes("declare -n item", "declare +A -A item=next", "<1:0>\ndeclare -A item=()\n",
         "line 2: declare: item: cannot destroy array variables in this way\n")]
-    [InlineData("item=(old)", "item=temporary command declare -a +a item+=new",
+    [BothExecutionModes("item=(old)", "item=temporary command declare -a +a item+=new",
         "<0:0>\ndeclare -a item=([0]=\"oldnew\")\n", "")]
     public Task MixedArrayAttributesPrepareTheBindingBeforeRemovingTheRequestedKind(
-        string setup, string command, string output, string error) =>
-        AssertDeclarationAsync("i=0; " + setup + "\n" + command
+        bool prepared, string setup, string command, string output, string error) =>
+        AssertDeclarationAsync(prepared, "i=0; " + setup + "\n" + command
             + "\nprintf '<%s:%s>\\n' \"$?\" \"$i\"; declare -p item; :\n", output, error);
 
-    [Fact]
-    public Task MixedArrayAttributesValidateNamerefsAndContinueAcrossOperands() =>
-        AssertDeclarationAsync("""
+    [Theory]
+    [BothExecutionModes]
+    public Task MixedArrayAttributesValidateNamerefsAndContinueAcrossOperands(bool prepared) =>
+        AssertDeclarationAsync(prepared, """
             item=(old)
             declare -a +a -n item next
             printf '<%s>\n' "$?"
@@ -237,9 +232,10 @@ public sealed class ArrayAssignmentTargetTestsEndToEnd
             "line 2: declare: item: reference variable cannot be an array\n"
             + "line 2: declare: next: cannot destroy array variables in this way\n");
 
-    [Fact]
-    public Task MixedArrayAttributesKeepLocalAndGlobalDeclarationOwners() =>
-        AssertDeclarationAsync("""
+    [Theory]
+    [BothExecutionModes]
+    public Task MixedArrayAttributesKeepLocalAndGlobalDeclarationOwners(bool prepared) =>
+        AssertDeclarationAsync(prepared, """
             declare item
             probe() {
                 local item=inner
@@ -252,166 +248,165 @@ public sealed class ArrayAssignmentTargetTestsEndToEnd
             """ + "\n", "<0>\ndeclare -a item=([0]=\"new\")\n<1>\ndeclare -a item=([0]=\"new\")\ndeclare -- item\n",
             "line 6: local: item: cannot destroy array variables in this way\n");
 
-    [Fact]
-    public Task GlobalAttributeRemovalPreparesItsOwnerBeforeAnActiveElementWrite() =>
-        AssertDeclarationAsync("""
+    [Theory]
+    [BothExecutionModes]
+    public Task GlobalAttributeRemovalPreparesItsOwnerBeforeAnActiveElementWrite(bool prepared) =>
+        AssertDeclarationAsync(prepared, """
             i=1; item=outer; declare -n link='item[i++]'
             f() { local -a item=([1]=inner); declare -g +a link+=new; printf '<%s:%s>\n' "$?" "$i"; declare -p item; }; f
             declare -p item
             """ + "\n", "<0:2>\ndeclare -a item=([1]=\"innernew\")\ndeclare -- item=\"\"\n", "");
 
     [Theory]
-    [InlineData(":", "link=new", "declare -n link=\"item[i++]\"\n")]
-    [InlineData("export item", "+A link+=new", "declare -ax item=([0]=\"new\")\ndeclare -n link=\"item[i++]\"\n")]
-    [InlineData("declare -A item=([0]=old)", "+A link=new", "declare -a item=([0]=\"new\")\ndeclare -n link=\"item[i++]\"\n")]
-    public Task ATemporaryElementBindingCanWriteToAnExistingSavedSlotOnly(string setup, string operand, string bindings) =>
-        AssertDeclarationAsync($"""
+    [BothExecutionModes(":", "link=new", "declare -n link=\"item[i++]\"\n")]
+    [BothExecutionModes("export item", "+A link+=new", "declare -ax item=([0]=\"new\")\ndeclare -n link=\"item[i++]\"\n")]
+    [BothExecutionModes("declare -A item=([0]=old)", "+A link=new", "declare -a item=([0]=\"new\")\ndeclare -n link=\"item[i++]\"\n")]
+    public Task ATemporaryElementBindingCanWriteToAnExistingSavedSlotOnly(bool prepared, string setup, string operand, string bindings) =>
+        AssertDeclarationAsync(prepared, $"""
             i=0; {setup}; declare -n link='item[i++]'
             item=scoped declare {operand}
             printf '<%s:%s>\n' "$?" "$i"; declare -p item link 2>/dev/null; :
             """ + "\n", "<0:1>\n" + bindings, "");
 
-    [Fact]
-    public Task ClearingIndexedAttributeKeepsTheScalarWhenAWriteBecomesReadonly() =>
-        AssertDeclarationAsync("""
+    [Theory]
+    [BothExecutionModes]
+    public Task ClearingIndexedAttributeKeepsTheScalarWhenAWriteBecomesReadonly(bool prepared) =>
+        AssertDeclarationAsync(prepared, """
             i=0; item=old
             declare +a -r 'item[i++]+=new'
             printf '<%s:%s>\n' "$?" "$i"; declare -p item
             """ + "\n", "<0:1>\ndeclare -r item=\"\"\n", "line 2: item: readonly variable\n");
 
     [Theory]
-    [InlineData("declare +n 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr",
+    [BothExecutionModes("declare +n 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr",
         "<1>\ndeclare -a arr=()\n", "line 1: arr[]: bad array subscript\n")]
-    [InlineData("declare -n middle; declare -nr arr=middle; declare +n -i 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr middle",
+    [BothExecutionModes("declare -n middle; declare -nr arr=middle; declare +n -i 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr middle",
         "<1>\ndeclare -ai arr=()\ndeclare -n middle\n", "line 1: arr[]: bad array subscript\n")]
-    [InlineData("dest=seed; declare -n arr=dest; declare +n 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr dest",
+    [BothExecutionModes("dest=seed; declare -n arr=dest; declare +n 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr dest",
         "<1>\ndeclare -n arr=\"dest\"\ndeclare -a dest=([0]=\"seed\")\n", "line 1: arr[]: bad array subscript\n")]
-    [InlineData("declare -nx arr=dest; declare +n -Ai 'arr[]+=new'; printf '<%s>\\n' \"$?\"; declare -p arr dest",
+    [BothExecutionModes("declare -nx arr=dest; declare +n -Ai 'arr[]+=new'; printf '<%s>\\n' \"$?\"; declare -p arr dest",
         "<1>\ndeclare -x arr=\"dest\"\ndeclare -Ai dest=()\n", "line 1: dest[]: bad array subscript\n")]
-    [InlineData("declare -n middle=dest arr=middle; declare +n 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr middle dest",
+    [BothExecutionModes("declare -n middle=dest arr=middle; declare +n 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr middle dest",
         "<1>\ndeclare -n arr=\"middle\"\ndeclare -- middle=\"dest\"\ndeclare -a dest=()\n", "line 1: dest[]: bad array subscript\n")]
-    [InlineData("dest=([2]=seed); declare -n arr='dest[2]'; declare +n 'arr[]+=a b'; printf '<%s>\\n' \"$?\"; declare -p arr dest",
+    [BothExecutionModes("dest=([2]=seed); declare -n arr='dest[2]'; declare +n 'arr[]+=a b'; printf '<%s>\\n' \"$?\"; declare -p arr dest",
         "<1>\ndeclare -n arr=\"dest[2]\"\ndeclare -a dest=([2]=\"seed\")\n",
         "line 1: declare: `dest[2][]+=a b': not a valid identifier\n")]
-    [InlineData("dest=seed; declare -n arr=dest; f(){ local arr=near dest=inner; declare -g +n 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr dest; }; f; declare -p arr dest",
+    [BothExecutionModes("dest=seed; declare -n arr=dest; f(){ local arr=near dest=inner; declare -g +n 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr dest; }; f; declare -p arr dest",
         "<1>\ndeclare -- arr=\"near\"\ndeclare -- dest=\"inner\"\ndeclare -n arr=\"dest\"\ndeclare -a dest=([0]=\"seed\")\n",
         "line 1: arr[]: bad array subscript\n")]
-    [InlineData("dest=seed; declare -nr arr=dest; declare +n 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr dest",
+    [BothExecutionModes("dest=seed; declare -nr arr=dest; declare +n 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr dest",
         "<1>\ndeclare -nr arr=\"dest\"\ndeclare -- dest=\"seed\"\n", "line 1: declare: arr: readonly variable\n")]
-    [InlineData("declare -A dest=([key]=seed); declare -n arr=dest; declare +n -a 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr dest",
+    [BothExecutionModes("declare -A dest=([key]=seed); declare -n arr=dest; declare +n -a 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr dest",
         "<1>\ndeclare -n arr=\"dest\"\ndeclare -A dest=([key]=\"seed\" )\n",
         "line 1: declare: arr: cannot convert associative to indexed array\n")]
-    [InlineData("dest=seed; declare -n arr=dest; declare +A +n 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr dest",
+    [BothExecutionModes("dest=seed; declare -n arr=dest; declare +A +n 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr dest",
         "<1>\ndeclare -n arr=\"dest\"\ndeclare -a dest=([0]=\"seed\")\n", "line 1: arr[]: bad array subscript\n")]
-    [InlineData("dest=seed; declare -n arr=dest; dest=near declare +n 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr dest",
+    [BothExecutionModes("dest=seed; declare -n arr=dest; dest=near declare +n 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr dest",
         "<1>\ndeclare -n arr=\"dest\"\ndeclare -- dest=\"seed\"\n", "line 1: arr[]: bad array subscript\n")]
-    public Task EmptyElementAssignmentsWithNamerefClearPrepareTheReachedBinding(string body, string output, string error) =>
-        AssertDeclarationAsync(body + "\n", output, error);
+    public Task EmptyElementAssignmentsWithNamerefClearPrepareTheReachedBinding(bool prepared, string body, string output, string error) =>
+        AssertDeclarationAsync(prepared, body + "\n", output, error);
 
     [Theory]
-    [InlineData("dest=seed; declare -rn arr=dest; i=3; declare 'arr[i++]=new'; printf '<%s:%s>\\n' \"$?\" \"$i\"; declare -p arr dest",
+    [BothExecutionModes("dest=seed; declare -rn arr=dest; i=3; declare 'arr[i++]=new'; printf '<%s:%s>\\n' \"$?\" \"$i\"; declare -p arr dest",
         "<1:3>\ndeclare -r arr\ndeclare -- dest=\"seed\"\n",
         "line 1: warning: arr: removing nameref attribute\nline 1: declare: arr: readonly variable\n")]
-    [InlineData("dest=seed; declare -rn arr=dest; i=3; declare \"arr[$((i++))]=new\"; printf '<%s:%s>\\n' \"$?\" \"$i\"; declare -p arr dest",
+    [BothExecutionModes("dest=seed; declare -rn arr=dest; i=3; declare \"arr[$((i++))]=new\"; printf '<%s:%s>\\n' \"$?\" \"$i\"; declare -p arr dest",
         "<1:4>\ndeclare -r arr\ndeclare -- dest=\"seed\"\n",
         "line 1: warning: arr: removing nameref attribute\nline 1: declare: arr: readonly variable\n")]
-    [InlineData("dest=seed; declare -rn arr=dest; declare -A 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr dest",
+    [BothExecutionModes("dest=seed; declare -rn arr=dest; declare -A 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr dest",
         "<1>\ndeclare -r arr\ndeclare -- dest=\"seed\"\n",
         "line 1: warning: arr: removing nameref attribute\nline 1: declare: arr: readonly variable\n")]
-    public Task ReadonlyElementAssignmentDropsTheNamerefBeforeReportingFailure(string body, string output, string error) =>
-        AssertDeclarationAsync(body + "\n", output, error);
+    public Task ReadonlyElementAssignmentDropsTheNamerefBeforeReportingFailure(bool prepared, string body, string output, string error) =>
+        AssertDeclarationAsync(prepared, body + "\n", output, error);
 
     [Theory]
-    [InlineData("arr=outer; f(){ local -r arr=old; local 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
+    [BothExecutionModes("arr=outer; f(){ local -r arr=old; local 'arr[]=new'; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
         "<1>\ndeclare -ar arr=()\ndeclare -- arr=\"outer\"\n", "line 1: local: arr: readonly variable\n")]
-    [InlineData("arr=outer; f(){ local -r arr; local -A 'arr[key]=new'; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
+    [BothExecutionModes("arr=outer; f(){ local -r arr; local -A 'arr[key]=new'; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
         "<1>\ndeclare -Ar arr\ndeclare -- arr=\"outer\"\n", "line 1: local: arr: readonly variable\n")]
-    [InlineData("arr=outer; f(){ local -r arr=''; local +a 'arr[2]=new'; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
+    [BothExecutionModes("arr=outer; f(){ local -r arr=''; local +a 'arr[2]=new'; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
         "<1>\ndeclare -ar arr=()\ndeclare -- arr=\"outer\"\n", "line 1: local: arr: readonly variable\n")]
-    [InlineData("arr=outer; f(){ local -rxiu arr=11; local 'arr[2]=new'; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
+    [BothExecutionModes("arr=outer; f(){ local -rxiu arr=11; local 'arr[2]=new'; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
         "<1>\ndeclare -airxu arr=()\ndeclare -- arr=\"outer\"\n", "line 1: local: arr: readonly variable\n")]
-    [InlineData("arr=outer; f(){ local -r arr=old i=4; prefix=temp local 'arr[i++]=new'; printf '<%s:%s>\\n' \"$?\" \"$i\"; declare -p arr; }; f; declare -p arr",
+    [BothExecutionModes("arr=outer; f(){ local -r arr=old i=4; prefix=temp local 'arr[i++]=new'; printf '<%s:%s>\\n' \"$?\" \"$i\"; declare -p arr; }; f; declare -p arr",
         "<1:4>\ndeclare -ar arr=()\ndeclare -- arr=\"outer\"\n", "line 1: local: arr: readonly variable\n")]
-    [InlineData("arr=outer; f(){ local -r arr=old; i=4; local \"arr[$((i++))]=$((i++))\"; printf '<%s:%s>\\n' \"$?\" \"$i\"; declare -p arr; }; f; declare -p arr",
+    [BothExecutionModes("arr=outer; f(){ local -r arr=old; i=4; local \"arr[$((i++))]=$((i++))\"; printf '<%s:%s>\\n' \"$?\" \"$i\"; declare -p arr; }; f; declare -p arr",
         "<1:6>\ndeclare -ar arr=()\ndeclare -- arr=\"outer\"\n", "line 1: local: arr: readonly variable\n")]
-    [InlineData("arr=outer; f(){ local -ar arr=([2]=old); local -A 'arr[key]=new'; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
+    [BothExecutionModes("arr=outer; f(){ local -ar arr=([2]=old); local -A 'arr[key]=new'; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
         "<1>\ndeclare -ar arr=([2]=\"old\")\ndeclare -- arr=\"outer\"\n", "line 1: local: arr: readonly variable\n")]
-    public Task ReadonlyLocalsPublishTheirArrayTypeBeforeRejectingAnElement(string body, string output, string error) =>
-        AssertDeclarationAsync(body + "\n", output, error);
+    public Task ReadonlyLocalsPublishTheirArrayTypeBeforeRejectingAnElement(bool prepared, string body, string output, string error) =>
+        AssertDeclarationAsync(prepared, body + "\n", output, error);
 
     [Theory]
-    [InlineData("arr=global; g(){ local arr; printf '<%s>\\n' \"$?\"; declare -p arr; }; f(){ local -r arr=outer; g; declare -p arr; }; f; declare -p arr",
+    [BothExecutionModes("arr=global; g(){ local arr; printf '<%s>\\n' \"$?\"; declare -p arr; }; f(){ local -r arr=outer; g; declare -p arr; }; f; declare -p arr",
         "<0>\ndeclare -- arr\ndeclare -r arr=\"outer\"\ndeclare -- arr=\"global\"\n", "")]
-    [InlineData("arr=global; g(){ local 'arr[2]=new'; printf '<%s>\\n' \"$?\"; declare -p arr; }; f(){ local -r arr=outer; mid; declare -p arr; }; mid(){ g; }; f; declare -p arr",
+    [BothExecutionModes("arr=global; g(){ local 'arr[2]=new'; printf '<%s>\\n' \"$?\"; declare -p arr; }; f(){ local -r arr=outer; mid; declare -p arr; }; mid(){ g; }; f; declare -p arr",
         "<0>\ndeclare -a arr=([2]=\"new\")\ndeclare -r arr=\"outer\"\ndeclare -- arr=\"global\"\n", "")]
-    [InlineData("arr=global; g(){ local arr=(inner); printf '<%s>\\n' \"$?\"; declare -p arr; }; f(){ local -r arr=outer; g; declare -p arr; }; f; declare -p arr",
+    [BothExecutionModes("arr=global; g(){ local arr=(inner); printf '<%s>\\n' \"$?\"; declare -p arr; }; f(){ local -r arr=outer; g; declare -p arr; }; f; declare -p arr",
         "<0>\ndeclare -a arr=([0]=\"inner\")\ndeclare -r arr=\"outer\"\ndeclare -- arr=\"global\"\n", "")]
-    [InlineData("readonly arr=global; f(){ local 'arr[2]=new'; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
+    [BothExecutionModes("readonly arr=global; f(){ local 'arr[2]=new'; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
         "<1>\ndeclare -r arr=\"global\"\ndeclare -r arr=\"global\"\n", "line 1: local: arr: readonly variable\n")]
-    [InlineData("arr=global; g(){ local -I arr; printf '<%s>\\n' \"$?\"; declare -p arr; }; f(){ local -r arr=outer; g; declare -p arr; }; f; declare -p arr",
+    [BothExecutionModes("arr=global; g(){ local -I arr; printf '<%s>\\n' \"$?\"; declare -p arr; }; f(){ local -r arr=outer; g; declare -p arr; }; f; declare -p arr",
         "<0>\ndeclare -r arr=\"outer\"\ndeclare -r arr=\"outer\"\ndeclare -- arr=\"global\"\n", "")]
-    [InlineData("arr=global; g(){ local -Iu 'arr[2]=new'; printf '<%s>\\n' \"$?\"; declare -p arr; }; f(){ local -r arr=outer; g; declare -p arr; }; f; declare -p arr",
+    [BothExecutionModes("arr=global; g(){ local -Iu 'arr[2]=new'; printf '<%s>\\n' \"$?\"; declare -p arr; }; f(){ local -r arr=outer; g; declare -p arr; }; f; declare -p arr",
         "<1>\ndeclare -ar arr=()\ndeclare -r arr=\"outer\"\ndeclare -- arr=\"global\"\n", "line 1: local: arr: readonly variable\n")]
-    [InlineData("arr=global; g(){ local -I +r arr; printf '<%s>\\n' \"$?\"; declare -p arr; }; f(){ local -r arr=outer; g; declare -p arr; }; f; declare -p arr",
+    [BothExecutionModes("arr=global; g(){ local -I +r arr; printf '<%s>\\n' \"$?\"; declare -p arr; }; f(){ local -r arr=outer; g; declare -p arr; }; f; declare -p arr",
         "<1>\ndeclare -r arr=\"outer\"\ndeclare -r arr=\"outer\"\ndeclare -- arr=\"global\"\n", "line 1: local: arr: readonly variable\n")]
-    [InlineData("arr=global; g(){ local -I arr=(inner); printf '<inside>'; }; f(){ local -r arr=outer; g; printf '<parent>'; }; f\ndeclare -p arr",
+    [BothExecutionModes("arr=global; g(){ local -I arr=(inner); printf '<inside>'; }; f(){ local -r arr=outer; g; printf '<parent>'; }; f\ndeclare -p arr",
         "declare -- arr=\"global\"\n", "line 1: arr: readonly variable\n")]
-    [InlineData("arr=global; g(){ prefix=temp eval \"local 'arr[2]=new'\"; printf '<%s>\\n' \"$?\"; declare -p arr; }; f(){ local -r arr=outer; g; declare -p arr; }; f; declare -p arr",
+    [BothExecutionModes("arr=global; g(){ prefix=temp eval \"local 'arr[2]=new'\"; printf '<%s>\\n' \"$?\"; declare -p arr; }; f(){ local -r arr=outer; g; declare -p arr; }; f; declare -p arr",
         "<0>\ndeclare -a arr=([2]=\"new\")\ndeclare -r arr=\"outer\"\ndeclare -- arr=\"global\"\n", "")]
-    public Task NestedLocalDeclarationsSelectTheirOwnReadonlyState(string body, string output, string error) =>
-        AssertDeclarationAsync(body + "\n", output, error);
+    public Task NestedLocalDeclarationsSelectTheirOwnReadonlyState(bool prepared, string body, string output, string error) =>
+        AssertDeclarationAsync(prepared, body + "\n", output, error);
 
     [Theory]
-    [InlineData("arr=old; declare -n arr[2]=target; printf '<%s>\\n' \"$?\"; declare -p arr",
+    [BothExecutionModes("arr=old; declare -n arr[2]=target; printf '<%s>\\n' \"$?\"; declare -p arr",
         "<1>\ndeclare -- arr=\"old\"\n", "line 1: declare: arr[2]: reference variable cannot be an array\n")]
-    [InlineData("i=0; typeset -n 'arr[i++]=target'; printf '<%s:%s>' \"$?\" \"$i\"",
+    [BothExecutionModes("i=0; typeset -n 'arr[i++]=target'; printf '<%s:%s>' \"$?\" \"$i\"",
         "<1:0>", "line 1: typeset: arr[i++]: reference variable cannot be an array\n")]
-    [InlineData("i=0; declare -an arr[$((i++))]=target; printf '<%s:%s>' \"$?\" \"$i\"",
+    [BothExecutionModes("i=0; declare -an arr[$((i++))]=target; printf '<%s:%s>' \"$?\" \"$i\"",
         "<1:1>", "line 1: declare: arr[0]: reference variable cannot be an array\n")]
-    [InlineData("f() { local arr=old; local -n arr[0]+=target; printf '<%s>\\n' \"$?\"; declare -p arr; }; f",
+    [BothExecutionModes("f() { local arr=old; local -n arr[0]+=target; printf '<%s>\\n' \"$?\"; declare -p arr; }; f",
         "<1>\ndeclare -- arr=\"old\"\n", "line 1: local: arr[0]: reference variable cannot be an array\n")]
-    public Task NamerefElementInitializersRejectTheSelectedName(string body, string output, string error) =>
-        AssertDeclarationAsync(body + "\n", output, error);
+    public Task NamerefElementInitializersRejectTheSelectedName(bool prepared, string body, string output, string error) =>
+        AssertDeclarationAsync(prepared, body + "\n", output, error);
 
     [Theory]
-    [InlineData("declare -n arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr",
+    [BothExecutionModes("declare -n arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr",
         "<1>\ndeclare -a arr=()\n", "line 1: arr[]: bad array subscript\n")]
-    [InlineData("arr=old; declare -n 'arr[]=two words'; printf '<%s>\\n' \"$?\"; declare -p arr",
+    [BothExecutionModes("arr=old; declare -n 'arr[]=two words'; printf '<%s>\\n' \"$?\"; declare -p arr",
         "<1>\ndeclare -- arr=\"old\"\n", "line 1: declare: `two words': invalid variable name for name reference\n")]
-    [InlineData("declare arr; declare -n arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr",
+    [BothExecutionModes("declare arr; declare -n arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr",
         "<1>\ndeclare -a arr\n", "line 1: arr[]: bad array subscript\n")]
-    [InlineData("declare -i arr=3; declare -nx arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr",
+    [BothExecutionModes("declare -i arr=3; declare -nx arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr",
         "<1>\ndeclare -ax arr=([0]=\"3\")\n", "line 1: arr[]: bad array subscript\n")]
-    [InlineData("dest=old; declare -n arr=dest; declare -nA arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr dest",
+    [BothExecutionModes("dest=old; declare -n arr=dest; declare -nA arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr dest",
         "<1>\ndeclare -A arr=([0]=\"dest\" )\ndeclare -- dest=\"old\"\n", "line 1: arr[]: bad array subscript\n")]
-    [InlineData("arr=(old); declare -nA arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr",
+    [BothExecutionModes("arr=(old); declare -nA arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr",
         "<1>\ndeclare -a arr=([0]=\"old\")\n", "line 1: declare: arr: reference variable cannot be an array\n")]
-    [InlineData("arr=outer; f() { local arr=old; local -nr arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
+    [BothExecutionModes("arr=outer; f() { local arr=old; local -nr arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
         "<1>\ndeclare -a arr=()\ndeclare -- arr=\"outer\"\n", "line 1: local: arr: reference variable cannot be an array\n")]
-    [InlineData("arr=outer; f() { local arr=inner; declare -gn arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
+    [BothExecutionModes("arr=outer; f() { local arr=inner; declare -gn arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr; }; f; declare -p arr",
         "<1>\ndeclare -- arr=\"inner\"\ndeclare -a arr=([0]=\"outer\")\n", "line 1: arr[]: bad array subscript\n")]
-    [InlineData("arr=old; arr=prefix declare -n arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr",
+    [BothExecutionModes("arr=old; arr=prefix declare -n arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr",
         "<1>\ndeclare -- arr=\"old\"\n", "line 1: arr[]: bad array subscript\n")]
-    [InlineData("declare -Ai arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr",
+    [BothExecutionModes("declare -Ai arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr",
         "<1>\ndeclare -Ai arr=()\n", "line 1: arr[]: bad array subscript\n")]
-    [InlineData("dest=old; declare -n arr=dest; declare arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr dest",
+    [BothExecutionModes("dest=old; declare -n arr=dest; declare arr[]=target; printf '<%s>\\n' \"$?\"; declare -p arr dest",
         "<1>\ndeclare -a arr=()\ndeclare -- dest=\"old\"\n", "line 1: warning: arr: removing nameref attribute\nline 1: arr[]: bad array subscript\n")]
-    public Task EmptyDeclarationAssignmentsPublishBeforeRejectingTheSelector(string body, string output, string error) =>
-        AssertDeclarationAsync(body + "\n", output, error);
+    public Task EmptyDeclarationAssignmentsPublishBeforeRejectingTheSelector(bool prepared, string body, string output, string error) =>
+        AssertDeclarationAsync(prepared, body + "\n", output, error);
 
-    private static async Task AssertDeclarationAsync(string script, string output, string error)
+    private static async Task AssertDeclarationAsync(bool prepared, string script, string output, string error)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal(error, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(error, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]
@@ -461,28 +456,25 @@ public sealed class ArrayAssignmentTargetTestsEndToEnd
     }
 
     [Theory]
-    [InlineData("arr[1/0]=bad", "[1:1]declare -a arr=([7]=\"old\")\n", 4)]
-    [InlineData("arr=([1/0]=bad [2]=later)", "[1:1]declare -a arr=()\n", 4)]
-    [InlineData("arr=([1]=early [1/0]=bad [2]=later)", "[1:1]declare -a arr=([1]=\"early\")\n", 4)]
-    [InlineData("arr+=([8]=early [1/0]=bad [9]=later)", "[1:1]declare -a arr=([7]=\"old\" [8]=\"early\")\n", 4)]
-    [InlineData("f", "[1:7 0]declare -a arr=([7]=\"old\")\n", 2)]
+    [BothExecutionModes("arr[1/0]=bad", "[1:1]declare -a arr=([7]=\"old\")\n", 4)]
+    [BothExecutionModes("arr=([1/0]=bad [2]=later)", "[1:1]declare -a arr=()\n", 4)]
+    [BothExecutionModes("arr=([1]=early [1/0]=bad [2]=later)", "[1:1]declare -a arr=([1]=\"early\")\n", 4)]
+    [BothExecutionModes("arr+=([8]=early [1/0]=bad [9]=later)", "[1:1]declare -a arr=([7]=\"old\" [8]=\"early\")\n", 4)]
+    [BothExecutionModes("f", "[1:7 0]declare -a arr=([7]=\"old\")\n", 2)]
     public async Task InvalidNumericIndexPublishesStatusInTheReachedScopeAndKeepsCompletedWrites(
-        string assignment, string expectedOutput, int line)
+        bool prepared, string assignment, string expectedOutput, int line)
     {
         var script = "declare -a arr=([7]=old)\nf() { local -a PIPESTATUS=(4 5); arr[1/0]=bad; }\n(exit 7) | true\n" + assignment
             + "; printf skipped\nprintf '[%s:%s]' \"$?\" \"${PIPESTATUS[*]}\"; declare -p arr";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var exitCode = prepared
-                ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var exitCode = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, exitCode);
-            Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
-            Assert.Equal($"line {line}: 1/0: division by 0 (error token is \"0\")\n", host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, exitCode);
+        Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
+        Assert.Equal($"line {line}: 1/0: division by 0 (error token is \"0\")\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]

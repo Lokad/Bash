@@ -7,8 +7,9 @@ namespace Lokad.Bash.Tests.EndToEnd;
 
 public sealed class CompoundArrayAssignmentTestsEndToEnd
 {
-    [Fact]
-    public Task GlobalCompoundDeclarationConvertsTheGlobalAndPreservesQuotedValues()
+    [Theory]
+    [BothExecutionModes]
+    public Task GlobalCompoundDeclarationConvertsTheGlobalAndPreservesQuotedValues(bool prepared)
     {
         const string script = """
             declare -A a=([key]=old)
@@ -21,14 +22,14 @@ public sealed class CompoundArrayAssignmentTestsEndToEnd
             f
             declare -p a
             """;
-        return AssertBothEntryPointsAsync(script, 0,
+        return AssertAssignmentAsync(prepared, script, 0,
             "local=<local>\ndeclare -a a=([0]=\"'first'\" [1]=\"'second'\" [2]=\"'two words'\")\n", "");
     }
 
     [Theory]
-    [InlineData("", "")]
-    [InlineData(" [0]=zero", "zero")]
-    public Task AppendingDuringGlobalConversionKeepsTheLogicalZeroSlot(string zeroBinding, string zero)
+    [BothExecutionModes("", "")]
+    [BothExecutionModes(" [0]=zero", "zero")]
+    public Task AppendingDuringGlobalConversionKeepsTheLogicalZeroSlot(bool prepared, string zeroBinding, string zero)
     {
         var script = $"declare -A a=([key]=old{zeroBinding})\n" + """
             f() { declare -g a+=(new 'two words'); }
@@ -36,11 +37,12 @@ public sealed class CompoundArrayAssignmentTestsEndToEnd
             printf '<%s>' "${!a[@]}"
             printf '<%s>' "${a[@]}"
             """;
-        return AssertBothEntryPointsAsync(script, 0, $"<0><1><2><{zero}><'new'><'two words'>", "");
+        return AssertAssignmentAsync(prepared, script, 0, $"<0><1><2><{zero}><'new'><'two words'>", "");
     }
 
-    [Fact]
-    public Task GlobalConversionKeepsEarlierIndexedWritesWhenAQuotedSelectorFails()
+    [Theory]
+    [BothExecutionModes]
+    public Task GlobalConversionKeepsEarlierIndexedWritesWhenAQuotedSelectorFails(bool prepared)
     {
         const string script = """
             declare -A a=([key]=old)
@@ -50,12 +52,13 @@ public sealed class CompoundArrayAssignmentTestsEndToEnd
             printf '<%s><%s>\n' "$?" "$i"
             declare -p a
             """;
-        return AssertBothEntryPointsAsync(script, 0, "<1><0>\ndeclare -a a=([0]=\"'first'\")\n",
+        return AssertAssignmentAsync(prepared, script, 0, "<1><0>\ndeclare -a a=([0]=\"'first'\")\n",
             "line 3: 'i++': syntax error: operand expected (error token is \"'i++'\")\n");
     }
 
-    [Fact]
-    public Task InferredAssociativeDeclarationGroupsTheSurvivingExpandedFields()
+    [Theory]
+    [BothExecutionModes]
+    public Task InferredAssociativeDeclarationGroupsTheSurvivingExpandedFields(bool prepared)
     {
         const string script = """
             declare -A a
@@ -65,26 +68,26 @@ public sealed class CompoundArrayAssignmentTestsEndToEnd
             declare a=($missing [key]=ready)
             printf '<%s>' "${a[key]-missing}"
             """;
-        return AssertBothEntryPointsAsync(script, 0, "<value><ready>", "");
+        return AssertAssignmentAsync(prepared, script, 0, "<value><ready>", "");
     }
 
     [Theory]
-    [InlineData("declare -ai a=(\n[1]=1/0\n)", "")]
-    [InlineData("declare -Ai 'a=([first]=2 [bad]=1/0)'", "")]
-    [InlineData("f(){ local -Ai a=([bad]=1/0); }; f", "")]
-    [InlineData("declare -i scalar=1/0", "declare: ")]
-    public Task IntegerInitializerDiagnosticsUseTheReachedArithmeticOperand(string body, string prefix)
+    [BothExecutionModes("declare -ai a=(\n[1]=1/0\n)", "")]
+    [BothExecutionModes("declare -Ai 'a=([first]=2 [bad]=1/0)'", "")]
+    [BothExecutionModes("f(){ local -Ai a=([bad]=1/0); }; f", "")]
+    [BothExecutionModes("declare -i scalar=1/0", "declare: ")]
+    public Task IntegerInitializerDiagnosticsUseTheReachedArithmeticOperand(bool prepared, string body, string prefix)
     {
-        return AssertBothEntryPointsAsync(body + "\nprintf '<%s>' \"$?\"\n", 0, "<1>",
+        return AssertAssignmentAsync(prepared, body + "\nprintf '<%s>' \"$?\"\n", 0, "<1>",
             "line 1: " + prefix + "1/0: division by 0 (error token is \"0\")\n");
     }
 
     [Theory]
-    [InlineData("a=", "old", "")]
-    [InlineData("a+=", "first", "")]
-    [InlineData("declare -A a=", "old", "skiplate")]
-    [InlineData("declare -A a+=", "first", "skiplate")]
-    public Task EmptyAssociativeKeysPreserveTheReachedInitializerPhase(string command, string first, string laterEffects)
+    [BothExecutionModes("a=", "old", "")]
+    [BothExecutionModes("a+=", "first", "")]
+    [BothExecutionModes("declare -A a=", "old", "skiplate")]
+    [BothExecutionModes("declare -A a+=", "first", "skiplate")]
+    public Task EmptyAssociativeKeysPreserveTheReachedInitializerPhase(bool prepared, string command, string first, string laterEffects)
     {
         const string items = """([one]=first ['']=$(printf skip >&2; printf rejected) [later]=$(printf late >&2; printf last))""";
         var script = """
@@ -93,104 +96,105 @@ public sealed class CompoundArrayAssignmentTestsEndToEnd
             set -e
             """ + "\n" + command + items + "\nprintf skipped\n";
         var item = laterEffects.Length == 0 ? "['']=$(printf skip 1>&2; printf rejected)" : "['']='rejected'";
-        return AssertBothEntryPointsAsync(script, 1, $"<1|{first}|>", laterEffects + $"line 4: {item}: bad array subscript\n");
+        return AssertAssignmentAsync(prepared, script, 1, $"<1|{first}|>", laterEffects + $"line 4: {item}: bad array subscript\n");
     }
 
-    [Fact]
-    public Task AssociativeEmptyPairSkipsItsValueAndExpandsTheNextPair()
+    [Theory]
+    [BothExecutionModes]
+    public Task AssociativeEmptyPairSkipsItsValueAndExpandsTheNextPair(bool prepared)
     {
         const string script = """
             declare -A a; empty=
             a=("$empty" "$(printf forbidden >&2)" later "$(printf next >&2; printf value)")
             printf "<%s|%s>" "$?" "${a[later]-}"
             """;
-        return AssertBothEntryPointsAsync(script, 0, "<0|value>", "line 2: \"$empty\": bad array subscript\nnext");
+        return AssertAssignmentAsync(prepared, script, 0, "<0|value>", "line 2: \"$empty\": bad array subscript\nnext");
     }
 
     [Theory]
-    [InlineData("a=", "oldtwo", "old")]
-    [InlineData("a+=", "oldonetwo", "oldonetwo")]
-    [InlineData("declare -A a+=", "oldonetwo", "old")]
+    [BothExecutionModes("a=", "oldtwo", "old")]
+    [BothExecutionModes("a+=", "oldonetwo", "oldonetwo")]
+    [BothExecutionModes("declare -A a+=", "oldonetwo", "old")]
     public Task AssociativeInitializerExpansionsAndElementAppendsSelectTheirReachedBinding(
-        string command, string first, string later)
+        bool prepared, string command, string first, string later)
     {
         var script = "declare -A a; a=([one]=old)\n" + command + """
             ([one]+=one [one]+=two [later]="${a[one]-}")
             printf "<%s|%s>" "${a[one]-}" "${a[later]-}"
             """;
-        return AssertBothEntryPointsAsync(script, 0, $"<{first}|{later}>", "");
+        return AssertAssignmentAsync(prepared, script, 0, $"<{first}|{later}>", "");
     }
 
     [Theory]
-    [InlineData("a", "5")]
-    [InlineData("declare -Ai a", "4")]
-    public Task AssociativeIntegerAssignmentsRunAtTheirInitializerPhase(string command, string later)
+    [BothExecutionModes("a", "5")]
+    [BothExecutionModes("declare -Ai a", "4")]
+    public Task AssociativeIntegerAssignmentsRunAtTheirInitializerPhase(bool prepared, string command, string later)
     {
         var script = "declare -Ai a; i=4\n" + command + """
             =([one]=i++ [later]="$i")
             printf "<%s|%s|%s>" "${a[one]-}" "${a[later]-}" "$i"
             """;
-        return AssertBothEntryPointsAsync(script, 0, $"<4|{later}|5>", "");
+        return AssertAssignmentAsync(prepared, script, 0, $"<4|{later}|5>", "");
     }
 
     [Theory]
-    [InlineData("sel=-3; value='one two'\na=([1]=keep [$sel]+=\"$value\" next)",
+    [BothExecutionModes("sel=-3; value='one two'\na=([1]=keep [$sel]+=\"$value\" next)",
         "next", "line 2: [-3]+=one two: bad array subscript\n")]
-    [InlineData("a=(\n[-3]=$(printf 'rhs\\n' >&2; printf once)\n ok\n)",
+    [BothExecutionModes("a=(\n[-3]=$(printf 'rhs\\n' >&2; printf once)\n ok\n)",
         "ok", "rhs\nline 4: [-3]=once: bad array subscript\n")]
-    [InlineData("declare -a a=(\n[-3]=plain\n ok\n)",
+    [BothExecutionModes("declare -a a=(\n[-3]=plain\n ok\n)",
         "ok", "line 1: [-3]=plain: bad array subscript\n")]
-    [InlineData("a=(\n[-3]=plain ok\n) \\\n2>log",
+    [BothExecutionModes("a=(\n[-3]=plain ok\n) \\\n2>log",
         "ok", "line 3: [-3]=plain: bad array subscript\n")]
-    [InlineData("a=([4]=old)\na+=([-1]=new ok)", "ok", "")]
+    [BothExecutionModes("a=([4]=old)\na+=([-1]=new ok)", "ok", "")]
     public Task NegativeInitializerIndicesUseTheExpandedItemAndReachedLine(
-        string body, string expectedLastValue, string expectedError)
+        bool prepared, string body, string expectedLastValue, string expectedError)
     {
         var script = body + "\nprintf '<%s><%s>' \"$?\" \"${a[-1]}\"\n";
-        return AssertBothEntryPointsAsync(script, 0, "<0><" + expectedLastValue + ">", expectedError);
+        return AssertAssignmentAsync(prepared, script, 0, "<0><" + expectedLastValue + ">", expectedError);
     }
 
     [Theory]
-    [InlineData("items=([0]=first [-3]=rejected later) && printf unused", 1)]
-    [InlineData("f() { local -a items=([0]=first [-3]=rejected later); }; f && printf unused", 1)]
-    [InlineData("(exit 7) || items=([0]=first [-3]=rejected later)", 7)]
-    public Task NegativeInitializerIndicesUnderErrexitPreserveOnlyEarlierWrites(string body, int status)
+    [BothExecutionModes("items=([0]=first [-3]=rejected later) && printf unused", 1)]
+    [BothExecutionModes("f() { local -a items=([0]=first [-3]=rejected later); }; f && printf unused", 1)]
+    [BothExecutionModes("(exit 7) || items=([0]=first [-3]=rejected later)", 7)]
+    public Task NegativeInitializerIndicesUnderErrexitPreserveOnlyEarlierWrites(bool prepared, string body, int status)
     {
         var script = "trap 'printf \"<%s>[%s]\" \"$?\" \"${items[@]}\"' EXIT\nset -e\n"
             + body + "\nprintf skipped\n";
-        return AssertBothEntryPointsAsync(script, status, $"<{status}>[first]", "line 3: [-3]=rejected: bad array subscript\n");
+        return AssertAssignmentAsync(prepared, script, status, $"<{status}>[first]", "line 3: [-3]=rejected: bad array subscript\n");
     }
 
     [Theory]
-    [InlineData("(exit 7) || a=([@]=bad last) seen=\"$?:${PIPESTATUS[*]}\"", "<0|1:1|last>", "[@]=bad: cannot assign to non-numeric index")]
-    [InlineData("a=([*]=bad \"$(printf last; exit 7)\") seen=\"$?:${PIPESTATUS[*]}\"", "<1|1:1|last>", "[*]=bad: cannot assign to non-numeric index")]
-    [InlineData("a=([@]=bad last) b=$(printf ok; exit 7) seen=$?", "<7|7|last>", "[@]=bad: cannot assign to non-numeric index")]
-    [InlineData("a=([]=$(printf bad; exit 7) last) seen=$?", "<7|7|last>", "[]=bad: bad array subscript")]
-    public Task RejectedInitializerSelectorsUpdateStatusAtTheReachedItem(string body, string output, string diagnostic)
+    [BothExecutionModes("(exit 7) || a=([@]=bad last) seen=\"$?:${PIPESTATUS[*]}\"", "<0|1:1|last>", "[@]=bad: cannot assign to non-numeric index")]
+    [BothExecutionModes("a=([*]=bad \"$(printf last; exit 7)\") seen=\"$?:${PIPESTATUS[*]}\"", "<1|1:1|last>", "[*]=bad: cannot assign to non-numeric index")]
+    [BothExecutionModes("a=([@]=bad last) b=$(printf ok; exit 7) seen=$?", "<7|7|last>", "[@]=bad: cannot assign to non-numeric index")]
+    [BothExecutionModes("a=([]=$(printf bad; exit 7) last) seen=$?", "<7|7|last>", "[]=bad: bad array subscript")]
+    public Task RejectedInitializerSelectorsUpdateStatusAtTheReachedItem(bool prepared, string body, string output, string diagnostic)
     {
         var script = body + "\nprintf '<%s|%s|%s>' \"$?\" \"$seen\" \"${a[-1]}\"\n";
-        return AssertBothEntryPointsAsync(script, 0, output, "line 1: " + diagnostic + "\n");
+        return AssertAssignmentAsync(prepared, script, 0, output, "line 1: " + diagnostic + "\n");
     }
 
     [Theory]
-    [InlineData("(exit 7) || a=([0]=first [@]=bad later)", 1, "[@]=bad: cannot assign to non-numeric index")]
-    [InlineData("(exit 7) || a=([0]=first []=bad later)", 7, "[]=bad: bad array subscript")]
-    [InlineData("declare -a a=([0]=first [*]=bad later) && printf unused", 1, "[*]=bad: cannot assign to non-numeric index")]
-    public Task RejectedInitializerSelectorsStopLaterWritesUnderErrexit(string body, int status, string diagnostic)
+    [BothExecutionModes("(exit 7) || a=([0]=first [@]=bad later)", 1, "[@]=bad: cannot assign to non-numeric index")]
+    [BothExecutionModes("(exit 7) || a=([0]=first []=bad later)", 7, "[]=bad: bad array subscript")]
+    [BothExecutionModes("declare -a a=([0]=first [*]=bad later) && printf unused", 1, "[*]=bad: cannot assign to non-numeric index")]
+    public Task RejectedInitializerSelectorsStopLaterWritesUnderErrexit(bool prepared, string body, int status, string diagnostic)
     {
         var script = "trap 'printf \"<%s>[%s]\" \"$?\" \"${a[@]}\"' EXIT\nset -e\n"
             + body + "\nprintf skipped\n";
-        return AssertBothEntryPointsAsync(script, status, $"<{status}>[first]", "line 3: " + diagnostic + "\n");
+        return AssertAssignmentAsync(prepared, script, status, $"<{status}>[first]", "line 3: " + diagnostic + "\n");
     }
 
     private const string RejectedQuotedKey = "[\"lead$({ cat <<DATA\nbody\nDATA\n}; printf extra)tail\"]";
 
     [Theory]
-    [InlineData("printf 'unit\\n' >&2; values=({earlier} {item} tail) printf unreached", "after:1\n", "unit\nearly\n", "=text tail)")]
-    [InlineData("false && values=({earlier} {item}) printf unreached", "after:1\n", "", "")]
-    [InlineData("f() { values=({earlier} {item}) printf unreached; }\nprintf 'defined\\n'", "defined\nafter:0\n", "", "")]
+    [BothExecutionModes("printf 'unit\\n' >&2; values=({earlier} {item} tail) printf unreached", "after:1\n", "unit\nearly\n", "=text tail)")]
+    [BothExecutionModes("false && values=({earlier} {item}) printf unreached", "after:1\n", "", "")]
+    [BothExecutionModes("f() { values=({earlier} {item}) printf unreached; }\nprintf 'defined\\n'", "defined\nafter:0\n", "", "")]
     public async Task QuotedBracketDiagnosticPrecedesEveryCommandInTheUnit(
-        string form, string output, string effects, string expandedSuffix)
+        bool prepared, string form, string output, string effects, string expandedSuffix)
     {
         const string earlier = "\"$(printf 'early\\n' >&2; printf item)\"";
         var body = form.Replace("{earlier}", earlier).Replace("{item}", RejectedQuotedKey + "=text");
@@ -198,34 +202,36 @@ public sealed class CompoundArrayAssignmentTestsEndToEnd
         if (expandedSuffix.Length != 0)
             error += CaptureRecord(9, expandedSuffix);
 
-        await AssertReadDiagnosticAsync(body, 0, output, error);
+        await AssertReadDiagnosticAsync(prepared, body, 0, output, error);
     }
 
     [Theory]
-    [InlineData("set -e; ", 0, "after:1\n")]
-    [InlineData("set -e\n", 2, "")]
-    public async Task QuotedBracketDiagnosticUsesOptionsAtTheStartOfTheUnit(string prefix, int status, string output)
+    [BothExecutionModes("set -e; ", 0, "after:1\n")]
+    [BothExecutionModes("set -e\n", 2, "")]
+    public async Task QuotedBracketDiagnosticUsesOptionsAtTheStartOfTheUnit(bool prepared, string prefix, int status, string output)
     {
         var body = prefix + "false && values=(" + RejectedQuotedKey + "=text) printf unreached";
         var error = status == 2 ? "command substitution: line 10: syntax error near unexpected token `printf'\n"
             : CaptureRecord(9, "=text");
 
-        await AssertReadDiagnosticAsync(body, status, output, error);
+        await AssertReadDiagnosticAsync(prepared, body, status, output, error);
     }
 
-    [Fact]
-    public async Task DeclarationReaderReportsTheAssignmentHeadBeforeTheCompleteItem()
+    [Theory]
+    [BothExecutionModes]
+    public async Task DeclarationReaderReportsTheAssignmentHeadBeforeTheCompleteItem(bool prepared)
     {
-        await AssertReadDiagnosticAsync("declare -a values=(" + RejectedQuotedKey + "=\"one\ntwo\")", 2, "",
+        await AssertReadDiagnosticAsync(prepared, "declare -a values=(" + RejectedQuotedKey + "=\"one\ntwo\")", 2, "",
             CaptureRecord(9, "=") + CaptureRecord(10, "=\"one")
             + "array assign: line 4: syntax error near unexpected token `printf'\n"
             + "array assign: line 4: ` } printf extra)tail\"]=\"one'\n");
     }
 
-    [Fact]
-    public async Task NestedBracketDiagnosticUsesTheEnclosingReaderLine()
+    [Theory]
+    [BothExecutionModes]
+    public async Task NestedBracketDiagnosticUsesTheEnclosingReaderLine(bool prepared)
     {
-        await AssertReadDiagnosticAsync("value=\"$(values=(" + RejectedQuotedKey + "=text) printf unreached)\"", 2, "",
+        await AssertReadDiagnosticAsync(prepared, "value=\"$(values=(" + RejectedQuotedKey + "=text) printf unreached)\"", 2, "",
             CaptureRecord(9, "=text") + CaptureRecord(9, "=text) printf unreached)\""));
     }
 
@@ -233,34 +239,31 @@ public sealed class CompoundArrayAssignmentTestsEndToEnd
         $"command substitution: line {line}: syntax error near unexpected token `printf'\n"
         + $"command substitution: line {line}: ` }} printf extra)tail\"]{suffix}'\n";
 
-    private static Task AssertReadDiagnosticAsync(string body, int expectedStatus, string output, string error) =>
-        AssertBothEntryPointsAsync("printf 'before\\n'\n" + body + "\nprintf 'after:%s\\n' \"$?\"\n",
+    private static Task AssertReadDiagnosticAsync(bool prepared, string body, int expectedStatus, string output, string error) =>
+        AssertAssignmentAsync(prepared, "printf 'before\\n'\n" + body + "\nprintf 'after:%s\\n' \"$?\"\n",
             expectedStatus, "before\n" + output, error);
 
-    private static async Task AssertBothEntryPointsAsync(string script, int expectedStatus, string output, string error)
+    private static async Task AssertAssignmentAsync(bool prepared, string script, int expectedStatus, string output, string error)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(expectedStatus, status);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal(error, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(expectedStatus, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(error, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("values=(\n{0}\n{1} \"one\ntwo\"\n)", 2, "before\n", "", "array assign: line 4: ", " } printf extra)tail\" \"one")]
-    [InlineData("declare -A values=([first]={0} [next]={1})", 2, "before\n", "", "array assign: line 4: ", " } printf extra)tail\"")]
-    [InlineData("values=({0} {1}) printf unreached", 0, "before\nafter:1\n", "earlier", "command substitution: line 9: ", " } printf extra)tail\")")]
-    [InlineData("declare -a 'values=({1})'", 0, "before\nafter:1\n", "", "command substitution: line 6: ", " } printf extra)tail\"")]
-    [InlineData("false && values=({0} {1})", 0, "before\nafter:1\n", "", "", "")]
-    [InlineData("set -e\nvalues=({1})", 2, "before\n", "", "array assign: line 4: ", "")]
+    [BothExecutionModes("values=(\n{0}\n{1} \"one\ntwo\"\n)", 2, "before\n", "", "array assign: line 4: ", " } printf extra)tail\" \"one")]
+    [BothExecutionModes("declare -A values=([first]={0} [next]={1})", 2, "before\n", "", "array assign: line 4: ", " } printf extra)tail\"")]
+    [BothExecutionModes("values=({0} {1}) printf unreached", 0, "before\nafter:1\n", "earlier", "command substitution: line 9: ", " } printf extra)tail\")")]
+    [BothExecutionModes("declare -a 'values=({1})'", 0, "before\nafter:1\n", "", "command substitution: line 6: ", " } printf extra)tail\"")]
+    [BothExecutionModes("false && values=({0} {1})", 0, "before\nafter:1\n", "", "", "")]
+    [BothExecutionModes("set -e\nvalues=({1})", 2, "before\n", "", "array assign: line 4: ", "")]
     public async Task RejectedCaptureUsesTheReachedInitializerReader(
-        string form, int exitCode, string output, string earlierError, string diagnostic, string displayedLine)
+        bool prepared, string form, int exitCode, string output, string earlierError, string diagnostic, string displayedLine)
     {
         const string earlier = "\"$(printf earlier >&2; printf item)\"";
         const string rejected = "\"$({ cat <<DATA\nbody\nDATA\n}; printf extra)tail\"";
@@ -271,7 +274,7 @@ public sealed class CompoundArrayAssignmentTestsEndToEnd
         if (displayedLine.Length != 0)
             error += diagnostic + "`" + displayedLine + "'\n";
 
-        await AssertBothEntryPointsAsync(script, exitCode, output, error);
+        await AssertAssignmentAsync(prepared, script, exitCode, output, error);
     }
 
     [Fact]

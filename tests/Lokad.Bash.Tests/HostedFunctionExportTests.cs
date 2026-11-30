@@ -114,12 +114,12 @@ public sealed class HostedFunctionExportTests
     }
 
     [Theory]
-    [InlineData("", "", "bash", false)]
-    [InlineData("((1)); ", "", "bash", false)]
-    [InlineData("", " reader", "reader", false)]
-    [InlineData("", "", "bash", true)]
+    [BothExecutionModes("", "", "bash", false)]
+    [BothExecutionModes("((1)); ", "", "bash", false)]
+    [BothExecutionModes("", " reader", "reader", false)]
+    [BothExecutionModes("", "", "bash", true)]
     public async Task ChildSkipsItsTruncatedExportAndRunsWithTheRemainingDefinitions(
-        string beginning, string argumentZero, string reader, bool conditional)
+        bool prepared, string beginning, string argumentZero, string reader, bool conditional)
     {
         var capture = "\"$(" + beginning + "printf seen >&2; printf %s \"${v:-$'a\\0hidden'}\")\"";
         var body = conditional ? "[[ " + capture + " == a ]] && printf live" : "printf %s " + capture;
@@ -131,22 +131,19 @@ public sealed class HostedFunctionExportTests
         byte[] stderr = [.. "bash: f: line 0: unexpected EOF while looking for matching `\"'\n"u8,
             .. conditionDiagnostic, .. "bash: error importing function definition for `f'\n"u8,
             .. Utf8Text.Encode($"{reader}: line 1: f: command not found\n").Span];
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            var result = prepared
-                ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
-                : await host.RunAsync(script, CancellationToken.None);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal("[good][child:127]", host.StandardOutput.TextContent);
-            Assert.Equal(stderr, host.StandardError.Content.ToArray());
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[good][child:127]", host.StandardOutput.TextContent);
+        Assert.Equal(stderr, host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Fact]
@@ -303,61 +300,55 @@ public sealed class HostedFunctionExportTests
     }
 
     [Theory]
-    [InlineData("outer() {\n  f() { printf new; }\n}", "environment: line 1: f: readonly function\n")]
-    [InlineData("outer() {\n  f() { printf new; }\n  f() { printf newer; }\n}",
+    [BothExecutionModes("outer() {\n  f() { printf new; }\n}", "environment: line 1: f: readonly function\n")]
+    [BothExecutionModes("outer() {\n  f() { printf new; }\n  f() { printf newer; }\n}",
         "environment: line 5: f: readonly function\nenvironment: line 5: f: readonly function\n")]
-    [InlineData("outer() {\n  inner() {\n    :\n    f() { printf new; }\n  }\n  inner\n}",
+    [BothExecutionModes("outer() {\n  inner() {\n    :\n    f() { printf new; }\n  }\n  inner\n}",
         "environment: line 4: f: readonly function\n")]
-    [InlineData("outer() {\n  for x in a b; do\n    f() { printf new; }\n  done\n}",
+    [BothExecutionModes("outer() {\n  for x in a b; do\n    f() { printf new; }\n  done\n}",
         "environment: f: readonly function\nenvironment: f: readonly function\n")]
-    [InlineData("outer() {\n  case a in a)\n    f() { printf new; } ;;\n  esac\n}",
+    [BothExecutionModes("outer() {\n  case a in a)\n    f() { printf new; } ;;\n  esac\n}",
         "environment: f: readonly function\n")]
-    [InlineData("outer() {\n  :\n  case a in a)\n    f() { printf new; } ;;\n  esac\n}",
+    [BothExecutionModes("outer() {\n  :\n  case a in a)\n    f() { printf new; } ;;\n  esac\n}",
         "environment: line 1: f: readonly function\n")]
-    [InlineData("outer() {\n  g() { :; }\n  g\n} <missing", "environment: line 1: missing: No such file or directory\n")]
-    [InlineData("outer() {\n  inner() {\n    g() { :; }\n  } <missing\n  inner\n}",
+    [BothExecutionModes("outer() {\n  g() { :; }\n  g\n} <missing", "environment: line 1: missing: No such file or directory\n")]
+    [BothExecutionModes("outer() {\n  inner() {\n    g() { :; }\n  } <missing\n  inner\n}",
         "environment: line 3: missing: No such file or directory\n")]
-    [InlineData("outer() {\n  f() { captured=$(g() { :; }); }\n}", "environment: line 3: f: readonly function\n")]
-    [InlineData("outer() {\n  f() { printf new; }\n} >\"$(h(){ :; }; printf sink)\"",
+    [BothExecutionModes("outer() {\n  f() { captured=$(g() { :; }); }\n}", "environment: line 3: f: readonly function\n")]
+    [BothExecutionModes("outer() {\n  f() { printf new; }\n} >\"$(h(){ :; }; printf sink)\"",
         "environment: line 5: f: readonly function\n")]
-    public async Task ImportedFunctionDiagnosticsUseTheReachedDefinitionReader(string definition, string diagnostic)
+    public async Task ImportedFunctionDiagnosticsUseTheReachedDefinitionReader(bool prepared, string definition, string diagnostic)
     {
         var script = "f() { printf old; }\n" + definition + "\nexport -f f outer\n"
             + "bash -c 'readonly -f f; outer; printf \"|status=%s|\" \"$?\"; f' label\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, exitCode);
-            Assert.Equal("|status=1|old", host.StandardOutput.TextContent);
-            Assert.Equal(diagnostic, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, exitCode);
+        Assert.Equal("|status=1|old", host.StandardOutput.TextContent);
+        Assert.Equal(diagnostic, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("for x in a; do\n  { :; } <missing\ndone", "environment: missing: No such file or directory\n")]
-    [InlineData(":\ncase a in a)\n  { :; } <missing ;;\nesac", "environment: line 1: missing: No such file or directory\n")]
-    [InlineData("case a in a)\n  for x in a; do\n    { :; } <missing\n  done ;;\nesac",
+    [BothExecutionModes("for x in a; do\n  { :; } <missing\ndone", "environment: missing: No such file or directory\n")]
+    [BothExecutionModes(":\ncase a in a)\n  { :; } <missing ;;\nesac", "environment: line 1: missing: No such file or directory\n")]
+    [BothExecutionModes("case a in a)\n  for x in a; do\n    { :; } <missing\n  done ;;\nesac",
         "environment: line 2: missing: No such file or directory\n")]
-    [InlineData("for ((i=0;i<1;i++)); do\n  :\ndone <missing", "environment: missing: No such file or directory\n")]
-    public async Task ImportedCompoundRedirectionUsesTheReachedExecutionLine(string body, string diagnostic)
+    [BothExecutionModes("for ((i=0;i<1;i++)); do\n  :\ndone <missing", "environment: missing: No such file or directory\n")]
+    public async Task ImportedCompoundRedirectionUsesTheReachedExecutionLine(bool prepared, string body, string diagnostic)
     {
         var script = "outer() {\n" + body + "\n  g() { :; }\n}\nexport -f outer\n"
             + "bash -c 'outer; printf \"status=%s\\n\" \"$?\"' label\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, exitCode);
-            Assert.Equal("status=0\n", host.StandardOutput.TextContent);
-            Assert.Equal(diagnostic, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, exitCode);
+        Assert.Equal("status=0\n", host.StandardOutput.TextContent);
+        Assert.Equal(diagnostic, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]
@@ -411,32 +402,29 @@ public sealed class HostedFunctionExportTests
     }
 
     [Theory]
-    [InlineData("''", "f", new byte[] { })]
-    [InlineData("$'\\377'", "f", new byte[] { 0xff })]
-    [InlineData("$'\\377'", "eval f", new byte[] { 0xff })]
-    public async Task RecoveredChildUsesTheReaderNameBytes(string argumentZero, string call, byte[] name)
+    [BothExecutionModes("''", "f", new byte[] { })]
+    [BothExecutionModes("$'\\377'", "f", new byte[] { 0xff })]
+    [BothExecutionModes("$'\\377'", "eval f", new byte[] { 0xff })]
+    public async Task RecoveredChildUsesTheReaderNameBytes(bool prepared, string argumentZero, string call, byte[] name)
     {
         var script = "unset v\nf(){ printf %s \"$(printf %s \"${v:-$'a\\0hidden'}\")\"; }; export -f f\n"
             + "bash -c 'printf \"[zero:%s]\" \"$0\"; " + call + "' " + argumentZero + "; printf '[child:%s]' \"$?\"";
         byte[] stdout = [.. "[zero:"u8, .. name, .. "][child:127]"u8];
         byte[] stderr = [.. "bash: f: line 0: unexpected EOF while looking for matching `\"'\n"u8,
             .. "bash: error importing function definition for `f'\n"u8, .. name, .. ": line 1: f: command not found\n"u8];
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            var result = prepared
-                ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
-                : await host.RunAsync(script, CancellationToken.None);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(stdout, host.StandardOutput.Content.ToArray());
-            Assert.Equal(stderr, host.StandardError.Content.ToArray());
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(stdout, host.StandardOutput.Content.ToArray());
+        Assert.Equal(stderr, host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]

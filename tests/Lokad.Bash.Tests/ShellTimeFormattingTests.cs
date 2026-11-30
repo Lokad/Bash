@@ -86,81 +86,70 @@ public sealed class ShellTimeFormattingTests
     }
 
     [Theory]
-    [InlineData("TIMEFORMAT=%2l\ntime false", 1, "line 2: TIMEFORMAT: `\0': invalid format character\n")]
-    [InlineData("TIMEFORMAT=$'%\\377'\n\ntime false", 1, "line 3: TIMEFORMAT: `ÿ': invalid format character\n")]
-    [InlineData("TIMEFORMAT=%Q\n:\n\n! time", 1, "line 4: TIMEFORMAT: `Q': invalid format character\n")]
-    [InlineData("TIMEFORMAT=%Q\nf(){\n :\n time false\n}\nf", 1, "line 2: TIMEFORMAT: `Q': invalid format character\n")]
-    [InlineData("TIMEFORMAT=%Q\n:\neval '\n :\n time false\n'", 1, "line 8: TIMEFORMAT: `Q': invalid format character\n")]
-    [InlineData("TIMEFORMAT=%Q\nv=$(\n :\n time false\n)", 1, "line 6: TIMEFORMAT: `Q': invalid format character\n")]
-    [InlineData("TIMEFORMAT=%Q\nfor item in suit; do\n case $item in\n (suit) time false ;;\n esac\n time false\ndone", 1,
+    [BothExecutionModes("TIMEFORMAT=%2l\ntime false", 1, "line 2: TIMEFORMAT: `\0': invalid format character\n")]
+    [BothExecutionModes("TIMEFORMAT=$'%\\377'\n\ntime false", 1, "line 3: TIMEFORMAT: `ÿ': invalid format character\n")]
+    [BothExecutionModes("TIMEFORMAT=%Q\n:\n\n! time", 1, "line 4: TIMEFORMAT: `Q': invalid format character\n")]
+    [BothExecutionModes("TIMEFORMAT=%Q\nf(){\n :\n time false\n}\nf", 1, "line 2: TIMEFORMAT: `Q': invalid format character\n")]
+    [BothExecutionModes("TIMEFORMAT=%Q\n:\neval '\n :\n time false\n'", 1, "line 8: TIMEFORMAT: `Q': invalid format character\n")]
+    [BothExecutionModes("TIMEFORMAT=%Q\nv=$(\n :\n time false\n)", 1, "line 6: TIMEFORMAT: `Q': invalid format character\n")]
+    [BothExecutionModes("TIMEFORMAT=%Q\nfor item in suit; do\n case $item in\n (suit) time false ;;\n esac\n time false\ndone", 1,
         "line 3: TIMEFORMAT: `Q': invalid format character\nline 2: TIMEFORMAT: `Q': invalid format character\n")]
-    [InlineData("TIMEFORMAT=%Q\nwhile :; do\n time false\n break\ndone", 0, "line 5: TIMEFORMAT: `Q': invalid format character\n")]
+    [BothExecutionModes("TIMEFORMAT=%Q\nwhile :; do\n time false\n break\ndone", 0, "line 5: TIMEFORMAT: `Q': invalid format character\n")]
     public async Task InvalidTimingFormatsReportTheReachedLineAndPreserveStatus(
-        string commands, int timedStatus, string diagnostic)
+        bool prepared, string commands, int timedStatus, string diagnostic)
     {
         var source = commands + "\nprintf '<%s>' \"$?\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunTimedFixtureAsync(host, source, prepared));
-            Assert.Equal($"<{timedStatus}>", host.GetOutput(FileDescriptor.StdOut));
-            // Latin-1 names the opaque FF byte in the expectation without decoding shell output.
-            Assert.Equal(System.Text.Encoding.Latin1.GetBytes(diagnostic), host.GetOutputBytes(FileDescriptor.StdErr));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunTimedFixtureAsync(host, source, prepared));
+        Assert.Equal($"<{timedStatus}>", host.GetOutput(FileDescriptor.StdOut));
+        // Latin-1 names the opaque FF byte in the expectation without decoding shell output.
+        Assert.Equal(System.Text.Encoding.Latin1.GetBytes(diagnostic), host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("TIMEFORMAT=%Q\ntime (\n :\n false\n) 2>out", "line 5")]
-    [InlineData("TIMEFORMAT=%Q\nsource ./child\n\nf 2>out", "./child: line 2")]
-    public async Task TimingDiagnosticUsesTheActiveRedirectedStream(string commands, string prefix)
+    [BothExecutionModes("TIMEFORMAT=%Q\ntime (\n :\n false\n) 2>out", "line 5")]
+    [BothExecutionModes("TIMEFORMAT=%Q\nsource ./child\n\nf 2>out", "./child: line 2")]
+    public async Task TimingDiagnosticUsesTheActiveRedirectedStream(bool prepared, string commands, string prefix)
     {
         var source = commands + "\nprintf '<%s>' \"$?\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new MockFileSystem();
-            host.AddFile("/child", "\nf(){\n :\n time false\n}\n");
-            Assert.Equal(0, await RunTimedFixtureAsync(host, source, prepared));
-            Assert.Equal("<1>", host.GetOutput(FileDescriptor.StdOut));
-            Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
-            Assert.Equal($"{prefix}: TIMEFORMAT: `Q': invalid format character\n", host.ReadFile("/out"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new MockFileSystem();
+        host.AddFile("/child", "\nf(){\n :\n time false\n}\n");
+        Assert.Equal(0, await RunTimedFixtureAsync(host, source, prepared));
+        Assert.Equal("<1>", host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal($"{prefix}: TIMEFORMAT: `Q': invalid format character\n", host.ReadFile("/out"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task PendingTimingDiagnosticPrecedesTheErrexitAction()
+    [Theory]
+    [BothExecutionModes]
+    public async Task PendingTimingDiagnosticPrecedesTheErrexitAction(bool prepared)
     {
         const string source = "TIMEFORMAT=%Q\nset -e\ntrap 'printf \"exit:%s\" \"$?\" >&2' EXIT\ntime false\nprintf later\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new MockFileSystem();
-            Assert.Equal(1, await RunTimedFixtureAsync(host, source, prepared));
-            Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
-            Assert.Equal("line 4: TIMEFORMAT: `Q': invalid format character\nexit:1", host.GetOutput(FileDescriptor.StdErr));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new MockFileSystem();
+        Assert.Equal(1, await RunTimedFixtureAsync(host, source, prepared));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal("line 4: TIMEFORMAT: `Q': invalid format character\nexit:1", host.GetOutput(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("printf 'payload\\n' | time -p :\nprintf '<%s>' \"$?\"", "[payload][-p][:]<7>")]
-    [InlineData("{ printf 'payload\\n' >&2; } |& time -p :\nprintf '<%s>' \"$?\"", "[payload][-p][:]<7>")]
-    [InlineData("value=$(printf 'payload\\n' | time -p :)\nprintf '[%s]<%s>' \"$value\" \"$?\"",
+    [BothExecutionModes("printf 'payload\\n' | time -p :\nprintf '<%s>' \"$?\"", "[payload][-p][:]<7>")]
+    [BothExecutionModes("{ printf 'payload\\n' >&2; } |& time -p :\nprintf '<%s>' \"$?\"", "[payload][-p][:]<7>")]
+    [BothExecutionModes("value=$(printf 'payload\\n' | time -p :)\nprintf '[%s]<%s>' \"$value\" \"$?\"",
         "[[payload][-p][:]]<7>")]
-    public async Task TimeAfterPipeResolvesAFunctionAndPassesThePortableFlag(string commands, string expectedOutput)
+    public async Task TimeAfterPipeResolvesAFunctionAndPassesThePortableFlag(bool prepared, string commands, string expectedOutput)
     {
         const string setup = "TIMEFORMAT=tick\n"
             + "function time { IFS= read -r line; printf '[%s]' \"$line\" \"$@\"; return 7; }\n";
         var source = setup + commands + "\n";
 
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunTimedFixtureAsync(host, source, prepared));
-            Assert.Equal(expectedOutput, host.GetOutput(FileDescriptor.StdOut));
-            Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunTimedFixtureAsync(host, source, prepared));
+        Assert.Equal(expectedOutput, host.GetOutput(FileDescriptor.StdOut));
+        Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     private static async Task<int> RunTimedFixtureAsync(MockFileSystem host, string source, bool prepared)

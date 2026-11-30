@@ -300,24 +300,21 @@ public sealed class EvaluationInputBuiltinsTestsEndToEnd
     }
 
     [Theory]
-    [InlineData("%", "")]
-    [InlineData("%7", "")]
-    [InlineData("%+6.3ll", "")]
-    [InlineData("%*.*", " 2 3")]
-    public async Task PrintfSurroundsTheEntireUnfinishedConversionWithQuotes(string conversion, string operands)
+    [BothExecutionModes("%", "")]
+    [BothExecutionModes("%7", "")]
+    [BothExecutionModes("%+6.3ll", "")]
+    [BothExecutionModes("%*.*", " 2 3")]
+    public async Task PrintfSurroundsTheEntireUnfinishedConversionWithQuotes(bool prepared, string conversion, string operands)
     {
         var source = ":\nprintf \\\n 'prefix" + conversion + "'" + operands + "\nprintf '<%s>' \"$?\"";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(source, host)).ExitCode
-                : (await host.RunAsync(source, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(source, host)).ExitCode
+            : (await host.RunAsync(source, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("prefix<1>", host.StandardOutput.TextContent);
-            Assert.Equal($"line 3: printf: `{conversion}': missing format character\n", host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("prefix<1>", host.StandardOutput.TextContent);
+        Assert.Equal($"line 3: printf: `{conversion}': missing format character\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]

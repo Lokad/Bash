@@ -11,19 +11,19 @@ namespace Lokad.Bash.Tests.EndToEnd;
 public sealed class EvaluationConditionalTestsEndToEnd
 {
     [Theory]
-    [InlineData("one '' two", "\\001", "\"${!ref@P}\"", @"\177 \177 o \177 n \177 e     \177 t \177 w \177 o")]
-    [InlineData("one '' two", "\\177", "\"${!ref@E}\"", "one   two")]
-    [InlineData("''", "\\001", "\"${!ref@P}\"", "")]
-    [InlineData("'' ''", "\\001", "\"${!ref@E}\"", @"\177  ")]
-    [InlineData("", "\\001", "\"L${!ref@P}R\"", @"\177 \177 L \177 R")]
-    [InlineData("one '' two", "\\177", "$@", @"one \177 \177 two")]
-    [InlineData("one '' two", "\\177", "${items[@]}", "one   two")]
-    [InlineData("''", "\\177", "\"L$@R\"", "L R")]
-    [InlineData("''", "\\177", "\"L${@}R\"", "LR")]
-    [InlineData("''", " \\177", "L${missing:-\"${!ref@E}\"}R", @"L\177R")]
-    [InlineData("", "\\177", "L${missing:-\"$other\"}R", @"L\177R")]
+    [BothExecutionModes("one '' two", "\\001", "\"${!ref@P}\"", @"\177 \177 o \177 n \177 e     \177 t \177 w \177 o")]
+    [BothExecutionModes("one '' two", "\\177", "\"${!ref@E}\"", "one   two")]
+    [BothExecutionModes("''", "\\001", "\"${!ref@P}\"", "")]
+    [BothExecutionModes("'' ''", "\\001", "\"${!ref@E}\"", @"\177  ")]
+    [BothExecutionModes("", "\\001", "\"L${!ref@P}R\"", @"\177 \177 L \177 R")]
+    [BothExecutionModes("one '' two", "\\177", "$@", @"one \177 \177 two")]
+    [BothExecutionModes("one '' two", "\\177", "${items[@]}", "one   two")]
+    [BothExecutionModes("''", "\\177", "\"L$@R\"", "L R")]
+    [BothExecutionModes("''", "\\177", "\"L${@}R\"", "LR")]
+    [BothExecutionModes("''", " \\177", "L${missing:-\"${!ref@E}\"}R", @"L\177R")]
+    [BothExecutionModes("", "\\177", "L${missing:-\"$other\"}R", @"L\177R")]
     public async Task CaseSubjectRetainsReachedQuoteMarkersBetweenFields(
-        string positionals, string separator, string subject, string expected)
+        bool prepared, string positionals, string separator, string subject, string expected)
     {
         var script = $$"""
             shopt -u promptvars
@@ -38,17 +38,14 @@ public sealed class EvaluationConditionalTestsEndToEnd
             esac
             """;
 
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, CancellationToken.None)
-                : await host.RunAsync(script, CancellationToken.None);
+        await using var host = new TestHost();
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal("matched", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("matched", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
     }
 
     [Fact]

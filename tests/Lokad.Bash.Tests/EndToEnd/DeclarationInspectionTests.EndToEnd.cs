@@ -8,8 +8,9 @@ namespace Lokad.Bash.Tests.EndToEnd;
 
 public sealed class DeclarationInspectionTestsEndToEnd
 {
-    [Fact]
-    public async Task ListsDynamicDeclarationsWithoutReadingTheirValues()
+    [Theory]
+    [BothExecutionModes]
+    public async Task ListsDynamicDeclarationsWithoutReadingTheirValues(bool prepared)
     {
         const string script = """
             pick(){
@@ -28,17 +29,14 @@ public sealed class DeclarationInspectionTestsEndToEnd
             """;
         const string expected = "declare -i BASHPID\ndeclare -- BASH_ARGV0\ndeclare -- BASH_COMMAND\n"
             + "declare -- BASH_SUBSHELL\ndeclare -- LINENO\nBASH_COMMAND=': \"$BASH_COMMAND\"'\nLINENO=42\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var result = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var result = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, result);
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, result);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     // Git Bash 5.2.37, omitting the synthetic root file name from diagnostics.
@@ -89,28 +87,25 @@ public sealed class DeclarationInspectionTestsEndToEnd
     }
 
     [Theory]
-    [InlineData("declare \\\n-p absent", 1, "", "line 2: declare: absent: not found\n")]
-    [InlineData("source ./child", 1, "", "./child: line 2: declare: absent: not found\n")]
-    [InlineData("printf 'before\\n'\neval '\ndeclare -Z scratch\n'\nprintf 'after:%s\\n' \"$?\"",
+    [BothExecutionModes("declare \\\n-p absent", 1, "", "line 2: declare: absent: not found\n")]
+    [BothExecutionModes("source ./child", 1, "", "./child: line 2: declare: absent: not found\n")]
+    [BothExecutionModes("printf 'before\\n'\neval '\ndeclare -Z scratch\n'\nprintf 'after:%s\\n' \"$?\"",
         0, "before\nafter:2\n", "line 5: declare: -Z: invalid option\n" + EvaluationTestHelper.DeclareUsage)]
-    [InlineData("arr=(old)\nvalue=$(\ndeclare -A arr\n)\nprintf 'after:%s\\n' \"$?\"",
+    [BothExecutionModes("arr=(old)\nvalue=$(\ndeclare -A arr\n)\nprintf 'after:%s\\n' \"$?\"",
         0, "after:1\n", "line 4: declare: arr: cannot convert indexed to associative array\n")]
-    [InlineData("printf 'before\\n'\ndeclare -p absent \\\n 2>errors\ncat errors",
+    [BothExecutionModes("printf 'before\\n'\ndeclare -p absent \\\n 2>errors\ncat errors",
         0, "before\nline 2: declare: absent: not found\n", "")]
     public async Task DeclarationDiagnosticsFollowTheActiveSourceAndDescriptor(
-        string script, int status, string output, string error)
+        bool prepared, string script, int status, string output, string error)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = EndToEndHarness.BuildTree([("/child", "\ndeclare -p absent\n")]);
-            var exit = prepared ? (await EndToEndHarness.RunScriptAsync(script + "\n", host)).ExitCode
-                : (await host.RunAsync(script + "\n", CancellationToken.None)).ExitCode;
+        await using var host = EndToEndHarness.BuildTree([("/child", "\ndeclare -p absent\n")]);
+        var exit = prepared ? (await EndToEndHarness.RunScriptAsync(script + "\n", host)).ExitCode
+            : (await host.RunAsync(script + "\n", CancellationToken.None)).ExitCode;
 
-            Assert.Equal(status, exit);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal(error, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(status, exit);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(error, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     // K: preserve ordinal associative order and the existing UTF-8 quoting policy, not native hash/locale order.

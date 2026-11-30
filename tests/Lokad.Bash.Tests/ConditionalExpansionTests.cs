@@ -7,11 +7,11 @@ namespace Lokad.Bash.Tests;
 public sealed class ConditionalExpansionTests
 {
     [Theory]
-    [InlineData("\\001", "P", "  ", "0 0 1")]
-    [InlineData("\\177", "E", "", "0 1 0")]
-    [InlineData(":", "P", "", "0 1 0")]
+    [BothExecutionModes("\\001", "P", "  ", "0 0 1")]
+    [BothExecutionModes("\\177", "E", "", "0 1 0")]
+    [BothExecutionModes(":", "P", "", "0 1 0")]
     public async Task IndirectPositionalTransformSelectsConditionalBytesAndPatternCharacters(
-        string separator, string transform, string padding, string expected)
+        bool prepared, string separator, string transform, string padding, string expected)
     {
         var script = $$"""
             shopt -u promptvars
@@ -24,26 +24,23 @@ public sealed class ConditionalExpansionTests
             printf '%s %s %s' "$left" "$glob" "$regex"
             """;
 
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, CancellationToken.None)
-                : await host.RunAsync(script, CancellationToken.None);
+        await using var host = new TestHost();
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
     }
 
     [Theory]
-    [InlineData("one '' two", "\\177", "\"L$@M${!ref@E}R\"", "Lone     twoMone   twoR")]
-    [InlineData("'' ''", "\\001", "$@", @"\177")]
-    [InlineData("''", " \\177", "L${missing:-\"${!ref@E}\"}R", "LR")]
-    [InlineData("$'\\177'", " \\177", "$@", "")]
+    [BothExecutionModes("one '' two", "\\177", "\"L$@M${!ref@E}R\"", "Lone     twoMone   twoR")]
+    [BothExecutionModes("'' ''", "\\001", "$@", @"\177")]
+    [BothExecutionModes("''", " \\177", "L${missing:-\"${!ref@E}\"}R", "LR")]
+    [BothExecutionModes("$'\\177'", " \\177", "$@", "")]
     public async Task PositionalFieldsReachBothOperandsOfConditionalComparison(
-        string positionals, string separator, string operand, string expected)
+        bool prepared, string positionals, string separator, string operand, string expected)
     {
         var script = $$"""
             set -- {{positionals}}
@@ -55,17 +52,14 @@ public sealed class ConditionalExpansionTests
             printf 'left=%s right=%s' "$left" "$right"
             """;
 
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, CancellationToken.None)
-                : await host.RunAsync(script, CancellationToken.None);
+        await using var host = new TestHost();
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal("left=0 right=0", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("left=0 right=0", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
     }
 
     [Fact]
@@ -82,55 +76,49 @@ public sealed class ConditionalExpansionTests
     }
 
     [Theory]
-    [InlineData("declare -A a=([key]=value); [[ -v a[$'key'] ]]", "0", "")]
-    [InlineData("declare -A a=([key]=value); [[ -v \"a[$'key']\" ]]", "1", "")]
-    [InlineData("declare -A a; k='$key'; a[$k]=value; [[ -v \"a[$'key']\" ]]", "0", "")]
-    [InlineData("declare -A a; k='$key'; a[$k]=value; ref=\"a[\\$'key']\"; [[ -v \"$ref\" ]]", "0", "")]
-    [InlineData("declare -A a; k='$key'; a[$k]=value; [ -v \"a[$'key']\" ]", "0", "")]
-    [InlineData("declare -A a; k='$key'; a[$k]=value; test -v \"a[$'key']\"", "0", "")]
-    [InlineData("declare -A a=([key]=value); [[ -v \"a[\\\"$(printf key; printf read >&2)\\\"]\" ]]", "0", "read")]
-    [InlineData("declare -A a; k='$ke\\y'; a[$k]=value; [[ -v \"a[$'ke\\'y']\" ]]", "1", "")]
-    [InlineData("a=([1]=value); [[ -n enabled || -v \"a[$'1']\" ]]", "0", "")]
-    public async Task VariablePresenceUsesTheQuoteGrammarOfTheSelectorSource(string setup, string status, string error)
+    [BothExecutionModes("declare -A a=([key]=value); [[ -v a[$'key'] ]]", "0", "")]
+    [BothExecutionModes("declare -A a=([key]=value); [[ -v \"a[$'key']\" ]]", "1", "")]
+    [BothExecutionModes("declare -A a; k='$key'; a[$k]=value; [[ -v \"a[$'key']\" ]]", "0", "")]
+    [BothExecutionModes("declare -A a; k='$key'; a[$k]=value; ref=\"a[\\$'key']\"; [[ -v \"$ref\" ]]", "0", "")]
+    [BothExecutionModes("declare -A a; k='$key'; a[$k]=value; [ -v \"a[$'key']\" ]", "0", "")]
+    [BothExecutionModes("declare -A a; k='$key'; a[$k]=value; test -v \"a[$'key']\"", "0", "")]
+    [BothExecutionModes("declare -A a=([key]=value); [[ -v \"a[\\\"$(printf key; printf read >&2)\\\"]\" ]]", "0", "read")]
+    [BothExecutionModes("declare -A a; k='$ke\\y'; a[$k]=value; [[ -v \"a[$'ke\\'y']\" ]]", "1", "")]
+    [BothExecutionModes("a=([1]=value); [[ -n enabled || -v \"a[$'1']\" ]]", "0", "")]
+    public async Task VariablePresenceUsesTheQuoteGrammarOfTheSelectorSource(bool prepared, string setup, string status, string error)
     {
         var script = setup + "; printf '%s' \"$?\"";
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
-                : await host.RunAsync(script, CancellationToken.None);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(status, host.StandardOutput.TextContent);
-            Assert.Equal(error, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(status, host.StandardOutput.TextContent);
+        Assert.Equal(error, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
-    [InlineData("[[ -v \"a[$'1']\" ]]", "$1")]
-    [InlineData("test -v \"a[$'1']\"", "$'1'")]
-    [InlineData("[ -v \"a[$'1']\" ]", "$'1'")]
-    public async Task ExpandedIndexedPresenceReportsTheActualOperandAndEndsTheCurrentUnit(string predicate, string operand)
+    [BothExecutionModes("[[ -v \"a[$'1']\" ]]", "$1")]
+    [BothExecutionModes("test -v \"a[$'1']\"", "$'1'")]
+    [BothExecutionModes("[ -v \"a[$'1']\" ]", "$'1'")]
+    public async Task ExpandedIndexedPresenceReportsTheActualOperandAndEndsTheCurrentUnit(bool prepared, string predicate, string operand)
     {
         var script = "a=([1]=value); " + predicate + "; printf forbidden\nprintf '[%s]' \"$?\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, CancellationToken.None)
-                : await host.RunAsync(script, CancellationToken.None);
+        await using var host = new TestHost();
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal("[1]", host.StandardOutput.TextContent);
-            Assert.Equal($"line 1: {operand}: syntax error: operand expected (error token is \"{operand}\")\n",
-                host.StandardError.TextContent);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("[1]", host.StandardOutput.TextContent);
+        Assert.Equal($"line 1: {operand}: syntax error: operand expected (error token is \"{operand}\")\n",
+            host.StandardError.TextContent);
     }
 
     [Theory]

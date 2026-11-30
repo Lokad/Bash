@@ -169,27 +169,24 @@ public partial class EvaluationTests
     }
 
     [Theory]
-    [InlineData("! ((1)) <input", "1|1")]
-    [InlineData("! ((0)) <input", "0|0")]
-    [InlineData("! [[ -n yes ]] <input", "1|1")]
-    [InlineData("! [[ -n '' ]] <input", "0|0")]
-    [InlineData("! { ((1)); } <input", "1|0")]
-    [InlineData("! : | [[ -n yes ]] <input", "1|0 0")]
-    public async Task RedirectedExpressionPublishesTheStatusOfItsOwnCommand(string command, string expected)
+    [BothExecutionModes("! ((1)) <input", "1|1")]
+    [BothExecutionModes("! ((0)) <input", "0|0")]
+    [BothExecutionModes("! [[ -n yes ]] <input", "1|1")]
+    [BothExecutionModes("! [[ -n '' ]] <input", "0|0")]
+    [BothExecutionModes("! { ((1)); } <input", "1|0")]
+    [BothExecutionModes("! : | [[ -n yes ]] <input", "1|0 0")]
+    public async Task RedirectedExpressionPublishesTheStatusOfItsOwnCommand(bool prepared, string command, string expected)
     {
         var script = command + "\nprintf '%s|%s' \"$?\" \"${PIPESTATUS[*]}\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/input", "data");
-            var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        host.AddFile("/input", "data");
+        var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, exitCode);
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, exitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]

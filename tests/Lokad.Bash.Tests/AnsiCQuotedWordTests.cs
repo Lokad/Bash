@@ -82,64 +82,65 @@ public sealed class AnsiCQuotedWordTests
     }
 
     [Theory]
-    [InlineData("v=ready\nprintf '[%s]' \"${v:-$'a\\0hidden'}\"\nprintf '<after:%s>' \"$?\"\n",
+    [BothExecutionModes("v=ready\nprintf '[%s]' \"${v:-$'a\\0hidden'}\"\nprintf '<after:%s>' \"$?\"\n",
         0, "<after:1>", "line 2: bad substitution: no closing `}' in \"${v:-a\n")]
-    [InlineData("unset v outer\nprintf '[%s]' \"${outer:-${v:-$'a\\x00hidden'}}\"\nprintf '<after:%s>' \"$?\"\n",
+    [BothExecutionModes("unset v outer\nprintf '[%s]' \"${outer:-${v:-$'a\\x00hidden'}}\"\nprintf '<after:%s>' \"$?\"\n",
         0, "<after:1>", "line 2: bad substitution: no closing `}' in \"${outer:-${v:-a\n")]
-    [InlineData("unset v; n=0\nprintf '[arg:%s]' \"$((++n))${v:-$'a\\0hidden'}\"\nprintf '[next:%s n:%s]' \"$?\" \"$n\"\n",
+    [BothExecutionModes("unset v; n=0\nprintf '[arg:%s]' \"$((++n))${v:-$'a\\0hidden'}\"\nprintf '[next:%s n:%s]' \"$?\" \"$n\"\n",
         0, "[next:1 n:0]", "line 2: bad substitution: no closing `}' in \"$((++n))${v:-a\n")]
-    [InlineData("unset v; n=0\nprintf '[arg:%s]' \"$((++n))\" \"${v:-$'a\\0hidden'}\" 2>err\n"
+    [BothExecutionModes("unset v; n=0\nprintf '[arg:%s]' \"$((++n))\" \"${v:-$'a\\0hidden'}\" 2>err\n"
         + "printf '[next:%s n:%s]' \"$?\" \"$n\"\n",
         0, "[next:1 n:1]", "line 2: bad substitution: no closing `}' in \"${v:-a\n")]
-    [InlineData("unset v\nprintf '[%s]' \"$(printf seen >&2; printf str)${v:-$'a\\0hidden'}\"\nprintf '<after:%s>' \"$?\"\n",
+    [BothExecutionModes("unset v\nprintf '[%s]' \"$(printf seen >&2; printf str)${v:-$'a\\0hidden'}\"\nprintf '<after:%s>' \"$?\"\n",
         0, "<after:1>", "line 2: bad substitution: no closing `}' in \"$(printf seen 1>&2; printf str)${v:-a\n")]
-    [InlineData("unset v\nprintf '[%s]' \"${v:-$'a}\\0hidden'}\"\nprintf '<after:%s>' \"$?\"\n",
+    [BothExecutionModes("unset v\nprintf '[%s]' \"${v:-$'a}\\0hidden'}\"\nprintf '<after:%s>' \"$?\"\n",
         0, "[a]<after:0>", "")]
-    [InlineData("unset v\ntrap 'printf \"EXIT:%s\" \"$?\"' EXIT\nset -e\nprintf '%s' \"${v:-$'a\\0hidden'}\"\nprintf bad\n",
+    [BothExecutionModes("unset v\ntrap 'printf \"EXIT:%s\" \"$?\"' EXIT\nset -e\nprintf '%s' \"${v:-$'a\\0hidden'}\"\nprintf bad\n",
         1, "EXIT:1", "line 4: bad substitution: no closing `}' in \"${v:-a\n")]
-    public Task DecodedNulEndsAWordWithAnUnprotectedParameterOperand(string script, int status, string stdout, string stderr) =>
-        AssertPreparedAndStreamedAsync(script, status, stdout, stderr);
+    public Task DecodedNulEndsAWordWithAnUnprotectedParameterOperand(bool prepared, string script, int status, string stdout, string stderr) =>
+        AssertExpansionAsync(prepared, script, status, stdout, stderr);
 
     [Theory]
-    [InlineData("n=0; unset v\nprintf '[%s]' \"$((++n))\" \"$(printf inner >&2; printf %s \"${v:-$'a\\0hidden'}\")\" 2>err\n"
+    [BothExecutionModes("n=0; unset v\nprintf '[%s]' \"$((++n))\" \"$(printf inner >&2; printf %s \"${v:-$'a\\0hidden'}\")\" 2>err\n"
         + "printf '[next:%s n:%s]' \"$?\" \"$n\"",
         0, "[next:1 n:0]", "command substitution: line 3: unexpected EOF while looking for matching `\"'\n")]
-    [InlineData("n=0; unset v\nprior=$((++n)) value=$(printf inner >&2; printf %s \"${v:-$'a\\0hidden'}\")\n"
+    [BothExecutionModes("n=0; unset v\nprior=$((++n)) value=$(printf inner >&2; printf %s \"${v:-$'a\\0hidden'}\")\n"
         + "printf '[next:%s n:%s]' \"$?\" \"$n\"",
         0, "[next:1 n:1]", "command substitution: line 3: unexpected EOF while looking for matching `}'\n")]
-    [InlineData("unset v\nprintf '[%s]' \"$(((1)); false && printf %s \"${v:-$'a\\0hidden'}\"; printf skipped)\"\n"
+    [BothExecutionModes("unset v\nprintf '[%s]' \"$(((1)); false && printf %s \"${v:-$'a\\0hidden'}\"; printf skipped)\"\n"
         + "printf '[next:%s]' \"$?\"",
         0, "[next:1]", "line 2: bad substitution: no closing `}' in \"$(((1)); false && printf %s \"${v:-a\n")]
-    [InlineData("unset v\nprintf '[%s]' \"$(((1)); printf %s \"${v:-$'a}\\0hidden'}\"; printf skipped)\"\n"
+    [BothExecutionModes("unset v\nprintf '[%s]' \"$(((1)); printf %s \"${v:-$'a}\\0hidden'}\"; printf skipped)\"\n"
         + "printf '[next:%s]' \"$?\"",
         0, "[next:1]", "line 2: bad substitution: no closing `)' in \"$(((1)); printf %s \"${v:-a}\n")]
-    [InlineData("unset v\nprintf '[%s]' \"$(((1)); x=$(printf %s \"${v:-$'a\\0hidden'}\"); printf skipped)\"\n"
+    [BothExecutionModes("unset v\nprintf '[%s]' \"$(((1)); x=$(printf %s \"${v:-$'a\\0hidden'}\"); printf skipped)\"\n"
         + "printf '[next:%s]' \"$?\"",
         0, "[next:1]", "command substitution: line 3: unexpected EOF while looking for matching `\"'\n")]
-    [InlineData("a=ready; unset v\nprintf '[%s]' \"${a:-$(printf inner >&2; printf %s \"${v:-$'a\\0hidden'}\")}\"\n"
+    [BothExecutionModes("a=ready; unset v\nprintf '[%s]' \"${a:-$(printf inner >&2; printf %s \"${v:-$'a\\0hidden'}\")}\"\n"
         + "printf '[next:%s]' \"$?\"",
         0, "[next:1]", "command substitution: line 4: unexpected EOF while looking for matching `)'\n")]
-    [InlineData("a=ready; unset v\nprintf '[%s]' ${a:-$(((1)); printf inner >&2; printf %s \"${v:-$'a\\0hidden'}\")}\n"
+    [BothExecutionModes("a=ready; unset v\nprintf '[%s]' ${a:-$(((1)); printf inner >&2; printf %s \"${v:-$'a\\0hidden'}\")}\n"
         + "printf '[next:%s]' \"$?\"",
         0, "[next:1]", "line 2: bad substitution: no closing `}' in ${a:-$(((1)); printf inner >&2; printf %s \"${v:-a\n")]
-    [InlineData("unset v\ntrap 'printf \"[exit:%s]\" \"$?\"' EXIT\nset -e\n"
+    [BothExecutionModes("unset v\ntrap 'printf \"[exit:%s]\" \"$?\"' EXIT\nset -e\n"
         + "if printf '[%s]' \"$(printf inner >&2; printf %s \"${v:-$'a\\0hidden'}\")\"; then printf skipped; fi\nprintf after",
         2, "[exit:2]", "command substitution: line 5: unexpected EOF while looking for matching `\"'\n")]
-    public Task DecodedNulCaptureFailsBeforeItsBodyRuns(string script, int status, string stdout, string stderr) =>
-        AssertPreparedAndStreamedAsync(script, status, stdout, stderr);
+    public Task DecodedNulCaptureFailsBeforeItsBodyRuns(bool prepared, string script, int status, string stdout, string stderr) =>
+        AssertExpansionAsync(prepared, script, status, stdout, stderr);
 
     [Theory]
-    [InlineData("$((++n))$(printf inner >&2; printf %s \"${v:-$'a\\0hidden'}\")",
+    [BothExecutionModes("$((++n))$(printf inner >&2; printf %s \"${v:-$'a\\0hidden'}\")",
         "[next:1 n:1]", "command substitution: line 4: unexpected EOF while looking for matching `}'\n")]
-    [InlineData("\"$((++n))$(printf inner >&2; printf %s \"${v:-$'a\\0hidden'}\")\"",
+    [BothExecutionModes("\"$((++n))$(printf inner >&2; printf %s \"${v:-$'a\\0hidden'}\")\"",
         "[next:1 n:0]", "command substitution: line 4: unexpected EOF while looking for matching `\"'\n")]
     public Task DisabledBraceExpansionChecksDamagedCapturesAtTheReachedQuoteBoundary(
-        string word, string stdout, string stderr) =>
-        AssertPreparedAndStreamedAsync("set +B\nn=0; unset v\nprintf '[%s]' " + word
+        bool prepared, string word, string stdout, string stderr) =>
+        AssertExpansionAsync(prepared, "set +B\nn=0; unset v\nprintf '[%s]' " + word
             + "\nprintf '[next:%s n:%s]' \"$?\" \"$n\"\n", 0, stdout, stderr);
 
-    [Fact]
-    public Task ExtendedQuotesFollowTheReaderUnitAndTheFunctionDefinition()
+    [Theory]
+    [BothExecutionModes]
+    public Task ExtendedQuotesFollowTheReaderUnitAndTheFunctionDefinition(bool prepared)
     {
         const string script = """
             {
@@ -152,11 +153,12 @@ public sealed class AnsiCQuotedWordTests
             printf '<next:%s>' "${v:-$'A\nB'}"
             """;
 
-        return AssertPreparedAndStreamedAsync(script, 0, "<group:A\nB><line:6:$'A\\nB'><function:$'A\\nB'><next:A\nB>", "");
+        return AssertExpansionAsync(prepared, script, 0, "<group:A\nB><line:6:$'A\\nB'><function:$'A\\nB'><next:A\nB>", "");
     }
 
-    [Fact]
-    public Task ExtendedQuotesDistinguishModernAndBacktickReaders()
+    [Theory]
+    [BothExecutionModes]
+    public Task ExtendedQuotesDistinguishModernAndBacktickReaders(bool prepared)
     {
         const string script = """
             modern=$(
@@ -175,11 +177,12 @@ public sealed class AnsiCQuotedWordTests
             printf '<%s><%s><%s><%s>' "$modern" "$legacy" "$next" "${v:-$'A\nB'}"
             """;
 
-        return AssertPreparedAndStreamedAsync(script, 0, "<A\nB><$'A\\nB'><A\nB><$'A\\nB'>", "");
+        return AssertExpansionAsync(prepared, script, 0, "<A\nB><$'A\\nB'><A\nB><$'A\\nB'>", "");
     }
 
-    [Fact]
-    public Task DisabledExtendedQuotesPreserveTheDollarDuringLocaleQuoteRemoval()
+    [Theory]
+    [BothExecutionModes]
+    public Task DisabledExtendedQuotesPreserveTheDollarDuringLocaleQuoteRemoval(bool prepared)
     {
         const string script = """
             A=prefix
@@ -187,34 +190,34 @@ public sealed class AnsiCQuotedWordTests
             printf '<%s>' "${v:-$"A B"}"
             """;
 
-        return AssertPreparedAndStreamedAsync(script, 0, "<prefix B>", "");
+        return AssertExpansionAsync(prepared, script, 0, "<prefix B>", "");
     }
 
     private const string ArithmeticQuoteModeCapture = """$(if test "${missing:-$'x'}" = x; then printf 3; else printf 4; fi)""";
 
     [Theory]
-    [InlineData("printf '%s' \"$[ CAPTURE + 1 ]\"", "5")]
-    [InlineData("printf '%s' \"$(( CAPTURE + 1 ))\"", "5")]
-    [InlineData("printf '%s' $[ CAPTURE + 1 ]", "5")]
-    [InlineData("printf '%s' $(( CAPTURE + 1 ))", "5")]
-    [InlineData("(( picked=CAPTURE + 1 )); printf '%s' \"$picked\"", "5")]
-    [InlineData("for (( i=CAPTURE; i<5; i++ )); do printf '%s' \"$i\"; done", "4")]
-    [InlineData("printf '%s' \"${letters: CAPTURE}\"", "efg")]
-    [InlineData("printf '%s' \"${letters:0: CAPTURE}\"", "abcd")]
-    public Task ArithmeticOperandsKeepTheReadQuoteMode(string command, string expected) =>
-        AssertPreparedAndStreamedAsync("letters=abcdefg\nshopt -u extquote\n"
+    [BothExecutionModes("printf '%s' \"$[ CAPTURE + 1 ]\"", "5")]
+    [BothExecutionModes("printf '%s' \"$(( CAPTURE + 1 ))\"", "5")]
+    [BothExecutionModes("printf '%s' $[ CAPTURE + 1 ]", "5")]
+    [BothExecutionModes("printf '%s' $(( CAPTURE + 1 ))", "5")]
+    [BothExecutionModes("(( picked=CAPTURE + 1 )); printf '%s' \"$picked\"", "5")]
+    [BothExecutionModes("for (( i=CAPTURE; i<5; i++ )); do printf '%s' \"$i\"; done", "4")]
+    [BothExecutionModes("printf '%s' \"${letters: CAPTURE}\"", "efg")]
+    [BothExecutionModes("printf '%s' \"${letters:0: CAPTURE}\"", "abcd")]
+    public Task ArithmeticOperandsKeepTheReadQuoteMode(bool prepared, string command, string expected) =>
+        AssertExpansionAsync(prepared, "letters=abcdefg\nshopt -u extquote\n"
             + command.Replace("CAPTURE", ArithmeticQuoteModeCapture, StringComparison.Ordinal) + "\n", 0, expected, "");
 
     [Theory]
-    [InlineData("-s", "-s", "4")]
-    [InlineData("-s", "-u", "4")]
-    [InlineData("-u", "-s", "4")]
-    [InlineData("-u", "-u", "5")]
-    public Task ArithmeticCaptureInAFunctionUsesReadAndReachedQuoteModes(string read, string reached, string expected)
+    [BothExecutionModes("-s", "-s", "4")]
+    [BothExecutionModes("-s", "-u", "4")]
+    [BothExecutionModes("-u", "-s", "4")]
+    [BothExecutionModes("-u", "-u", "5")]
+    public Task ArithmeticCaptureInAFunctionUsesReadAndReachedQuoteModes(bool prepared, string read, string reached, string expected)
     {
         var script = $"shopt {read} extquote\nf() {{ printf '%s' \"$(( {ArithmeticQuoteModeCapture} + 1 ))\"; }}\n"
             + $"shopt {reached} extquote; f\n";
-        return AssertPreparedAndStreamedAsync(script, 0, expected, "");
+        return AssertExpansionAsync(prepared, script, 0, expected, "");
     }
 
     [Theory]
@@ -245,8 +248,9 @@ public sealed class AnsiCQuotedWordTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
-    [Fact]
-    public Task RenderedCaptureKeepsRereadFunctionSyntaxThroughExit()
+    [Theory]
+    [BothExecutionModes]
+    public Task RenderedCaptureKeepsRereadFunctionSyntaxThroughExit(bool prepared)
     {
         const string script = """
             shopt -u extquote
@@ -258,28 +262,25 @@ public sealed class AnsiCQuotedWordTests
             printf '%s' "$text"
             """;
 
-        return AssertPreparedAndStreamedAsync(script, 0, "<A\nB>", "");
+        return AssertExpansionAsync(prepared, script, 0, "<A\nB>", "");
     }
 
-    private static async Task AssertPreparedAndStreamedAsync(string script, int status, string stdout, string stderr)
+    private static async Task AssertExpansionAsync(bool prepared, string script, int status, string stdout, string stderr)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
-                : await host.RunAsync(script, CancellationToken.None);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
 
-            Assert.Equal(status, result.ExitCode);
-            Assert.Equal(stdout, host.StandardOutput.TextContent);
-            Assert.Equal(stderr, host.StandardError.TextContent);
-            Assert.False(await EndToEndHarness.FileExistsAsync(host, "/err"));
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(status, result.ExitCode);
+        Assert.Equal(stdout, host.StandardOutput.TextContent);
+        Assert.Equal(stderr, host.StandardError.TextContent);
+        Assert.False(await EndToEndHarness.FileExistsAsync(host, "/err"));
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Fact]

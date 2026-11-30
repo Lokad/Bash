@@ -53,49 +53,43 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
     }
 
     [Theory]
-    [InlineData("\n $((x+=1)) == 1\n", 3)]
-    [InlineData("\n -n $((x+=1))\n", 3)]
-    [InlineData("\n (\n $((x+=1)) == 1\n )\n", 5)]
-    [InlineData("\n $((x+=1)) == 1 &&\n y == y\n", 5)]
-    [InlineData("\n $((x+=1)) == \\\n1\n", 4)]
-    public async Task ConditionalFailedOpenUsesThePredicateLineBeforeExpansion(string expression, int line)
+    [BothExecutionModes("\n $((x+=1)) == 1\n", 3)]
+    [BothExecutionModes("\n -n $((x+=1))\n", 3)]
+    [BothExecutionModes("\n (\n $((x+=1)) == 1\n )\n", 5)]
+    [BothExecutionModes("\n $((x+=1)) == 1 &&\n y == y\n", 5)]
+    [BothExecutionModes("\n $((x+=1)) == \\\n1\n", 4)]
+    public async Task ConditionalFailedOpenUsesThePredicateLineBeforeExpansion(bool prepared, string expression, int line)
     {
         var script = "x=0\n[[ " + expression + " ]] <missing\nprintf 'status=%s x=%s\\n' \"$?\" \"$x\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, exitCode);
-            Assert.Equal("status=1 x=0\n", host.StandardOutput.TextContent);
-            Assert.Equal($"line {line}: missing: No such file or directory\n", host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, exitCode);
+        Assert.Equal("status=1 x=0\n", host.StandardOutput.TextContent);
+        Assert.Equal($"line {line}: missing: No such file or directory\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("! { printf unreached; } <missing", "1:", "line 1: missing: No such file or directory\n")]
-    [InlineData("! (( 1 )) <missing", "1:", "line 1: missing: No such file or directory\n")]
-    [InlineData("! [[ -n ok ]] <missing", "1:", "line 1: missing: No such file or directory\n")]
-    [InlineData("! ( printf unreached ) <missing", "1:0", "line 1: missing: No such file or directory\n")]
-    [InlineData("! : <missing", "0:1", "line 1: missing: No such file or directory\n")]
-    [InlineData("! { printf unreached; } 2>&- <missing && printf wrong", "1:", "")]
+    [BothExecutionModes("! { printf unreached; } <missing", "1:", "line 1: missing: No such file or directory\n")]
+    [BothExecutionModes("! (( 1 )) <missing", "1:", "line 1: missing: No such file or directory\n")]
+    [BothExecutionModes("! [[ -n ok ]] <missing", "1:", "line 1: missing: No such file or directory\n")]
+    [BothExecutionModes("! ( printf unreached ) <missing", "1:0", "line 1: missing: No such file or directory\n")]
+    [BothExecutionModes("! : <missing", "0:1", "line 1: missing: No such file or directory\n")]
+    [BothExecutionModes("! { printf unreached; } 2>&- <missing && printf wrong", "1:", "")]
     public async Task NegatedCompoundOpenFailureKeepsItsStatusAndReachedDescriptors(
-        string command, string output, string diagnostic)
+        bool prepared, string command, string output, string diagnostic)
     {
         var script = command + "\nprintf '%s:%s' \"$?\" \"${PIPESTATUS[*]}\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, exitCode);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal(diagnostic, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, exitCode);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(diagnostic, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]
@@ -141,37 +135,34 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
     }
 
     [Theory]
-    [InlineData("f() if :; then :; fi <missing\nf", "missing: No such file or directory\n")]
-    [InlineData("source ./defines\nf", "./defines: missing: No such file or directory\n")]
-    [InlineData("\n\nfalse && g(){ :; }\nf() while false; do :; done <missing\nf", "line 3: missing: No such file or directory\n")]
-    [InlineData("f(){\n\n g(){ :; }\n if :; then :; fi <missing\n}\nf", "line 3: missing: No such file or directory\n")]
-    [InlineData("f(){\n for ((n=0;n<1;n++)); do\n :\n done <missing\n}\nf", "line 2: missing: No such file or directory\n")]
-    [InlineData("f(){\n (\n  if :; then :; fi <missing\n )\n}\nf", "line 4: missing: No such file or directory\n")]
-    [InlineData("(\n :\n) \\\n <missing", "line 3: missing: No such file or directory\n")]
-    [InlineData("source ./anchor\nf() if :; then :; fi <missing\nf", "line 3: missing: No such file or directory\n")]
-    [InlineData("source ./anchor; f() if :; then :; fi <missing; f", "missing: No such file or directory\n")]
-    [InlineData("(source ./anchor)\nf() if :; then :; fi <missing\nf", "missing: No such file or directory\n")]
-    [InlineData("false && v=$(\n\n g(){ :; }\n)\nf() if :; then :; fi <missing\nf", "line 3: missing: No such file or directory\n")]
-    [InlineData("v=$(\n a=\"${unset-$(\n  g(){ :; }\n )}\"\n)\nf() if :; then :; fi <missing\nf", "line 7: missing: No such file or directory\n")]
-    [InlineData("v=$(g(){ :; }\n source ./defines\n f)\n", "./defines: line 4: missing: No such file or directory\n")]
-    [InlineData("v=$(g(){ :; }\n eval 'f() if :; then :; fi <missing; f')\n", "line 3: missing: No such file or directory\n")]
-    public async Task CompoundOpenFailureUsesTheReaderEntryLine(string script, string error)
+    [BothExecutionModes("f() if :; then :; fi <missing\nf", "missing: No such file or directory\n")]
+    [BothExecutionModes("source ./defines\nf", "./defines: missing: No such file or directory\n")]
+    [BothExecutionModes("\n\nfalse && g(){ :; }\nf() while false; do :; done <missing\nf", "line 3: missing: No such file or directory\n")]
+    [BothExecutionModes("f(){\n\n g(){ :; }\n if :; then :; fi <missing\n}\nf", "line 3: missing: No such file or directory\n")]
+    [BothExecutionModes("f(){\n for ((n=0;n<1;n++)); do\n :\n done <missing\n}\nf", "line 2: missing: No such file or directory\n")]
+    [BothExecutionModes("f(){\n (\n  if :; then :; fi <missing\n )\n}\nf", "line 4: missing: No such file or directory\n")]
+    [BothExecutionModes("(\n :\n) \\\n <missing", "line 3: missing: No such file or directory\n")]
+    [BothExecutionModes("source ./anchor\nf() if :; then :; fi <missing\nf", "line 3: missing: No such file or directory\n")]
+    [BothExecutionModes("source ./anchor; f() if :; then :; fi <missing; f", "missing: No such file or directory\n")]
+    [BothExecutionModes("(source ./anchor)\nf() if :; then :; fi <missing\nf", "missing: No such file or directory\n")]
+    [BothExecutionModes("false && v=$(\n\n g(){ :; }\n)\nf() if :; then :; fi <missing\nf", "line 3: missing: No such file or directory\n")]
+    [BothExecutionModes("v=$(\n a=\"${unset-$(\n  g(){ :; }\n )}\"\n)\nf() if :; then :; fi <missing\nf", "line 7: missing: No such file or directory\n")]
+    [BothExecutionModes("v=$(g(){ :; }\n source ./defines\n f)\n", "./defines: line 4: missing: No such file or directory\n")]
+    [BothExecutionModes("v=$(g(){ :; }\n eval 'f() if :; then :; fi <missing; f')\n", "line 3: missing: No such file or directory\n")]
+    public async Task CompoundOpenFailureUsesTheReaderEntryLine(bool prepared, string script, string error)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = EndToEndHarness.BuildTree([
-                ("/defines", "f() if :; then :; fi <missing\n"),
-                ("/anchor", "\n\ng(){ :; }\n")
-            ]);
-            var exitCode = prepared
-                ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = EndToEndHarness.BuildTree([
+            ("/defines", "f() if :; then :; fi <missing\n"),
+            ("/anchor", "\n\ng(){ :; }\n")
+        ]);
+        var exitCode = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(1, exitCode);
-            Assert.Empty(host.StandardOutput.Content.ToArray());
-            Assert.Equal(error, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(1, exitCode);
+        Assert.Empty(host.StandardOutput.Content.ToArray());
+        Assert.Equal(error, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
@@ -230,26 +221,23 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
     }
 
     [Theory]
-    [InlineData("\n\nprintf '%s' \\\nargument \\\n>f*\n", 3)]
-    [InlineData("\n{\n  printf unreachable\n} \\\n>f*\n", 5)]
-    [InlineData("{\n  printf unreachable\n} >f* <<'END'\nbody\nEND\n", 5)]
-    [InlineData("f() {\n  printf unreachable\n} >f*\n\nf\n", 1)]
-    public async Task AmbiguousRedirectionUsesTheReachedReaderLine(string script, int expected)
+    [BothExecutionModes("\n\nprintf '%s' \\\nargument \\\n>f*\n", 3)]
+    [BothExecutionModes("\n{\n  printf unreachable\n} \\\n>f*\n", 5)]
+    [BothExecutionModes("{\n  printf unreachable\n} >f* <<'END'\nbody\nEND\n", 5)]
+    [BothExecutionModes("f() {\n  printf unreachable\n} >f*\n\nf\n", 1)]
+    public async Task AmbiguousRedirectionUsesTheReachedReaderLine(bool prepared, string script, int expected)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = EndToEndHarness.BuildTree([("/final", ""), ("/first", "")]);
-            var status = prepared
-                ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = EndToEndHarness.BuildTree([("/final", ""), ("/first", "")]);
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(1, status);
-            Assert.Empty(host.StandardOutput.Content.ToArray());
-            Assert.Equal($"line {expected}: f*: ambiguous redirect\n", host.StandardError.TextContent);
-            Assert.Empty(host.ReadFile("/final"));
-            Assert.Empty(host.ReadFile("/first"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(1, status);
+        Assert.Empty(host.StandardOutput.Content.ToArray());
+        Assert.Equal($"line {expected}: f*: ambiguous redirect\n", host.StandardError.TextContent);
+        Assert.Empty(host.ReadFile("/final"));
+        Assert.Empty(host.ReadFile("/first"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
