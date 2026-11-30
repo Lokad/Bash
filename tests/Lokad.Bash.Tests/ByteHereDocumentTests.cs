@@ -392,6 +392,8 @@ public sealed class ByteHereDocumentTests
     [InlineData("''", @"\001", "${@}", " L R \n|x|")]
     [InlineData(@"$'a\001b' $'c\177d'", @"\001", "${!ref@E}", " L a   b   c\u007f d R \n|x|a\u0001b c\u007fd")]
     [InlineData(@"$'a\001b' $'c\177d'", @"\177", "${items[@]}", "La\u0001b c\u007fdR\n|x|a\u0001b c\u007fd")]
+    [InlineData(@"$'a\001'", @"\001", "$*", "LaR\n|x|a")]
+    [InlineData(@"$'a\001b' $'c\177d'", ":", "$*", "Lab cdR\n|x|ab cd")]
     public async Task HereDocumentDefaultAssignmentStoresTheValueBeforeSelectingBodyFields(
         string positionals, string separator, string operand, string expected)
     {
@@ -416,6 +418,45 @@ public sealed class ByteHereDocumentTests
 
             Assert.Equal(0, result.ExitCode);
             Assert.Equal(expected, host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.Content.ToArray());
+            Assert.Equal(0, host.OpenFileCount);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+        }
+    }
+
+    [Theory]
+    [InlineData(@"$'\177'", ":", "$*", "4C520A")]
+    [InlineData(@"$'a\001'", ":", "$*", "4C6101520A")]
+    [InlineData(@"$'a\001\001b'", ":", "${*}", "4C610162520A")]
+    [InlineData(@"$'a\001\177b'", ":", "${!ref}", "4C617F62520A")]
+    [InlineData(@"$'a\001\377b'", ":", "$*", "4C61FF62520A")]
+    [InlineData(@"$'\177'", @"\177", "$*|$@", "4C207C7F520A")]
+    [InlineData(@"$'a\001\177b' ''", ":", "${outer:-M${missing:-$*|$@}N}",
+        "4C4D617F62207C61017F62204E520A")]
+    [InlineData(@"$'\177'", ":", "${*:1}", "4C7F520A")]
+    public async Task HereDocumentPositionalStarRemovesQuotesAfterTheReachedJoin(
+        string positionals, string separator, string body, string expected)
+    {
+        var source = $$"""
+            set -- {{positionals}}
+            ref='*'
+            IFS=$'{{separator}}'
+            cat <<END
+            L{{body}}R
+            END
+            """;
+        foreach (var prepared in new[] { false, true })
+        {
+            var governor = new MemoryGovernor(1024 * 1024);
+            using var owner = governor.CreateScope();
+            await using var host = new TestHost { MemoryBudget = owner };
+            var result = prepared
+                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+                : await host.RunAsync(source, CancellationToken.None);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(Convert.FromHexString(expected), host.StandardOutput.Content.ToArray());
             Assert.Empty(host.StandardError.Content.ToArray());
             Assert.Equal(0, host.OpenFileCount);
             owner.Dispose();

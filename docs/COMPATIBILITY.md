@@ -787,6 +787,9 @@ dollar, backtick, backslash and LF; double quotes remain ordinary data. Quoting 
 delimiter disables body expansion.
 Direct positional star expansions, indirect array key stars and aggregate slices
 in the body join with spaces. Direct array value stars use the first IFS character.
+Plain positional star expansions pass their joined SOH and DEL bytes through
+the enclosing quote-removal phase. Slices and named array stars retain their
+separate quoting rules.
 An at expansion anywhere in the body enables the final IFS split of exposed
 bytes, including separators in other expansions. Results are joined with spaces.
 Quoted values and most literal source keep their protected bytes. Authored

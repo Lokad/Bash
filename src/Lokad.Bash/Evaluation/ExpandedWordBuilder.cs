@@ -132,6 +132,7 @@ internal sealed class ExpandedWordBuilder
     private int _hereDocumentAtCount;
     private int _hereDocumentEncodedAtCount;
     private int _hereDocumentNumberCount;
+    private int _hereDocumentRawStarCount;
     private bool _casePatternHasAt;
     private bool _casePatternHasRawQuoteBytes;
     private bool _hasQuotedAggregate;
@@ -724,11 +725,13 @@ internal sealed class ExpandedWordBuilder
         _hereDocumentHasAt |= preserveEmptyFields;
         var origin = join is HereDocumentJoin.PositionalStar or HereDocumentJoin.UnprotectedIfs
             ? PartOrigin.Expansion : PartOrigin.Protected;
-        AppendHereDocumentFields(fields, separator, origin, preserveEmptyFields);
+        AppendHereDocumentFields(fields, separator, origin, preserveEmptyFields,
+            rawPositionalStar: join == HereDocumentJoin.PositionalStar && (SelectsHereDocumentFields || AssigningHereDocumentOperand));
     }
 
     private void AppendHereDocumentFields(
-        IEnumerable<ShellValue> fields, ShellValue separator, PartOrigin origin, bool preserveEmptyFields)
+        IEnumerable<ShellValue> fields, ShellValue separator, PartOrigin origin, bool preserveEmptyFields,
+        bool rawPositionalStar)
     {
         var first = true;
         foreach (var value in fields)
@@ -737,7 +740,15 @@ internal sealed class ExpandedWordBuilder
             if (!first && !separator.IsEmpty)
                 GetPart(PartOrigin.Expansion, globQuoted: true).AppendValue(separator);
             first = false;
-            if (preserveEmptyFields || !value.IsEmpty)
+            if (rawPositionalStar && value.Bytes.Span.ContainsAny(CaseQuoteEscape, CaseQuoteNull))
+            {
+                // These are the raw bytes of the space join. Quote removal follows the enclosing selection.
+                _hereDocumentRawStarCount++;
+                GetPart(PartOrigin.EncodedQuotedExpansion, globQuoted: true).AppendValue(value);
+            }
+            else if (preserveEmptyFields && value.IsEmpty)
+                GetPart(PartOrigin.QuotedAggregateNull, globQuoted: true);
+            else if (!value.IsEmpty)
                 GetPart(origin, globQuoted: true).AppendValue(value);
         }
     }
@@ -764,7 +775,8 @@ internal sealed class ExpandedWordBuilder
         segment.MarkHereDocumentOperandSource();
     }
 
-    internal readonly record struct HereDocumentOperand(WordCursor Start, int AtCount, int EncodedAtCount, int NumberCount);
+    internal readonly record struct HereDocumentOperand(
+        WordCursor Start, int AtCount, int EncodedAtCount, int NumberCount, int RawStarCount);
 
     internal readonly record struct WordCursor(int Word, int Part, int? Offset);
 
@@ -775,7 +787,8 @@ internal sealed class ExpandedWordBuilder
         var start = parts.Count == 0
             ? new WordCursor(_words.Count - 1, 0, Offset: null)
             : new WordCursor(_words.Count - 1, parts.Count - 1, parts[^1].Segment.Length);
-        return new HereDocumentOperand(start, _hereDocumentAtCount, _hereDocumentEncodedAtCount, _hereDocumentNumberCount);
+        return new HereDocumentOperand(start, _hereDocumentAtCount, _hereDocumentEncodedAtCount,
+            _hereDocumentNumberCount, _hereDocumentRawStarCount);
     }
 
     internal void EndHereDocumentOperand(HereDocumentOperand operand)
@@ -786,7 +799,8 @@ internal sealed class ExpandedWordBuilder
         var ifs = FieldSeparators.FromVariables(_variables);
         if (operand.EncodedAtCount == _hereDocumentEncodedAtCount)
         {
-            if (operand.NumberCount == _hereDocumentNumberCount || !HasNumericSeparator(ref ifs))
+            if (operand.RawStarCount == _hereDocumentRawStarCount
+                && (operand.NumberCount == _hereDocumentNumberCount || !HasNumericSeparator(ref ifs)))
             {
                 ConsumeTrailingSeparator(operand.Start, ifs);
                 return;
@@ -1478,7 +1492,7 @@ internal sealed class ExpandedWordBuilder
         if (join == ParameterFieldJoin.QuotedAtAssignment && TryAppendQuotedJoinedFields(fields, separator, quoteEmptyFields: true))
             return true;
         if (quoteContext == ExpansionQuoteContext.HereDocument)
-            AppendHereDocumentFields(fields, separator, PartOrigin.Protected, preserveEmptyFields: false);
+            AppendHereDocumentFields(fields, separator, PartOrigin.Protected, preserveEmptyFields: false, rawPositionalStar: false);
         else
             AppendSeparatedFields(fields, separator, allowWordSplitting, globQuoted, preserveQuotedEmpty: false,
                 protectAssignmentBytes: join == ParameterFieldJoin.AssignmentSpace
@@ -1602,7 +1616,9 @@ internal sealed class ExpandedWordBuilder
         var hereDocumentOperand = phase == FieldSelection.HereDocumentOperand;
         var splitCasePattern = selection is CaseFieldSelection.All or CaseFieldSelection.First;
         var assembleCasePattern = selection != CaseFieldSelection.None;
-        var splitEncodedHereDocument = !quotedGroup && (_hereDocumentEncodedAtCount != 0
+        var decodeHereDocumentStar = !quotedGroup && _hereDocumentRawStarCount != 0;
+        var splitEncodedHereDocument = !quotedGroup && !AssigningHereDocumentOperand && (_hereDocumentEncodedAtCount != 0
+            || _hereDocumentHasAt && decodeHereDocumentStar
             || _hereDocumentAtCount != 0 && _hereDocumentNumberCount != 0 && HasNumericSeparator(ref fieldSeparators));
         var maySplitQuotedAggregate = quotedGroup ? UsesControlQuotedFields && _doubleQuoteHasAggregate
             : SplitsControlQuotedFields && _hasNormalQuotedAggregate;
@@ -1631,10 +1647,10 @@ internal sealed class ExpandedWordBuilder
         var decodeIndexedValue = !quotedGroup && IsIndexedCompound && !IsParameterOperand
             && (_hasControlQuotedAggregate || _decodeIndexedOperandJoin);
         // Assignment quote removal drops unescaped null markers before dequoting the value.
-        var removeQuoteNulls = splitCasePattern || splitEncodedFields || decodeIndexedValue || decodeSlice
+        var removeQuoteNulls = splitCasePattern || splitEncodedFields || decodeIndexedValue || decodeSlice || decodeHereDocumentStar
             || decodeQuotedGroup && Purpose == ExpansionPurpose.Assignment
             || decodeScalarJoin && Purpose != ExpansionPurpose.CaseSubject && !IsParameterOperand;
-        var decodeUnsplit = decodeIndexedValue || decodeSlice && !splitEncodedFields
+        var decodeUnsplit = decodeIndexedValue || (decodeSlice || decodeHereDocumentStar) && !splitEncodedFields
             || decodeQuotedGroup && !splitQuotedAggregate || decodeScalarJoin;
         var outputProtected = splitQuotedAggregate || splitEncodedHereDocument || decodeUnsplit;
         var protectDecodedValue = outputProtected && !decodeScalarJoin && (quotedGroup || !splitQuotedAggregate);
@@ -1925,7 +1941,7 @@ internal sealed class ExpandedWordBuilder
                     pendingBytes.Append(bytes);
                     return;
                 }
-                if (splitEncodedHereDocument && part.Segment.HereDocumentRuns is { Count: > 0 } runs)
+                if ((splitEncodedHereDocument || decodeHereDocumentStar) && part.Segment.HereDocumentRuns is { Count: > 0 } runs)
                 {
                     AppendHereDocumentRuns(part.Segment.Memory, runs, offset, encode: true);
                     return;
@@ -1953,7 +1969,7 @@ internal sealed class ExpandedWordBuilder
                 var quoteAll = decodeSlice
                     ? part.Segment.IsGlobQuoted && (rawBytes & CaseQuoteBytes.OperandField) == 0
                     : part.Origin == PartOrigin.Protected && (!decodeScalarJoin || part.Segment.IsGlobQuoted)
-                        || decodeUnsplit && !decodeScalarJoin
+                        || decodeUnsplit && !decodeScalarJoin && !decodeHereDocumentStar
                         || !splitIndexedOperand && part.Origin == PartOrigin.IndexedOperandExpansion
                         || splitQuotedAggregate && !quotedGroup && part.Origin == PartOrigin.QuotedNumber;
                 if (quoteAll)
@@ -2320,6 +2336,7 @@ internal sealed class ExpandedWordBuilder
                             continue;
                         }
                         else if (!keepQuotedBytes && (outputProtected || splitCommandSlice) && span[start] == CaseQuoteEscape
+                            && (!decodeHereDocumentStar || AssigningHereDocumentOperand)
                             && (decodeIndexedValue || tokenHasBytes || decodeSlice
                                 && _sliceQuoteRemoval == SliceQuoteRemoval.PrefixedAssignment))
                             return;
