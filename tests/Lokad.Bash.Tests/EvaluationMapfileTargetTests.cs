@@ -36,6 +36,25 @@ public sealed class EvaluationMapfileTargetTests
     }
 
     [Theory]
+    [InlineData("mapfile -u 3 ''", "mapfile: empty array variable name")]
+    [InlineData("readarray -u 3 -- \"$empty\"", "readarray: empty array variable name")]
+    [InlineData("mapfile -u 3 '' 2>&-", "")]
+    public async Task EmptyDestinationReturnsUsageStatusBeforeReading(string command, string diagnostic)
+    {
+        var result = await EndToEndHarness.RunScriptAsync($$"""
+            MAPFILE=(kept); empty=; printf 'first\nsecond\n' > input; exec 3< input
+            {{command}}
+            status=$?; IFS= read -r next <&3; exec 3<&-
+            printf '<%s>' "$status" "$next" "${MAPFILE[@]}"
+            """, EndToEndHarness.BuildTree([]));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<2><first><kept>", result.Host.StandardOutput.TextContent);
+        Assert.Equal(diagnostic.Length == 0 ? string.Empty : $"line 2: {diagnostic}\n", result.Host.StandardError.TextContent);
+        Assert.Equal(0, result.Host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("mapfile -t -O 1 first <<<7", "[0]=\"other\" [1]=\"7\"")]
     [InlineData("mapfile -t -O 1 -C ':' -c 1 first <<<7", "[0]=\"other\" [1]=\"7\"")]
     [InlineData("read -a first <<< '7 8'", "[0]=\"7\" [1]=\"8\"")]

@@ -78,8 +78,14 @@ public sealed partial class Evaluation
                 .ConfigureAwait(false);
         }
 
-        var input = selectedInput ?? ResolveInputBinding(LogicalDescriptor.StdIn);
         var targetValue = options.ArgumentIndex < arguments.Count ? arguments[options.ArgumentIndex] : ShellValue.FromText("MAPFILE");
+        if (targetValue.IsEmpty)
+        {
+            await WriteDiagnosticUnlessStderrClosedAsync([arguments[0]], [ShellValue.FromText("empty array variable name")],
+                diagnostics, GetBuiltinDiagnosticPrefix(scope.Context)).ConfigureAwait(false);
+            return await FinishAsync(2).ConfigureAwait(false);
+        }
+        var input = selectedInput ?? ResolveInputBinding(LogicalDescriptor.StdIn);
         var (selected, targetStatus) = await SelectIndexedInputTargetAsync(arguments[0], targetValue, scope, warn: true)
             .ConfigureAwait(false);
         if (selected is not { } target)
