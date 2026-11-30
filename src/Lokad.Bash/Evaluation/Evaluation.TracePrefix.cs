@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Buffers.Text;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Tasks;
@@ -18,11 +19,31 @@ public sealed partial class Evaluation
     private static readonly SearchValues<byte> PromptLiteralBytes = SearchValues.Create(VisiblePromptBytes);
     private static readonly SearchValues<byte> PromptExpansionLiteralBytes = SearchValues.Create(VisiblePromptBytes[..^4]);
 
+    /// <summary>Finds where prompt processing must begin, including any depth diagnostic.</summary>
+    internal int? FindFirstNonLiteralPromptField(IEnumerable<ShellValue> fields, ScopedEvaluation scope)
+    {
+        if (!CanReadPromptParameter(scope))
+            return 0;
+        var expandVariables = _state.HasOption(ShellOption.PromptVariables);
+        var index = 0;
+        foreach (var field in fields)
+        {
+            CheckCancellation();
+            if (FindPromptMarker(field.Bytes.Span, expandVariables) >= 0)
+                return index;
+            index++;
+        }
+        return null;
+    }
+
+    private static bool CanReadPromptParameter(ScopedEvaluation scope) =>
+        scope.PromptParameterDepth < ShellSourceCursor.MaximumNestedExpansionDepth
+        && RuntimeHelpers.TryEnsureSufficientExecutionStack();
+
     internal async ValueTask<ShellValue> ExpandPromptParameterAsync(ShellValue value, ScopedEvaluation scope, MemoryCapacity storage)
     {
         CheckCancellation();
-        if (scope.PromptParameterDepth >= ShellSourceCursor.MaximumNestedExpansionDepth
-            || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+        if (!CanReadPromptParameter(scope))
         {
             await ReportFatalExpansionAsync(ShellValue.FromText("shell"),
                 ShellValue.FromText("prompt expansion nesting exceeds the expansion limit"), ExpansionFailureKind.Parameter)
@@ -80,7 +101,7 @@ public sealed partial class Evaluation
     {
         var expandVariables = _state.HasOption(ShellOption.PromptVariables);
         var bytes = value.Bytes.Span;
-        var firstMarker = expandVariables ? bytes.IndexOfAny("$`\\"u8) : bytes.IndexOf((byte)'\\');
+        var firstMarker = FindPromptMarker(bytes, expandVariables);
         var firstEscape = firstMarker;
         shouldExpand = expandVariables && firstMarker >= 0 && bytes[firstMarker] != (byte)'\\';
         if (shouldExpand)
@@ -98,6 +119,9 @@ public sealed partial class Evaluation
         shouldExpand = shouldExpand || expandVariables && decoded.ToMemory().Span[firstEscape..].ContainsAny("$`\\"u8);
         return decoded;
     }
+
+    private static int FindPromptMarker(ReadOnlySpan<byte> bytes, bool expandVariables) =>
+        expandVariables ? bytes.IndexOfAny("$`\\"u8) : bytes.IndexOf((byte)'\\');
 
     private ByteMemoryBuilder DecodePromptString(ReadOnlySpan<byte> bytes, int firstEscape, ScopedEvaluation scope,
         bool expandVariables, MemoryCapacity? storage)

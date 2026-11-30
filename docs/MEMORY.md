@@ -86,6 +86,10 @@ reparenting or transfer to GC.
 The word builder admits bytes it copies or retains before advancing a transformed
 parameter field. The projection then releases the consumed field's logical
 charge and can reuse its prepaid capacity for the next transform.
+An aggregate prompt transform borrows wholly literal fields through synchronous
+emission. If any selected field needs decoding or expansion, the transform
+snapshots the selected values before processing that field so subsequent
+expansion sees the selected values even when it writes to their source array.
 
 Pathname expansion owns decoded pattern text and quote masks through the current
 match and its host queries. Once matching settles, the original joined bytes

@@ -1424,9 +1424,24 @@ internal static partial class WordExpansion
 
         async Task EmitPromptFieldsAsync()
         {
+            var selected = parameter.Kind is VariableReferenceKind.At or VariableReferenceKind.Star
+                ? parameter.SelectedFields : null;
+            var firstNonLiteral = 0;
+            if (selected != null)
+            {
+                var first = scope.Effects.FindFirstNonLiteralPromptField(selected, scope);
+                if (!first.HasValue)
+                {
+                    if (scope.CanExpand)
+                        EmitFields(selected, projected: true);
+                    return;
+                }
+                firstNonLiteral = first.Value;
+            }
+
             var memory = scope.Effects.Memory;
             using var storage = new MemoryCapacity(memory.Budget, 0);
-            if (parameter.Kind is not (VariableReferenceKind.At or VariableReferenceKind.Star))
+            if (selected == null)
             {
                 var expanded = await scope.Effects.ExpandPromptParameterAsync(parameter.Value, scope, storage).ConfigureAwait(false);
                 if (scope.CanExpand)
@@ -1436,14 +1451,14 @@ internal static partial class WordExpansion
 
             // Reached prompt expansions can write bindings, including the source array.
             var fields = new List<ShellValue>();
-            foreach (var field in parameter.SelectedFields)
+            foreach (var field in selected)
             {
                 scope.Effects.CancellationToken.ThrowIfCancellationRequested();
                 memory.PrepareListCapacity(storage, fields, 1);
                 memory.Charge(storage, Variables.EstimateValueBytes(field));
                 fields.Add(field);
             }
-            for (var index = 0; index < fields.Count; index++)
+            for (var index = firstNonLiteral; index < fields.Count; index++)
             {
                 fields[index] = await scope.Effects.ExpandPromptParameterAsync(fields[index], scope, storage).ConfigureAwait(false);
                 if (!scope.CanExpand)

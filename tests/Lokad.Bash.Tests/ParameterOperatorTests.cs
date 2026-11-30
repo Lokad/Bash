@@ -769,6 +769,8 @@ public sealed class ParameterOperatorTests
         "<field value:1>", "", 0)]
     [InlineData("a=('${a[2]:=new}' second); printf '<%s>' \"${a[@]@P}\"; printf 'stored:%s' \"${a[2]}\"",
         "<new><second>stored:new", "", 0)]
+    [InlineData("a=(first '$((a[2]=7))' '$x'); x=last; printf '<%s>' \"${a[@]@P}\"; printf 'stored:%s' \"${a[2]}\"",
+        "<first><7><last>stored:7", "", 0)]
     [InlineData("p='x$(exit 7)y'; out=$(exit 5)${p@P}; printf '<%s:%s>' \"$?\" \"$out\"",
         "<5:xy>", "", 0)]
     [InlineData("p='before:${missing:?needed}:end'; printf '<%s>' \"${p@P}\"; printf '<after:%s>' \"$?\"",
@@ -785,6 +787,40 @@ public sealed class ParameterOperatorTests
         Assert.Equal(output, result.StdOut);
         Assert.Equal(error, result.StdErr);
         Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Evaluation_LiteralAggregatePromptBorrowsSelectedFields(bool prepared)
+    {
+        var field = "v" + new string('a', 63);
+        var setup = "elements=(" + string.Join(' ', Enumerable.Repeat(field, 32)) + ")\n";
+        var expected = string.Concat(Enumerable.Repeat(field, 32));
+
+        var ordinary = await MeasureAsync("${elements[@]}");
+        var prompt = await MeasureAsync("${elements[@]@P}");
+
+        // The prompt spelling adds two source bytes. It needs no second allowance for the selected values.
+        Assert.InRange(prompt - ordinary, 0, 512);
+
+        async Task<long> MeasureAsync(string expansion)
+        {
+            var script = setup + "printf \"%s\" \"" + expansion + "\"\n";
+            var governor = new MemoryGovernor(256 * 1024);
+            using var owner = governor.CreateScope();
+            await using var host = new TestHost { MemoryBudget = governor };
+            var status = prepared
+                ? (await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)).ExitCode
+                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+            Assert.Equal(0, status);
+            Assert.Equal(expected, host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.TextContent);
+            Assert.Equal(0, host.OpenFileCount);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return governor.PeakBytes;
+        }
     }
 
     [Fact]
