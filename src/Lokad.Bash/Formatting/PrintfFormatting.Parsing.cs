@@ -557,12 +557,13 @@ public static partial class PrintfFormatting
                     var adjusted = quotedSpecification.Conversion == 'Q'
                         ? quotedSpecification with { Precision = null }
                         : quotedSpecification;
-                    if (adjusted.Precision == null)
+                    // An escape emits at most four bytes per input byte, plus up to three quote bytes.
+                    if (adjusted.Precision is not { } limit || limit >= (bytes.IsEmpty ? 2 : 4L * bytes.Length + 3))
                     {
                         // Quoting cannot shorten the operand. Left alignment only pads after the quote.
                         var width = GetFieldWidth(adjusted.Width, contentLength: 1);
                         if (width <= _output.RemainingLength
-                            && (width <= bytes.Length || adjusted.Flags.HasFlag(FormatFlags.LeftJustify)))
+                            && (width <= bytes.Length || (adjusted.Flags & FormatFlags.LeftJustify) != 0))
                         {
                             var start = _output.Length;
                             if (!_output.TryAppendCompleteQuote(bytes.Span, style))

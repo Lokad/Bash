@@ -135,9 +135,9 @@ materialized bytes under the caller's scope. Output-only formatting and
 shell-closed stderr skip diagnostic storage.
 `printf -v` admits the retained prefix of its formatted output. It counts
 the first NUL and later bytes without storing them. Quoted fields can write
-directly to the final buffer when the width fits the remaining output,
-output precision is absent, and alignment or operand length rules out
-leading padding. The writer rolls back an incomplete quote at the output
+directly to the final buffer when the width fits the remaining output and
+output precision cannot truncate the quote. Alignment or operand length must
+also rule out leading padding. The writer rolls back an incomplete quote at the output
 limit. Conversions that stage their bytes carry their logical lengths into
 field padding and precision.
 An escape-free `%b` operand goes directly through the text field writer.

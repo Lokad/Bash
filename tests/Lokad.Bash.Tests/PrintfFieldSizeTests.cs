@@ -671,10 +671,12 @@ public sealed class PrintfFieldSizeTests
 
     [Theory]
     [InlineData("%q", "", 512, 800)]
+    [InlineData("%.2051q", "", 512, 800)]
     [InlineData("%.512Q", "\n", 512, 800)]
     [InlineData("%500q", "", 512, 800)]
     [InlineData("%500.512Q", "\n", 512, 800)]
     [InlineData("%-640q", "", 640, 1600)]
+    [InlineData("%-640.2051q", "", 640, 1600)]
     [InlineData("%-640.512Q", "\n", 640, 1600)]
     public async Task QuotedOutputWithoutLeadingPaddingFitsWithoutASecondBuffer(
         string field, string operandSuffix, int length, int allowance)
@@ -696,14 +698,16 @@ public sealed class PrintfFieldSizeTests
         Assert.Equal(0, memory.ReservedBytes);
     }
 
-    [Fact]
-    public async Task LeftAlignedQuoteCountsDiscardedBytesInAnAssignment()
+    [Theory]
+    [InlineData("%-8q")]
+    [InlineData("%-8.15q")]
+    public async Task LeftAlignedQuoteCountsDiscardedBytesInAnAssignment(string field)
     {
         var memory = new MemoryGovernor(256);
         using var owner = memory.CreateScope();
         var counts = new List<PrintfVariableAssignment>();
         var result = await PrintfFormatting.EvaluateAsync(
-            ShellValue.FromText("prefix\\0%-8q%n"), [ShellValue.FromText("a b"), ShellValue.FromText("count")],
+            ShellValue.FromText("prefix\\0" + field + "%n"), [ShellValue.FromText("a b"), ShellValue.FromText("count")],
             DateTimeOffset.UnixEpoch, assignOutput: true, owner,
             assignment => { counts.Add(assignment); return ValueTask.FromResult(true); },
             reportDiagnostic: null, CancellationToken.None);
@@ -714,6 +718,21 @@ public sealed class PrintfFieldSizeTests
         Assert.Equal(new PrintfVariableAssignment("count", 15), Assert.Single(counts));
         owner.Dispose();
         Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(2050)]
+    [InlineData(2051)]
+    public void QuotePrecisionAtTheAnsiCExpansionBound(int precision)
+    {
+        using var owner = new MemoryGovernor(TestMemoryBudget.TextToolBytes).CreateScope();
+        var value = ShellValue.FromBytes(Enumerable.Repeat((byte)0xff, 512).ToArray());
+        var result = PrintfFormatting.EvaluateCommand(ShellValue.FromText($"%.{precision}q"), [value], owner);
+
+        var expected = "$'" + string.Concat(Enumerable.Repeat("\\377", 512)) + "'";
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(ShellValue.FromText(expected[..precision]), ShellValue.FromBytes(result.Output));
+        Assert.Empty(result.Diagnostics);
     }
 
     [Fact]
