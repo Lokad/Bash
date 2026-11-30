@@ -55,10 +55,42 @@ public static class ShellArgumentEscaping
         if (argument.Length == 0)
             return "''";
 
-        if (argument.All(static c => char.IsLetterOrDigit(c) || c is '_' or '-' or '.' or '/' or ':'))
-            return argument;
+        foreach (var value in argument)
+            if (!char.IsLetterOrDigit(value) && value is not ('_' or '-' or '.' or '/' or ':'))
+                return Quote(argument);
 
-        return "'" + argument.Replace("'", "'\"'\"'", StringComparison.Ordinal) + "'";
+        return argument;
+
+        static string Quote(string value)
+        {
+            const string apostrophe = "'\"'\"'";
+            var escapes = value.AsSpan().Count('\'');
+            if (escapes == 0)
+                return "'" + value + "'";
+
+            var length = value.Length + 2L + (apostrophe.Length - 1L) * escapes;
+            if (length > int.MaxValue)
+                throw new OutOfMemoryException();
+
+            return string.Create((int)length, value, static (target, input) =>
+            {
+                target[0] = '\'';
+                target[^1] = '\'';
+                var destination = target[1..^1];
+                var source = input.AsSpan();
+                while (!source.IsEmpty)
+                {
+                    var escape = source.IndexOf('\'');
+                    if (escape < 0)
+                        break;
+                    source[..escape].CopyTo(destination);
+                    apostrophe.AsSpan().CopyTo(destination[escape..]);
+                    source = source[(escape + 1)..];
+                    destination = destination[(escape + apostrophe.Length)..];
+                }
+                source.CopyTo(destination);
+            });
+        }
     }
 
     /// <summary>Appends shell syntax under the caller's byte budget; false leaves an incomplete suffix.</summary>
