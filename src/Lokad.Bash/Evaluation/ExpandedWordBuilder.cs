@@ -1759,10 +1759,12 @@ internal sealed class ExpandedWordBuilder
             var (borrowed, borrowedOffset) = operandJoin != null && !joinWords && !preserveAssociativeRuns
                 ? BorrowEncodedOperand() : default;
             var completeBorrow = borrowed != null && first == firstWord && inputIndex == _words.Count;
-            // With these flags, the encoded operand starts with empty splitter state and only IFS can change selection.
-            var cacheSeparator = completeBorrow && splitEncodedHereDocument && !splitOnSpace && !decodeUnsplit
-                && !splitQuotedAggregate && !splitIndexedOperand && !splitCommandSlice && singleQuoteSeparator is >= 0 and < 0x80
-                ? singleQuoteSeparator : -1;
+            // A single-byte separator and these flags make the encoded selection independent of other splitting modes.
+            var selectsSingleByteOperand = splitEncodedHereDocument && !splitOnSpace && !decodeUnsplit
+                && !splitQuotedAggregate && !splitIndexedOperand && !splitCommandSlice && singleQuoteSeparator is >= 0 and < 0x80;
+            var cacheSeparator = completeBorrow && selectsSingleByteOperand ? singleQuoteSeparator : -1;
+            var borrowsEncodedTail = hereDocumentOperand && !joinWords && !preserveAssociativeRuns && selectsSingleByteOperand
+                && singleQuoteSeparator is CaseQuoteEscape or CaseQuoteNull;
             var encoded = borrowed == null ? default : borrowed.Memory[borrowedOffset..];
             if (cacheSeparator >= 0 && borrowed?.IsStableHereDocumentSelection(cacheSeparator, borrowedOffset) == true)
             {
@@ -1832,7 +1834,17 @@ internal sealed class ExpandedWordBuilder
                     {
                         if (HasFirstCasePatternField())
                             return;
-                        AppendPart(parts[partIndex]);
+                        var part = parts[partIndex];
+                        if (borrowsEncodedTail && partIndex == parts.Count - 1 && part.Origin == PartOrigin.EncodedQuotedExpansion
+                            && pendingBytes.WrittenSpan is [.., < 0x80 and not CaseQuoteEscape])
+                        {
+                            // The prefix ends at a complete character and quote boundary. These IFS bytes
+                            // leave no whitespace state across the two spans, so the tail can be borrowed.
+                            FlushExpansion();
+                            pendingSlice = part.Segment.Memory;
+                        }
+                        else
+                            AppendPart(part);
                     }
                 }
             }
