@@ -693,19 +693,81 @@ public sealed class BoundedReadTests
         Assert.Equal(0, memory.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData(8192)]
+    [InlineData(1024)]
+    public async Task CompletingAFullFirstBufferTransfersItsReservation(int chunkBytes)
+    {
+        const int length = 8192;
+        var input = Enumerable.Range(0, length).Select(index => (byte)(index % 256)).ToArray();
+        var memory = new MemoryGovernor(length);
+        var host = new TestOperationVisitor([]) { MemoryBudget = memory };
+        for (var offset = 0; offset < input.Length; offset += chunkBytes)
+            host.EnqueueByteReadResult(input.AsMemory(offset, chunkBytes),
+                ByteReadResult.Success(chunkBytes, offset + chunkBytes == input.Length));
+
+        var charges = new List<int>();
+        using (var destination = memory.CreateScope())
+        {
+            var result = await host.TryReadAllBytesAsync(new(71), length, charges.Add, destination, CancellationToken.None);
+            var content = Assert.IsType<BoundedReadResult.Complete>(result).Content;
+            Assert.Equal(input, content.ToArray());
+            Assert.True(MemoryMarshal.TryGetArray(content, out var segment));
+            Assert.Equal(length, Assert.IsType<byte[]>(segment.Array).Length);
+            Assert.Equal(length, memory.ReservedBytes);
+        }
+
+        Assert.Equal(Enumerable.Repeat(chunkBytes, length / chunkBytes), charges);
+        Assert.Equal(length, memory.PeakBytes);
+        Assert.Equal(0, memory.ReservedBytes);
+        Assert.Empty(host.ClosedDescriptors);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FinalGrowthAdmitsAnExactResult(bool finalDataIsEof)
+    {
+        const int readBufferBytes = 8192;
+        const int tailBytes = 37;
+        var input = Enumerable.Range(0, readBufferBytes + tailBytes).Select(index => (byte)(index % 251)).ToArray();
+        var memory = new MemoryGovernor(2L * readBufferBytes + input.Length);
+        var host = new TestOperationVisitor([]) { MemoryBudget = memory };
+        host.EnqueueByteReadResult(input.AsMemory(0, readBufferBytes), ByteReadResult.Success(readBufferBytes, reachedEoF: false));
+        host.EnqueueByteReadResult(input.AsMemory(readBufferBytes), ByteReadResult.Success(tailBytes, finalDataIsEof));
+        if (!finalDataIsEof)
+            host.EnqueueByteReadResult(ReadOnlyMemory<byte>.Empty, ByteReadResult.EndOfFile);
+
+        var charges = new List<int>();
+        using (var destination = memory.CreateScope())
+        {
+            var result = await host.TryReadAllBytesAsync(new(71), input.Length, charges.Add, destination, CancellationToken.None);
+            var content = Assert.IsType<BoundedReadResult.Complete>(result).Content;
+            Assert.Equal(input, content.ToArray());
+            Assert.True(MemoryMarshal.TryGetArray(content, out var segment));
+            Assert.Equal(input.Length, Assert.IsType<byte[]>(segment.Array).Length);
+            Assert.Equal(input.Length, memory.ReservedBytes);
+        }
+
+        Assert.Equal(finalDataIsEof ? new[] { readBufferBytes, tailBytes } : [readBufferBytes, tailBytes, 0], charges);
+        Assert.Equal(memory.LimitBytes, memory.PeakBytes);
+        Assert.Equal(0, memory.ReservedBytes);
+        Assert.Empty(host.ClosedDescriptors);
+    }
+
     [Fact]
     public async Task OutputGrowthRefusalReleasesBothReadBuffers()
     {
         const int readBufferBytes = 8192;
         const int maximumBytes = 2 * readBufferBytes;
-        var memory = new MemoryGovernor(4 * readBufferBytes - 1);
+        var memory = new MemoryGovernor(3 * readBufferBytes);
         var host = new TestOperationVisitor([]) { MemoryBudget = memory };
         host.EnqueueByteReadResult(new byte[readBufferBytes], ByteReadResult.Success(readBufferBytes, reachedEoF: false));
         host.EnqueueByteReadResult("x"u8.ToArray(), ByteReadResult.Success(1, reachedEoF: true));
         var charges = new List<int>();
         using var destination = memory.CreateScope();
 
-        // Growth needs the scratch, the existing result and the doubled result at the same time.
+        // Growth needs the scratch, the existing result and the exact replacement at the same time.
         await Assert.ThrowsAsync<MemoryBudgetExceededException>(() => host.TryReadAllBytesAsync(
             new(71), maximumBytes, charges.Add, destination, CancellationToken.None).AsTask());
 
@@ -983,16 +1045,21 @@ public sealed class BoundedReadTests
         Assert.Equal(beforeRead ? 0 : 1, host.ReadCallCount);
     }
 
-    [Fact]
-    public async Task AccountingCancellationPreventsFinalPublication()
+    [Theory]
+    [InlineData(4)]
+    [InlineData(8192)]
+    public async Task AccountingCancellationPreventsFinalPublication(int width)
     {
         using var cancellation = new CancellationTokenSource();
-        var host = new TestOperationVisitor([]);
-        host.EnqueueByteReadResult("data"u8.ToArray(), ByteReadResult.Success(4, reachedEoF: true));
+        var memory = new MemoryGovernor(width + 1);
+        var host = new TestOperationVisitor([]) { MemoryBudget = memory };
+        host.EnqueueByteReadResult(new byte[width], ByteReadResult.Success(width, reachedEoF: true));
+        using var owner = memory.CreateScope();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            host.TryReadAllBytesAsync(new(71), 4, _ => cancellation.Cancel(), host.MemoryBudget, cancellation.Token).AsTask());
+            host.TryReadAllBytesAsync(new(71), width, _ => cancellation.Cancel(), owner, cancellation.Token).AsTask());
 
+        Assert.Equal(0, memory.ReservedBytes);
         Assert.Empty(host.ClosedDescriptors);
     }
 

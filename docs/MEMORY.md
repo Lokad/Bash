@@ -110,6 +110,9 @@ whole-input readers that materialize results under a supplied budget. Keep the
 scope alive through the last consumer, including any pending host write, then
 dispose it to release the result's charge. A root governor has no result lifetime
 to dispose, and the returned byte memory carries no reservation handle.
+The raw whole-input reader publishes its full first buffer with its existing
+charge when the data arrives with EOF. Growth at EOF admits the exact result
+capacity while the scratch and previous backing stay charged through the copy.
 
 Release streaming scratch at safe batch/record boundaries; retained state and
 reusable capacity stay charged. Do not accumulate every processed record's charge

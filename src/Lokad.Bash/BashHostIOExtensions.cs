@@ -142,12 +142,12 @@ public static class BashHostIOExtensions
         if (maximumBytes is < 0 or >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
             throw new ArgumentOutOfRangeException(nameof(maximumBytes));
 
-        using var scratch = destinationBudget.Reserve(Math.Min(ReadBufferBytes, maximumBytes + 1));
-        var buffer = new byte[(int)scratch.Bytes];
+        IMemoryReservation? scratch = destinationBudget.Reserve(Math.Min(ReadBufferBytes, maximumBytes + 1));
         ByteMemoryBuilder? output = null;
-        var buffered = 0;
         try
         {
+            var buffer = new byte[(int)scratch.Bytes];
+            var buffered = 0;
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -165,10 +165,18 @@ public static class BashHostIOExtensions
                     return new BoundedReadResult.TooLarge();
                 // Coalesce partial reads in the admitted scratch before allocating or growing the result.
                 buffered += read.BytesRead;
+                if (read.ReachedEoF && output == null && buffered == buffer.Length)
+                {
+                    // This buffer now belongs to the result. Its admission stays with the destination owner.
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var completed = new BoundedReadResult.Complete(buffer);
+                    scratch = null;
+                    return completed;
+                }
                 if (buffered != 0 && (buffered == buffer.Length || read.ReachedEoF))
                 {
                     output ??= new ByteMemoryBuilder(buffered, destinationBudget);
-                    output.Append(buffer.AsSpan(0, buffered));
+                    output.Append(buffer.AsSpan(0, buffered), exactCapacity: read.ReachedEoF);
                     buffered = 0;
                 }
                 if (read.ReachedEoF)
@@ -181,6 +189,7 @@ public static class BashHostIOExtensions
         finally
         {
             output?.Dispose();
+            scratch?.Dispose();
         }
     }
 
