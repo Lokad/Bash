@@ -1,9 +1,11 @@
+using System.Reflection;
 using Lokad.Bash.Files;
 using Lokad.Bash.Tree;
 using Lokad.Bash.Syntax;
 using Lokad.Bash.Tests.EndToEnd;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
+using Xunit.Sdk;
 
 namespace Lokad.Bash.Tests;
 
@@ -12,40 +14,37 @@ public sealed class ByteHereDocumentTests
     private const string EofWarning = "line 2: warning: here-document at line 1 delimited by end-of-file (wanted `END')\n";
 
     [Theory]
-    [InlineData("cat <<END\nbody", "body\n", EofWarning, 0)]
-    [InlineData("cat <<END\n\\\n", "", EofWarning, 0)]
-    [InlineData("cat <<END\none\ntwo\n", "one\ntwo\n",
+    [BothExecutionModes("cat <<END\nbody", "body\n", EofWarning, 0)]
+    [BothExecutionModes("cat <<END\n\\\n", "", EofWarning, 0)]
+    [BothExecutionModes("cat <<END\none\ntwo\n", "one\ntwo\n",
         "line 3: warning: here-document at line 1 delimited by end-of-file (wanted `END')\n", 0)]
-    [InlineData("cat <<END\nbody\\\n", "body\n",
+    [BothExecutionModes("cat <<END\nbody\\\n", "body\n",
         "line 3: warning: here-document at line 1 delimited by end-of-file (wanted `END')\n", 0)]
-    [InlineData("cat <<END \\\n", "",
+    [BothExecutionModes("cat <<END \\\n", "",
         "line 2: warning: here-document at line 2 delimited by end-of-file (wanted `END')\n", 0)]
-    [InlineData("cat <<FIRST <<SECOND\nbody", "",
+    [BothExecutionModes("cat <<FIRST <<SECOND\nbody", "",
         "line 2: warning: here-document at line 1 delimited by end-of-file (wanted `FIRST')\n"
         + "line 2: warning: here-document at line 2 delimited by end-of-file (wanted `SECOND')\n", 0)]
-    [InlineData("exit 9\ncat <<END\nbody", "", "", 9)]
-    [InlineData("exit 9; cat <<END\nbody", "", EofWarning, 9)]
-    [InlineData("printf 'prior\\n' >&2\nprintf 'same\\n' >&2; cat <<END\nbody", "body\n",
+    [BothExecutionModes("exit 9\ncat <<END\nbody", "", "", 9)]
+    [BothExecutionModes("exit 9; cat <<END\nbody", "", EofWarning, 9)]
+    [BothExecutionModes("printf 'prior\\n' >&2\nprintf 'same\\n' >&2; cat <<END\nbody", "body\n",
         "prior\nline 3: warning: here-document at line 2 delimited by end-of-file (wanted `END')\nsame\n", 0)]
-    [InlineData("false && cat <<END\n$(printf forbidden >&2)\n", "", EofWarning, 1)]
-    public async Task EofWarningsBelongToTheReachedCommandUnit(string source, string output, string error, int exitCode)
+    [BothExecutionModes("false && cat <<END\n$(printf forbidden >&2)\n", "", EofWarning, 1)]
+    public async Task EofWarningsBelongToTheReachedCommandUnit(bool prepared, string source, string output, string error, int exitCode)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
-                : await host.RunAsync(source, CancellationToken.None);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
 
-            Assert.Equal(exitCode, result.ExitCode);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal(error, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(exitCode, result.ExitCode);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(error, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
@@ -89,44 +88,41 @@ public sealed class ByteHereDocumentTests
     }
 
     [Theory]
-    [InlineData("IFS=:; set -- left right; a=([2]=left [40]=right)",
+    [BothExecutionModes("IFS=:; set -- left right; a=([2]=left [40]=right)",
         "[$*][${!a[*]}][${a[*]}][${a[*]:2}]", "[left right][2 40][left:right][left right]")]
-    [InlineData("IFS=:; set -- a b; p_a=1; p_b=2",
+    [BothExecutionModes("IFS=:; set -- a b; p_a=1; p_b=2",
         "[${*^^}][${*/a/z}][${!p_*}]", "[A:B][z:b][p_a:p_b]")]
-    [InlineData("IFS=:; set -- a b; p_a=1; p_b=2",
+    [BothExecutionModes("IFS=:; set -- a b; p_a=1; p_b=2",
         "[$@][${*^^}][${*/a/z}][${!p_*}]", "[a b][A B][z b][p_a p_b]")]
-    [InlineData("IFS=:; set -- a b; p_a=1; p_b=2",
+    [BothExecutionModes("IFS=:; set -- a b; p_a=1; p_b=2",
         "[${*^^}][${*/a/z}][${!p_*}]\n[$@]", "[A B][z b][p_a p_b]\n[a b]")]
-    [InlineData("IFS=:; set --; p_a=1; p_b=2",
+    [BothExecutionModes("IFS=:; set --; p_a=1; p_b=2",
         "[${!p_*}][${missing:-$@}]", "[p_a p_b][]")]
-    [InlineData("IFS=:; set -- 'a:p' 'b:q'; p_a=1; p_b=2",
+    [BothExecutionModes("IFS=:; set -- 'a:p' 'b:q'; p_a=1; p_b=2",
         "[${x:=$@-${!p_*}}][$x][${!p_*}]", "[a:p b:q-p_a:p_b][a:p b:q-p_a:p_b][p_a p_b]")]
-    [InlineData("IFS=:; set -- a b; v='left:right'",
+    [BothExecutionModes("IFS=:; set -- a b; v='left:right'",
         "L:L[${missing:-left:right}][$v][$@]", "L:L[left right][left:right][a b]")]
-    [InlineData("IFS=; set -- '' ''",
+    [BothExecutionModes("IFS=; set -- '' ''",
         "[$@][$*][${*:-missing}][${*:+alternate}]", "[ ][ ][ ][alternate]")]
-    [InlineData("IFS=' '; set -- '' ' a  b ' '' ''",
+    [BothExecutionModes("IFS=' '; set -- '' ' a  b ' '' ''",
         "[$@][$*][${*^^}][${*:1}]", "[  a  b   ][ a b ][  A  B  ][  a  b  ]")]
-    public async Task AggregateBodyJoinsPreserveExpansionProvenance(string setup, string body, string expected)
+    public async Task AggregateBodyJoinsPreserveExpansionProvenance(bool prepared, string setup, string body, string expected)
     {
         var source = setup + "\ncat <<END\n" + body + "\nEND\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            var result = prepared
-                ? await new Engine().RunAsync(ShellEvaluationStartup.CreateForNewHost(Parser.Parse(source),
-                        Evaluation.EvaluationOptions.Default), host, owner, CancellationToken.None)
-                : await host.RunAsync(source, CancellationToken.None);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(ShellEvaluationStartup.CreateForNewHost(Parser.Parse(source),
+                    Evaluation.EvaluationOptions.Default), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(expected + "\n", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected + "\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
@@ -183,25 +179,25 @@ public sealed class ByteHereDocumentTests
     }
 
     [Theory]
-    [InlineData("one '' two", "\\001", "L${!ref@P}R", "204C206F206E2065202020742077206F2052200A")]
-    [InlineData("one '' two", "\\177", "L${!ref@E}R", "4C6F6E6520202074776F520A")]
-    [InlineData("one '' two", ":", "L${!ref@E}R", "4C6F6E65202074776F520A")]
-    [InlineData("''", "\\177", "L${!ref@E}R", "4C520A")]
-    [InlineData("", "\\001", "L${!ref@P}R", "204C2052200A")]
-    [InlineData("$'a\\377b' $'c\\177d'", "\\001", "L${!ref@E}R", "204C206120FF20622020637F20642052200A")]
-    [InlineData("one '' two", "\\001\\177", "L${missing:-${!ref@P}}R", "204C20206F206E206520202020742077206F2052200A")]
-    [InlineData("one '' two", "\\001\\177", "L${missing:-M${other:-${!ref@P}}N}R",
+    [BothExecutionModes("one '' two", "\\001", "L${!ref@P}R", "204C206F206E2065202020742077206F2052200A")]
+    [BothExecutionModes("one '' two", "\\177", "L${!ref@E}R", "4C6F6E6520202074776F520A")]
+    [BothExecutionModes("one '' two", ":", "L${!ref@E}R", "4C6F6E65202074776F520A")]
+    [BothExecutionModes("''", "\\177", "L${!ref@E}R", "4C520A")]
+    [BothExecutionModes("", "\\001", "L${!ref@P}R", "204C2052200A")]
+    [BothExecutionModes("$'a\\377b' $'c\\177d'", "\\001", "L${!ref@E}R", "204C206120FF20622020637F20642052200A")]
+    [BothExecutionModes("one '' two", "\\001\\177", "L${missing:-${!ref@P}}R", "204C20206F206E206520202020742077206F2052200A")]
+    [BothExecutionModes("one '' two", "\\001\\177", "L${missing:-M${other:-${!ref@P}}N}R",
         "204C20204D2020206F206E206520202020742077206F204E2052200A")]
-    [InlineData("$'a\\001b' $'c\\177d'", "\\001", "L${present:+M${!ref@E}N}R", "204C204D20617F7F20622020637F2064204E2052200A")]
-    [InlineData("", "\\001\\177", "L${missing:-M${!ref@E}N}R", "204C20204D204E2052200A")]
-    [InlineData("one '' two", "\\001\\177", "L${missing:+${!ref@P}}R", "4C520A")]
-    [InlineData("one '' two", "\\177", "L${missing:-M$@N${!ref@E}O}R",
+    [BothExecutionModes("$'a\\001b' $'c\\177d'", "\\001", "L${present:+M${!ref@E}N}R", "204C204D20617F7F20622020637F2064204E2052200A")]
+    [BothExecutionModes("", "\\001\\177", "L${missing:-M${!ref@E}N}R", "204C20204D204E2052200A")]
+    [BothExecutionModes("one '' two", "\\001\\177", "L${missing:+${!ref@P}}R", "4C520A")]
+    [BothExecutionModes("one '' two", "\\177", "L${missing:-M$@N${!ref@E}O}R",
         "4C4D6F6E65202020202074776F4E6F6E6520202074776F4F520A")]
-    [InlineData("one '' two", "\\001", "L$@R", "204C206F206E20657F2020742077206F2052200A")]
-    [InlineData("''", "\\177", "L$@R", "4C20520A")]
-    [InlineData("''", "\\177", "L${@}R", "4C520A")]
+    [BothExecutionModes("one '' two", "\\001", "L$@R", "204C206F206E20657F2020742077206F2052200A")]
+    [BothExecutionModes("''", "\\177", "L$@R", "4C20520A")]
+    [BothExecutionModes("''", "\\177", "L${@}R", "4C520A")]
     public async Task IndirectPositionalTransformsSelectFieldsAtReachedHereDocumentBoundaries(
-        string positionals, string separator, string body, string expectedHex)
+        bool prepared, string positionals, string separator, string body, string expectedHex)
     {
         var source = $$"""
             shopt -u promptvars
@@ -214,34 +210,31 @@ public sealed class ByteHereDocumentTests
             END
             """;
 
-        foreach (var prepared in new[] { false, true })
-        {
-            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, cancellation.Token)
-                : await host.RunAsync(source, cancellation.Token);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, cancellation.Token)
+            : await host.RunAsync(source, cancellation.Token);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(Convert.FromHexString(expectedHex), host.StandardOutput.Content.ToArray());
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(Convert.FromHexString(expectedHex), host.StandardOutput.Content.ToArray());
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
-    [InlineData("2", "LM$@N$((24))OR", "LMfirst secondN 4OR\n<2>")]
-    [InlineData("2", "LM${!ref@E}N${?}OR", "LMfirst secondN OR\n<2>")]
-    [InlineData("2", "LM$@N${#text}OR", "LMfirst secondN OR\n<2>")]
-    [InlineData("2", "LM$@N2$value-OR", "LMfirst secondN22-OR\n<2>")]
-    [InlineData("2", "LM$((24))OR", "LM24OR\n<2>")]
-    [InlineData(":", "L${missing:-M${!ref@E}N$((IFS=0))}$((IFS=1))R", "LMfirst secondN R\n<:>")]
+    [BothExecutionModes("2", "LM$@N$((24))OR", "LMfirst secondN 4OR\n<2>")]
+    [BothExecutionModes("2", "LM${!ref@E}N${?}OR", "LMfirst secondN OR\n<2>")]
+    [BothExecutionModes("2", "LM$@N${#text}OR", "LMfirst secondN OR\n<2>")]
+    [BothExecutionModes("2", "LM$@N2$value-OR", "LMfirst secondN22-OR\n<2>")]
+    [BothExecutionModes("2", "LM$((24))OR", "LM24OR\n<2>")]
+    [BothExecutionModes(":", "L${missing:-M${!ref@E}N$((IFS=0))}$((IFS=1))R", "LMfirst secondN R\n<:>")]
     public async Task HereDocumentNumbersSelectFieldsAtTheReachedAggregateBoundary(
-        string separator, string body, string expected)
+        bool prepared, string separator, string body, string expected)
     {
         var source = $$"""
             set -- first second
@@ -257,29 +250,26 @@ public sealed class ByteHereDocumentTests
             printf '<%s>' "$IFS"
             """;
 
-        foreach (var prepared in new[] { false, true })
-        {
-            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, cancellation.Token)
-                : await host.RunAsync(source, cancellation.Token);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, cancellation.Token)
+            : await host.RunAsync(source, cancellation.Token);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
-    [InlineData(125)]
-    [InlineData(126)]
-    public async Task AggregateQuoteEncodingKeepsUtf8AndMalformedBytesAcrossChunkBoundaries(int prefixWidth)
+    [BothExecutionModes(125)]
+    [BothExecutionModes(126)]
+    public async Task AggregateQuoteEncodingKeepsUtf8AndMalformedBytesAcrossChunkBoundaries(bool prepared, int prefixWidth)
     {
         var prefix = new string('x', prefixWidth);
         byte[] value = [.. Utf8Text.Encode(prefix).Span, 0xf0, 0x9f, 0x99, 0x82, 0xff, 0xc3, 0x7f];
@@ -294,34 +284,31 @@ public sealed class ByteHereDocumentTests
             printf '<%s>' "${*@E}"
             """;
 
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
-                : await host.RunAsync(source, CancellationToken.None);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(expected, host.StandardOutput.Content.ToArray());
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.Content.ToArray());
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
-    [InlineData(@"\001", "<$@<", "< a b c< \n")]
-    [InlineData(@"\001", @"\<$@\<", "\\< a b c\\< \n")]
-    [InlineData(@"\001", "$mark${@}$mark", " < a b c < \n")]
-    [InlineData(@"\074", "<$@<", " abc \n")]
-    [InlineData(@"\001:", ":$@:", "   a b c   \n")]
-    [InlineData(@"\001", "A${missing:-<$@<}Z", " A< a b c< Z \n")]
-    [InlineData(@"\001", "L<<R", "L<<R\n")]
+    [BothExecutionModes(@"\001", "<$@<", "< a b c< \n")]
+    [BothExecutionModes(@"\001", @"\<$@\<", "\\< a b c\\< \n")]
+    [BothExecutionModes(@"\001", "$mark${@}$mark", " < a b c < \n")]
+    [BothExecutionModes(@"\074", "<$@<", " abc \n")]
+    [BothExecutionModes(@"\001:", ":$@:", "   a b c   \n")]
+    [BothExecutionModes(@"\001", "A${missing:-<$@<}Z", " A< a b c< Z \n")]
+    [BothExecutionModes(@"\001", "L<<R", "L<<R\n")]
     public async Task LiteralHereDocumentPunctuationPreservesItsExpansionOrigin(
-        string separator, string body, string expected)
+        bool prepared, string separator, string body, string expected)
     {
         var source = $$"""
             set -- abc
@@ -331,34 +318,31 @@ public sealed class ByteHereDocumentTests
             {{body}}
             END
             """;
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
-                : await host.RunAsync(source, CancellationToken.None);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
-    [InlineData("one '' two", " :", "${missing:-$@:}", "Lone  twoZ\n")]
-    [InlineData("one ''", ":", "${outer:-${missing:-$@:}}", "Lone Z\n")]
-    [InlineData("abc", ":", "${outer:-${missing:-$@::}:}", "Labc Z\n")]
-    [InlineData("abc", ":", "${missing:-$@:R}", "Labc RZ\n")]
-    [InlineData("one ''", ":", "${missing:-$@}", "Lone Z\n")]
-    [InlineData("abc", ":<", "${missing:-$@<}", "LabcZ\n")]
-    [InlineData("abc", ":", "${missing:-$@$mark}", "Labc:Z\n")]
+    [BothExecutionModes("one '' two", " :", "${missing:-$@:}", "Lone  twoZ\n")]
+    [BothExecutionModes("one ''", ":", "${outer:-${missing:-$@:}}", "Lone Z\n")]
+    [BothExecutionModes("abc", ":", "${outer:-${missing:-$@::}:}", "Labc Z\n")]
+    [BothExecutionModes("abc", ":", "${missing:-$@:R}", "Labc RZ\n")]
+    [BothExecutionModes("one ''", ":", "${missing:-$@}", "Lone Z\n")]
+    [BothExecutionModes("abc", ":<", "${missing:-$@<}", "LabcZ\n")]
+    [BothExecutionModes("abc", ":", "${missing:-$@$mark}", "Labc:Z\n")]
     public async Task SelectedHereDocumentOperandsConsumeTheirOwnTrailingSeparator(
-        string positionals, string separator, string body, string expected)
+        bool prepared, string positionals, string separator, string body, string expected)
     {
         var source = $$"""
             set -- {{positionals}}
@@ -368,34 +352,31 @@ public sealed class ByteHereDocumentTests
             L{{body}}Z
             END
             """;
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
-                : await host.RunAsync(source, CancellationToken.None);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
-    [InlineData("one '' two", @"\001", "$@", " L o n e     t w o R \n|x|one  two")]
-    [InlineData("abc", @"\001", "${!ref@E}", " L a b c R \n|x|abc")]
-    [InlineData("''", @"\001", "${@}", " L R \n|x|")]
-    [InlineData(@"$'a\001b' $'c\177d'", @"\001", "${!ref@E}", " L a   b   c\u007f d R \n|x|a\u0001b c\u007fd")]
-    [InlineData(@"$'a\001b' $'c\177d'", @"\177", "${items[@]}", "La\u0001b c\u007fdR\n|x|a\u0001b c\u007fd")]
-    [InlineData(@"$'a\001'", @"\001", "$*", "LaR\n|x|a")]
-    [InlineData(@"$'a\001b' $'c\177d'", ":", "$*", "Lab cdR\n|x|ab cd")]
+    [BothExecutionModes("one '' two", @"\001", "$@", " L o n e     t w o R \n|x|one  two")]
+    [BothExecutionModes("abc", @"\001", "${!ref@E}", " L a b c R \n|x|abc")]
+    [BothExecutionModes("''", @"\001", "${@}", " L R \n|x|")]
+    [BothExecutionModes(@"$'a\001b' $'c\177d'", @"\001", "${!ref@E}", " L a   b   c\u007f d R \n|x|a\u0001b c\u007fd")]
+    [BothExecutionModes(@"$'a\001b' $'c\177d'", @"\177", "${items[@]}", "La\u0001b c\u007fdR\n|x|a\u0001b c\u007fd")]
+    [BothExecutionModes(@"$'a\001'", @"\001", "$*", "LaR\n|x|a")]
+    [BothExecutionModes(@"$'a\001b' $'c\177d'", ":", "$*", "Lab cdR\n|x|ab cd")]
     public async Task HereDocumentDefaultAssignmentStoresTheValueBeforeSelectingBodyFields(
-        string positionals, string separator, string operand, string expected)
+        bool prepared, string positionals, string separator, string operand, string expected)
     {
         var source = $$"""
             set -- {{positionals}}
@@ -407,36 +388,33 @@ public sealed class ByteHereDocumentTests
             END
             printf '%s|%s|%s' "$REPLY" "${saved+x}" "$saved"
             """;
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
-                : await host.RunAsync(source, CancellationToken.None);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
-    [InlineData(@"$'\177'", ":", "$*", "4C520A")]
-    [InlineData(@"$'a\001'", ":", "$*", "4C6101520A")]
-    [InlineData(@"$'a\001\001b'", ":", "${*}", "4C610162520A")]
-    [InlineData(@"$'a\001\177b'", ":", "${!ref}", "4C617F62520A")]
-    [InlineData(@"$'a\001\377b'", ":", "$*", "4C61FF62520A")]
-    [InlineData(@"$'\177'", @"\177", "$*|$@", "4C207C7F520A")]
-    [InlineData(@"$'a\001\177b' ''", ":", "${outer:-M${missing:-$*|$@}N}",
+    [BothExecutionModes(@"$'\177'", ":", "$*", "4C520A")]
+    [BothExecutionModes(@"$'a\001'", ":", "$*", "4C6101520A")]
+    [BothExecutionModes(@"$'a\001\001b'", ":", "${*}", "4C610162520A")]
+    [BothExecutionModes(@"$'a\001\177b'", ":", "${!ref}", "4C617F62520A")]
+    [BothExecutionModes(@"$'a\001\377b'", ":", "$*", "4C61FF62520A")]
+    [BothExecutionModes(@"$'\177'", @"\177", "$*|$@", "4C207C7F520A")]
+    [BothExecutionModes(@"$'a\001\177b' ''", ":", "${outer:-M${missing:-$*|$@}N}",
         "4C4D617F62207C61017F62204E520A")]
-    [InlineData(@"$'\177'", ":", "${*:1}", "4C7F520A")]
+    [BothExecutionModes(@"$'\177'", ":", "${*:1}", "4C7F520A")]
     public async Task HereDocumentPositionalStarRemovesQuotesAfterTheReachedJoin(
-        string positionals, string separator, string body, string expected)
+        bool prepared, string positionals, string separator, string body, string expected)
     {
         var source = $$"""
             set -- {{positionals}}
@@ -446,34 +424,31 @@ public sealed class ByteHereDocumentTests
             L{{body}}R
             END
             """;
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
-                : await host.RunAsync(source, CancellationToken.None);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(Convert.FromHexString(expected), host.StandardOutput.Content.ToArray());
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(Convert.FromHexString(expected), host.StandardOutput.Content.ToArray());
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
-    [InlineData("''", @"\177", "${missing:-$@}", "LR\n")]
-    [InlineData("''", @"\177", "${missing:-\"$@\"}", "LR\n")]
-    [InlineData("''", @"\001\177", "${outer:-${missing:-$@}}", " L R \n")]
-    [InlineData("''", @" \177", "${present:+$@}", "LR\n")]
-    [InlineData("''", @"\177", "$@", "L R\n")]
-    [InlineData("'' ''", @"\177", "${missing:-$@}", "L     R\n")]
-    [InlineData(@"$'\177'", @"\177", "${missing:-$@}", "L\u007fR\n")]
+    [BothExecutionModes("''", @"\177", "${missing:-$@}", "LR\n")]
+    [BothExecutionModes("''", @"\177", "${missing:-\"$@\"}", "LR\n")]
+    [BothExecutionModes("''", @"\001\177", "${outer:-${missing:-$@}}", " L R \n")]
+    [BothExecutionModes("''", @" \177", "${present:+$@}", "LR\n")]
+    [BothExecutionModes("''", @"\177", "$@", "L R\n")]
+    [BothExecutionModes("'' ''", @"\177", "${missing:-$@}", "L     R\n")]
+    [BothExecutionModes(@"$'\177'", @"\177", "${missing:-$@}", "L\u007fR\n")]
     public async Task SelectedHereDocumentOperandsOmitOneEmptyAtField(
-        string positionals, string separator, string body, string expected)
+        bool prepared, string positionals, string separator, string body, string expected)
     {
         var source = $$"""
             set -- {{positionals}}
@@ -483,22 +458,19 @@ public sealed class ByteHereDocumentTests
             L{{body}}R
             END
             """;
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
-                : await host.RunAsync(source, CancellationToken.None);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
@@ -770,96 +742,87 @@ public sealed class ByteHereDocumentTests
     }
 
     [Theory]
-    [InlineData("shopt -u extquote\n", "before $(printf '%s' \"${missing:-$'A\\nB'}\") after",
+    [BothExecutionModes("shopt -u extquote\n", "before $(printf '%s' \"${missing:-$'A\\nB'}\") after",
         "before $'A\\nB' after\n")]
-    [InlineData("shopt -s extquote\n", "before $(shopt -u extquote\nprintf '%s' \"${missing:-$'A\\nB'}\") after",
+    [BothExecutionModes("shopt -s extquote\n", "before $(shopt -u extquote\nprintf '%s' \"${missing:-$'A\\nB'}\") after",
         "before $'A\\nB' after\n")]
-    [InlineData("shopt -u extquote\n", "before ${missing:-$(shopt -s extquote\nprintf '%s' \"${missing:-$'A\\nB'}\")} after",
+    [BothExecutionModes("shopt -u extquote\n", "before ${missing:-$(shopt -s extquote\nprintf '%s' \"${missing:-$'A\\nB'}\")} after",
         "before A\nB after\n")]
-    [InlineData("shopt -s extquote\n", "$(shopt -u extquote; printf '%s' \"${missing:-$'A\\nB'}\")",
+    [BothExecutionModes("shopt -s extquote\n", "$(shopt -u extquote; printf '%s' \"${missing:-$'A\\nB'}\")",
         "A\nB\n")]
-    [InlineData("shopt -u extquote\n", "$(<\"${missing:-$'file'}\")", "authored\n")]
-    public async Task ModernHereDocumentCaptureUsesTheReachedQuoteMode(string prefix, string body, string expected)
+    [BothExecutionModes("shopt -u extquote\n", "$(<\"${missing:-$'file'}\")", "authored\n")]
+    public async Task ModernHereDocumentCaptureUsesTheReachedQuoteMode(bool prepared, string prefix, string body, string expected)
     {
         var source = prefix + "cat <<END\n" + body + "\nEND\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            host.AddFile("/file", "plain\n");
-            host.AddFile("/$'file'", "authored\n");
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
-                : await host.RunAsync(source, CancellationToken.None);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        host.AddFile("/file", "plain\n");
+        host.AddFile("/$'file'", "authored\n");
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
-    [InlineData("$[ ", " ]", "-s", "4\n")]
-    [InlineData("$[ ", " ]", "-u", "5\n")]
-    [InlineData("$(( ", " ))", "-s", "4\n")]
-    [InlineData("$(( ", " ))", "-u", "5\n")]
+    [BothExecutionModes("$[ ", " ]", "-s", "4\n")]
+    [BothExecutionModes("$[ ", " ]", "-u", "5\n")]
+    [BothExecutionModes("$(( ", " ))", "-s", "4\n")]
+    [BothExecutionModes("$(( ", " ))", "-u", "5\n")]
     public async Task HereDocumentArithmeticCaptureUsesTheReachedQuoteMode(
-        string opening, string closing, string option, string expected)
+        bool prepared, string opening, string closing, string option, string expected)
     {
         const string Operand = "$(if test \"${missing:-$'x'}\" = x; then printf 3; else printf 4; fi) + 1";
         var source = "shopt " + option + " extquote\ncat <<END\n" + opening + Operand + closing + "\nEND\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, CancellationToken.None)
-                : await host.RunAsync(source, CancellationToken.None);
+        await using var host = new TestHost();
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("${missing:-$\"ta\"g}", "word|", null)]
-    [InlineData("${missing:-\"$tag\"z}", "joined|", null)]
-    [InlineData("${missing:-$\"{\"tag\"}\"}", "word|", null)]
-    [InlineData("${missing:-$\"1\"2:$\"?\"}", "first2:1|", null)]
-    [InlineData("${missing:-$\"(printf generated; printf ran >effect)\"}", "generated|", "ran")]
-    [InlineData("${tag:+$\"(printf selected; printf ran >effect)\"}", "selected|", "ran")]
-    [InlineData("${tag:-$\"(printf skipped; printf ran >effect)\"}", "word|", null)]
-    [InlineData("${missing:-$\"((1+2))\":$\"[1+2]\"}", "3:3|", null)]
-    [InlineData("${missing:-\"$(printf '<%s>' \"a b\")\"}", "<a b>|", null)]
-    [InlineData("${missing:-\"a\\qb\":\\$\"ta\"g}", "aqb:$tag|", null)]
-    [InlineData("${missing:=$\"ta\"g}", "word|word", null)]
+    [BothExecutionModes("${missing:-$\"ta\"g}", "word|", null)]
+    [BothExecutionModes("${missing:-\"$tag\"z}", "joined|", null)]
+    [BothExecutionModes("${missing:-$\"{\"tag\"}\"}", "word|", null)]
+    [BothExecutionModes("${missing:-$\"1\"2:$\"?\"}", "first2:1|", null)]
+    [BothExecutionModes("${missing:-$\"(printf generated; printf ran >effect)\"}", "generated|", "ran")]
+    [BothExecutionModes("${tag:+$\"(printf selected; printf ran >effect)\"}", "selected|", "ran")]
+    [BothExecutionModes("${tag:-$\"(printf skipped; printf ran >effect)\"}", "word|", null)]
+    [BothExecutionModes("${missing:-$\"((1+2))\":$\"[1+2]\"}", "3:3|", null)]
+    [BothExecutionModes("${missing:-\"$(printf '<%s>' \"a b\")\"}", "<a b>|", null)]
+    [BothExecutionModes("${missing:-\"a\\qb\":\\$\"ta\"g}", "aqb:$tag|", null)]
+    [BothExecutionModes("${missing:=$\"ta\"g}", "word|word", null)]
     public async Task SelectedHereDocumentOperandRemovesQuotesBeforeRecognizingExpansions(
-        string operand, string expected, string? effect)
+        bool prepared, string operand, string expected, string? effect)
     {
         var source = "tag=word; tagz=joined; set -- first second\nfalse\n"
             + "read -r line <<END\n" + operand + "\nEND\nprintf '%s|%s' \"$line\" \"$missing\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(1024 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
-                : await host.RunAsync(source, CancellationToken.None);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-            Assert.Equal(effect, host.FileExists("/effect") ? host.ReadFile("/effect") : null);
-            Assert.Equal(0, host.OpenFileCount);
-            owner.Dispose();
-            Assert.Equal(0, governor.ReservedBytes);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(effect, host.FileExists("/effect") ? host.ReadFile("/effect") : null);
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
@@ -1003,5 +966,14 @@ public sealed class ByteHereDocumentTests
             Assert.Equal(stageCount, stages.Count);
         }
         Assert.NotEmpty(Parser.Parse(chain[1].Text).Commands);
+    }
+
+    private sealed class BothExecutionModesAttribute(params object?[] arguments) : DataAttribute
+    {
+        public override IEnumerable<object?[]> GetData(MethodInfo testMethod)
+        {
+            yield return [false, ..arguments];
+            yield return [true, ..arguments];
+        }
     }
 }
