@@ -93,29 +93,27 @@ public sealed class ByteParameterReaderTests
     }
 
     [Theory]
-    [InlineData("p_a=outer; f() { local p_a; printf '<%s>' \"${!p_@}\"; printf '|%s' \"${p_a-unset}\"; }; f", "<p_a>|unset")]
-    [InlineData("p_a=outer; f() { local p_a=inner p_b; printf '<%s>' \"${!p_@}\"; }; f", "<p_a>")]
-    [InlineData("g() { local p_a; printf '<%s>' \"${!p_@}\"; }; f() { local p_a=outer; g; }; f", "<p_a>")]
-    [InlineData("p_a=outer; p_z=last; f() { local p_a; IFS=:; printf '<%s>' \"${!p_*}\"; }; f", "<p_a:p_z>")]
-    [InlineData("p_a=outer; f() { local p_a; out=$(printf '<%s>' \"${!p_@}\"); printf '%s' \"$out\"; }; f", "<p_a>")]
-    public async Task NamePrefixIncludesAssignedNamesFromSavedFunctionBindings(string script, string output)
+    [BothExecutionModes("p_a=outer; f() { local p_a; printf '<%s>' \"${!p_@}\"; printf '|%s' \"${p_a-unset}\"; }; f", "<p_a>|unset")]
+    [BothExecutionModes("p_a=outer; f() { local p_a=inner p_b; printf '<%s>' \"${!p_@}\"; }; f", "<p_a>")]
+    [BothExecutionModes("g() { local p_a; printf '<%s>' \"${!p_@}\"; }; f() { local p_a=outer; g; }; f", "<p_a>")]
+    [BothExecutionModes("p_a=outer; p_z=last; f() { local p_a; IFS=:; printf '<%s>' \"${!p_*}\"; }; f", "<p_a:p_z>")]
+    [BothExecutionModes("p_a=outer; f() { local p_a; out=$(printf '<%s>' \"${!p_@}\"); printf '%s' \"$out\"; }; f", "<p_a>")]
+    public async Task NamePrefixIncludesAssignedNamesFromSavedFunctionBindings(bool prepared, string script, string output)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared
-                ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task NamePrefixFindsSavedNamesAboveEmptyFunctionFrames()
+    [Theory]
+    [BothExecutionModes]
+    public async Task NamePrefixFindsSavedNamesAboveEmptyFunctionFrames(bool prepared)
     {
         const string script = """
             probe_z=outer; probe_b=visible
@@ -125,17 +123,14 @@ public sealed class ByteParameterReaderTests
             outer
             """;
 
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared
-                ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("<probe_a><probe_b><probe_z><unset>", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("<probe_a><probe_b><probe_z><unset>", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
     }
 
     [Fact]

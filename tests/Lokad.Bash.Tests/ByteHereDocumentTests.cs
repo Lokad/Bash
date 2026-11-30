@@ -1,11 +1,9 @@
-using System.Reflection;
 using Lokad.Bash.Files;
 using Lokad.Bash.Tree;
 using Lokad.Bash.Syntax;
 using Lokad.Bash.Tests.EndToEnd;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
-using Xunit.Sdk;
 
 namespace Lokad.Bash.Tests;
 
@@ -966,14 +964,5 @@ public sealed class ByteHereDocumentTests
             Assert.Equal(stageCount, stages.Count);
         }
         Assert.NotEmpty(Parser.Parse(chain[1].Text).Commands);
-    }
-
-    private sealed class BothExecutionModesAttribute(params object?[] arguments) : DataAttribute
-    {
-        public override IEnumerable<object?[]> GetData(MethodInfo testMethod)
-        {
-            yield return [false, ..arguments];
-            yield return [true, ..arguments];
-        }
     }
 }
