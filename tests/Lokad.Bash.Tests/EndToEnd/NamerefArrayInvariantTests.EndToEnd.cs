@@ -118,47 +118,53 @@ public sealed class NamerefArrayInvariantTestsEndToEnd
     }
 
     [Theory]
-    [InlineData("local -n slot=dest", "+n", "i++", "-an slot=()", 1, "local: `slot[i++]': not a valid identifier")]
-    [InlineData("local -n slot", "", "0", "-an slot", 0, "local: `slot[0]': not a valid identifier")]
-    [InlineData("local -n slot", "-A", "i++", "-An slot", 1, "local: `slot[i++]': not a valid identifier")]
-    [InlineData("local -n slot", "-A", "i++ - 1", "-An slot", 1, "slot[i++ - 1]: bad array subscript")]
+    [BothExecutionModes("local -n slot=dest", "+n", "i++", "-an slot=()", 1, "local: `slot[i++]': not a valid identifier")]
+    [BothExecutionModes("local -n slot", "", "0", "-an slot", 0, "local: `slot[0]': not a valid identifier")]
+    [BothExecutionModes("local -n slot", "-A", "i++", "-An slot", 1, "local: `slot[i++]': not a valid identifier")]
+    [BothExecutionModes("local -n slot", "-A", "i++ - 1", "-An slot", 1, "slot[i++ - 1]: bad array subscript")]
     public async Task RejectedLocalNamerefElementKeepsSelectorEffectsAndThePreparedArray(
-        string setup, string flags, string selector, string declaration, int indexEffects, string diagnostic)
+        bool prepared, string setup, string flags, string selector, string declaration, int indexEffects, string diagnostic)
     {
-        var result = await EvaluationTestHelper.RunAsync("slot=outer; dest=target; i=0\nf(){\n"
+        await using var host = new TestHost();
+        var script = "slot=outer; dest=target; i=0\nf(){\n"
             + $"  {setup}\n  local {flags} 'slot[{selector}]=value'\n"
             + "  printf '<%s:%s>\\n' \"$?\" \"$i\"; declare -p slot dest\n"
-            + "}\nf\ndeclare -p slot dest\n");
+            + "}\nf\ndeclare -p slot dest\n";
+        var status = await RunDeclarationAsync(script, prepared, host);
 
         Assert.Equal($"<1:{indexEffects}>\ndeclare {declaration}\ndeclare -- dest=\"target\"\n"
-            + "declare -- slot=\"outer\"\ndeclare -- dest=\"target\"\n", result.StdOut);
-        Assert.Equal($"line 4: {diagnostic}\n", result.StdErr);
-        Assert.Equal(0, result.ExitCode);
-    }
-
-    [Fact]
-    public async Task RejectedLocalNamerefElementRetainsFieldEffectsAndVisitsLaterOperands()
-    {
-        var result = await EvaluationTestHelper.RunAsync("i=0; j=0\nf(){\n"
-            + "  local -n slot\n  local -A 'slot[i++]'=entry$((j++)) after=kept\n"
-            + "  printf '<%s:%s:%s>\\n' \"$?\" \"$i\" \"$j\"; declare -p slot after\n"
-            + "}\nf\n");
-
-        Assert.Equal("<1:1:1>\ndeclare -An slot\ndeclare -A after=([0]=\"kept\" )\n", result.StdOut);
-        Assert.Equal("line 4: local: `slot[i++]': not a valid identifier\n", result.StdErr);
-        Assert.Equal(0, result.ExitCode);
+            + "declare -- slot=\"outer\"\ndeclare -- dest=\"target\"\n", host.StandardOutput.TextContent);
+        Assert.Equal($"line 4: {diagnostic}\n", host.StandardError.TextContent);
+        Assert.Equal(0, status);
     }
 
     [Theory]
-    [InlineData("local -n slot=dest", "+n", "slot=value$((j++))", "0:0:1", "-a slot=()")]
-    [InlineData("local -n slot=dest", "+n", "slot[i++]=value$((j++))", "1:1:1", "-an slot=()")]
-    [InlineData("local -n slot", "+n", "slot+=value$((j++))", "0:0:1", "-a slot")]
-    [InlineData("local -n slot", "", "slot=value$((j++))", "0:0:1", "-an slot")]
-    [InlineData("local -n slot", "", "'slot[i++]'=value$((j++))", "1:1:1", "-an slot")]
-    public async Task LocalIndexedNamerefSeparatesPreparationFromTheInitializer(
-        string setup, string change, string operand, string outcome, string listing)
+    [BothExecutionModes]
+    public async Task RejectedLocalNamerefElementRetainsFieldEffectsAndVisitsLaterOperands(bool prepared)
     {
-        var result = await EvaluationTestHelper.RunAsync($$"""
+        await using var host = new TestHost();
+        const string script = "i=0; j=0\nf(){\n"
+            + "  local -n slot\n  local -A 'slot[i++]'=entry$((j++)) after=kept\n"
+            + "  printf '<%s:%s:%s>\\n' \"$?\" \"$i\" \"$j\"; declare -p slot after\n"
+            + "}\nf\n";
+        var status = await RunDeclarationAsync(script, prepared, host);
+
+        Assert.Equal("<1:1:1>\ndeclare -An slot\ndeclare -A after=([0]=\"kept\" )\n", host.StandardOutput.TextContent);
+        Assert.Equal("line 4: local: `slot[i++]': not a valid identifier\n", host.StandardError.TextContent);
+        Assert.Equal(0, status);
+    }
+
+    [Theory]
+    [BothExecutionModes("local -n slot=dest", "+n", "slot=value$((j++))", "0:0:1", "-a slot=()")]
+    [BothExecutionModes("local -n slot=dest", "+n", "slot[i++]=value$((j++))", "1:1:1", "-an slot=()")]
+    [BothExecutionModes("local -n slot", "+n", "slot+=value$((j++))", "0:0:1", "-a slot")]
+    [BothExecutionModes("local -n slot", "", "slot=value$((j++))", "0:0:1", "-an slot")]
+    [BothExecutionModes("local -n slot", "", "'slot[i++]'=value$((j++))", "1:1:1", "-an slot")]
+    public async Task LocalIndexedNamerefSeparatesPreparationFromTheInitializer(
+        bool prepared, string setup, string change, string operand, string outcome, string listing)
+    {
+        await using var host = new TestHost();
+        var script = $$"""
             slot=outside; dest=target; i=0; j=0
             f() {
                 {{setup}}
@@ -168,16 +174,33 @@ public sealed class NamerefArrayInvariantTestsEndToEnd
             }
             f
             declare -p slot dest
-            """);
+            """;
+        var status = await RunDeclarationAsync(script, prepared, host);
 
         Assert.Equal($"<{outcome}>\ndeclare {listing}\ndeclare -a after=([0]=\"kept\")\n"
-            + "declare -- dest=\"target\"\ndeclare -- slot=\"outside\"\ndeclare -- dest=\"target\"\n", result.StdOut);
+            + "declare -- dest=\"target\"\ndeclare -- slot=\"outside\"\ndeclare -- dest=\"target\"\n", host.StandardOutput.TextContent);
         Assert.Equal<byte>([
             .. "line 4: local: `"u8,
             0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
             .. "': not a valid identifier\n"u8
-        ], result.Host.StandardError.Content.ToArray());
-        Assert.Equal(0, result.ExitCode);
+        ], host.StandardError.Content.ToArray());
+        Assert.Equal(0, status);
+    }
+
+    private static async Task<int> RunDeclarationAsync(string script, bool prepared, TestHost host)
+    {
+        var memory = new MemoryGovernor(1024 * 1024);
+        using var owner = memory.CreateScope();
+        host.MemoryBudget = owner;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, deadline.Token)).ExitCode;
+
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, memory.ReservedBytes);
+        return status;
     }
 
     [Theory]
