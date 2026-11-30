@@ -155,7 +155,6 @@ public sealed partial class Evaluation
             }
 
             IndexedInputTarget? arrayTarget = null;
-            var fieldMode = ReadFieldMode.Split;
             if (arrayName is { } destination)
             {
                 // Bash consumes the record before checking an array destination.
@@ -164,15 +163,15 @@ public sealed partial class Evaluation
                 if (target == null)
                     return await FinishAsync(status == 0 ? exitCode : status).ConfigureAwait(false);
                 arrayTarget = target;
-                fieldMode = ReadFieldMode.SplitAll;
             }
 
             using var fieldMemory = new MemoryCapacity(Memory.Budget, 0);
-            var fields = ReadFieldSplitter.Split(input.Content, fieldCount, new ReadBuiltinOptions(
-                ignoreDelimiter ? FieldSeparators.Empty : FieldSeparators.FromVariables(scope.Variables),
-                input.FieldBackslashMode, fieldMode),
+            var separators = ignoreDelimiter ? FieldSeparators.Empty : FieldSeparators.FromVariables(scope.Variables);
+            var fields = arrayTarget == null && separators.IsEmpty ? null : ReadFieldSplitter.Split(
+                input.Content, fieldCount, new ReadBuiltinOptions(separators, input.FieldBackslashMode,
+                    arrayTarget.HasValue ? ReadFieldMode.SplitAll : ReadFieldMode.Split),
                 fieldMemory, scope.Variables, Memory, _cancellationToken);
-            if (arrayTarget is { } array)
+            if (fields != null && arrayTarget is { } array)
             {
                 var attributes = array.AssignmentAttributes;
                 if ((attributes & global::Lokad.Bash.Evaluation.Variables.BindingAttributes.Integer) != 0)
@@ -208,13 +207,16 @@ public sealed partial class Evaluation
                 }
                 return await FinishAsync(published ? exitCode : 1).ConfigureAwait(false);
             }
+
             for (var index = 0; index < fieldCount; index++)
             {
                 CheckCancellation();
                 var reference = firstReference;
                 if (index != 0 && !TryParseTarget(words[argumentIndex + index], out reference))
                     return await InvalidTargetAsync(words[argumentIndex + index]).ConfigureAwait(false);
-                var field = index < fields.Count ? fields[index] : ShellValue.Empty;
+                var field = fields != null && index < fields.Count ? fields[index] : ShellValue.Empty;
+                if (fields == null && index == 0)
+                    field = ReadFieldSplitter.DecodeField(input.Content, input.FieldBackslashMode, fieldMemory, _cancellationToken);
                 var assignment = await AssignReadFieldAsync(reference, field, input.Content).ConfigureAwait(false);
                 if (assignment == BuiltinAssignmentResult.Failed)
                 {

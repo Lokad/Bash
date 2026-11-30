@@ -144,6 +144,38 @@ public sealed class ReadCountedTests
     }
 
     [Theory]
+    [BothExecutionModes]
+    public async Task ExactCountSkipsFieldListAdmissionForNamedDestinations(bool prepared)
+    {
+        var limitedByDelimiter = await ObserveAsync("-rn3");
+        var exact = await ObserveAsync("-rN3");
+
+        Assert.Equal(limitedByDelimiter - 1, exact);
+
+        async Task<long> ObserveAsync(string option)
+        {
+            var governor = new MemoryGovernor(1024 * 1024);
+            var budget = new CountingMemoryBudget(governor);
+            using var owner = budget.CreateScope();
+            await using var host = new TestHost { MemoryBudget = owner };
+            var script = $"read {option} first second; "
+                + """printf '<%s:%s:%s>' "$?" "$first" "$second" """;
+            var input = "abcdef\n"u8.ToArray();
+            host.SetStandardInputBytes(input);
+            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host, input)).ExitCode
+                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+            Assert.Equal(0, status);
+            Assert.Equal("<0:abc:>", host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.Content.ToArray());
+            Assert.Equal(0, host.OpenFileCount);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return budget.ReservationCalls;
+        }
+    }
+
+    [Theory]
     [InlineData("-n6", "<><a:b:c>", "<><a><b><c>")]
     [InlineData("-N6", "<:a:b:c><>", "<:a:b:c>")]
     public async Task ExactCountDisablesScalarAndArrayFieldSplitting(string option, string scalar, string array)
