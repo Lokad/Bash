@@ -1,6 +1,9 @@
 using Lokad.Bash.Tests.EndToEnd;
+using Lokad.Bash.Evaluation;
 using Lokad.Bash.Files;
 using Lokad.Bash.Helpers;
+using Lokad.Bash.Memory;
+using Lokad.Bash.Syntax;
 using Lokad.Bash.Tree;
 namespace Lokad.Bash.Tests.EndToEnd;
 
@@ -265,6 +268,49 @@ public sealed class EvaluationGlobTestsEndToEnd
             + "command substitution: line 10: unexpected EOF while looking for matching `)'\nrestored:0\n", result.StdOut);
         Assert.Empty(result.StdErr);
         Assert.Equal(0, result.ExitCode);
+    }
+
+    [Fact]
+    public async Task GlobIgnoreMissingDelimiterQueueDoesNotScaleWithTheInputSpelling()
+    {
+        var shortSpelling = await ObserveAllowanceAsync(32);
+        var longSpelling = await ObserveAllowanceAsync(32768);
+        Assert.Equal(shortSpelling, longSpelling);
+
+        static async Task<(long Queued, long DuringWrite)> ObserveAllowanceAsync(int spellingLength)
+        {
+            var governor = new MemoryGovernor(1024 * 1024);
+            var host = new TestOperationVisitor([]) { MemoryBudget = governor };
+            using var owner = governor.CreateScope();
+            var evaluation = new Evaluation.Evaluation(Parser.Parse(":"));
+            evaluation.Memory.Budget = owner;
+            var scope = new ScopedEvaluation(evaluation, Variables.CreateEmpty(), default);
+            var source = ShellSource.FromText(new string('x', spellingLength));
+            var failure = new ParserFailure(new SyntaxError("Missing delimiter", spellingLength), ParserFailureKind.Delimiter)
+            {
+                UnclosedDelimiter = new UnclosedDelimiter(')', spellingLength)
+            };
+            evaluation.RecordGlobIgnoreDiagnostic(source, failure, scope);
+            var queued = governor.ReservedBytes;
+            Assert.True(queued > 0);
+
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var completion = evaluation.EnsureRunning(deadline.Token);
+            var write = Assert.IsType<WriteOperation>(await evaluation.GetNextStep(deadline.Token));
+            var duringWrite = governor.ReservedBytes;
+            Assert.Equal(FileDescriptor.StdErr, write.FileDescriptor);
+            Assert.Equal("command substitution: line 2: unexpected EOF while looking for matching `)'\n"u8.ToArray(),
+                write.Content.ToArray());
+            host.EnqueueAppendResult(DescriptorWriteResult.Open);
+            await ShellOperationDispatcher.DispatchAsync(write, host, deadline.Token);
+            Assert.Null(await evaluation.GetNextStep(deadline.Token));
+            await completion.WaitAsync(deadline.Token);
+            Assert.Equal(0, evaluation.LastExitCode);
+            Assert.True(governor.ReservedBytes < duringWrite);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return (queued, duringWrite);
+        }
     }
 
     [Theory]

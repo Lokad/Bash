@@ -7330,15 +7330,7 @@ public sealed partial class Evaluation : IFileTester
         if (origin == SyntaxDiagnosticOrigin.Script && (endOfInput.AtOpeningDelimiter || endOfInput.IncludeScriptLine))
             origin = SyntaxDiagnosticOrigin.ScriptLine;
         var prefix = new SyntaxDiagnosticPrefix(readerName, subject, origin, line);
-        var message = endOfInput.Delimiter switch
-        {
-            ')' => MissingCommandSubstitutionClose,
-            '"' => MissingDoubleQuote,
-            '\'' => MissingSingleQuote,
-            '`' => MissingBacktick,
-            _ => Utf8Text.EncodeLine($"unexpected EOF while looking for matching `{endOfInput.Delimiter}'")
-        };
-        await WriteSyntaxDiagnosticLineAsync(descriptor, prefix, message).ConfigureAwait(false);
+        await WriteMissingDelimiterAsync(descriptor, prefix, endOfInput.Delimiter).ConfigureAwait(false);
         if (endOfInput.Conditional is { } conditional && detail != SyntaxDiagnosticDetail.PrimaryOnly)
         {
             var lineOffset = line - conditional.ReadLine;
@@ -7350,6 +7342,16 @@ public sealed partial class Evaluation : IFileTester
                         MissingConditionalGroup).ConfigureAwait(false);
         }
     }
+
+    private Task WriteMissingDelimiterAsync(FileDescriptor descriptor, SyntaxDiagnosticPrefix prefix, char delimiter) =>
+        WriteSyntaxDiagnosticLineAsync(descriptor, prefix, delimiter switch
+        {
+            ')' => MissingCommandSubstitutionClose,
+            '"' => MissingDoubleQuote,
+            '\'' => MissingSingleQuote,
+            '`' => MissingBacktick,
+            _ => Utf8Text.EncodeLine($"unexpected EOF while looking for matching `{delimiter}'")
+        });
 
     private async Task ReportReaderGrammarEndOfInputAsync(ShellValue? readerName, SyntaxDiagnosticOrigin origin, int line)
     {

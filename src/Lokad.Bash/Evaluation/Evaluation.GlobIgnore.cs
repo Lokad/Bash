@@ -9,7 +9,7 @@ namespace Lokad.Bash.Evaluation;
 public sealed partial class Evaluation
 {
     private readonly record struct GlobIgnoreDiagnostic(FileDescriptor Descriptor, ShellValue? ReaderName,
-        int Line, UnexpectedSyntax? Token, UnclosedDelimiter? Delimiter);
+        int Line, UnexpectedSyntax? Token, char? MissingDelimiter);
 
     private List<GlobIgnoreDiagnostic>? _globIgnoreDiagnostics;
     private MemoryCapacity? _globIgnoreDiagnosticMemory;
@@ -33,22 +33,23 @@ public sealed partial class Evaluation
             Memory.Charge(owner, 32);
             _globIgnoreDiagnostics = [];
         }
-        var token = failure.UnexpectedToken;
+        UnexpectedSyntax? token = null;
         var delimiter = failure.UnclosedDelimiter;
         var line = Math.Max(1, scope.Context.Coordinates.Line);
+        var reader = scope.Context.DiagnosticName;
+        var retainedBytes = 512L + 4L * (reader?.Bytes.Length ?? 0);
         if (delimiter is { } unclosed)
             line += source.AsSpan(0, unclosed.ReadPosition).Count((byte)'\n') + unclosed.LineAdvance + 1;
-        else if (token is { } unexpected)
+        else if (failure.UnexpectedToken is { } unexpected)
         {
             line = GetCaptureDiagnosticLine(unexpected, source.Bytes, line);
             token = TrimCaptureDiagnosticLine(unexpected, source.Bytes);
+            // Token and line slices can keep the input spelling alive after parser scratch is released.
+            retainedBytes += 4L * (source.Length + (long)token.Line.Length + token.Token.Length + token.Argument.Length);
         }
-        var reader = scope.Context.DiagnosticName;
-        // The selected spelling and parser's workspace may retire before the descriptor write settles.
-        Memory.Charge(owner, 512L + 4L * (source.Length + (long)(reader?.Bytes.Length ?? 0)
-            + (token?.Line.Length ?? 0) + (token?.Token.Length ?? 0) + (token?.Argument.Length ?? 0)));
+        Memory.Charge(owner, retainedBytes);
         Memory.PrepareListCapacity(owner, _globIgnoreDiagnostics, 1);
-        _globIgnoreDiagnostics.Add(new GlobIgnoreDiagnostic(descriptor, reader, line, token, delimiter));
+        _globIgnoreDiagnostics.Add(new GlobIgnoreDiagnostic(descriptor, reader, line, token, delimiter?.Delimiter));
     }
 
     private Task FlushGlobIgnoreDiagnosticsAsync()
@@ -65,9 +66,9 @@ public sealed partial class Evaluation
             using var admitted = memory;
             foreach (var item in pending)
             {
-                if (item.Delimiter is { } unclosed)
-                    await ReportUnclosedDelimiterAsync(item.Descriptor, unclosed, item.Line, item.ReaderName,
-                        ShellValue.Empty, SyntaxDiagnosticOrigin.CommandSubstitution, SyntaxDiagnosticDetail.PrimaryOnly)
+                if (item.MissingDelimiter is { } delimiter)
+                    await WriteMissingDelimiterAsync(item.Descriptor,
+                        new SyntaxDiagnosticPrefix(item.ReaderName, SyntaxDiagnosticOrigin.CommandSubstitution, item.Line), delimiter)
                         .ConfigureAwait(false);
                 else if (item.Token is { } token)
                     await ReportUnexpectedSyntaxAsync(item.Descriptor, token, item.ReaderName, ShellValue.Empty,
