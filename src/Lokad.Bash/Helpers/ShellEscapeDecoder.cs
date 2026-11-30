@@ -26,16 +26,8 @@ public static class ShellEscapeDecoder
     public static ShellValue DecodeAnsiCValue(ReadOnlySpan<byte> source) => DecodeAnsiCValue(source, memory: null);
 
     /// <summary>Retains decoded backing capacities in the supplied parser or expansion owner.</summary>
-    internal static ShellValue DecodeAnsiCValue(ReadOnlySpan<byte> source, MemoryCapacity? memory)
-    {
-        if (DecodeAnsiCEscapes(source, memory, QuoteEscapeRemoval.None, out _) is { } decoded)
-            return decoded;
-
-        if (source.Length >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
-            throw new ByteMemoryBuilder.LimitExceededException();
-        memory?.Grow(source.Length);
-        return ShellValue.FromBytes(source.ToArray());
-    }
+    internal static ShellValue DecodeAnsiCValue(ReadOnlySpan<byte> source, MemoryCapacity? memory) =>
+        DecodeAnsiCEscapes(source, memory, QuoteEscapeRemoval.None, out _) ?? CopyLiteral(source, memory);
 
     /// <summary>Reuses the input backing when no escape changes the value.</summary>
     internal static ShellValue DecodeAnsiCValue(ShellValue source, MemoryCapacity? memory) =>
@@ -124,6 +116,12 @@ public static class ShellEscapeDecoder
             var escape = DecodeValueEscape(source[scan..], encoded, quoteRemoval);
             if (escape.Status != ShellEscapeStatus.Literal)
             {
+                // No earlier escape changed the prefix, and the NUL discards the remaining bytes.
+                if (escape.Written != 0 && encoded[0] == 0)
+                {
+                    decodedNul = true;
+                    return start == 0 ? ShellValue.Empty : CopyLiteral(source[..start], memory);
+                }
                 // Without literal quote escapes the generated escape pairs cancel out.
                 var removal = quoteRemoval != QuoteEscapeRemoval.None
                     && (sawQuoteEscape || source[scan..].Contains(QuoteEscape)) ? quoteRemoval : QuoteEscapeRemoval.None;
@@ -219,6 +217,14 @@ public static class ShellEscapeDecoder
             }
             return nul < 0;
         }
+    }
+
+    private static ShellValue CopyLiteral(ReadOnlySpan<byte> source, MemoryCapacity? memory)
+    {
+        if (source.Length >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
+            throw new ByteMemoryBuilder.LimitExceededException();
+        memory?.Grow(source.Length);
+        return ShellValue.FromBytes(source.ToArray());
     }
 
     /// <summary>Decodes echo escapes, whose octal form requires a zero and whose unknown escapes are literal.</summary>

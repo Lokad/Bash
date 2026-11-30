@@ -430,6 +430,41 @@ public sealed class AnsiCQuotedWordTests
     }
 
     [Theory]
+    [InlineData("")]
+    [InlineData("pre\\q")]
+    public void FirstDecodedNulRetainsOnlyTheLiteralPrefix(string prefix)
+    {
+        var input = ShellValue.FromText(prefix + "\\0" + new string('x', 4096));
+        var expected = ShellValue.FromText(prefix);
+        var governor = new MemoryGovernor(expected.Bytes.Length);
+        using var memory = new MemoryCapacity(governor, 0);
+
+        var decoded = ShellEscapeDecoder.DecodeAnsiCValue(input, memory, out var decodedNul);
+
+        Assert.True(decodedNul);
+        Assert.Equal(expected, decoded);
+        Assert.Equal(expected.Bytes.Length, memory.Bytes);
+        Assert.Equal(expected.Bytes.Length, governor.PeakBytes);
+    }
+
+    [Theory]
+    [InlineData(false, "")]
+    [InlineData(true, "\u0001prefix")]
+    public void ParameterEscapeStopsBeforeQuoteMarkersInDiscardedSuffix(bool emptyIfs, string prefix)
+    {
+        var input = ShellValue.FromText(prefix + "\\x00" + new string('x', 4096) + "\u0001\u007f");
+        var expected = ShellValue.FromText(prefix);
+        var governor = new MemoryGovernor(expected.Bytes.Length);
+        using var memory = new MemoryCapacity(governor, 0);
+
+        var decoded = ShellEscapeDecoder.DecodeParameterEscapes(input, emptyIfs, memory);
+
+        Assert.Equal(expected, decoded);
+        Assert.Equal(expected.Bytes.Length, memory.Bytes);
+        Assert.Equal(expected.Bytes.Length, governor.PeakBytes);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void UnchangedQuoteNormalizationSkipsStagingCopy(bool adjacentCapture)
