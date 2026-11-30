@@ -110,6 +110,52 @@ public sealed class ReadTargetBindingTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData(":", false)]
+    [InlineData("::", true)]
+    public void WideRecordsWithFewNamedFieldsAdmitOnlySelectedSlots(string delimiters, bool hasEmptyField)
+    {
+        var governor = new MemoryGovernor(1024);
+        using var owner = governor.CreateScope();
+        using var scratch = new MemoryCapacity(owner, 0);
+        var memory = new EvaluationMemory(owner);
+        var variables = Variables.CreateEmpty();
+        Assert.True(variables.TrySetScalar("IFS", ShellValue.FromText(":")));
+        var prefix = new string('x', 1024);
+        var record = ShellValue.FromText(prefix + delimiters + "tail");
+        var options = new ReadBuiltinOptions(FieldSeparators.FromVariables(variables),
+            ReadBackslashMode.Preserve, ReadFieldMode.Split);
+
+        var fields = ReadFieldSplitter.Split(record.Bytes, 256, options, scratch, variables, memory, CancellationToken.None);
+
+        var expected = hasEmptyField ? new[] { prefix, "", "tail" } : new[] { prefix, "tail" };
+        Assert.Equal(expected.Select(ShellValue.FromText), fields);
+        Assert.Equal(fields.Count, fields.Capacity);
+        memory.Finish(retainVariables: false);
+        scratch.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [BothExecutionModes]
+    public async Task NamedReadKeepsTheFinalRemainderAfterManySelectedFields(bool prepared)
+    {
+        var targets = string.Join(' ', Enumerable.Range(1, 258).Select(index => $"field{index}"));
+        var record = string.Join(':', Enumerable.Range(1, 257)) + ":last:rest ";
+        var script = $$"""
+            IFS=' :' read -r {{targets}} <<< '{{record}}'
+            printf '<%s><%s><%s><%s>' "$?" "$field1" "$field257" "$field258"
+            """;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("<0><1><257><last:rest>", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task MissingReadFieldsStillAssignToReachedElementAndScalarTargets()
     {

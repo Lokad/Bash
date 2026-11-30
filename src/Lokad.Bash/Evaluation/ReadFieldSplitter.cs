@@ -55,21 +55,67 @@ internal static class ReadFieldSplitter
             if (!TryReadField(ref position, boundaries, asciiWhitespace, out var fieldStart, out var fieldEnd))
                 return CreateFields(0);
 
-            // A field that exhausts the record needs no spare destination slots.
-            // Otherwise each field consumes at least one record byte, even an explicit empty field.
-            var splitFields = CreateFields(position == contentEnd ? 1 : Math.Min(fieldCount, contentEnd));
-            for (var fieldIndex = 1; fieldIndex < fieldCount; fieldIndex++)
+            if (position == contentEnd || fieldCount <= 1)
             {
-                splitFields.Add(BuildValue(fieldStart, fieldEnd));
-                if (position == contentEnd
-                    || !TryReadField(ref position, boundaries, asciiWhitespace, out fieldStart, out fieldEnd))
-                    return splitFields;
+                var single = CreateFields(1);
+                single.Add(BuildValue(fieldStart, FinalFieldEnd(position, fieldStart, fieldEnd, asciiWhitespace)));
+                return single;
             }
 
-            var remainderEnd = TryReadCharacter(position, out _, out _)
-                ? TrimRemainderEnd(fieldStart, asciiWhitespace) : fieldEnd;
-            splitFields.Add(BuildValue(fieldStart, remainderEnd));
+            // Size the backing from the reached fields while keeping common records single-pass.
+            const int BufferedFields = 256;
+            var countByDelimiter = shortAscii && separatorBytes.Length == 1 && asciiWhitespace.IsEmpty && !interpretEscapes;
+            var bufferLength = countByDelimiter ? 1 : Math.Min(BufferedFields, Math.Min(fieldCount, contentEnd));
+            Span<(int Start, int End)> bounds = stackalloc (int, int)[bufferLength];
+            bounds[0] = (fieldStart, fieldEnd);
+            var resume = position;
+            var buffered = 1;
+            var reached = countByDelimiter ? CountDelimitedFields(position, separatorBytes.Span[0]) : 1;
+            while (!countByDelimiter && reached < fieldCount && position < contentEnd
+                && TryReadField(ref position, boundaries, asciiWhitespace, out fieldStart, out fieldEnd))
+            {
+                if (buffered < bounds.Length)
+                {
+                    bounds[buffered++] = (fieldStart, fieldEnd);
+                    resume = position;
+                }
+                reached++;
+            }
+
+            var splitFields = CreateFields(reached);
+            for (var index = 0; index < reached; index++)
+            {
+                if (index < buffered)
+                    (fieldStart, fieldEnd) = bounds[index];
+                else
+                    _ = TryReadField(ref resume, boundaries, asciiWhitespace, out fieldStart, out fieldEnd);
+                if (index == fieldCount - 1)
+                    fieldEnd = FinalFieldEnd(resume, fieldStart, fieldEnd, asciiWhitespace);
+                splitFields.Add(BuildValue(fieldStart, fieldEnd));
+            }
             return splitFields;
+
+            int FinalFieldEnd(int next, int start, int end, ReadOnlySpan<byte> whitespace) =>
+                TryReadCharacter(next, out _, out _) ? TrimRemainderEnd(start, whitespace) : end;
+
+            int CountDelimitedFields(int start, byte separator)
+            {
+                // Each delimiter ends one field, including an empty field. A trailing delimiter
+                // does not create an extra field. At least one field remains after the first.
+                if (fieldCount == 2)
+                    return 2;
+                var bytes = content.Span[start..contentEnd];
+                var count = bytes[^1] == separator ? 1L : 2L;
+                const int CountChunkBytes = 4096;
+                while (!bytes.IsEmpty && count < fieldCount)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var length = Math.Min(CountChunkBytes, bytes.Length);
+                    count += bytes[..length].Count(separator);
+                    bytes = bytes[length..];
+                }
+                return (int)Math.Min(fieldCount, count);
+            }
 
             List<ShellValue> CreateFields(int capacity)
             {
