@@ -441,6 +441,29 @@ public sealed class EvaluationTraceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task TracePromptDecodesShortOctalAtThePrefixEnd(bool prepared)
+    {
+        const string script = """
+            PS4='short\12'
+            set -x
+            : decoded
+            set +x
+            shopt -u promptvars
+            PS4='\0'
+            set -x
+            : empty
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("short\n: decoded\nshort\nset +x\n: empty\n", host.StandardError.TextContent);
+        Assert.Empty(host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task TracePromptExpandsAnAuthoredParameterBeforeItsFirstEscape(bool prepared)
     {
         var head = new string('a', 513);

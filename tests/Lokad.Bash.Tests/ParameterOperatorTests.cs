@@ -790,6 +790,33 @@ public sealed class ParameterOperatorTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Evaluation_PromptTransformDecodesShortOctalAtEachFieldEnd(bool prepared)
+    {
+        const string script = """
+            token=seen
+            empty='\0'
+            fields=('$token\1' 'next\11' 'before\07z' '\08' '\101' '\00')
+            printf '<%s>' "${empty@P}" "${fields[@]@P}"
+            shopt -u promptvars
+            printf '|'
+            printf '<%s>' "${empty@P}" "${fields[@]@P}"
+            """;
+
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("<><seen\u0001><next\t><before\\07z><\\08><A><>|<><$token\u0001><next\t><before\\07z><\\08><A><>",
+            host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]

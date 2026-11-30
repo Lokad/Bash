@@ -158,13 +158,14 @@ public sealed partial class Evaluation
                 switch (escape)
                 {
                     case >= (byte)'0' and <= (byte)'7':
-                        var octal = ShellEscapeDecoder.Decode(bytes[(escapeStart + 1)..], ShellEscapeMode.AnsiCQuoted, converted);
-                        if (octal.Consumed == 3)
+                        var sequence = bytes[(escapeStart + 1)..];
+                        var octal = ShellEscapeDecoder.Decode(sequence, ShellEscapeMode.AnsiCQuoted, converted);
+                        if (octal.Consumed == 3 || octal.Consumed == sequence.Length)
                         {
                             // Decoded prompt bytes participate in the following expansion phase.
                             if (converted[0] != 0)
                                 result.Append(converted[0]);
-                            position += 2;
+                            position += octal.Consumed - 1;
                         }
                         else
                             result.Append(bytes[escapeStart..position]);
