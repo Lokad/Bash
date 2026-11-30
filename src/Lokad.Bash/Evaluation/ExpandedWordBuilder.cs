@@ -2013,9 +2013,12 @@ internal sealed class ExpandedWordBuilder
 
                 if (selection == CaseFieldSelection.Unsplit || decodeUnsplit)
                 {
-                    if (decodeSlice && preserveSliceQuotes)
+                    // An enclosing scalar operand still needs the original quote spelling.
+                    if (decodeScalarJoin && IsParameterOperand)
+                        AppendBytes(bytes, globQuoted: true, borrowInput: false);
+                    else if (decodeSlice && preserveSliceQuotes)
                         AppendDecodedBytes(0, bytes.Length, globQuoted: true);
-                    else if (bytes.Span is [CaseQuoteNull] && !(decodeScalarJoin && IsParameterOperand))
+                    else if (bytes.Span is [CaseQuoteNull])
                     {
                         emitEmpty = true;
                         caseNullCount = 1;
