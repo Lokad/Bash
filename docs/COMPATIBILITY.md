@@ -2526,6 +2526,12 @@ declarations. Reusable quoting preserves bytes and renders invalid UTF-8 with
 octal escapes. In reusable single-quote form, a lone apostrophe is spelled
 `\'`.
 
+In a quoted argument, an indirect positional `*` transform joins the
+transformed fields with spaces. A result from multiple fields retains byte
+`0x7f` for an empty transformed field. Assignment quote removal omits those
+markers. In quoted arguments, indirect positional `@` transforms use the
+reached IFS for field selection when it contains SOH or DEL.
+
 Indirect `@A` through a nameref to a declared scalar with no assigned value
 renders its declaration attributes without an assignment. An assigned empty
 value still counts as present. When indirection starts from a plain variable

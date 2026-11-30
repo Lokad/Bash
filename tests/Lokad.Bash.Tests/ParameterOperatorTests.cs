@@ -900,6 +900,35 @@ public sealed class ParameterOperatorTests
         unset IFS
         printf '<%s>' "${result[id]}"
         """, "<  L\u007f\u007f  R>")]
+    [InlineData("""
+        shopt -u promptvars
+        set -- one '\000' two
+        ref='*'
+        IFS=:
+        assigned="${!ref@P}"
+        printf '<%s>' "${!ref@P}" "${!ref@E}" "$assigned"
+        """, "<one \u007f two><one \u007f two><one  two>")]
+    [InlineData("""
+        shopt -u promptvars
+        ref='@'
+        IFS=$'\177'
+        set -- '' '' ''
+        printf '<%s>' "${missing:-L${!ref@P}R}"
+        set -- ''
+        printf '<%s>' "L${!ref@E}R"
+        """, "<L>< >< ><R><LR>")]
+    [InlineData("""
+        ref='@'
+        IFS=$'\177\001'
+        set -- ''
+        printf '<%s>' "L${!ref@E}R"
+        """, "<><><><L><><R>")]
+    [InlineData("""
+        ref='*'
+        IFS=:
+        set -- first second
+        printf '<%s>' "${!ref@a}"
+        """, "<\u007f \u007f>")]
     public async Task Evaluation_QuotedAggregatesRemoveControlQuoteBytesAtTheConsumer(string script, string expected)
     {
         foreach (var prepared in new[] { false, true })

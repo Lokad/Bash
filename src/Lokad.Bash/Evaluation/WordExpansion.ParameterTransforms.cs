@@ -41,6 +41,39 @@ internal static partial class WordExpansion
         return ShellValue.FromBytes(rendered.DetachSnapshot());
     }
 
+    private static bool TryAppendTransformedFieldJoin(ParameterValue parameter, ParameterFieldJoin join,
+        IEnumerable<ShellValue> fields, ExpandedWordBuilder output, ScopedEvaluation scope, bool allowWordSplitting,
+        bool globQuoted, ExpansionQuoteContext quoteContext, bool indirectPositional)
+    {
+        if (indirectPositional && quoteContext == ExpansionQuoteContext.DoubleQuoted)
+        {
+            if (parameter.Kind == VariableReferenceKind.At)
+            {
+                var ifs = FieldSeparators.FromVariables(scope.Variables);
+                // A lone empty field keeps its marker when SOH is the only quote byte in a non-space IFS.
+                var markSingleEmpty = ifs.HasNonSpaceFirst && ifs.CaseQuoteDelimiters == CaseQuoteBytes.Escape;
+                if (output.TryAppendQuotedAtWithControlIfs(fields, quoteContext, ifs, join, markSingleEmpty))
+                    return true;
+            }
+            else if (parameter.Kind == VariableReferenceKind.Star && parameter.FieldCount > 1
+                && output.Purpose != ExpansionPurpose.Assignment)
+            {
+                // The positional count lets the projection keep each field admitted until consumption.
+                fields = MarkEmptyFields(fields);
+            }
+        }
+        return output.TryAppendSelectedFields(join, fields, allowWordSplitting, globQuoted, quoteContext);
+
+        static IEnumerable<ShellValue> MarkEmptyFields(IEnumerable<ShellValue> fields)
+        {
+            foreach (var field in fields)
+                yield return MarkEmptyJoinedField(field);
+        }
+    }
+
+    private static ShellValue MarkEmptyJoinedField(ShellValue value) =>
+        value.IsEmpty ? ShellValue.FromByte(CaseQuoting.CaseQuoteNull) : value;
+
     /// <summary>Admits projected fields through consumption by the word builder.</summary>
     private static IEnumerable<ShellValue> ProjectParameterFields(
         IEnumerable<ShellValue> fields, Func<ShellValue, MemoryCapacity, ShellValue> project, ScopedEvaluation scope)
@@ -63,7 +96,8 @@ internal static partial class WordExpansion
 
     private static void ExpandInspectionTransform(
         byte transform, ParameterValue parameter, ScopedEvaluation scope, ExpandedWordBuilder output,
-        bool allowWordSplitting, bool globQuoted, ExpansionQuoteContext quoteContext, PositionalStarSplit starSplit)
+        bool allowWordSplitting, bool globQuoted, ExpansionQuoteContext quoteContext, PositionalStarSplit starSplit,
+        bool indirectPositional)
     {
         var assignmentContext = output.Purpose is ExpansionPurpose.Assignment or ExpansionPurpose.AssociativeCompound
             or ExpansionPurpose.IndexedCompound or ExpansionPurpose.IndexedCompoundOperand;
@@ -158,7 +192,8 @@ internal static partial class WordExpansion
         {
             var fieldJoin = transform == 'k' && UsesDeclarationStarJoin(kind, quoteContext, output, scope)
                 ? ParameterFieldJoin.Space : SelectAssignmentAtJoin(parameter, output, quoteContext, transformsFields: true);
-            if (output.TryAppendSelectedFields(fieldJoin, fields, allowWordSplitting, globQuoted, quoteContext))
+            if (TryAppendTransformedFieldJoin(parameter, fieldJoin, fields, output, scope, allowWordSplitting, globQuoted,
+                    quoteContext, indirectPositional))
                 return;
             if (kind == VariableReferenceKind.Star && parameter.RangeSource != null
                 && quoteContext == ExpansionQuoteContext.DoubleQuoted)

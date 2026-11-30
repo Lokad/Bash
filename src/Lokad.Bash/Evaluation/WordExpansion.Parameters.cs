@@ -170,6 +170,8 @@ internal static partial class WordExpansion
         }
         var positionalStar = parsed.Modifier == ParameterModifier.None && parameter.Kind == VariableReferenceKind.Star
             && parameter.RangeSource is ParameterSource.Positional;
+        var indirectPositionalTransform = parsed.Modifier == ParameterModifier.Indirect
+            && parsed.Kind == BracedParameterOperatorKind.Transform && parameter.RangeSource is ParameterSource.Positional;
         var starSplit = PositionalStarSplit.Default;
         if (positionalStar)
         {
@@ -179,7 +181,8 @@ internal static partial class WordExpansion
         if (inspection)
         {
             MarkAggregateStarSplit();
-            ExpandInspectionTransform(transform, parameter, scope, output, allowWordSplitting, globQuoted, quoteContext, starSplit);
+            ExpandInspectionTransform(transform, parameter, scope, output, allowWordSplitting, globQuoted, quoteContext, starSplit,
+                indirectPositionalTransform);
             return;
         }
 
@@ -1358,7 +1361,11 @@ internal static partial class WordExpansion
                 && output.TryAppendQuotedAtWithControlIfs(fields, quoteContext,
                     FieldSeparators.FromVariables(scope.Variables), fieldJoin, markSingleEmpty: false))
                 return;
-            if (output.TryAppendSelectedFields(fieldJoin, fields, allowWordSplitting, globQuoted, quoteContext))
+            var appended = projected && indirectPositionalTransform
+                ? TryAppendTransformedFieldJoin(parameter, fieldJoin, fields, output, scope, allowWordSplitting, globQuoted,
+                    quoteContext, indirectPositional: true)
+                : output.TryAppendSelectedFields(fieldJoin, fields, allowWordSplitting, globQuoted, quoteContext);
+            if (appended)
                 return;
             if (projected && parsed.Kind == BracedParameterOperatorKind.Transform && parameter.Kind == VariableReferenceKind.Star
                 && parameter.RangeSource != null && quoteContext == ExpansionQuoteContext.DoubleQuoted)
@@ -2350,12 +2357,10 @@ internal static partial class WordExpansion
                     yield return first;
                     yield break;
                 }
-                yield return Mark(first);
+                yield return MarkEmptyJoinedField(first);
                 do
-                    yield return Mark(iterator.Current);
+                    yield return MarkEmptyJoinedField(iterator.Current);
                 while (iterator.MoveNext());
-
-                static ShellValue Mark(ShellValue field) => field.IsEmpty ? ShellValue.FromByte(CaseQuoting.CaseQuoteNull) : field;
             }
 
             async Task ReportInvalidLengthAsync()
