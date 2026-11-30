@@ -202,224 +202,200 @@ public sealed class SourceCommandUnitTests
     }
 
     [Theory]
-    [InlineData("\nv=$(cat <<END)\ntext\nEND\nprintf '<%s>' \"$v\"\n", 2)]
-    [InlineData("eval 'v=$(cat <<END)\ntext\nEND\nprintf \"<%s>\" \"$v\"'\n", 4)]
-    public async Task CaptureReadAheadWarningUsesTheLoadedReaderPosition(string content, int line)
+    [BothExecutionModes("\nv=$(cat <<END)\ntext\nEND\nprintf '<%s>' \"$v\"\n", 2)]
+    [BothExecutionModes("eval 'v=$(cat <<END)\ntext\nEND\nprintf \"<%s>\" \"$v\"'\n", 4)]
+    public async Task CaptureReadAheadWarningUsesTheLoadedReaderPosition(bool prepared, string content, int line)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/fixture", content);
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync("source ./fixture 2>err", host)).ExitCode
-                : (await host.RunAsync("source ./fixture 2>err", CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        host.AddFile("/fixture", content);
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync("source ./fixture 2>err", host)).ExitCode
+            : (await host.RunAsync("source ./fixture 2>err", CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("<text>", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-            Assert.Equal($"./fixture: line {line}: warning: command substitution: 1 unterminated here-document\n",
-                Utf8Text.Decode(host.ReadFileBytes("/err")));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("<text>", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal($"./fixture: line {line}: warning: command substitution: 1 unterminated here-document\n",
+            Utf8Text.Decode(host.ReadFileBytes("/err")));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData(false, "./fixture: line 4: ")]
-    [InlineData(true, "eval: line 11: ")]
-    public async Task LoadedCaptureReportsTheTokenAfterACompoundBody(bool eval, string prefix)
+    [BothExecutionModes(false, "./fixture: line 4: ")]
+    [BothExecutionModes(true, "eval: line 11: ")]
+    public async Task LoadedCaptureReportsTheTokenAfterACompoundBody(bool prepared, bool eval, string prefix)
     {
         const string Definition = "f(){ value=\"$({ cat <<END\nbody\nEND\n } printf 'wrong')\"; printf 'inside'; }\n";
         var script = (eval ? "payload=$(cat <<'PAYLOAD'\n" + Definition + "PAYLOAD\n)\neval \"$payload\""
             : "source ./fixture") + "\nprintf 'after'\n";
 
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(256 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            if (!eval)
-                host.AddFile("/fixture", Definition);
-            var result = prepared ? await new Engine().RunAsync(new Eval(Parser.Parse(script)),
-                host, owner, CancellationToken.None) : await host.RunAsync(script, CancellationToken.None);
+        var governor = new MemoryGovernor(256 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        if (!eval)
+            host.AddFile("/fixture", Definition);
+        var result = prepared ? await new Engine().RunAsync(new Eval(Parser.Parse(script)),
+            host, owner, CancellationToken.None) : await host.RunAsync(script, CancellationToken.None);
 
-            Assert.Equal(1, result.ExitCode);
-            Assert.Empty(host.StandardOutput.TextContent);
-            Assert.Equal(prefix + "syntax error near unexpected token `printf'\n"
-                + prefix + "` } printf 'wrong')\"; printf 'inside'; }'\n", host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-            if (!prepared)
-                Assert.Equal(0, governor.ReservedBytes);
-            owner.Dispose();
+        Assert.Equal(1, result.ExitCode);
+        Assert.Empty(host.StandardOutput.TextContent);
+        Assert.Equal(prefix + "syntax error near unexpected token `printf'\n"
+            + prefix + "` } printf 'wrong')\"; printf 'inside'; }'\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+        if (!prepared)
             Assert.Equal(0, governor.ReservedBytes);
-        }
-    }
-
-    [Fact]
-    public async Task EvalInASourceFileReportsItsOriginAndStillReturnsToBothCallers()
-    {
-        const string Script = "PATH=./dir source fixture; printf tail";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddDirectory("/dir");
-            host.AddFile("/dir/fixture", "eval 'printf prior\n)'; printf inner\n");
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(Script, host)).ExitCode
-                : (await host.RunAsync(Script, CancellationToken.None)).ExitCode;
-
-            Assert.Equal(0, status);
-            Assert.Equal("priorinnertail", host.StandardOutput.TextContent);
-            Assert.Equal("./dir/fixture: eval: line 3: syntax error near unexpected token `)'\n"
-                + "./dir/fixture: eval: line 3: `)'\n", host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
-    [InlineData("printf prior\nvalue=$(printf before\n", "prior", 3, ')')]
-    [InlineData("value=$(printf before\\\n", "", 3, ')')]
-    [InlineData("value=$(cat <<\\\n", "", 2, ')')]
-    [InlineData("value=$(printf \"first\nsecond\n", "", 1, '"')]
-    public async Task IncompleteCaptureUsesTheSourceReaderCoordinate(string body, string stdout, int line, char delimiter)
+    [BothExecutionModes]
+    public async Task EvalInASourceFileReportsItsOriginAndStillReturnsToBothCallers(bool prepared)
     {
-        const string script = "source ./fixture\nprintf 'tail:%s' \"$?\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/fixture", body);
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        const string Script = "PATH=./dir source fixture; printf tail";
+        await using var host = new TestHost();
+        host.AddDirectory("/dir");
+        host.AddFile("/dir/fixture", "eval 'printf prior\n)'; printf inner\n");
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(Script, host)).ExitCode
+            : (await host.RunAsync(Script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal(stdout + "tail:2", host.StandardOutput.TextContent);
-            Assert.Equal($"./fixture: line {line}: unexpected EOF while looking for matching `{delimiter}'\n",
-                host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("priorinnertail", host.StandardOutput.TextContent);
+        Assert.Equal("./dir/fixture: eval: line 3: syntax error near unexpected token `)'\n"
+            + "./dir/fixture: eval: line 3: `)'\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task EvalCaptureEndOfInputKeepsWarningAndConditionalReaderOrigins()
+    [Theory]
+    [BothExecutionModes("printf prior\nvalue=$(printf before\n", "prior", 3, ')')]
+    [BothExecutionModes("value=$(printf before\\\n", "", 3, ')')]
+    [BothExecutionModes("value=$(cat <<\\\n", "", 2, ')')]
+    [BothExecutionModes("value=$(printf \"first\nsecond\n", "", 1, '"')]
+    public async Task IncompleteCaptureUsesTheSourceReaderCoordinate(bool prepared, string body, string stdout, int line, char delimiter)
+    {
+        const string script = "source ./fixture\nprintf 'tail:%s' \"$?\"\n";
+        await using var host = new TestHost();
+        host.AddFile("/fixture", body);
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal(stdout + "tail:2", host.StandardOutput.TextContent);
+        Assert.Equal($"./fixture: line {line}: unexpected EOF while looking for matching `{delimiter}'\n",
+            host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [BothExecutionModes]
+    public async Task EvalCaptureEndOfInputKeepsWarningAndConditionalReaderOrigins(bool prepared)
     {
         const string script = "source ./fixture\nprintf 'outer:%s' \"$?\"\n";
         const string fixture = "printf 'sourced\\n'\neval '[[ $(cat <<DATA\nbody\n'\nprintf 'inner:%s\\n' \"$?\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/fixture", fixture);
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        host.AddFile("/fixture", fixture);
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("sourced\ninner:2\nouter:0", host.StandardOutput.TextContent);
-            byte[] diagnostics =
-            [
-                .. "./fixture: line 5: warning: here-document at line 4 delimited by end-of-file (wanted `DATA')\n"u8,
-                .. "./fixture: eval: line 6: unexpected EOF while looking for matching `)'\n"u8,
-                .. "./fixture: eval: line 6: unexpected token `"u8, 0xff, .. "' in conditional command\n"u8
-            ];
-            Assert.Equal(diagnostics, host.StandardError.Content.ToArray());
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("sourced\ninner:2\nouter:0", host.StandardOutput.TextContent);
+        byte[] diagnostics =
+        [
+            .. "./fixture: line 5: warning: here-document at line 4 delimited by end-of-file (wanted `DATA')\n"u8,
+            .. "./fixture: eval: line 6: unexpected EOF while looking for matching `)'\n"u8,
+            .. "./fixture: eval: line 6: unexpected token `"u8, 0xff, .. "' in conditional command\n"u8
+        ];
+        Assert.Equal(diagnostics, host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("value=$((printf first) printf extra)\n",
+    [BothExecutionModes("value=$((printf first) printf extra)\n",
         "./fixture: command substitution: line 1: syntax error near unexpected token `printf'\n"
         + "./fixture: command substitution: line 1: `(printf first) printf extra'\n")]
-    [InlineData("value=$((printf ok); :\nprintf body |\n)\n",
+    [BothExecutionModes("value=$((printf ok); :\nprintf body |\n)\n",
         "./fixture: command substitution: line 5: syntax error: unexpected end of file\n")]
-    [InlineData("value=`printf ok |`\n", "./fixture: command substitution: line 2: syntax error: unexpected end of file\n")]
-    public async Task ReachedCaptureReportsTheInnerReader(string body, string diagnostics)
+    [BothExecutionModes("value=`printf ok |`\n", "./fixture: command substitution: line 2: syntax error: unexpected end of file\n")]
+    public async Task ReachedCaptureReportsTheInnerReader(bool prepared, string body, string diagnostics)
     {
         const string script = "source ./fixture\nprintf 'tail:%s' \"$?\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/fixture", body);
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        host.AddFile("/fixture", body);
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("tail:2", host.StandardOutput.TextContent);
-            Assert.Equal(diagnostics, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("tail:2", host.StandardOutput.TextContent);
+        Assert.Equal(diagnostics, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RejectedInitializerCaptureUnwindsTheLoadedReader(bool eval)
+    [BothExecutionModes(false)]
+    [BothExecutionModes(true)]
+    public async Task RejectedInitializerCaptureUnwindsTheLoadedReader(bool prepared, bool eval)
     {
         const string body = "values=(\"$(printf earlier >&2)\" \"$({ cat <<DATA\nbody\nDATA\n}; printf extra)tail\")\nprintf unreached\n";
         const string trap = "trap 'printf \"trap:%s:<%s>\" \"$?\" \"$1\"' EXIT\nset -- outer\n";
         var reader = eval ? "eval '" + body + "'" : "source ./fixture inner";
         var script = trap + reader + "\nprintf unreached\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            if (!eval)
-                host.AddFile("/fixture", body);
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        if (!eval)
+            host.AddFile("/fixture", body);
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(1, status);
-            Assert.Equal(eval ? "trap:257:<outer>" : "trap:257:<inner>", host.StandardOutput.TextContent);
-            var prefix = eval ? "array assign: line 4: " : "./fixture: array assign: line 4: ";
-            Assert.Equal(prefix + "syntax error near unexpected token `printf'\n"
-                + prefix + "` } printf extra)tail\"'\n", host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(1, status);
+        Assert.Equal(eval ? "trap:257:<outer>" : "trap:257:<inner>", host.StandardOutput.TextContent);
+        var prefix = eval ? "array assign: line 4: " : "./fixture: array assign: line 4: ";
+        Assert.Equal(prefix + "syntax error near unexpected token `printf'\n"
+            + prefix + "` } printf extra)tail\"'\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task RejectedBracketUsesTestedSourceReaderStatus()
+    [Theory]
+    [BothExecutionModes]
+    public async Task RejectedBracketUsesTestedSourceReaderStatus(bool prepared)
     {
         const string body = "printf 'before\\n'\nset -e\ndeclare -a values=([\"$({ cat <<DATA\nbody\nDATA\n}; printf extra)\"]=text)\nprintf unreached\n";
         const string script = "trap 'printf \"trap:%s:<%s>\\n\" \"$?\" \"$1\"' EXIT\nset -- outer\n"
             + "source ./fixture inner || printf recovered\nprintf unreached\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/fixture", body);
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        host.AddFile("/fixture", body);
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(1, status);
-            Assert.Equal("before\ntrap:257:<inner>\n", host.StandardOutput.TextContent);
-            Assert.Equal("./fixture: command substitution: line 10: syntax error near unexpected token `printf'\n"
-                + "./fixture: command substitution: line 10: ` } printf extra)\"]='\n"
-                + "./fixture: command substitution: line 10: syntax error near unexpected token `printf'\n"
-                + "./fixture: command substitution: line 10: ` } printf extra)\"]=text'\n"
-                + "./fixture: array assign: line 4: syntax error near unexpected token `printf'\n"
-                + "./fixture: array assign: line 4: ` } printf extra)\"]=text'\n", host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(1, status);
+        Assert.Equal("before\ntrap:257:<inner>\n", host.StandardOutput.TextContent);
+        Assert.Equal("./fixture: command substitution: line 10: syntax error near unexpected token `printf'\n"
+            + "./fixture: command substitution: line 10: ` } printf extra)\"]='\n"
+            + "./fixture: command substitution: line 10: syntax error near unexpected token `printf'\n"
+            + "./fixture: command substitution: line 10: ` } printf extra)\"]=text'\n"
+            + "./fixture: array assign: line 4: syntax error near unexpected token `printf'\n"
+            + "./fixture: array assign: line 4: ` } printf extra)\"]=text'\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task MissingCaptureRedirectionOperandUnwindsTheLoadedReader(bool eval)
+    [BothExecutionModes(false)]
+    [BothExecutionModes(true)]
+    public async Task MissingCaptureRedirectionOperandUnwindsTheLoadedReader(bool prepared, bool eval)
     {
         const string body = "printf '<before>\\n'\nvalue=$(cat <<";
         const string trap = "trap 'printf \"trap:%s:<%s>\" \"$?\" \"$1\"' EXIT\nset -- outer\n";
         var reader = eval ? "eval \"" + body.Replace("$", "\\$") + "\"" : "source ./fixture inner";
         var script = trap + reader + "\nprintf unreached\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            if (!eval)
-                host.AddFile("/fixture", body);
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        if (!eval)
+            host.AddFile("/fixture", body);
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(1, status);
-            Assert.Equal(eval ? "<before>\ntrap:257:<outer>" : "<before>\ntrap:257:<inner>", host.StandardOutput.TextContent);
-            var prefix = eval ? "eval: line 5: " : "./fixture: line 2: ";
-            Assert.Equal(prefix + "syntax error near unexpected token `newline'\n"
-                + prefix + "`value=$(cat <<'\n", host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(1, status);
+        Assert.Equal(eval ? "<before>\ntrap:257:<outer>" : "<before>\ntrap:257:<inner>", host.StandardOutput.TextContent);
+        var prefix = eval ? "eval: line 5: " : "./fixture: line 2: ";
+        Assert.Equal(prefix + "syntax error near unexpected token `newline'\n"
+            + prefix + "`value=$(cat <<'\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
