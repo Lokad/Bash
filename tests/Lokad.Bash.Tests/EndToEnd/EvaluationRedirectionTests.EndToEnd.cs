@@ -52,6 +52,28 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData("\n $((x+=1)) == 1\n", 3)]
+    [InlineData("\n -n $((x+=1))\n", 3)]
+    [InlineData("\n (\n $((x+=1)) == 1\n )\n", 5)]
+    [InlineData("\n $((x+=1)) == 1 &&\n y == y\n", 5)]
+    [InlineData("\n $((x+=1)) == \\\n1\n", 4)]
+    public async Task ConditionalFailedOpenUsesThePredicateLineBeforeExpansion(string expression, int line)
+    {
+        var script = "x=0\n[[ " + expression + " ]] <missing\nprintf 'status=%s x=%s\\n' \"$?\" \"$x\"\n";
+        foreach (var prepared in new[] { false, true })
+        {
+            await using var host = new TestHost();
+            var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+            Assert.Equal(0, exitCode);
+            Assert.Equal("status=1 x=0\n", host.StandardOutput.TextContent);
+            Assert.Equal($"line {line}: missing: No such file or directory\n", host.StandardError.TextContent);
+            Assert.Equal(0, host.OpenFileCount);
+        }
+    }
+
     [Fact]
     public async Task FailedOpenUsesEarlierErrorMappingAndExpandsTheTargetOnce()
     {

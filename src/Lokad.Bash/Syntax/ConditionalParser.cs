@@ -24,6 +24,7 @@ internal sealed class ConditionalParser : IDisposable
     private int _firstTokenStart;
     private int _previousTokenEnd = -1;
     private int _position;
+    private int _predicateEnd;
     private Token? _lookahead;
     private ParserFailure? _failure;
     private int[]? _unclosedGroupLines;
@@ -59,13 +60,14 @@ internal sealed class ConditionalParser : IDisposable
 
     /// <summary>The operand grammar owns closing-delimiter recognition as well as comments and regex words.</summary>
     internal static bool TryReadCommand(ShellSource source, Range opening, Tokenizer reader,
-        [NotNullWhen(true)] out ConditionalCommand? command, out int end,
+        [NotNullWhen(true)] out ConditionalCommand? command, out int end, out int predicateEnd,
         [NotNullWhen(false)] out ParserFailure? error)
     {
         using var parser = new ConditionalParser(source, reader.ScanContext, opening, reader.TrackUnexpectedTokens ? reader : null);
         var start = opening.End.Value;
         command = null;
         end = start;
+        predicateEnd = start;
         if (!parser.TryParse(out var expression, out error))
             return false;
         var closing = parser.Peek();
@@ -75,6 +77,7 @@ internal sealed class ConditionalParser : IDisposable
             : parser.GetSpelling(parser._firstTokenStart, parser._previousTokenEnd, display: true);
         command = new ConditionalCommand(original, expression, spelling);
         end = parser._position;
+        predicateEnd = parser._predicateEnd;
         return true;
     }
 
@@ -117,6 +120,7 @@ internal sealed class ConditionalParser : IDisposable
             if (left == null || right == null)
                 return null;
             left = new ConditionalExpression.Logical(false, left, right);
+            _predicateEnd = _position;
         }
         return left;
     }
@@ -131,6 +135,7 @@ internal sealed class ConditionalParser : IDisposable
             if (left == null || right == null)
                 return null;
             left = new ConditionalExpression.Logical(true, left, right);
+            _predicateEnd = _position;
         }
         return left;
     }
@@ -222,7 +227,10 @@ internal sealed class ConditionalParser : IDisposable
         }
         // Looking beyond a reached argument failure can collect bodies from an unread line.
         if (!HasReaderFailure)
+        {
+            _predicateEnd = _position;
             SkipNewlines();
+        }
         return negated && expression != null ? new ConditionalExpression.Negated(expression, grouped) : expression;
 
         // Predicate tokens are at most three ASCII bytes; preserve physical operand slices.

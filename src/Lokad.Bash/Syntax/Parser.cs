@@ -947,7 +947,8 @@ public static class Parser
                     switch (keyword)
                     {
                         case KeywordKind.Conditional:
-                            if (!tokenizer.TryReadConditionalCommand(tokenizer.NextTokenCore(), out var conditionalCommand))
+                            if (!tokenizer.TryReadConditionalCommand(tokenizer.NextTokenCore(), out var conditionalCommand,
+                                out commandLine))
                                 return null;
                             command = conditionalCommand;
                             break;

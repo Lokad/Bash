@@ -161,7 +161,7 @@ internal sealed class Tokenizer
         var openLine = 0;
         if (command.Body is ArithmeticCommand or ConditionalCommand or SubshellCommand or ArithmeticForCommand
             && Locations?.TryGet(command.Body, out var body) == true)
-            openLine = command.Body is ArithmeticForCommand ? body.CommandLine : body.EndLine;
+            openLine = command.Body is ArithmeticForCommand or ConditionalCommand ? body.CommandLine : body.EndLine;
         RecordLocation(command, startLine, startLine, 0, openLine, 0);
         if (command.Body is SubshellCommand
             || !command.Redirections.Any(redirection => redirection.Kind is RedirectionKind.HereDocument or RedirectionKind.HereDocumentStripTabs))
@@ -1462,10 +1462,12 @@ internal sealed class Tokenizer
     /// <summary>
     /// Parses through the conditional grammar's closing ]] with the caller's scan context.
     /// </summary>
-    internal bool TryReadConditionalCommand(Token opening, [NotNullWhen(true)] out ConditionalCommand? command)
+    internal bool TryReadConditionalCommand(Token opening, [NotNullWhen(true)] out ConditionalCommand? command,
+        out int predicateLine)
     {
+        predicateLine = 0;
         if (!ConditionalParser.TryReadCommand(_input, opening.Source, this,
-                out command, out var end, out var error))
+                out command, out var end, out var predicateEnd, out var error))
         {
             RecordFailure(error);
             return false;
@@ -1473,7 +1475,10 @@ internal sealed class Tokenizer
         Position = end;
         RecordWordLookahead();
         if (TrackCommandLocations)
+        {
+            predicateLine = GetLine(predicateEnd);
             ConsumedPosition = end;
+        }
         return true;
     }
 
