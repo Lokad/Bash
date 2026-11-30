@@ -248,352 +248,300 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
     }
 
     [Theory]
-    [InlineData("", "<1|unset>")]
-    [InlineData("! (exit 7) | :\n", "<1|1>")]
-    [InlineData("(exit 7) | (exit 3)\n", "<3|7 3>")]
-    public async Task RejectedBarePrefixRecoversTheReachedRootStatus(string before, string expected)
+    [BothExecutionModes("", "<1|unset>")]
+    [BothExecutionModes("! (exit 7) | :\n", "<1|1>")]
+    [BothExecutionModes("(exit 7) | (exit 3)\n", "<3|7 3>")]
+    public async Task RejectedBarePrefixRecoversTheReachedRootStatus(bool prepared, string before, string expected)
     {
         var script = before + "value=$(!;); printf skipped\n" + ReportForegroundStatus;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Contains("syntax error near unexpected token `)'", host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Contains("syntax error near unexpected token `)'", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("eval", false)]
-    [InlineData("source", false)]
-    [InlineData("eval", true)]
-    [InlineData("source", true)]
-    public async Task RejectedBarePrefixPublishesInTheLoadedReader(string builtin, bool testedWithErrexit)
+    [BothExecutionModes("eval", false)]
+    [BothExecutionModes("source", false)]
+    [BothExecutionModes("eval", true)]
+    [BothExecutionModes("source", true)]
+    public async Task RejectedBarePrefixPublishesInTheLoadedReader(bool prepared, string builtin, bool testedWithErrexit)
     {
         var reader = "(exit 7) | (exit 3)\nvalue=$(!;)\n" + ReportForegroundStatus + "\n";
         var invocation = builtin == "eval" ? "eval " + ShellArgumentEscaping.EscapeArgument(reader) : "source ./reader";
         var script = (testedWithErrexit ? "set -e; if " + invocation + "; then printf then; else printf else; fi" : invocation)
             + "\n" + ReportForegroundStatus;
 
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            if (builtin == "source")
-                host.AddFile("/reader", reader);
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal(testedWithErrexit ? "<1|1>then<0|0>" : "<1|1><0|0>", host.StandardOutput.TextContent);
-            Assert.Contains("syntax error near unexpected token `)'", host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        if (builtin == "source")
+            host.AddFile("/reader", reader);
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal(testedWithErrexit ? "<1|1>then<0|0>" : "<1|1><0|0>", host.StandardOutput.TextContent);
+        Assert.Contains("syntax error near unexpected token `)'", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task RejectedBarePrefixPublishesBeforeAForkedReaderExits()
+    [Theory]
+    [BothExecutionModes]
+    public async Task RejectedBarePrefixPublishesBeforeAForkedReaderExits(bool prepared)
     {
         var action = ShellArgumentEscaping.EscapeArgument(ReportForegroundStatus + " >trap-out");
         var script = "( trap " + action + " EXIT; source ./reader; printf skipped )\n" + ReportForegroundStatus;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/reader", "(exit 7) | (exit 3)\nvalue=$(!;)\nprintf skipped >later\n");
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("<1|1>", host.StandardOutput.TextContent);
-            Assert.Equal("<1|1>", host.ReadFile("/trap-out"));
-            Assert.False(await EndToEndHarness.FileExistsAsync(host, "/later"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        host.AddFile("/reader", "(exit 7) | (exit 3)\nvalue=$(!;)\nprintf skipped >later\n");
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("<1|1>", host.StandardOutput.TextContent);
+        Assert.Equal("<1|1>", host.ReadFile("/trap-out"));
+        Assert.False(await EndToEndHarness.FileExistsAsync(host, "/later"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("$(!;)", "XY")]
-    [InlineData("$(printf yielded; time;)", "XyieldedY")]
-    public async Task HereDocumentExpandsTheAuthoredTerminatedBarePrefix(string substitution, string expected)
+    [BothExecutionModes("$(!;)", "XY")]
+    [BothExecutionModes("$(printf yielded; time;)", "XyieldedY")]
+    public async Task HereDocumentExpandsTheAuthoredTerminatedBarePrefix(bool prepared, string substitution, string expected)
     {
         var script = "TIMEFORMAT=\nread -r value <<EOF\nX" + substitution + "Y\nEOF\nprintf '%s' \"$value\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("earlier body line\nX$(!)Y", 3, ")", "!)Y")]
-    [InlineData("X$(printf skipped >effect;\ntime)Y", 4, ")", "time)Y")]
-    [InlineData("X$(ti\\\nme)Y", 3, ")", "time)Y")]
-    [InlineData("X$(;)Y", 3, ";", ";)Y")]
-    [InlineData("X${unset_value:-$(printf >)}Y", 3, ")", "printf >)}Y")]
-    [InlineData("X$(read -r inner <<INNER >\ninput\nINNER\n)Y", 5, "newline", "read -r inner <<INNER >")]
-    public async Task HereDocumentReportsTheReachedCaptureToken(string body, int line, string token, string spelling)
+    [BothExecutionModes("earlier body line\nX$(!)Y", 3, ")", "!)Y")]
+    [BothExecutionModes("X$(printf skipped >effect;\ntime)Y", 4, ")", "time)Y")]
+    [BothExecutionModes("X$(ti\\\nme)Y", 3, ")", "time)Y")]
+    [BothExecutionModes("X$(;)Y", 3, ";", ";)Y")]
+    [BothExecutionModes("X${unset_value:-$(printf >)}Y", 3, ")", "printf >)}Y")]
+    [BothExecutionModes("X$(read -r inner <<INNER >\ninput\nINNER\n)Y", 5, "newline", "read -r inner <<INNER >")]
+    public async Task HereDocumentReportsTheReachedCaptureToken(bool prepared, string body, int line, string token, string spelling)
     {
         var script = "value=seed\nread -r value <<EOF\n" + body + "\nEOF\nprintf '<%s|%s>' \"$?\" \"$value\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("<1|seed>", host.StandardOutput.TextContent);
-            Assert.Equal($"command substitution: line {line}: syntax error near unexpected token `{token}'\n"
-                + $"command substitution: line {line}: `{spelling}'\n", host.StandardError.TextContent);
-            Assert.False(await EndToEndHarness.FileExistsAsync(host, "/effect"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("<1|seed>", host.StandardOutput.TextContent);
+        Assert.Equal($"command substitution: line {line}: syntax error near unexpected token `{token}'\n"
+            + $"command substitution: line {line}: `{spelling}'\n", host.StandardError.TextContent);
+        Assert.False(await EndToEndHarness.FileExistsAsync(host, "/effect"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("2>diagnostic", true)]
-    [InlineData("2>&-", false)]
-    public async Task HereDocumentCaptureDiagnosticUsesTheReachedStderr(string redirect, bool writesFile)
+    [BothExecutionModes("2>diagnostic", true)]
+    [BothExecutionModes("2>&-", false)]
+    public async Task HereDocumentCaptureDiagnosticUsesTheReachedStderr(bool prepared, string redirect, bool writesFile)
     {
         var script = "read -r value " + redirect + " <<EOF\nλ$(time)€\r\nEOF\n" + ReportForegroundStatus;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("<1|unset>", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            if (writesFile)
-                Assert.Equal("command substitution: line 2: syntax error near unexpected token `)'\n"
-                    + "command substitution: line 2: `time)€\r'\n", host.ReadFile("/diagnostic"));
-            else
-                Assert.False(await EndToEndHarness.FileExistsAsync(host, "/diagnostic"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("<1|unset>", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        if (writesFile)
+            Assert.Equal("command substitution: line 2: syntax error near unexpected token `)'\n"
+                + "command substitution: line 2: `time)€\r'\n", host.ReadFile("/diagnostic"));
+        else
+            Assert.False(await EndToEndHarness.FileExistsAsync(host, "/diagnostic"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("", "X$(!)Y", "<1|unset>")]
-    [InlineData("true\n", "X$(!)Y", "<1|1>")]
-    [InlineData("(exit 7) | (exit 3)\n", "X$(!)Y", "<3|7 3>")]
-    [InlineData("", "X$(printf incomplete", "<1|unset>")]
-    [InlineData("", "X$(printf 'unclosed quote", "<1|1>")]
-    [InlineData("", "$(read -r inner <<INNER)\nbody", "<1|1>")]
-    public async Task RejectedHereDocumentDiscardsTheRootUnit(string previous, string body, string expected)
+    [BothExecutionModes("", "X$(!)Y", "<1|unset>")]
+    [BothExecutionModes("true\n", "X$(!)Y", "<1|1>")]
+    [BothExecutionModes("(exit 7) | (exit 3)\n", "X$(!)Y", "<3|7 3>")]
+    [BothExecutionModes("", "X$(printf incomplete", "<1|unset>")]
+    [BothExecutionModes("", "X$(printf 'unclosed quote", "<1|1>")]
+    [BothExecutionModes("", "$(read -r inner <<INNER)\nbody", "<1|1>")]
+    public async Task RejectedHereDocumentDiscardsTheRootUnit(bool prepared, string previous, string body, string expected)
     {
         var script = previous + "read -r value <<EOF; printf same\n" + body + "\nEOF\n" + ReportForegroundStatus;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("( : )", "<3|3>")]
-    [InlineData(": | read -r value", "<3|0 3>")]
-    [InlineData("./absent", "<3|3>")]
-    public async Task RejectedHereDocumentPublishesTheFailedChildStatus(string command, string expected)
+    [BothExecutionModes("( : )", "<3|3>")]
+    [BothExecutionModes(": | read -r value", "<3|0 3>")]
+    [BothExecutionModes("./absent", "<3|3>")]
+    public async Task RejectedHereDocumentPublishesTheFailedChildStatus(bool prepared, string command, string expected)
     {
         var script = "(exit 7) | (exit 3)\n" + command + " <<EOF\nX$(!)Y\nEOF\n" + ReportForegroundStatus;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("set -e\n", "read -r value 2>errors <<EOF || printf skipped", "X$(!)Y", "<2|0>", 4)]
-    [InlineData("", "read -r value 2>errors <<EOF; printf skipped", "X$(printf '%s' \"$(!)\")Y", "<2|2>", 3)]
+    [BothExecutionModes("set -e\n", "read -r value 2>errors <<EOF || printf skipped", "X$(!)Y", "<2|0>", 4)]
+    [BothExecutionModes("", "read -r value 2>errors <<EOF; printf skipped", "X$(printf '%s' \"$(!)\")Y", "<2|2>", 3)]
     public async Task RejectedHereDocumentRunsExitWithItsReachedStatusAndStderr(
-        string options, string command, string body, string exitState, int line)
+        bool prepared, string options, string command, string body, string exitState, int line)
     {
         var action = ShellArgumentEscaping.EscapeArgument(ReportForegroundStatus + " >&2");
         var script = options + "trap " + action + " EXIT\n" + command + "\n" + body + "\nEOF\nprintf skipped\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(2, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Empty(host.StandardOutput.Content.ToArray());
-            Assert.Empty(host.StandardError.Content.ToArray());
-            var diagnostics = host.ReadFile("/errors");
-            Assert.StartsWith($"command substitution: line {line}: syntax error near unexpected token `)'\n", diagnostics);
-            Assert.EndsWith(exitState, diagnostics);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(2, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Empty(host.StandardOutput.Content.ToArray());
+        Assert.Empty(host.StandardError.Content.ToArray());
+        var diagnostics = host.ReadFile("/errors");
+        Assert.StartsWith($"command substitution: line {line}: syntax error near unexpected token `)'\n", diagnostics);
+        Assert.EndsWith(exitState, diagnostics);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("source", false)]
-    [InlineData("eval", false)]
-    [InlineData("source", true)]
-    public async Task RejectedHereDocumentPublishesStatusInTheLoadedReader(string builtin, bool forked)
+    [BothExecutionModes("source", false)]
+    [BothExecutionModes("eval", false)]
+    [BothExecutionModes("source", true)]
+    public async Task RejectedHereDocumentPublishesStatusInTheLoadedReader(bool prepared, string builtin, bool forked)
     {
         var content = "(exit 7) | (exit 3)\nread -r value <<EOF; printf skipped\nX$(!)Y\nEOF\n" + ReportForegroundStatus + "\n";
         var invocation = builtin == "source" ? "source ./reader" : "eval " + ShellArgumentEscaping.EscapeArgument(content);
         var action = ShellArgumentEscaping.EscapeArgument(ReportForegroundStatus + " >trap-out");
         var script = (forked ? "( trap " + action + " EXIT; " + invocation + "; printf skipped )" : invocation)
             + "\n" + ReportForegroundStatus;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            if (builtin == "source")
-                host.AddFile("/reader", content);
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal(forked ? "<1|1>" : "<1|1><0|0>", host.StandardOutput.TextContent);
-            if (forked)
-                Assert.Equal("<1|1>", host.ReadFile("/trap-out"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        if (builtin == "source")
+            host.AddFile("/reader", content);
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal(forked ? "<1|1>" : "<1|1><0|0>", host.StandardOutput.TextContent);
+        if (forked)
+            Assert.Equal("<1|1>", host.ReadFile("/trap-out"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task RejectedHereDocumentStopsTheEnclosingCapture()
+    [Theory]
+    [BothExecutionModes]
+    public async Task RejectedHereDocumentStopsTheEnclosingCapture(bool prepared)
     {
         const string script = "captured=$(\nprintf earlier\n(exit 7) | (exit 3)\nread -r value <<EOF\nX$(!)Y\nEOF\n"
             + "printf skipped\n)\nprintf '<%s|%s>' \"$?\" \"$captured\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("<1|earlier>", host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("<1|earlier>", host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("read -r value")]
-    [InlineData("{ :; }")]
-    [InlineData("value=ready")]
-    public async Task RejectedHereDocumentKeepsOnlyTheReachedRedirection(string command)
+    [BothExecutionModes("read -r value")]
+    [BothExecutionModes("{ :; }")]
+    [BothExecutionModes("value=ready")]
+    public async Task RejectedHereDocumentKeepsOnlyTheReachedRedirection(bool prepared, string command)
     {
         var script = ": seed\n" + command + " 2>errors <<EOF 3>late\nX$(!)Y\nEOF\nprintf after >&2\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.EndsWith("after", host.ReadFile("/errors"));
-            Assert.False(await EndToEndHarness.FileExistsAsync(host, "/late"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.EndsWith("after", host.ReadFile("/errors"));
+        Assert.False(await EndToEndHarness.FileExistsAsync(host, "/late"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("source")]
-    [InlineData("eval")]
-    public async Task RejectedHereDocumentPreservesWithinTheLoadedInvocation(string builtin)
+    [BothExecutionModes("source")]
+    [BothExecutionModes("eval")]
+    public async Task RejectedHereDocumentPreservesWithinTheLoadedInvocation(bool prepared, string builtin)
     {
         const string reader = "read -r value 2>errors <<EOF\nX$(!)Y\nEOF\nprintf inside >&2\n";
         var invocation = builtin == "source" ? "source ./reader" : "eval " + ShellArgumentEscaping.EscapeArgument(reader);
         var script = invocation + " 2>invocation\nprintf parent >&2\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            if (builtin == "source")
-                host.AddFile("/reader", reader);
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("parent", host.StandardError.TextContent);
-            Assert.EndsWith("inside", host.ReadFile("/errors"));
-            Assert.Empty(host.ReadFile("/invocation"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        if (builtin == "source")
+            host.AddFile("/reader", reader);
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("parent", host.StandardError.TextContent);
+        Assert.EndsWith("inside", host.ReadFile("/errors"));
+        Assert.Empty(host.ReadFile("/invocation"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task RejectedHereDocumentKeepsTheCapturedChildsExitMapping()
+    [Theory]
+    [BothExecutionModes]
+    public async Task RejectedHereDocumentKeepsTheCapturedChildsExitMapping(bool prepared)
     {
         const string script = "captured=$(trap 'printf child >&2' EXIT\nread -r value 2>errors <<EOF\nX$(!)Y\nEOF\n"
             + "printf skipped\n)\nprintf '<%s|%s>' \"$?\" \"$captured\"; printf parent >&2\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("<1|>", host.StandardOutput.TextContent);
-            Assert.Equal("parent", host.StandardError.TextContent);
-            Assert.EndsWith("child", host.ReadFile("/errors"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("<1|>", host.StandardOutput.TextContent);
+        Assert.Equal("parent", host.StandardError.TextContent);
+        Assert.EndsWith("child", host.ReadFile("/errors"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     private const string ReportPipelineBinding = "printf '<%s|%s|%s>' \"$?\" \"${PIPESTATUS[*]-unset}\" \"${PIPESTATUS@a}\"\n";
     private const string RejectedDocument = "read -r value <<EOF\nX$(!)Y\nEOF\n";
 
     [Theory]
-    [InlineData(RejectedDocument)]
-    [InlineData("read -r value <<EOF\nX$(printf incomplete\nEOF\n")]
-    [InlineData("f() { :; }\n" + RejectedDocument)]
-    [InlineData("for item in; do :; done\n" + RejectedDocument)]
-    [InlineData("value=$(!;)\n")]
-    public async Task FreshCaptureRecoveryKeepsTheEmptyPipelineBinding(string rejection)
+    [BothExecutionModes(RejectedDocument)]
+    [BothExecutionModes("read -r value <<EOF\nX$(printf incomplete\nEOF\n")]
+    [BothExecutionModes("f() { :; }\n" + RejectedDocument)]
+    [BothExecutionModes("for item in; do :; done\n" + RejectedDocument)]
+    [BothExecutionModes("value=$(!;)\n")]
+    public async Task FreshCaptureRecoveryKeepsTheEmptyPipelineBinding(bool prepared, string rejection)
     {
         var script = rejection + ReportPipelineBinding + "(exit 7) | (exit 3)\n" + ReportPipelineBinding + "declare -p PIPESTATUS\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("<1|unset|a><3|unset|a>declare -a PIPESTATUS=()\n", host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("<1|unset|a><3|unset|a>declare -a PIPESTATUS=()\n", host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task RecoveredPipelineBindingKeepsItsEmptyArrayDuringElementAndWholeAssignments()
+    [Theory]
+    [BothExecutionModes]
+    public async Task RecoveredPipelineBindingKeepsItsEmptyArrayDuringElementAndWholeAssignments(bool prepared)
     {
         const string script = RejectedDocument + "PIPESTATUS=(8 9)\n"
             + "assigned=$((PIPESTATUS[0]=8)) observed=${PIPESTATUS[0]-missing}\n"
             + "printf '<%s|%s>' \"$assigned\" \"$observed\"\nreadonly -a PIPESTATUS=(1 2)\ndeclare -p PIPESTATUS\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("<8|missing>declare -ar PIPESTATUS=()\n", host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("<8|missing>declare -ar PIPESTATUS=()\n", host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("( unset PIPESTATUS; ", ")\n")]
-    [InlineData("f() { local -a PIPESTATUS=(8); ", "}\nf\n")]
-    public async Task RecoveredPipelineBindingSurvivesChildResetAndLocalShadowing(string enter, string leave)
+    [BothExecutionModes("( unset PIPESTATUS; ", ")\n")]
+    [BothExecutionModes("f() { local -a PIPESTATUS=(8); ", "}\nf\n")]
+    public async Task RecoveredPipelineBindingSurvivesChildResetAndLocalShadowing(bool prepared, string enter, string leave)
     {
         var script = RejectedDocument + enter + ReportPipelineBinding + leave + ReportPipelineBinding;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("<0|0|a><0|unset|a>", host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
-    }
-
-    [Fact]
-    public async Task UnsettingTheRecoveredPipelineBindingResumesPublication()
-    {
-        const string script = RejectedDocument + "unset PIPESTATUS\n(exit 7) | (exit 3)\n" + ReportPipelineBinding;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("<3|7 3|a>", host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("<0|0|a><0|unset|a>", host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task FirstLoadedReaderKeepsItsRecoveredPipelineBindingInTheCaller(bool source)
+    [BothExecutionModes]
+    public async Task UnsettingTheRecoveredPipelineBindingResumesPublication(bool prepared)
+    {
+        const string script = RejectedDocument + "unset PIPESTATUS\n(exit 7) | (exit 3)\n" + ReportPipelineBinding;
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("<3|7 3|a>", host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [BothExecutionModes(true)]
+    [BothExecutionModes(false)]
+    public async Task FirstLoadedReaderKeepsItsRecoveredPipelineBindingInTheCaller(bool prepared, bool source)
     {
         const string reader = RejectedDocument + ReportPipelineBinding;
         var invocation = source ? "source ./reader" : "eval " + ShellArgumentEscaping.EscapeArgument(reader);
         var script = invocation + "\n" + ReportPipelineBinding;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            if (source)
-                host.AddFile("/reader", reader);
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("<1|unset|a><0|unset|a>", host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        if (source)
+            host.AddFile("/reader", reader);
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("<1|unset|a><0|unset|a>", host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     private static async Task<int> RunSubstitutionFixtureAsync(string script, TestHost host, bool prepared) => prepared
@@ -605,90 +553,77 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
     private const string DiscardedDocumentCommand = ": <<DOC\n" + BadDocumentBody;
 
     [Theory]
-    [InlineData("")]
-    [InlineData(DiscardedDocumentCommand)]
-    public async Task UnsettingTemporaryIfsReexposesTheInitialBinding(string prior)
+    [BothExecutionModes("")]
+    [BothExecutionModes(DiscardedDocumentCommand)]
+    public async Task UnsettingTemporaryIfsReexposesTheInitialBinding(bool prepared, string prior)
     {
         const string inspect = "printf '<%s|%s>' \"${IFS+set}\" \"${IFS-unset}\"\n";
         var script = prior + "IFS=: eval " + ShellArgumentEscaping.EscapeArgument("unset IFS; " + inspect) + "\n" + inspect;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("<set| \t\n><set| \t\n>", host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("<set| \t\n><set| \t\n>", host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task ASubshellCanUnsetItsOwnInitialIfs()
+    [Theory]
+    [BothExecutionModes]
+    public async Task ASubshellCanUnsetItsOwnInitialIfs(bool prepared)
     {
         const string inspect = "printf '<%s>' \"${IFS-unset}\"\n";
         const string script = "( unset IFS; " + inspect + ")\n" + inspect;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("<unset>< \t\n>", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("<unset>< \t\n>", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData(DiscardedDocumentCommand, "<2|1><3|0>")]
-    [InlineData(": <<DOC\nhead\n$( ! )\ntail\nDOC\n", "<2|1><3|0>")]
-    [InlineData(": <<DOC; printf skipped\n" + BadDocumentBody, "<2|1><3|0>")]
-    [InlineData("printf \\\n%s \\\nskipped <<DOC\n" + BadDocumentBody, "<3|1><4|0>")]
-    [InlineData("value=seed \\\n: <<DOC\n" + BadDocumentBody, "<2|1><3|0>")]
-    [InlineData(": <<FIRST <<DOC\nfirst\nsecond\nFIRST\n" + BadDocumentBody, "<2|1><3|0>")]
-    [InlineData(DiscardedDocumentCommand + ": <<GOOD\nfirst\nsecond\nGOOD\n", "<6|0><7|0>")]
-    [InlineData("false && : <<DOC\n" + BadDocumentBody, "<4|1><5|0>")]
-    [InlineData(": <<'DOC'\n" + BadDocumentBody, "<4|0><5|0>")]
-    [InlineData(": <<DOC\n`printf incomplete\nDOC\n", "<2|1><3|0>")]
-    public async Task RejectedDocumentRebasesTheRemainingReaderLines(string prior, string expected)
+    [BothExecutionModes(DiscardedDocumentCommand, "<2|1><3|0>")]
+    [BothExecutionModes(": <<DOC\nhead\n$( ! )\ntail\nDOC\n", "<2|1><3|0>")]
+    [BothExecutionModes(": <<DOC; printf skipped\n" + BadDocumentBody, "<2|1><3|0>")]
+    [BothExecutionModes("printf \\\n%s \\\nskipped <<DOC\n" + BadDocumentBody, "<3|1><4|0>")]
+    [BothExecutionModes("value=seed \\\n: <<DOC\n" + BadDocumentBody, "<2|1><3|0>")]
+    [BothExecutionModes(": <<FIRST <<DOC\nfirst\nsecond\nFIRST\n" + BadDocumentBody, "<2|1><3|0>")]
+    [BothExecutionModes(DiscardedDocumentCommand + ": <<GOOD\nfirst\nsecond\nGOOD\n", "<6|0><7|0>")]
+    [BothExecutionModes("false && : <<DOC\n" + BadDocumentBody, "<4|1><5|0>")]
+    [BothExecutionModes(": <<'DOC'\n" + BadDocumentBody, "<4|0><5|0>")]
+    [BothExecutionModes(": <<DOC\n`printf incomplete\nDOC\n", "<2|1><3|0>")]
+    public async Task RejectedDocumentRebasesTheRemainingReaderLines(bool prepared, string prior, string expected)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(prior + ReportLineAndStatus + ReportLineAndStatus, host, prepared));
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(prior + ReportLineAndStatus + ReportLineAndStatus, host, prepared));
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("{\n" + DiscardedDocumentCommand + "printf skipped\n}\n", "<3|1><4|0>")]
-    [InlineData("{\n:\n} <<DOC\n" + BadDocumentBody, "<6|1><7|0>")]
-    [InlineData("f() {\n" + DiscardedDocumentCommand + "printf skipped\n}\nf\n", "<8|1><9|0>")]
-    [InlineData("(\n" + DiscardedDocumentCommand + ReportLineAndStatus + ")\n", "<7|1><8|0>")]
-    [InlineData(": <<DOC | :\n" + BadDocumentBody, "<4|1><5|0>")]
-    public async Task DocumentFailureAdjustsOnlyTheReaderThatResumesItsUnit(string prior, string expected)
+    [BothExecutionModes("{\n" + DiscardedDocumentCommand + "printf skipped\n}\n", "<3|1><4|0>")]
+    [BothExecutionModes("{\n:\n} <<DOC\n" + BadDocumentBody, "<6|1><7|0>")]
+    [BothExecutionModes("f() {\n" + DiscardedDocumentCommand + "printf skipped\n}\nf\n", "<8|1><9|0>")]
+    [BothExecutionModes("(\n" + DiscardedDocumentCommand + ReportLineAndStatus + ")\n", "<7|1><8|0>")]
+    [BothExecutionModes(": <<DOC | :\n" + BadDocumentBody, "<4|1><5|0>")]
+    public async Task DocumentFailureAdjustsOnlyTheReaderThatResumesItsUnit(bool prepared, string prior, string expected)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(prior + ReportLineAndStatus + ReportLineAndStatus, host, prepared));
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(prior + ReportLineAndStatus + ReportLineAndStatus, host, prepared));
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task SuccessiveDiscardedDocumentsRebaseLaterCommandsAndDiagnostics()
+    [Theory]
+    [BothExecutionModes]
+    public async Task SuccessiveDiscardedDocumentsRebaseLaterCommandsAndDiagnostics(bool prepared)
     {
         const string script = DiscardedDocumentCommand + ReportLineAndStatus
             + ": <<DOC\nhead\n$( ! )\ntail\nDOC\n"
             + "declare -p absent\n" + ReportLineAndStatus;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("<2|1><5|1>", host.StandardOutput.TextContent);
-            Assert.Contains("command substitution: line 4: syntax error", host.StandardError.TextContent);
-            Assert.Contains("line 4: declare: absent: not found", host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("<2|1><5|1>", host.StandardOutput.TextContent);
+        Assert.Contains("command substitution: line 4: syntax error", host.StandardError.TextContent);
+        Assert.Contains("line 4: declare: absent: not found", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]
@@ -702,36 +637,31 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
     }
 
     [Theory]
-    [InlineData(true, "<2|1><3|0><2|0><3|0>")]
-    [InlineData(false, "<7|1><8|0><7|0><8|0>")]
-    public async Task ALoadedReaderRestoresItsCallersLineCount(bool source, string expected)
+    [BothExecutionModes(true, "<2|1><3|0><2|0><3|0>")]
+    [BothExecutionModes(false, "<7|1><8|0><7|0><8|0>")]
+    public async Task ALoadedReaderRestoresItsCallersLineCount(bool prepared, bool source, string expected)
     {
         const string reader = DiscardedDocumentCommand + ReportLineAndStatus + ReportLineAndStatus;
         var invocation = source ? ". ./reader" : "eval " + ShellArgumentEscaping.EscapeArgument(reader);
         var script = invocation + "\n" + ReportLineAndStatus + ReportLineAndStatus;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            if (source)
-                host.AddFile("/reader", reader);
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        if (source)
+            host.AddFile("/reader", reader);
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task FunctionExitActionRebasesItsOwnReaderLines()
+    [Theory]
+    [BothExecutionModes]
+    public async Task FunctionExitActionRebasesItsOwnReaderLines(bool prepared)
     {
         var action = ShellArgumentEscaping.EscapeArgument(DiscardedDocumentCommand + ReportLineAndStatus + ReportLineAndStatus);
         var script = "f() { trap " + action + " EXIT; exit 0; }\nf\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("<2|1><3|0>", host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("<2|1><3|0>", host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     private const string MalformedArithmeticHeader = "$(for (( ; ; ; )); do :; done)";
@@ -740,303 +670,257 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
     private const string InspectDocumentStatus = "printf '<%s|%s>' \"$?\" \"${PIPESTATUS[*]-unset}\"\n";
 
     [Theory]
-    [InlineData(MalformedArithmeticHeader, 2, "`;' unexpected", " ; ; ; ", 0)]
-    [InlineData("$(for (( 1 )); do :; done)", 2, "arithmetic expression required", " 1 ", 0)]
-    [InlineData("head\n$(\nfor (( ; ; ; )); do :; done)", 3, "`;' unexpected", " ; ; ; ", 0)]
-    [InlineData("head\n${v:-$(\nfor (( ; ; ; )); do :; done)}", 3, "`;' unexpected", " ; ; ; ", 0)]
-    [InlineData("$(\n:\n: $(\nfor (( ; ; ; )); do :; done)\n)", 5, "`;' unexpected", " ; ; ; ", 2)]
-    public async Task HereDocumentCaptureReportsArithmeticHeaderAtTheReachedLine(string body, int line, string reason,
+    [BothExecutionModes(MalformedArithmeticHeader, 2, "`;' unexpected", " ; ; ; ", 0)]
+    [BothExecutionModes("$(for (( 1 )); do :; done)", 2, "arithmetic expression required", " 1 ", 0)]
+    [BothExecutionModes("head\n$(\nfor (( ; ; ; )); do :; done)", 3, "`;' unexpected", " ; ; ; ", 0)]
+    [BothExecutionModes("head\n${v:-$(\nfor (( ; ; ; )); do :; done)}", 3, "`;' unexpected", " ; ; ; ", 0)]
+    [BothExecutionModes("$(\n:\n: $(\nfor (( ; ; ; )); do :; done)\n)", 5, "`;' unexpected", " ; ; ; ", 2)]
+    public async Task HereDocumentCaptureReportsArithmeticHeaderAtTheReachedLine(bool prepared, string body, int line, string reason,
         string expression, int status)
     {
         var script = ": <<DOC\n" + body + "\nDOC\n" + InspectDocumentStatus;
         var prefix = $"command substitution: line {line}: syntax error: ";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(status, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal(status == 0 ? "<1|unset>" : "", host.StandardOutput.TextContent);
-            Assert.Equal(prefix + reason + "\n" + prefix + $"`(({expression}))'\n", host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(status, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal(status == 0 ? "<1|unset>" : "", host.StandardOutput.TextContent);
+        Assert.Equal(prefix + reason + "\n" + prefix + $"`(({expression}))'\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData(UnclosedBacktickBody + "\nlast", "bad substitution: no closing \"`\" in `printf sample\nlast\n\n")]
-    [InlineData("first\n" + UnclosedBacktickBody + "\\\nlast", "bad substitution: no closing \"`\" in `printf samplelast\n\n")]
-    [InlineData("first \\`literal `printf sample", "bad substitution: no closing \"`\" in `printf sample\n\n")]
-    [InlineData("prefix ${v:-`printf sample}", "bad substitution: no closing `}' in prefix ${v:-`printf sample}\n\n")]
-    [InlineData("${a:-${b:-`printf sample}}", "bad substitution: no closing `}' in ${a:-${b:-`printf sample}}\n\n")]
-    public async Task HereDocumentWordSyntaxReportsTheReachedSpelling(string body, string diagnostic)
+    [BothExecutionModes(UnclosedBacktickBody + "\nlast", "bad substitution: no closing \"`\" in `printf sample\nlast\n\n")]
+    [BothExecutionModes("first\n" + UnclosedBacktickBody + "\\\nlast", "bad substitution: no closing \"`\" in `printf samplelast\n\n")]
+    [BothExecutionModes("first \\`literal `printf sample", "bad substitution: no closing \"`\" in `printf sample\n\n")]
+    [BothExecutionModes("prefix ${v:-`printf sample}", "bad substitution: no closing `}' in prefix ${v:-`printf sample}\n\n")]
+    [BothExecutionModes("${a:-${b:-`printf sample}}", "bad substitution: no closing `}' in ${a:-${b:-`printf sample}}\n\n")]
+    public async Task HereDocumentWordSyntaxReportsTheReachedSpelling(bool prepared, string body, string diagnostic)
     {
         var script = ": <<DOC; printf skipped\n" + body + "\nDOC\n" + ReportLineAndStatus;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("<2|1>", host.StandardOutput.TextContent);
-            Assert.Equal("line 1: " + diagnostic, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("<2|1>", host.StandardOutput.TextContent);
+        Assert.Equal("line 1: " + diagnostic, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     private const string IncompleteArithmeticBody = "X$((1+2)Y";
 
     [Theory]
-    [InlineData(IncompleteArithmeticBody, ')', IncompleteArithmeticBody)]
-    [InlineData("$((1+2", ')', "$((1+2")]
-    [InlineData("X$(\\\n(1+2)Y", ')', IncompleteArithmeticBody)]
-    [InlineData("X${value:-$((1+2)Y}Z", ')', "X${value:-$((1+2)Y}Z")]
-    [InlineData("X$[1+2Y", ']', "X$[1+2Y")]
+    [BothExecutionModes(IncompleteArithmeticBody, ')', IncompleteArithmeticBody)]
+    [BothExecutionModes("$((1+2", ')', "$((1+2")]
+    [BothExecutionModes("X$(\\\n(1+2)Y", ')', IncompleteArithmeticBody)]
+    [BothExecutionModes("X${value:-$((1+2)Y}Z", ')', "X${value:-$((1+2)Y}Z")]
+    [BothExecutionModes("X$[1+2Y", ']', "X$[1+2Y")]
     public async Task IncompleteHereDocumentArithmeticDiscardsTheUnitAndReportsItsBytes(
-        string body, char delimiter, string spelling)
+        bool prepared, string body, char delimiter, string spelling)
     {
         var script = "value=seed\nread -r value <<DOC; printf skipped\n"
             + body + "\nDOC\n" + InspectDocumentStatus;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("<1|1>", host.StandardOutput.TextContent);
-            Assert.Equal($"line 2: bad substitution: no closing `{delimiter}' in {spelling}\n\n", host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("<1|1>", host.StandardOutput.TextContent);
+        Assert.Equal($"line 2: bad substitution: no closing `{delimiter}' in {spelling}\n\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("X$((printf inner);)Y", "<XinnerY>", "")]
-    [InlineData("X${value:-$[1+2Y}Z", "<XseedZ>", "")]
-    [InlineData("X${absent:-$[1+2Y}Z", "<seed>", "line 2: bad substitution: no closing `]' in $[1+2Y\n")]
+    [BothExecutionModes("X$((printf inner);)Y", "<XinnerY>", "")]
+    [BothExecutionModes("X${value:-$[1+2Y}Z", "<XseedZ>", "")]
+    [BothExecutionModes("X${absent:-$[1+2Y}Z", "<seed>", "line 2: bad substitution: no closing `]' in $[1+2Y\n")]
     public async Task HereDocumentArithmeticDelimitersRespectCommandAndOperandSelection(
-        string body, string output, string error)
+        bool prepared, string body, string output, string error)
     {
         var script = "value=seed\nIFS= read -r value <<DOC\n" + body + "\nDOC\nprintf '<%s>' \"$value\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal(error, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(error, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("set -e\nif read -r value <<DOC\n", "then printf yes; else printf no; fi\n", 2, 1, "")]
-    [InlineData("f(){\nread -r value <<DOC\n", "printf skipped; }\nf; printf skipped\n", 2, 0, "<1|1>")]
+    [BothExecutionModes("set -e\nif read -r value <<DOC\n", "then printf yes; else printf no; fi\n", 2, 1, "")]
+    [BothExecutionModes("f(){\nread -r value <<DOC\n", "printf skipped; }\nf; printf skipped\n", 2, 0, "<1|1>")]
     public async Task IncompleteHereDocumentArithmeticPropagatesPastTestedAndFunctionCommands(
-        string prefix, string suffix, int line, int status, string output)
+        bool prepared, string prefix, string suffix, int line, int status, string output)
     {
         var script = prefix + IncompleteArithmeticBody + "\nDOC\n" + suffix + InspectDocumentStatus;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(status, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal($"line {line}: bad substitution: no closing `)' in {IncompleteArithmeticBody}\n\n",
-                host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(status, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal($"line {line}: bad substitution: no closing `)' in {IncompleteArithmeticBody}\n\n",
+            host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData(UnclosedBacktickBody, "<1|1>")]
-    [InlineData(UnclosedParameterBody, "<1|1>")]
-    [InlineData(MalformedArithmeticHeader, "<7|7>")]
-    public async Task HereDocumentWordSyntaxReplacesThePreviousStatusOnRecovery(string body, string expected)
+    [BothExecutionModes(UnclosedBacktickBody, "<1|1>")]
+    [BothExecutionModes(UnclosedParameterBody, "<1|1>")]
+    [BothExecutionModes(MalformedArithmeticHeader, "<7|7>")]
+    public async Task HereDocumentWordSyntaxReplacesThePreviousStatusOnRecovery(bool prepared, string body, string expected)
     {
         var script = "(exit 7)\n: <<DOC; printf skipped\n" + body + "\nDOC\n" + InspectDocumentStatus;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData(UnclosedBacktickBody, "<1|1>", 1, "line 3: bad substitution: no closing \"`\" in `printf sample\n\n")]
-    [InlineData(UnclosedParameterBody, "<1|0>", 1, "line 3: bad substitution: no closing `}' in prefix ${v:-sample\n\n")]
-    [InlineData("${probe", "<1|1>", 1, "line 3: ${probe\n: bad substitution\n")]
-    [InlineData(MalformedArithmeticHeader, "<2|0>", 2, "command substitution: line 4: syntax error: `;' unexpected\n")]
-    public async Task HereDocumentSyntaxSelectsErrexitStatusBeforeExitAction(string body, string expected, int status,
+    [BothExecutionModes(UnclosedBacktickBody, "<1|1>", 1, "line 3: bad substitution: no closing \"`\" in `printf sample\n\n")]
+    [BothExecutionModes(UnclosedParameterBody, "<1|0>", 1, "line 3: bad substitution: no closing `}' in prefix ${v:-sample\n\n")]
+    [BothExecutionModes("${probe", "<1|1>", 1, "line 3: ${probe\n: bad substitution\n")]
+    [BothExecutionModes(MalformedArithmeticHeader, "<2|0>", 2, "command substitution: line 4: syntax error: `;' unexpected\n")]
+    public async Task HereDocumentSyntaxSelectsErrexitStatusBeforeExitAction(bool prepared, string body, string expected, int status,
         string diagnostic)
     {
         var script = "set -e\ntrap " + ShellArgumentEscaping.EscapeArgument(InspectDocumentStatus.TrimEnd('\n'))
             + " EXIT\n: <<DOC\n" + body + "\nDOC\nprintf skipped\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(status, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Equal(diagnostic, host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(status, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Equal(diagnostic, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData(UnclosedBacktickBody)]
-    [InlineData(UnclosedParameterBody)]
-    public async Task TestedSourceRecoversFromHereDocumentWordSyntax(string body)
+    [BothExecutionModes(UnclosedBacktickBody)]
+    [BothExecutionModes(UnclosedParameterBody)]
+    public async Task TestedSourceRecoversFromHereDocumentWordSyntax(bool prepared, string body)
     {
         const string invocation = "set -e\nif . ./reader; then printf then; else printf else; fi\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/reader", ": <<DOC; printf skipped\n" + body + "\nDOC\n" + ReportLineAndStatus);
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(invocation, host, prepared));
-            Assert.Equal("<2|1>then", host.StandardOutput.TextContent);
-            Assert.StartsWith("./reader: line 1: bad substitution: ", host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        host.AddFile("/reader", ": <<DOC; printf skipped\n" + body + "\nDOC\n" + ReportLineAndStatus);
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(invocation, host, prepared));
+        Assert.Equal("<2|1>then", host.StandardOutput.TextContent);
+        Assert.StartsWith("./reader: line 1: bad substitution: ", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData(UnclosedBacktickBody)]
-    [InlineData(UnclosedParameterBody)]
-    public async Task HereDocumentWordRecoveryRestoresTheReachedDiagnosticDescriptor(string body)
+    [BothExecutionModes(UnclosedBacktickBody)]
+    [BothExecutionModes(UnclosedParameterBody)]
+    public async Task HereDocumentWordRecoveryRestoresTheReachedDiagnosticDescriptor(bool prepared, string body)
     {
         var script = "trap 'printf exit >&2' EXIT\n: 2>errors <<DOC\n" + body + "\nDOC\n" + InspectDocumentStatus;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("<1|1>", host.StandardOutput.TextContent);
-            Assert.Equal("exit", host.StandardError.TextContent);
-            Assert.StartsWith("line 2: bad substitution: ", host.ReadFile("/errors"));
-            Assert.EndsWith("\n\n", host.ReadFile("/errors"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("<1|1>", host.StandardOutput.TextContent);
+        Assert.Equal("exit", host.StandardError.TextContent);
+        Assert.StartsWith("line 2: bad substitution: ", host.ReadFile("/errors"));
+        Assert.EndsWith("\n\n", host.ReadFile("/errors"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task RejectedHereDocumentArithmeticHeaderPublishesBeforeCaptureExitAction()
+    [Theory]
+    [BothExecutionModes]
+    public async Task RejectedHereDocumentArithmeticHeaderPublishesBeforeCaptureExitAction(bool prepared)
     {
         var script = "v=$(trap " + ShellArgumentEscaping.EscapeArgument(InspectDocumentStatus.TrimEnd('\n'))
             + " EXIT\n(exit 7)\n: 2>errors <<DOC\n" + MalformedArithmeticHeader + "\nDOC\n)\nprintf '%s' \"$v\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("<1|1>", host.StandardOutput.TextContent);
-            Assert.Contains("syntax error: `;' unexpected", host.ReadFile("/errors"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("<1|1>", host.StandardOutput.TextContent);
+        Assert.Contains("syntax error: `;' unexpected", host.ReadFile("/errors"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     private const string InspectTemporaryPrefix = "probe=temp declare -p probe\n";
     private const string InspectFieldSeparators = "set -- left right; printf '[%s|%s]' \"$IFS\" \"$*\"";
 
     [Theory]
-    [InlineData(RejectedDocument, "declare -- probe=\"base\"\n")]
-    [InlineData("read -r value <<EOF\nX$(printf incomplete\nEOF\n", "declare -- probe=\"base\"\n")]
-    [InlineData("read -r value <<EOF\nX$(printf 'incomplete)\nEOF\n", "declare -- probe=\"base\"\n")]
-    [InlineData("read -r value <<EOF\nX`printf incomplete\nEOF\n", "declare -x probe=\"temp\"\n")]
-    [InlineData("value=$(!;)\n", "declare -x probe=\"temp\"\n")]
-    public async Task RejectedModernHereDocumentCaptureUsesTheCallerBinding(string recovery, string expected)
+    [BothExecutionModes(RejectedDocument, "declare -- probe=\"base\"\n")]
+    [BothExecutionModes("read -r value <<EOF\nX$(printf incomplete\nEOF\n", "declare -- probe=\"base\"\n")]
+    [BothExecutionModes("read -r value <<EOF\nX$(printf 'incomplete)\nEOF\n", "declare -- probe=\"base\"\n")]
+    [BothExecutionModes("read -r value <<EOF\nX`printf incomplete\nEOF\n", "declare -x probe=\"temp\"\n")]
+    [BothExecutionModes("value=$(!;)\n", "declare -x probe=\"temp\"\n")]
+    public async Task RejectedModernHereDocumentCaptureUsesTheCallerBinding(bool prepared, string recovery, string expected)
     {
         var script = "probe=base\n" + recovery + InspectTemporaryPrefix;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData(": 3>&-", false)]
-    [InlineData(": 3>&1", false)]
-    [InlineData(": <<EOF\nEOF", false)]
-    [InlineData(": <<'EOF'\n$probe\nEOF", false)]
-    [InlineData(": <<EOF\nplain\nEOF", true)]
-    [InlineData(": 3<&absent", true)]
-    [InlineData(": 3>$probe", true)]
-    [InlineData("fd=1; : 3>&\"$fd\"", true)]
-    [InlineData(": 3<<<literal", true)]
-    [InlineData("( : 3>sink )", false)]
-    [InlineData("<input", false)]
-    public async Task ReachedOperandExpansionRestoresTemporaryLookupInItsOwnShell(string redirect, bool restores)
+    [BothExecutionModes(": 3>&-", false)]
+    [BothExecutionModes(": 3>&1", false)]
+    [BothExecutionModes(": <<EOF\nEOF", false)]
+    [BothExecutionModes(": <<'EOF'\n$probe\nEOF", false)]
+    [BothExecutionModes(": <<EOF\nplain\nEOF", true)]
+    [BothExecutionModes(": 3<&absent", true)]
+    [BothExecutionModes(": 3>$probe", true)]
+    [BothExecutionModes("fd=1; : 3>&\"$fd\"", true)]
+    [BothExecutionModes(": 3<<<literal", true)]
+    [BothExecutionModes("( : 3>sink )", false)]
+    [BothExecutionModes("<input", false)]
+    public async Task ReachedOperandExpansionRestoresTemporaryLookupInItsOwnShell(bool prepared, string redirect, bool restores)
     {
         var script = "probe=base\n" + RejectedDocument + redirect + "\n" + InspectTemporaryPrefix;
         var expected = restores ? "declare -x probe=\"temp\"\n" : "declare -- probe=\"base\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/input", "");
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        host.AddFile("/input", "");
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("p=1; p=4 let 'q=p'; printf '%s' \"$q\"", "1")]
-    [InlineData("prefix=only builtin test -v prefix; printf '%s' \"$?\"", "1")]
-    [InlineData("p=1; p=4 declare p=7; printf '%s' \"$p\"", "7")]
-    [InlineData("p=1; p=4 export p; printf '%s' \"$p\"", "4")]
-    [InlineData("p=1; p=4 unset p; printf '%s' \"$p\"", "1")]
-    public async Task RecoveredBuiltinLookupDistinguishesExplicitTemporaryOperations(string command, string expected)
+    [BothExecutionModes("p=1; p=4 let 'q=p'; printf '%s' \"$q\"", "1")]
+    [BothExecutionModes("prefix=only builtin test -v prefix; printf '%s' \"$?\"", "1")]
+    [BothExecutionModes("p=1; p=4 declare p=7; printf '%s' \"$p\"", "7")]
+    [BothExecutionModes("p=1; p=4 export p; printf '%s' \"$p\"", "4")]
+    [BothExecutionModes("p=1; p=4 unset p; printf '%s' \"$p\"", "1")]
+    public async Task RecoveredBuiltinLookupDistinguishesExplicitTemporaryOperations(bool prepared, string command, string expected)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(RejectedDocument + command, host, prepared));
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(RejectedDocument + command, host, prepared));
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("", "[:|left/right]")]
-    [InlineData("IFS=:; ", "[:|left:right]")]
-    [InlineData(": 3>sink; ", "[:|left:right]")]
-    [InlineData("( : 3>sink ); ", "[:|left/right]")]
-    [InlineData("$( : 3>sink ); ", "[:|left/right]")]
-    [InlineData("IFS=, eval ':'; ", "[:|left:right]")]
-    public async Task RecoveredPrefixKeepsCallerSeparatorsUntilTheActiveBindingIsRefreshed(string before, string expected)
+    [BothExecutionModes("", "[:|left/right]")]
+    [BothExecutionModes("IFS=:; ", "[:|left:right]")]
+    [BothExecutionModes(": 3>sink; ", "[:|left:right]")]
+    [BothExecutionModes("( : 3>sink ); ", "[:|left/right]")]
+    [BothExecutionModes("$( : 3>sink ); ", "[:|left/right]")]
+    [BothExecutionModes("IFS=, eval ':'; ", "[:|left:right]")]
+    public async Task RecoveredPrefixKeepsCallerSeparatorsUntilTheActiveBindingIsRefreshed(bool prepared, string before, string expected)
     {
         var reader = ShellArgumentEscaping.EscapeArgument(before + InspectFieldSeparators);
         var script = "IFS=/\n" + RejectedDocument + "IFS=: eval " + reader;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
-    }
-
-    [Fact]
-    public async Task ExpansionChildResumesPrefixLookupWhileTheCallerRemainsSuppressed()
-    {
-        var script = "probe=base\n" + RejectedDocument + "( " + InspectTemporaryPrefix + ")\n"
-            + "captured=$( " + InspectTemporaryPrefix + ")\nprintf '%s\\n' \"$captured\"\n" + InspectTemporaryPrefix;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal("declare -- probe=\"base\"\ndeclare -x probe=\"temp\"\ndeclare -- probe=\"base\"\n",
-                host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("", "<1>")]
-    [InlineData(" -N 8", "<8>")]
-    public async Task RecoveredReadUsesCallerSeparatorsForOrdinaryRecords(string options, string expected)
+    [BothExecutionModes]
+    public async Task ExpansionChildResumesPrefixLookupWhileTheCallerRemainsSuppressed(bool prepared)
+    {
+        var script = "probe=base\n" + RejectedDocument + "( " + InspectTemporaryPrefix + ")\n"
+            + "captured=$( " + InspectTemporaryPrefix + ")\nprintf '%s\\n' \"$captured\"\n" + InspectTemporaryPrefix;
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal("declare -- probe=\"base\"\ndeclare -x probe=\"temp\"\ndeclare -- probe=\"base\"\n",
+            host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [BothExecutionModes("", "<1>")]
+    [BothExecutionModes(" -N 8", "<8>")]
+    public async Task RecoveredReadUsesCallerSeparatorsForOrdinaryRecords(bool prepared, string options, string expected)
     {
         const string setup = "printf -v payload '%8s' x\nread -r skipped <<FIRST <<EOF\n$payload\nFIRST\nX$(!)Y\nEOF\n";
         var script = setup + "IFS= read -r" + options + " value\nprintf '<%s>' \"${#value}\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
@@ -1117,25 +1001,22 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
     }
 
     [Theory]
-    [InlineData("$(!;)", "! )")]
-    [InlineData("$(! time -p;)", "time -p ! )")]
-    [InlineData("\"${missing:-$(time;)}\"", "time )}\"")]
-    public async Task FinalBarePrefixReportsTheRenderedCaptureAndPreservesTheAssignment(string operand, string displayed)
+    [BothExecutionModes("$(!;)", "! )")]
+    [BothExecutionModes("$(! time -p;)", "time -p ! )")]
+    [BothExecutionModes("\"${missing:-$(time;)}\"", "time )}\"")]
+    public async Task FinalBarePrefixReportsTheRenderedCaptureAndPreservesTheAssignment(bool prepared, string operand, string displayed)
     {
         var source = "TIMEFORMAT=\nvalue=seed\nvalue=" + operand + "\nprintf '<%s:%s>' \"$?\" \"$value\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared
-                ? (await EndToEndHarness.RunScriptAsync(source, host)).ExitCode
-                : (await host.RunAsync(source, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(source, host)).ExitCode
+            : (await host.RunAsync(source, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("<1:seed>", host.StandardOutput.TextContent);
-            Assert.Equal("command substitution: line 4: syntax error near unexpected token `)'\n"
-                + $"command substitution: line 4: `{displayed}'\n", host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("<1:seed>", host.StandardOutput.TextContent);
+        Assert.Equal("command substitution: line 4: syntax error near unexpected token `)'\n"
+            + $"command substitution: line 4: `{displayed}'\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]

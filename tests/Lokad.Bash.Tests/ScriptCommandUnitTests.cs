@@ -11,44 +11,38 @@ public sealed class ScriptCommandUnitTests
     private const string PrintParserStatus = "printf \"<%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\"";
 
     [Theory]
-    [InlineData("cat <<END", "first\\\n$value\nEND", "first$value\nEND", "firstnext\n")]
-    [InlineData("cat <<'END'", "first\\\n$value\nEND", "first\\\n$value\nEND", "first\\\n$value\n")]
-    [InlineData("cat <<-END", "\tfirst\\\n\tnext\n\tEND", "\tfirst\tnext\n\tEND", "first\tnext\n")]
-    [InlineData("cat <<END", "body\nE\\\nND", "body\nEND", "body\n")]
-    [InlineData("cat <<END", "first\\\\\nnext\nEND", "first\\\\\nnext\nEND", "first\\\nnext\n")]
+    [BothExecutionModes("cat <<END", "first\\\n$value\nEND", "first$value\nEND", "firstnext\n")]
+    [BothExecutionModes("cat <<'END'", "first\\\n$value\nEND", "first\\\n$value\nEND", "first\\\n$value\n")]
+    [BothExecutionModes("cat <<-END", "\tfirst\\\n\tnext\n\tEND", "\tfirst\tnext\n\tEND", "first\tnext\n")]
+    [BothExecutionModes("cat <<END", "body\nE\\\nND", "body\nEND", "body\n")]
+    [BothExecutionModes("cat <<END", "first\\\\\nnext\nEND", "first\\\\\nnext\nEND", "first\\\nnext\n")]
     public async Task VerboseEchoesTheCollectedHereDocumentSpelling(
-        string header, string authored, string echoed, string output)
+        bool prepared, string header, string authored, string echoed, string output)
     {
         var script = $"value=next; set -v\n{header}\n{authored}\n# tail\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal(header + "\n" + echoed + "\n# tail\n", host.StandardError.TextContent);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(header + "\n" + echoed + "\n# tail\n", host.StandardError.TextContent);
     }
 
     [Theory]
-    [InlineData("first", "first\n", 4)]
-    [InlineData("", "", 3)]
-    public async Task VerboseCompletesOnlyACollectedLineAtSplicedEof(string prefix, string output, int readerLine)
+    [BothExecutionModes("first", "first\n", 4)]
+    [BothExecutionModes("", "", 3)]
+    public async Task VerboseCompletesOnlyACollectedLineAtSplicedEof(bool prepared, string prefix, string output, int readerLine)
     {
         var script = $"set -v\ncat <<END\n{prefix}\\\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal($"cat <<END\n{output}line {readerLine}: warning: here-document at line 2 delimited by end-of-file (wanted `END')\n",
-                host.StandardError.TextContent);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal($"cat <<END\n{output}line {readerLine}: warning: here-document at line 2 delimited by end-of-file (wanted `END')\n",
+            host.StandardError.TextContent);
     }
 
     [Fact]
@@ -66,304 +60,266 @@ public sealed class ScriptCommandUnitTests
     }
 
     [Theory]
-    [InlineData("set -vn", "value=$(cat <<ONE)$(cat <<TWO)")]
-    [InlineData("set -v", "false && value=$(cat <<ONE)$(cat <<TWO)")]
-    public async Task VerboseInterleavesCaptureWarningsWithTheirBodyReads(string options, string header)
+    [BothExecutionModes("set -vn", "value=$(cat <<ONE)$(cat <<TWO)")]
+    [BothExecutionModes("set -v", "false && value=$(cat <<ONE)$(cat <<TWO)")]
+    public async Task VerboseInterleavesCaptureWarningsWithTheirBodyReads(bool prepared, string options, string header)
     {
         var script = $"{options}\n{header}\nfirst\nONE\nsecond\nTWO\n# tail\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(options == "set -vn" ? 0 : 1, status);
-            Assert.Empty(host.StandardOutput.Content.ToArray());
-            Assert.Equal(header + "\nline 2: warning: command substitution: 1 unterminated here-document\nfirst\nONE\n"
-                + "line 4: warning: command substitution: 1 unterminated here-document\nsecond\nTWO\n# tail\n",
-                host.StandardError.TextContent);
-        }
+        Assert.Equal(options == "set -vn" ? 0 : 1, status);
+        Assert.Empty(host.StandardOutput.Content.ToArray());
+        Assert.Equal(header + "\nline 2: warning: command substitution: 1 unterminated here-document\nfirst\nONE\n"
+            + "line 4: warning: command substitution: 1 unterminated here-document\nsecond\nTWO\n# tail\n",
+            host.StandardError.TextContent);
     }
 
     [Theory]
-    [InlineData("set -v")]
-    [InlineData("set -o verbose")]
-    [InlineData("shopt -os verbose")]
-    public async Task VerboseEmitsInputBeforeCommandEffects(string enable)
+    [BothExecutionModes("set -v")]
+    [BothExecutionModes("set -o verbose")]
+    [BothExecutionModes("shopt -os verbose")]
+    public async Task VerboseEmitsInputBeforeCommandEffects(bool prepared, string enable)
     {
         var script = $"exec 2>&1; {enable}; printf first\n# comment\n\nprintf second 2>report\nset -\nprintf last";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("first# comment\n\nprintf second 2>report\nsecondset -\nlast",
-                host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal("", host.ReadFile("/report"));
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("first# comment\n\nprintf second 2>report\nsecondset -\nlast",
+            host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal("", host.ReadFile("/report"));
     }
 
     [Theory]
-    [InlineData("value=$(printf first\nprintf second)", "value=$(printf first\n")]
-    [InlineData("value=`printf first\nprintf second`", "value=`printf first\nprintf second`\n")]
-    [InlineData("value=$(cat <<END\nfirstsecond\nEND\n)", "value=$(cat <<END\nfirstsecond\nEND\nfirstsecond\nEND\n")]
-    public async Task VerboseUsesTheReaderThatConsumedThePhysicalLine(string capture, string echoedCapture)
+    [BothExecutionModes("value=$(printf first\nprintf second)", "value=$(printf first\n")]
+    [BothExecutionModes("value=`printf first\nprintf second`", "value=`printf first\nprintf second`\n")]
+    [BothExecutionModes("value=$(cat <<END\nfirstsecond\nEND\n)", "value=$(cat <<END\nfirstsecond\nEND\nfirstsecond\nEND\n")]
+    public async Task VerboseUsesTheReaderThatConsumedThePhysicalLine(bool prepared, string capture, string echoedCapture)
     {
         var script = $"set -v\n{capture}\nprintf '%s' \"$value\"\n# end";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("firstsecond", host.StandardOutput.TextContent);
-            Assert.Equal(echoedCapture + "printf '%s' \"$value\"\n# end\n", host.StandardError.TextContent);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("firstsecond", host.StandardOutput.TextContent);
+        Assert.Equal(echoedCapture + "printf '%s' \"$value\"\n# end\n", host.StandardError.TextContent);
     }
 
     [Theory]
-    [InlineData("$(test -o verbose && printf on || printf off)")]
-    [InlineData("`test -o verbose && printf on || printf off`")]
-    public async Task VerboseIsClearedInCapturesAndInheritedByParentheses(string capture)
+    [BothExecutionModes("$(test -o verbose && printf on || printf off)")]
+    [BothExecutionModes("`test -o verbose && printf on || printf off`")]
+    public async Task VerboseIsClearedInCapturesAndInheritedByParentheses(bool prepared, string capture)
     {
         var captureLine = $"printf '%s\\n' \"{capture}\"\n";
         const string parenthesized = "(test -o verbose && printf 'subshell\\n')\n";
         const string caller = "test -o verbose && printf 'caller\\n'\n";
         var script = "set -v\n" + captureLine + parenthesized + caller;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("off\nsubshell\ncaller\n", host.StandardOutput.TextContent);
-            Assert.Equal(captureLine + parenthesized + caller, host.StandardError.TextContent);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("off\nsubshell\ncaller\n", host.StandardOutput.TextContent);
+        Assert.Equal(captureLine + parenthesized + caller, host.StandardError.TextContent);
     }
 
     [Theory]
-    [InlineData("$(. ./child)", "")]
-    [InlineData("`eval 'printf loaded'`", "")]
-    [InlineData("$(set -v; . ./child)", "printf loaded\n")]
-    [InlineData("`set -v; eval 'printf loaded'`", "printf loaded\n")]
-    public async Task CaptureVerboseControlAppliesToLoadedReaders(string capture, string loadedEcho)
+    [BothExecutionModes("$(. ./child)", "")]
+    [BothExecutionModes("`eval 'printf loaded'`", "")]
+    [BothExecutionModes("$(set -v; . ./child)", "printf loaded\n")]
+    [BothExecutionModes("`set -v; eval 'printf loaded'`", "printf loaded\n")]
+    public async Task CaptureVerboseControlAppliesToLoadedReaders(bool prepared, string capture, string loadedEcho)
     {
         var captureLine = $"value=\"{capture}\"\n";
         const string caller = "printf '%s' \"$value\"\n";
         var script = "set -v\n" + captureLine + caller;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/child", "printf loaded\n");
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        host.AddFile("/child", "printf loaded\n");
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("loaded", host.StandardOutput.TextContent);
-            Assert.Equal(captureLine + loadedEcho + caller, host.StandardError.TextContent);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("loaded", host.StandardOutput.TextContent);
+        Assert.Equal(captureLine + loadedEcho + caller, host.StandardError.TextContent);
     }
 
     [Theory]
-    [InlineData("set -v; printf first\n# note\n  printf second ; printf third\n# tail", "firstsecondthird",
+    [BothExecutionModes("set -v; printf first\n# note\n  printf second ; printf third\n# tail", "firstsecondthird",
         "# note\n  printf second ; printf third\n# tail\n")]
-    [InlineData("set -v\nset +v; printf quiet\n# tail", "quiet", "set +v; printf quiet\n")]
-    [InlineData("set -vn\nprintf skipped\n# tail", "", "printf skipped\n# tail\n")]
-    [InlineData("set -v\ncat <<-END\n\tfirst\\\n\tsecond\n\tEND", "first\tsecond", "cat <<-END\n\tfirst\tsecond\n\tEND\n")]
-    public async Task BacktickVerboseEchoUsesReachedReaderUnits(string body, string output, string echo)
+    [BothExecutionModes("set -v\nset +v; printf quiet\n# tail", "quiet", "set +v; printf quiet\n")]
+    [BothExecutionModes("set -vn\nprintf skipped\n# tail", "", "printf skipped\n# tail\n")]
+    [BothExecutionModes("set -v\ncat <<-END\n\tfirst\\\n\tsecond\n\tEND", "first\tsecond", "cat <<-END\n\tfirst\tsecond\n\tEND\n")]
+    public async Task BacktickVerboseEchoUsesReachedReaderUnits(bool prepared, string body, string output, string echo)
     {
         var script = $"value=\"`{body}`\"\nprintf '%s' \"$value\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal(echo, host.StandardError.TextContent);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(echo, host.StandardError.TextContent);
     }
 
-    [Fact]
-    public async Task BacktickVerboseEchoPrecedesTheReachedSyntaxError()
+    [Theory]
+    [BothExecutionModes]
+    public async Task BacktickVerboseEchoPrecedesTheReachedSyntaxError(bool prepared)
     {
         const string script = "value=\"`set -v\nprintf before\nif then; fi\nprintf unread`\"\nprintf '<%s:%s>' \"$?\" \"$value\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("<2:before>", host.StandardOutput.TextContent);
-            Assert.Equal("printf before\nif then; fi\ncommand substitution: line 6: syntax error near unexpected token `then'\n"
-                + "command substitution: line 6: `if then; fi'\n", host.StandardError.TextContent);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("<2:before>", host.StandardOutput.TextContent);
+        Assert.Equal("printf before\nif then; fi\ncommand substitution: line 6: syntax error near unexpected token `then'\n"
+            + "command substitution: line 6: `if then; fi'\n", host.StandardError.TextContent);
     }
 
-    [Fact]
-    public async Task RetainedBacktickReaderUsesEachCallsActiveStderr()
+    [Theory]
+    [BothExecutionModes]
+    public async Task RetainedBacktickReaderUsesEachCallsActiveStderr(bool prepared)
     {
         const string script = "f(){ printf '<%s>' \"`set -v\nprintf inner\n`\"; }\nf 2>first\nf 2>second\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("<inner><inner>", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal("printf inner\n", host.ReadFile("/first"));
-            Assert.Equal("printf inner\n", host.ReadFile("/second"));
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("<inner><inner>", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal("printf inner\n", host.ReadFile("/first"));
+        Assert.Equal("printf inner\n", host.ReadFile("/second"));
     }
 
     [Theory]
-    [InlineData("set -v; printf first\n# note\n  printf second ; printf third\n# tail", "firstsecondthird",
+    [BothExecutionModes("set -v; printf first\n# note\n  printf second ; printf third\n# tail", "firstsecondthird",
         "printf second; printf third\n")]
-    [InlineData("set -vn\nprintf skipped\n# tail", "", "printf skipped\n")]
-    [InlineData("set -v\nfor v in a b; do printf %s \"$v\"; done", "ab",
+    [BothExecutionModes("set -vn\nprintf skipped\n# tail", "", "printf skipped\n")]
+    [BothExecutionModes("set -v\nfor v in a b; do printf %s \"$v\"; done", "ab",
         "for v in a b;\ndo\n    printf %s \"$v\";\ndone\n")]
-    [InlineData("set -v\nprintf '%s' \"$(printf first\nprintf second)\"\nprintf tail", "firstsecondtail",
+    [BothExecutionModes("set -v\nprintf '%s' \"$(printf first\nprintf second)\"\nprintf tail", "firstsecondtail",
         "printf '%s' \"$(printf first\nprintf tail\n")]
-    [InlineData("set -v\nprintf '%s' \"$((1 + $(printf 2\n:)))\"\nprintf tail", "3tail",
+    [BothExecutionModes("set -v\nprintf '%s' \"$((1 + $(printf 2\n:)))\"\nprintf tail", "3tail",
         "printf '%s' \"$((1 + $(printf 2\nprintf tail\n")]
-    [InlineData("set -v\nprintf %s \"$(: 'before\rafter'\nprintf first)\" \"$(printf second\nprintf third)\"; printf next\nprintf tail",
+    [BothExecutionModes("set -v\nprintf %s \"$(: 'before\rafter'\nprintf first)\" \"$(printf second\nprintf third)\"; printf next\nprintf tail",
         "firstsecondthirdnexttail", "printf %s \"$(: 'before\rafter'\nprintf tail\n")]
-    [InlineData("set -v\nfalse && printf '%s' \"$(cat <<END\nbody\nEND\n)\"\nprintf tail", "tail",
+    [BothExecutionModes("set -v\nfalse && printf '%s' \"$(cat <<END\nbody\nEND\n)\"\nprintf tail", "tail",
         "false && printf '%s' \"$(cat <<END\nbody\nEND\nprintf tail\n")]
-    public async Task ModernCaptureVerboseEchoUsesRenderedReaderUnits(string body, string output, string echo)
+    public async Task ModernCaptureVerboseEchoUsesRenderedReaderUnits(bool prepared, string body, string output, string echo)
     {
         var script = $"value=\"$({body}\n)\"\nprintf '%s' \"$value\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal(echo, host.StandardError.TextContent);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(echo, host.StandardError.TextContent);
     }
 
-    [Fact]
-    public async Task DocumentIntroducesRenderedReaderUnitAfterDescriptorReplacement()
+    [Theory]
+    [BothExecutionModes]
+    public async Task DocumentIntroducesRenderedReaderUnitAfterDescriptorReplacement(bool prepared)
     {
         const string script = "value=\"$(set -v; exec 2>trace <<END; printf reached\nbody\nEND\n)\"\nprintf '%s' \"$value\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("reached", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal(" printf reached\n", host.ReadFile("/trace"));
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("reached", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(" printf reached\n", host.ReadFile("/trace"));
     }
 
     [Theory]
-    [InlineData("set -v\n# note\n   printf first ; printf second\n# tail\n", "firstsecond\n",
+    [BothExecutionModes("set -v\n# note\n   printf first ; printf second\n# tail\n", "firstsecond\n",
         "# note\n   printf first ; printf second\n# tail\n")]
-    [InlineData("set -v\ncat <<-'END'\n\tbody\n\tEND\n", "body\n", "cat <<-'END'\n\tbody\n\tEND\n")]
-    [InlineData("set -v\nfalse && printf '%s' \"$(cat <<END\nbody\nEND\n)\"\n  printf tail\n", "tail\n",
+    [BothExecutionModes("set -v\ncat <<-'END'\n\tbody\n\tEND\n", "body\n", "cat <<-'END'\n\tbody\n\tEND\n")]
+    [BothExecutionModes("set -v\nfalse && printf '%s' \"$(cat <<END\nbody\nEND\n)\"\n  printf tail\n", "tail\n",
         "false && printf '%s' \"$(cat <<END\nbody\nEND\n  printf tail\n")]
-    [InlineData("set -vn\n   printf skipped\n# tail\n", "\n", "   printf skipped\n# tail\n")]
-    public async Task ModernCaptureInHereDocumentEchoesAuthoredInput(string body, string output, string echo)
+    [BothExecutionModes("set -vn\n   printf skipped\n# tail\n", "\n", "   printf skipped\n# tail\n")]
+    public async Task ModernCaptureInHereDocumentEchoesAuthoredInput(bool prepared, string body, string output, string echo)
     {
         var script = $"cat <<OUTER\n$({body})\nOUTER\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal(echo, host.StandardError.TextContent);
-        }
-    }
-
-    [Fact]
-    public async Task HereDocumentCaptureRetainsItsOwnBoundariesThroughDescriptorReplacement()
-    {
-        const string script = "cat <<OUTER\n$(set -v\nexec 2>trace\n  printf first) $(set -v\n   printf second)\nOUTER\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            var memory = new MemoryGovernor(256 * 1024);
-            await using var host = new TestHost { MemoryBudget = memory };
-            int status;
-            if (prepared)
-            {
-                using var owner = memory.CreateScope();
-                var evaluation = new global::Lokad.Bash.Evaluation.Evaluation(Parser.Parse(script));
-                status = (await new Engine().RunAsync(evaluation, host, owner, CancellationToken.None)).ExitCode;
-            }
-            else
-            {
-                status = (await host.RunAsync(script, CancellationToken.None)).ExitCode;
-            }
-
-            Assert.Equal(0, status);
-            Assert.Equal("first second\n", host.StandardOutput.TextContent);
-            Assert.Equal("exec 2>trace\n   printf second\n", host.StandardError.TextContent);
-            Assert.Equal("  printf first\n", host.ReadFile("/trace"));
-            Assert.Equal(0, host.OpenFileCount);
-            Assert.Equal(0, memory.ReservedBytes);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(echo, host.StandardError.TextContent);
     }
 
     [Theory]
-    [InlineData(false, "A-body\nONE\nB-body\nTWO\nA-body\nONE\nA-run\nB-body\nTWO\nB-run\n")]
-    [InlineData(true, "A-body\nONE\nA-body\nONE\nA-run\nB-body\nTWO\nB-body\nTWO\nB-run\n")]
-    public async Task VerboseCaptureReadsFollowTheQuoteSegment(bool separateQuotes, string echo)
+    [BothExecutionModes]
+    public async Task HereDocumentCaptureRetainsItsOwnBoundariesThroughDescriptorReplacement(bool prepared)
+    {
+        const string script = "cat <<OUTER\n$(set -v\nexec 2>trace\n  printf first) $(set -v\n   printf second)\nOUTER\n";
+        var memory = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = memory };
+        int status;
+        if (prepared)
+        {
+            using var owner = memory.CreateScope();
+            var evaluation = new global::Lokad.Bash.Evaluation.Evaluation(Parser.Parse(script));
+            status = (await new Engine().RunAsync(evaluation, host, owner, CancellationToken.None)).ExitCode;
+        }
+        else
+        {
+            status = (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        }
+
+        Assert.Equal(0, status);
+        Assert.Equal("first second\n", host.StandardOutput.TextContent);
+        Assert.Equal("exec 2>trace\n   printf second\n", host.StandardError.TextContent);
+        Assert.Equal("  printf first\n", host.ReadFile("/trace"));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Theory]
+    [BothExecutionModes(false, "A-body\nONE\nB-body\nTWO\nA-body\nONE\nA-run\nB-body\nTWO\nB-run\n")]
+    [BothExecutionModes(true, "A-body\nONE\nA-body\nONE\nA-run\nB-body\nTWO\nB-body\nTWO\nB-run\n")]
+    public async Task VerboseCaptureReadsFollowTheQuoteSegment(bool prepared, bool separateQuotes, string echo)
     {
         const string first = "$(printf 'A-run\\n' >&2; printf A >>events; cat <<ONE)";
         const string second = "$(printf 'B-run\\n' >&2; printf B >>events; cat <<TWO)";
         var quoted = separateQuotes ? $"\"{first}\"\"{second}\"" : $"\"{first}{second}\"";
         var script = $"set -v; printf '<%s>' {quoted}; set +v\nA-body\nONE\nB-body\nTWO\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("<A-bodyB-body>", host.StandardOutput.TextContent);
-            Assert.Equal("AB", host.ReadFile("/events"));
-            Assert.Equal("line 1: warning: command substitution: 1 unterminated here-document\n"
-                + "line 3: warning: command substitution: 1 unterminated here-document\n" + echo,
-                host.StandardError.TextContent);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("<A-bodyB-body>", host.StandardOutput.TextContent);
+        Assert.Equal("AB", host.ReadFile("/events"));
+        Assert.Equal("line 1: warning: command substitution: 1 unterminated here-document\n"
+            + "line 3: warning: command substitution: 1 unterminated here-document\n" + echo,
+            host.StandardError.TextContent);
     }
 
     [Theory]
-    [InlineData("-B", "A-body\nONE\nA-body\nONE\nA-body\nONE\n")]
-    [InlineData("+B", "A-body\nONE\nA-body\nONE\n")]
-    public async Task VerboseUnselectedParameterDefaultEchoDependsOnBraceScan(string braceFlag, string echo)
+    [BothExecutionModes("-B", "A-body\nONE\nA-body\nONE\nA-body\nONE\n")]
+    [BothExecutionModes("+B", "A-body\nONE\nA-body\nONE\n")]
+    public async Task VerboseUnselectedParameterDefaultEchoDependsOnBraceScan(bool prepared, string braceFlag, string echo)
     {
         var script = $"kept=kept; set {braceFlag}; set -v; printf '<%s>' \"${{kept:-$(printf run >>events; cat <<ONE)}}\"; set +v\nA-body\nONE\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("<kept>", host.StandardOutput.TextContent);
-            Assert.Empty(host.CaptureEntries());
-            Assert.Equal("line 1: warning: command substitution: 1 unterminated here-document\n" + echo,
-                host.StandardError.TextContent);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("<kept>", host.StandardOutput.TextContent);
+        Assert.Empty(host.CaptureEntries());
+        Assert.Equal("line 1: warning: command substitution: 1 unterminated here-document\n" + echo,
+            host.StandardError.TextContent);
     }
 
     [Fact]
@@ -407,42 +363,40 @@ public sealed class ScriptCommandUnitTests
     }
 
     [Theory]
-    [InlineData("${missing:-CAPTURE}", 3, "1", true)]
-    [InlineData("${missing:-${inner:-\"CAPTURE\"}}", 5, "1", true)]
-    [InlineData("${tag:+CAPTURE}", 3, "1", true)]
-    [InlineData("${missing:=CAPTURE}", 3, "1", true)]
-    [InlineData("${tag:-CAPTURE}", 1, "kept", false)]
-    [InlineData("$(( CAPTURE + 1 ))", 2, "2", true)]
-    [InlineData("$[ CAPTURE + 1 ]", 1, "2", true)]
-    [InlineData("${missing:-$(( CAPTURE + 1 ))}", 4, "2", true)]
+    [BothExecutionModes("${missing:-CAPTURE}", 3, "1", true)]
+    [BothExecutionModes("${missing:-${inner:-\"CAPTURE\"}}", 5, "1", true)]
+    [BothExecutionModes("${tag:+CAPTURE}", 3, "1", true)]
+    [BothExecutionModes("${missing:=CAPTURE}", 3, "1", true)]
+    [BothExecutionModes("${tag:-CAPTURE}", 1, "kept", false)]
+    [BothExecutionModes("$(( CAPTURE + 1 ))", 2, "2", true)]
+    [BothExecutionModes("$[ CAPTURE + 1 ]", 1, "2", true)]
+    [BothExecutionModes("${missing:-$(( CAPTURE + 1 ))}", 4, "2", true)]
     public async Task VerboseHereDocumentReadsFollowEachReachedOperand(
-        string word, int copies, string expected, bool runs)
+        bool prepared, string word, int copies, string expected, bool runs)
     {
         const string Capture = "$(printf 'ran\\n' >&2; printf A >>events; read -r item <<-INNER\n\t1\n\tINNER\nprintf '%s' \"$item\")";
         const string DocumentEcho = "\t1\n\tINNER\n";
         var script = "tag=kept\nset -v; read -r line <<OUTER; set +v\n"
             + word.Replace("CAPTURE", Capture, StringComparison.Ordinal)
             + "\nOUTER\nprintf '%s' \"$line\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Equal(string.Concat(Enumerable.Repeat(DocumentEcho, copies)) + (runs ? "ran\n" : ""),
-                host.StandardError.TextContent);
-            if (runs)
-                Assert.Equal("A", host.ReadFile("/events"));
-            else
-                Assert.Empty(host.CaptureEntries());
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Equal(string.Concat(Enumerable.Repeat(DocumentEcho, copies)) + (runs ? "ran\n" : ""),
+            host.StandardError.TextContent);
+        if (runs)
+            Assert.Equal("A", host.ReadFile("/events"));
+        else
+            Assert.Empty(host.CaptureEntries());
+        Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task VerboseSelectedHereDocumentOperandEchoesItsCapturesInSourceOrder()
+    [Theory]
+    [BothExecutionModes]
+    public async Task VerboseSelectedHereDocumentOperandEchoesItsCapturesInSourceOrder(bool prepared)
     {
         const string Left = "$(printf 'left\\n' >&2; printf A >>events; cat <<ONE\nleft body\nONE\n)";
         const string Right = "$(printf 'right\\n' >&2; printf B >>events; cat <<TWO\nright body\nTWO\n)";
@@ -450,104 +404,95 @@ public sealed class ScriptCommandUnitTests
         const string Second = "right body\nTWO\n";
         const string Script = "set -v; read -r line 2>report <<OUTER; set +v\n"
             + "${missing:-" + Left + "-" + Right + "}\nOUTER\nprintf '%s' \"$line\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(Script, host)).ExitCode
-                : (await host.RunAsync(Script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(Script, host)).ExitCode
+            : (await host.RunAsync(Script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("left body-right body", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-            Assert.Equal(First + Second + First + Second + First + "left\n" + Second + "right\n", host.ReadFile("/report"));
-            Assert.Equal("AB", host.ReadFile("/events"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("left body-right body", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(First + Second + First + Second + First + "left\n" + Second + "right\n", host.ReadFile("/report"));
+        Assert.Equal("AB", host.ReadFile("/events"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("${array[$offset+FIRST]}", "<one><>", "\t1\n\tI\nran\n", "A")]
-    [InlineData("${#unknown[FIRST]}", "<0><>", "", null)]
-    [InlineData("${array[FIRST+1]:=new}", "<new><new>", "\t1\n\tI\nran\n\t1\n\tI\nran\n", "AA")]
-    [InlineData("${array[FIRST+SECOND]}", "<three><>", "\t1\n\tI\nran\n\t2\n\tJ\nran2\n", "AB")]
-    [InlineData("${array[$[FIRST+SECOND]]}", "<three><>", "\t1\n\tI\nran\n\t2\n\tJ\nran2\n", "AB")]
-    [InlineData("${array[FIRST-1]:-SECOND}", "<2><>",
+    [BothExecutionModes("${array[$offset+FIRST]}", "<one><>", "\t1\n\tI\nran\n", "A")]
+    [BothExecutionModes("${#unknown[FIRST]}", "<0><>", "", null)]
+    [BothExecutionModes("${array[FIRST+1]:=new}", "<new><new>", "\t1\n\tI\nran\n\t1\n\tI\nran\n", "AA")]
+    [BothExecutionModes("${array[FIRST+SECOND]}", "<three><>", "\t1\n\tI\nran\n\t2\n\tJ\nran2\n", "AB")]
+    [BothExecutionModes("${array[$[FIRST+SECOND]]}", "<three><>", "\t1\n\tI\nran\n\t2\n\tJ\nran2\n", "AB")]
+    [BothExecutionModes("${array[FIRST-1]:-SECOND}", "<2><>",
         "\t1\n\tI\nran\n\t2\n\tJ\n\t2\n\tJ\n\t2\n\tJ\nran2\n", "AB")]
-    [InlineData("${array[\"FIRST\"+SECOND]}", "<three><>",
+    [BothExecutionModes("${array[\"FIRST\"+SECOND]}", "<three><>",
         "\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\nran\n\t2\n\tJ\nran2\n\t1\n\tI\n\t1\n\tI\n", "AB")]
-    [InlineData("${array[FIRST+\"SECOND\"]}", "<three><>",
+    [BothExecutionModes("${array[FIRST+\"SECOND\"]}", "<three><>",
         "\t2\n\tJ\n\t2\n\tJ\n\t2\n\tJ\n\t2\n\tJ\n\t2\n\tJ\n\t1\n\tI\nran\n\t2\n\tJ\n\t2\n\tJ\nran2\n\t2\n\tJ\n\t2\n\tJ\n", "AB")]
-    [InlineData("${array[\"FIRST\"+1]:=SECOND}", "<2><2>",
+    [BothExecutionModes("${array[\"FIRST\"+1]:=SECOND}", "<2><2>",
         "\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\nran\n\t1\n\tI\n\t1\n\tI\n"
         + "\t2\n\tJ\n\t2\n\tJ\n\t2\n\tJ\nran2\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\nran\n", "ABA")]
-    [InlineData("${#unknown[FIRST+\"SECOND\"]}", "<0><>", "\t2\n\tJ\n\t2\n\tJ\n\t2\n\tJ\n\t2\n\tJ\n", null)]
-    [InlineData("${array[$[\"FIRST\"+0]]}", "<one><>",
+    [BothExecutionModes("${#unknown[FIRST+\"SECOND\"]}", "<0><>", "\t2\n\tJ\n\t2\n\tJ\n\t2\n\tJ\n\t2\n\tJ\n", null)]
+    [BothExecutionModes("${array[$[\"FIRST\"+0]]}", "<one><>",
         "\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\nran\n\t1\n\tI\n\t1\n\tI\n", "A")]
-    [InlineData("${array[$[$((\"FIRST\"))+SECOND]]}", "<three><>",
+    [BothExecutionModes("${array[$[$((\"FIRST\"))+SECOND]]}", "<three><>",
         "\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n\t1\n\tI\n"
         + "ran\n\t2\n\tJ\nran2\n\t1\n\tI\n\t1\n\tI\n", "AB")]
     public async Task VerboseHereDocumentSelectorsEchoInEvaluationOrder(
-        string operand, string output, string echo, string? events)
+        bool prepared, string operand, string output, string echo, string? events)
     {
         const string First = "$(printf 'ran\\n' >&2; printf A >>events; read -r item <<-I\n\t1\n\tI\nprintf '%s' \"$item\")";
         const string Second = "$(printf 'ran2\\n' >&2; printf B >>events; read -r item <<-J\n\t2\n\tJ\nprintf '%s' \"$item\")";
         var script = "offset=0; array=([1]=one [3]=three)\nset -v; read -r line <<OUTER; set +v\n"
             + operand.Replace("FIRST", First, StringComparison.Ordinal).Replace("SECOND", Second, StringComparison.Ordinal)
             + "\nOUTER\nprintf '<%s><%s>' \"$line\" \"${array[2]}\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal(echo, host.StandardError.TextContent);
-            Assert.Equal(events, host.FileExists("/events") ? host.ReadFile("/events") : null);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(echo, host.StandardError.TextContent);
+        Assert.Equal(events, host.FileExists("/events") ? host.ReadFile("/events") : null);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData(true, "printf '<%s>\\n' \"${array[FIRST]}:SECOND\"", "<one:2>\n",
+    [BothExecutionModes(true, "printf '<%s>\\n' \"${array[FIRST]}:SECOND\"", "<one:2>\n",
         "1\nI\n2\nJ\n2\nJ\n1\nI\nranA\n2\nJ\nranB\n", "AB")]
-    [InlineData(false, "printf '<%s>\\n' ${array[FIRST]}:SECOND", "<one:2>\n",
+    [BothExecutionModes(false, "printf '<%s>\\n' ${array[FIRST]}:SECOND", "<one:2>\n",
         "1\nI\nranA\n2\nJ\nranB\n", "AB")]
-    [InlineData(true, "result=${array[FIRST-1]:-SECOND}; printf '<%s>\\n' \"$result\"", "<2>\n",
+    [BothExecutionModes(true, "result=${array[FIRST-1]:-SECOND}; printf '<%s>\\n' \"$result\"", "<2>\n",
         "1\nI\nranA\n2\nJ\n2\nJ\nranB\n", "AB")]
-    [InlineData(true, "read -r result <<<\"${#unknown[FIRST]}:SECOND\"; printf '<%s>\\n' \"$result\"", "<0:2>\n",
+    [BothExecutionModes(true, "read -r result <<<\"${#unknown[FIRST]}:SECOND\"; printf '<%s>\\n' \"$result\"", "<0:2>\n",
         "1\nI\n2\nJ\n2\nJ\nranB\n", "B")]
-    [InlineData(false, "read -r result <<<${array[FIRST+SECOND]}; printf '<%s>\\n' \"$result\"", "<three>\n",
+    [BothExecutionModes(false, "read -r result <<<${array[FIRST+SECOND]}; printf '<%s>\\n' \"$result\"", "<three>\n",
         "1\nI\nranA\n2\nJ\nranB\n", "AB")]
-    [InlineData(true, "printf '<%s>\\n' \"${array[$[FIRST+SECOND]]}\"", "<three>\n",
+    [BothExecutionModes(true, "printf '<%s>\\n' \"${array[$[FIRST+SECOND]]}\"", "<three>\n",
         "1\nI\n2\nJ\n1\nI\nranA\n2\nJ\nranB\n", "AB")]
-    [InlineData(true, "printf '<%s>\\n' \"${#unknown[\"0\"+FIRST]}\"", "<0>\n", "1\nI\n1\nI\n", null)]
-    [InlineData(false, "read -r result <<<${array[$((0))+FIRST]}; printf '<%s>\\n' \"$result\"", "<one>\n",
+    [BothExecutionModes(true, "printf '<%s>\\n' \"${#unknown[\"0\"+FIRST]}\"", "<0>\n", "1\nI\n1\nI\n", null)]
+    [BothExecutionModes(false, "read -r result <<<${array[$((0))+FIRST]}; printf '<%s>\\n' \"$result\"", "<one>\n",
         "1\nI\nranA\n", "A")]
-    [InlineData(false, "result=${#unknown[$[$[FIRST]+0]]}; printf '<%s>\\n' \"$result\"", "<0>\n", "", null)]
-    [InlineData(true, "printf '<%s>\\n' \"${array[\"FIRST\"+SECOND]}\"", "<three>\n",
+    [BothExecutionModes(false, "result=${#unknown[$[$[FIRST]+0]]}; printf '<%s>\\n' \"$result\"", "<0>\n", "", null)]
+    [BothExecutionModes(true, "printf '<%s>\\n' \"${array[\"FIRST\"+SECOND]}\"", "<three>\n",
         "1\nI\n2\nJ\n1\nI\n1\nI\n1\nI\n1\nI\n1\nI\n1\nI\n1\nI\n1\nI\nranA\n2\nJ\nranB\n1\nI\n1\nI\n", "AB")]
-    [InlineData(false, "index=([1]=1); printf '<%s>\\n' \"${#unknown[${index[FIRST]}+SECOND]}\"", "<0>\n", "2\nJ\n", null)]
+    [BothExecutionModes(false, "index=([1]=1); printf '<%s>\\n' \"${#unknown[${index[FIRST]}+SECOND]}\"", "<0>\n", "2\nJ\n", null)]
     public async Task VerboseSelectorsFollowTheWordReaders(
-        bool braceExpansion, string command, string output, string echo, string? events)
+        bool prepared, bool braceExpansion, string command, string output, string echo, string? events)
     {
         const string First = "$(printf 'ranA\\n' >&2; printf A >>events; read -r item <<-I\n\t1\n\tI\nprintf '%s' \"$item\")";
         const string Second = "$(printf 'ranB\\n' >&2; printf B >>events; read -r item <<-J\n\t2\n\tJ\nprintf '%s' \"$item\")";
         var script = "array=([1]=one [3]=three)\n" + (braceExpansion ? "" : "set +B\n") + "set -v; "
             + command.Replace("FIRST", First, StringComparison.Ordinal).Replace("SECOND", Second, StringComparison.Ordinal)
             + "; set +v\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Equal(echo, host.StandardError.TextContent);
-            Assert.Equal(events, host.FileExists("/events") ? host.ReadFile("/events") : null);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(echo, host.StandardError.TextContent);
+        Assert.Equal(events, host.FileExists("/events") ? host.ReadFile("/events") : null);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]
@@ -564,43 +509,38 @@ public sealed class ScriptCommandUnitTests
             host.StandardError.TextContent);
     }
 
-    [Fact]
-    public async Task VerboseEchoesLoadedBytesIncludingTheUnterminatedTail()
+    [Theory]
+    [BothExecutionModes]
+    public async Task VerboseEchoesLoadedBytesIncludingTheUnterminatedTail(bool prepared)
     {
         byte[] body = [.. "# "u8, 0xff, (byte)'\r', .. " remark\nprintf data\n# tail"u8];
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/child", body);
-            const string script = "set -v; . ./child 2>report; set +v\nprintf after";
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        host.AddFile("/child", body);
+        const string script = "set -v; . ./child 2>report; set +v\nprintf after";
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("dataafter", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
-            Assert.Equal([.. body, (byte)'\n'], host.ReadFileBytes("/report"));
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("dataafter", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal([.. body, (byte)'\n'], host.ReadFileBytes("/report"));
     }
 
     [Theory]
-    [InlineData("set -t; printf first; printf pair\nprintf skipped", "firstpair", 0)]
-    [InlineData("set -o onecmd; false\nprintf skipped", "", 1)]
-    [InlineData("set -t; set +t; printf first\nprintf second", "firstsecond", 0)]
-    [InlineData("f(){ local -; set -t; printf inner; }; f; printf outer\nprintf next", "innerouternext", 0)]
-    [InlineData("set -t; printf before; cat <<END\nbody\nEND\nprintf skipped", "beforebody\n", 0)]
-    public async Task OneCommandStopsAfterTheCompletedFileUnit(string script, string output, int exitCode)
+    [BothExecutionModes("set -t; printf first; printf pair\nprintf skipped", "firstpair", 0)]
+    [BothExecutionModes("set -o onecmd; false\nprintf skipped", "", 1)]
+    [BothExecutionModes("set -t; set +t; printf first\nprintf second", "firstsecond", 0)]
+    [BothExecutionModes("f(){ local -; set -t; printf inner; }; f; printf outer\nprintf next", "innerouternext", 0)]
+    [BothExecutionModes("set -t; printf before; cat <<END\nbody\nEND\nprintf skipped", "beforebody\n", 0)]
+    public async Task OneCommandStopsAfterTheCompletedFileUnit(bool prepared, string script, string output, int exitCode)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(exitCode, status);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-        }
+        Assert.Equal(exitCode, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
     }
 
     [Theory]
@@ -634,23 +574,20 @@ public sealed class ScriptCommandUnitTests
     }
 
     [Theory]
-    [InlineData(". ./child")]
-    [InlineData("eval $'set -t; printf first\\nprintf second'")]
-    public async Task OneCommandFromALoadedReaderAppliesAtTheCallerUnit(string load)
+    [BothExecutionModes(". ./child")]
+    [BothExecutionModes("eval $'set -t; printf first\\nprintf second'")]
+    public async Task OneCommandFromALoadedReaderAppliesAtTheCallerUnit(bool prepared, string load)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/child", "set -t; printf first\nprintf second");
-            var script = load + "; printf caller\nprintf skipped";
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        host.AddFile("/child", "set -t; printf first\nprintf second");
+        var script = load + "; printf caller\nprintf skipped";
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("firstsecondcaller", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("firstsecondcaller", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]
@@ -666,37 +603,34 @@ public sealed class ScriptCommandUnitTests
     }
 
     [Theory]
-    [InlineData("set -n")]
-    [InlineData("set -o noexec")]
-    [InlineData("shopt -os noexec")]
-    public async Task NoExecSkipsSameUnitExpansionAndLaterRedirection(string enable)
+    [BothExecutionModes("set -n")]
+    [BothExecutionModes("set -o noexec")]
+    [BothExecutionModes("shopt -os noexec")]
+    public async Task NoExecSkipsSameUnitExpansionAndLaterRedirection(bool prepared, string enable)
     {
         var script = $"printf before; {enable}; printf '%s' \"${{missing:?skipped}}\"\n"
             + "set +n\nprintf after >fixture\n";
-        foreach (var prepared in new[] { false, true })
+        var memory = new MemoryGovernor(long.MaxValue);
+        await using var host = new TestHost { MemoryBudget = memory };
+        host.AddFile("/fixture", "original");
+        int status;
+        if (prepared)
         {
-            var memory = new MemoryGovernor(long.MaxValue);
-            await using var host = new TestHost { MemoryBudget = memory };
-            host.AddFile("/fixture", "original");
-            int status;
-            if (prepared)
-            {
-                using var evaluationMemory = memory.CreateScope();
-                var evaluation = new global::Lokad.Bash.Evaluation.Evaluation(Parser.Parse(script));
-                status = (await new Engine().RunAsync(evaluation, host, evaluationMemory, CancellationToken.None)).ExitCode;
-            }
-            else
-            {
-                status = (await host.RunAsync(script, CancellationToken.None)).ExitCode;
-            }
-
-            Assert.Equal(0, status);
-            Assert.Equal("before", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-            Assert.Equal("original", host.ReadFile("/fixture"));
-            Assert.Equal(0, host.OpenFileCount);
-            Assert.Equal(0, memory.ReservedBytes);
+            using var evaluationMemory = memory.CreateScope();
+            var evaluation = new global::Lokad.Bash.Evaluation.Evaluation(Parser.Parse(script));
+            status = (await new Engine().RunAsync(evaluation, host, evaluationMemory, CancellationToken.None)).ExitCode;
         }
+        else
+        {
+            status = (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        }
+
+        Assert.Equal(0, status);
+        Assert.Equal("before", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal("original", host.ReadFile("/fixture"));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, memory.ReservedBytes);
     }
 
     [Fact]
@@ -714,23 +648,20 @@ public sealed class ScriptCommandUnitTests
     }
 
     [Theory]
-    [InlineData("! set -n; printf skipped\nprintf later", "", 1)]
-    [InlineData("f(){ local -; ! set -n; printf skipped; }; f; printf ':%s' \"$?\"", ":1", 0)]
-    [InlineData("f(){ local -; for x in first second; do set -n; done; }; f; printf '%s' \"$x\"", "second", 0)]
-    [InlineData("value=$(printf captured; set -n; printf skipped); printf '<%s>' \"$value\"", "<captured>", 0)]
-    [InlineData("set -n | cat; printf parent", "parent", 0)]
-    public async Task NoExecPreservesReachedStatusAndScope(string script, string output, int exitCode)
+    [BothExecutionModes("! set -n; printf skipped\nprintf later", "", 1)]
+    [BothExecutionModes("f(){ local -; ! set -n; printf skipped; }; f; printf ':%s' \"$?\"", ":1", 0)]
+    [BothExecutionModes("f(){ local -; for x in first second; do set -n; done; }; f; printf '%s' \"$x\"", "second", 0)]
+    [BothExecutionModes("value=$(printf captured; set -n; printf skipped); printf '<%s>' \"$value\"", "<captured>", 0)]
+    [BothExecutionModes("set -n | cat; printf parent", "parent", 0)]
+    public async Task NoExecPreservesReachedStatusAndScope(bool prepared, string script, string output, int exitCode)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(exitCode, status);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-        }
+        Assert.Equal(exitCode, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
     }
 
     [Theory]
@@ -751,24 +682,22 @@ public sealed class ScriptCommandUnitTests
         Assert.Equal(content, host.ReadFile("/fixture"));
     }
 
-    [Fact]
-    public async Task NoExecLeavesLoadedSyntaxDiagnosticsOnTheActiveDescriptor()
+    [Theory]
+    [BothExecutionModes]
+    public async Task NoExecLeavesLoadedSyntaxDiagnosticsOnTheActiveDescriptor(bool prepared)
     {
         const string script = "f(){ local -; . ./child 2>report; }; f; printf ':%s' \"$?\"";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/child", "printf before\nset -n\nif then; fi\nprintf later\n");
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        host.AddFile("/child", "printf before\nset -n\nif then; fi\nprintf later\n");
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal("before:2", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-            Assert.Equal("./child: line 3: syntax error near unexpected token `then'\n./child: line 3: `if then; fi'\n",
-                host.ReadFile("/report"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal("before:2", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal("./child: line 3: syntax error near unexpected token `then'\n./child: line 3: `if then; fi'\n",
+            host.ReadFile("/report"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     public static IEnumerable<object[]> CompleteUnits()
@@ -891,19 +820,17 @@ public sealed class ScriptCommandUnitTests
         Assert.Equal(0, memory.ReservedBytes);
     }
 
-    [Fact]
-    public async Task ACompleteAdjacentSubshellInASelectorKeepsItsArithmeticFallback()
+    [Theory]
+    [BothExecutionModes]
+    public async Task ACompleteAdjacentSubshellInASelectorKeepsItsArithmeticFallback(bool prepared)
     {
         const string script = "probe[0 + $((printf 0)\n)]=ok\nprintf '%s' \"${probe[0]}\"";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
-            Assert.Equal(0, status);
-            Assert.Equal("ok", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-        }
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        Assert.Equal(0, status);
+        Assert.Equal("ok", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
     }
 
     [Theory]
@@ -935,22 +862,19 @@ public sealed class ScriptCommandUnitTests
     }
 
     [Theory]
-    [InlineData("=", "\n")]
-    [InlineData("+=", "")]
-    public async Task CollectedHereDocumentBodyDoesNotSupplyTheSelectorOperator(string operatorText, string finalLf)
+    [BothExecutionModes("=", "\n")]
+    [BothExecutionModes("+=", "")]
+    public async Task CollectedHereDocumentBodyDoesNotSupplyTheSelectorOperator(bool prepared, string operatorText, string finalLf)
     {
         var script = "arr[$(cat <<END)]\\\n" + operatorText + "item\n0\nEND" + finalLf;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
-            Assert.Equal(127, status);
-            Assert.Empty(host.StandardOutput.TextContent);
-            Assert.Equal("line 1: warning: command substitution: 1 unterminated here-document\n"
-                + $"line 6: arr[{operatorText}item: command not found\n", host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        Assert.Equal(127, status);
+        Assert.Empty(host.StandardOutput.TextContent);
+        Assert.Equal("line 1: warning: command substitution: 1 unterminated here-document\n"
+            + $"line 6: arr[{operatorText}item: command not found\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]
@@ -967,22 +891,19 @@ public sealed class ScriptCommandUnitTests
     }
 
     [Theory]
-    [InlineData("", "", "new")]
-    [InlineData("", "+", "oldnew")]
-    [InlineData("declare ", "+", "oldnew")]
-    public async Task SelectorOperatorCanFollowACollectedHereDocumentBody(string declaration, string append, string expected)
+    [BothExecutionModes("", "", "new")]
+    [BothExecutionModes("", "+", "oldnew")]
+    [BothExecutionModes("declare ", "+", "oldnew")]
+    public async Task SelectorOperatorCanFollowACollectedHereDocumentBody(bool prepared, string declaration, string append, string expected)
     {
         var script = "arr[0]=old\n" + declaration + "arr[$(cat <<END)]" + append
             + "\\\n0\nEND\n=new\nprintf '%s' \"${arr[0]}\"\n";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
-            Assert.Equal(0, status);
-            Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Equal("line 2: warning: command substitution: 1 unterminated here-document\n", host.StandardError.TextContent);
-        }
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        Assert.Equal(0, status);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Equal("line 2: warning: command substitution: 1 unterminated here-document\n", host.StandardError.TextContent);
     }
 
     [Theory]
@@ -1016,24 +937,21 @@ public sealed class ScriptCommandUnitTests
     }
 
     [Theory]
-    [InlineData("printf '[%s]' word\\", "[word]")]
-    [InlineData("f(){ printf '%s' \"$#\"; }; f \\", "0")]
-    [InlineData("printf kept; \\", "kept")]
-    [InlineData("printf '[%s]' word\\\\\\", "[word\\]")]
-    [InlineData("printf '[%s]' \"`printf '%s' word\\\\`\"", "[word\\]")]
-    public async Task FinalFileContinuationPreservesCompletedWordsAndUnits(string script, string output)
+    [BothExecutionModes("printf '[%s]' word\\", "[word]")]
+    [BothExecutionModes("f(){ printf '%s' \"$#\"; }; f \\", "0")]
+    [BothExecutionModes("printf kept; \\", "kept")]
+    [BothExecutionModes("printf '[%s]' word\\\\\\", "[word\\]")]
+    [BothExecutionModes("printf '[%s]' \"`printf '%s' word\\\\`\"", "[word\\]")]
+    public async Task FinalFileContinuationPreservesCompletedWordsAndUnits(bool prepared, string script, string output)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal(output, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
@@ -1057,22 +975,19 @@ public sealed class ScriptCommandUnitTests
     }
 
     [Theory]
-    [InlineData("missing\\", "line 4: missing: command not found\n")]
-    [InlineData("\"$LINENO\" \\", "line 3: 3: command not found\n")]
-    [InlineData("missing earlier \\", "line 2: missing: command not found\n")]
-    public async Task FinalFileBackslashPreservesCommandWordLookahead(string command, string diagnostic)
+    [BothExecutionModes("missing\\", "line 4: missing: command not found\n")]
+    [BothExecutionModes("\"$LINENO\" \\", "line 3: 3: command not found\n")]
+    [BothExecutionModes("missing earlier \\", "line 2: missing: command not found\n")]
+    public async Task FinalFileBackslashPreservesCommandWordLookahead(bool prepared, string command, string diagnostic)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var script = ":\n" + command;
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var script = ":\n" + command;
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(127, status);
-            Assert.Empty(host.StandardOutput.TextContent);
-            Assert.Equal(diagnostic, host.StandardError.TextContent);
-        }
+        Assert.Equal(127, status);
+        Assert.Empty(host.StandardOutput.TextContent);
+        Assert.Equal(diagnostic, host.StandardError.TextContent);
     }
 
     [Theory]
@@ -1369,27 +1284,24 @@ public sealed class ScriptCommandUnitTests
     private const string EvalLocationTail = "\nprintf \"<reader:%s>\" \"$?\"\n";
 
     [Theory]
-    [InlineData("eval", 7)]
-    [InlineData("eval --", 4)]
-    [InlineData("builtin eval", 4)]
-    [InlineData("command -p -- eval", 4)]
-    [InlineData("prefix=value \\\n  eval", 4)]
-    [InlineData("prefix='one\ntwo' eval", 5)]
-    public async Task EvalUsesTheParsedInvocationLineForCommandsAndSyntaxErrors(string invocation, int line)
+    [BothExecutionModes("eval", 7)]
+    [BothExecutionModes("eval --", 4)]
+    [BothExecutionModes("builtin eval", 4)]
+    [BothExecutionModes("command -p -- eval", 4)]
+    [BothExecutionModes("prefix=value \\\n  eval", 4)]
+    [BothExecutionModes("prefix='one\ntwo' eval", 5)]
+    public async Task EvalUsesTheParsedInvocationLineForCommandsAndSyntaxErrors(bool prepared, string invocation, int line)
     {
         var script = EvalLocationLead + $"{invocation} '{EvalFirstLine}\n{EvalSecondLine}'" + EvalLocationTail;
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(0, status);
-            Assert.Equal($"before<first:{line}><second:{line + 1}><reader:2>", host.StandardOutput.TextContent);
-            Assert.Equal($"eval: line {line + 2}: syntax error near unexpected token `)'\neval: line {line + 2}: `)'\n",
-                host.StandardError.TextContent);
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(0, status);
+        Assert.Equal($"before<first:{line}><second:{line + 1}><reader:2>", host.StandardOutput.TextContent);
+        Assert.Equal($"eval: line {line + 2}: syntax error near unexpected token `)'\neval: line {line + 2}: `)'\n",
+            host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]
@@ -1554,10 +1466,10 @@ public sealed class ScriptCommandUnitTests
     }
 
     [Theory]
-    [InlineData(true, "value=$(for ((i=7)); do : >body; break; done)", 2, "2:inner:source-arg", "arithmetic expression required")]
-    [InlineData(false, "value=\"$(printf hidden |)\"", 1, "257:inner:caller-arg", "syntax error near unexpected token `)'")]
+    [BothExecutionModes(true, "value=$(for ((i=7)); do : >body; break; done)", 2, "2:inner:source-arg", "arithmetic expression required")]
+    [BothExecutionModes(false, "value=\"$(printf hidden |)\"", 1, "257:inner:caller-arg", "syntax error near unexpected token `)'")]
     public async Task FatalSubstitutionInsideScriptBuiltinRunsExitWithActiveScope(
-        bool source, string malformed, int status, string trapOutput, string diagnostic)
+        bool prepared, bool source, string malformed, int status, string trapOutput, string diagnostic)
     {
         var inner = "value=inner\n: >completed\n" + malformed + "\n: >inner-after\n";
         var invoke = source ? "source unit source-arg" : "eval '" + inner + "'";
@@ -1567,31 +1479,28 @@ public sealed class ScriptCommandUnitTests
             trap 'printf '%s:%s:%s' "$?" "$value" "$1"' EXIT
 
             """ + invoke + " >out 2>err || : >fallback\n: >caller-after";
-        foreach (var prepared in new[] { false, true })
-        {
-            var governor = new MemoryGovernor(256 * 1024);
-            using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
-            if (source)
-                host.AddFile("/unit", inner);
-            var actualStatus = prepared
-                ? (await new Engine().RunAsync(new global::Lokad.Bash.Evaluation.Evaluation(Parser.Parse(script)),
-                    host, owner, CancellationToken.None)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        var governor = new MemoryGovernor(256 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        if (source)
+            host.AddFile("/unit", inner);
+        var actualStatus = prepared
+            ? (await new Engine().RunAsync(new global::Lokad.Bash.Evaluation.Evaluation(Parser.Parse(script)),
+                host, owner, CancellationToken.None)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(status, actualStatus);
-            Assert.Empty(host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
-            Assert.Equal(trapOutput, host.ReadFile("/out"));
-            Assert.Contains(diagnostic, host.ReadFile("/err"), StringComparison.Ordinal);
-            Assert.Equal(source ? new[] { "completed", "err", "out", "unit" } : ["completed", "err", "out"],
-                host.CaptureEntries().Keys.OrderBy(name => name, StringComparer.Ordinal));
-            Assert.Equal(0, host.OpenFileCount);
-            if (!prepared)
-                Assert.Equal(0, governor.ReservedBytes);
-            owner.Dispose();
+        Assert.Equal(status, actualStatus);
+        Assert.Empty(host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(trapOutput, host.ReadFile("/out"));
+        Assert.Contains(diagnostic, host.ReadFile("/err"), StringComparison.Ordinal);
+        Assert.Equal(source ? new[] { "completed", "err", "out", "unit" } : ["completed", "err", "out"],
+            host.CaptureEntries().Keys.OrderBy(name => name, StringComparer.Ordinal));
+        Assert.Equal(0, host.OpenFileCount);
+        if (!prepared)
             Assert.Equal(0, governor.ReservedBytes);
-        }
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
@@ -1647,65 +1556,59 @@ public sealed class ScriptCommandUnitTests
     }
 
     [Theory]
-    [InlineData("readonly value=old\nvalue=$(exit 7); printf wrong >skipped\n", "1:old", 0, "readonly variable")]
-    [InlineData("set -e\nreadonly value=old\nvalue=new || printf wrong >skipped\n", "", 1, "readonly variable")]
-    [InlineData("set -e\nreadonly value=old\neval 'value=new; printf wrong >skipped\n:' || printf wrong >skipped\n", "0:old", 0, "readonly variable")]
-    [InlineData("set -e\nvalue=$((1/0)); printf wrong >skipped\n", "1:unset", 0, "division by 0")]
-    [InlineData("set -e\nprintf '%s' p{Z..a}s; printf wrong >skipped\n", "", 1, "bad substitution")]
-    [InlineData("declare -n ref\n: ${ref:=bad name}; printf wrong >skipped\n", "2:unset", 0, "not a valid identifier")]
+    [BothExecutionModes("readonly value=old\nvalue=$(exit 7); printf wrong >skipped\n", "1:old", 0, "readonly variable")]
+    [BothExecutionModes("set -e\nreadonly value=old\nvalue=new || printf wrong >skipped\n", "", 1, "readonly variable")]
+    [BothExecutionModes("set -e\nreadonly value=old\neval 'value=new; printf wrong >skipped\n:' || printf wrong >skipped\n", "0:old", 0, "readonly variable")]
+    [BothExecutionModes("set -e\nvalue=$((1/0)); printf wrong >skipped\n", "1:unset", 0, "division by 0")]
+    [BothExecutionModes("set -e\nprintf '%s' p{Z..a}s; printf wrong >skipped\n", "", 1, "bad substitution")]
+    [BothExecutionModes("declare -n ref\n: ${ref:=bad name}; printf wrong >skipped\n", "2:unset", 0, "not a valid identifier")]
     public async Task ExpansionFailuresResumeOnlyAtTheirNextAllowedUnit(
-        string prefix, string expectedOutput, int expectedStatus, string diagnostic)
+        bool prepared, string prefix, string expectedOutput, int expectedStatus, string diagnostic)
     {
         const string tail = "printf '%s:%s' \"$?\" \"${value-unset}\"";
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            var status = prepared
-                ? (await EndToEndHarness.RunScriptAsync(prefix + tail, host)).ExitCode
-                : (await host.RunAsync(prefix + tail, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(prefix + tail, host)).ExitCode
+            : (await host.RunAsync(prefix + tail, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(expectedStatus, status);
-            Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
-            Assert.Contains(diagnostic, host.StandardError.TextContent, StringComparison.Ordinal);
-            Assert.False(host.FileExists("/skipped"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(expectedStatus, status);
+        Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
+        Assert.Contains(diagnostic, host.StandardError.TextContent, StringComparison.Ordinal);
+        Assert.False(host.FileExists("/skipped"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [InlineData("readonly v=; i=0\n(exit 7) && :\nv=$((++i)) >skipped; printf skipped\nprintf '[%s:%s:%s]' \"$?\" \"${PIPESTATUS[*]}\" \"$i\"",
+    [BothExecutionModes("readonly v=; i=0\n(exit 7) && :\nv=$((++i)) >skipped; printf skipped\nprintf '[%s:%s:%s]' \"$?\" \"${PIPESTATUS[*]}\" \"$i\"",
         0, "[1:1:1]", "line 3: ")]
-    [InlineData("readonly v=; i=0\nf() { local PIPESTATUS=(8 9); v=$((++i)); }\nf; printf skipped\nprintf '[%s:%s:%s]' \"$?\" \"${PIPESTATUS[*]}\" \"$i\"",
+    [BothExecutionModes("readonly v=; i=0\nf() { local PIPESTATUS=(8 9); v=$((++i)); }\nf; printf skipped\nprintf '[%s:%s:%s]' \"$?\" \"${PIPESTATUS[*]}\" \"$i\"",
         0, "[1:0:1]", "line 2: ")]
-    [InlineData("readonly v=; i=0\nf(){ local -; set -e; (exit 7) && :\nv=$((++i)); }\nf\nprintf skipped",
+    [BothExecutionModes("readonly v=; i=0\nf(){ local -; set -e; (exit 7) && :\nv=$((++i)); }\nf\nprintf skipped",
         7, "", "line 3: ")]
-    [InlineData("readonly v=; i=0\nf(){ local -; set +e; v=$((++i)); }\nset -e\nsource ./fixture\nprintf '[%s:%s:%s]' \"$?\" \"${PIPESTATUS[*]}\" \"$i\"",
+    [BothExecutionModes("readonly v=; i=0\nf(){ local -; set +e; v=$((++i)); }\nset -e\nsource ./fixture\nprintf '[%s:%s:%s]' \"$?\" \"${PIPESTATUS[*]}\" \"$i\"",
         0, "[1:1:1][0:0:1]", "line 2: ")]
-    [InlineData("readonly v=; i=0\nset -e\n(exit 7) && :\neval 'v=$((++i)); printf skipped\nprintf \"[%s:%s:%s]\" \"$?\" \"${PIPESTATUS[*]}\" \"$i\"' || printf alternative\nprintf '[%s:%s:%s]' \"$?\" \"${PIPESTATUS[*]}\" \"$i\"",
+    [BothExecutionModes("readonly v=; i=0\nset -e\n(exit 7) && :\neval 'v=$((++i)); printf skipped\nprintf \"[%s:%s:%s]\" \"$?\" \"${PIPESTATUS[*]}\" \"$i\"' || printf alternative\nprintf '[%s:%s:%s]' \"$?\" \"${PIPESTATUS[*]}\" \"$i\"",
         0, "[1:1:1][0:0:1]", "line 5: ")]
-    [InlineData("readonly v=; i=0\nset -e\n(eval 'v=$((++i)); printf skipped\nprintf \"[%s:%s:%s]\" \"$?\" \"${PIPESTATUS[*]}\" \"$i\"' || printf alternative)\nprintf skipped",
+    [BothExecutionModes("readonly v=; i=0\nset -e\n(eval 'v=$((++i)); printf skipped\nprintf \"[%s:%s:%s]\" \"$?\" \"${PIPESTATUS[*]}\" \"$i\"' || printf alternative)\nprintf skipped",
         1, "", "line 4: ")]
-    [InlineData("readonly v=; i=0\ntext=$(printf begin; eval 'v=$((++i)); printf skipped\nprintf \"[%s:%s:%s]\" \"$?\" \"${PIPESTATUS[*]}\" \"$i\"')\nprintf '[%s:%s:%s]<%s>' \"$?\" \"${PIPESTATUS[*]}\" \"$i\" \"$text\"",
+    [BothExecutionModes("readonly v=; i=0\ntext=$(printf begin; eval 'v=$((++i)); printf skipped\nprintf \"[%s:%s:%s]\" \"$?\" \"${PIPESTATUS[*]}\" \"$i\"')\nprintf '[%s:%s:%s]<%s>' \"$?\" \"${PIPESTATUS[*]}\" \"$i\" \"$text\"",
         0, "[1:1:0]<begin>", "line 4: ")]
-    [InlineData("readonly v=; i=0\nset -e\ntrap 'printf \"[%s:%s:%s]\" \"$?\" \"${PIPESTATUS[*]}\" \"$i\"' EXIT\n(exit 7) && :\nv=$((++i)); printf skipped",
+    [BothExecutionModes("readonly v=; i=0\nset -e\ntrap 'printf \"[%s:%s:%s]\" \"$?\" \"${PIPESTATUS[*]}\" \"$i\"' EXIT\n(exit 7) && :\nv=$((++i)); printf skipped",
         7, "[7:7:1]", "line 5: ")]
     public async Task RejectedAssignmentsPublishStatusAtTheReachedReader(
-        string script, int expectedStatus, string expectedOutput, string diagnosticPrefix)
+        bool prepared, string script, int expectedStatus, string expectedOutput, string diagnosticPrefix)
     {
-        foreach (var prepared in new[] { false, true })
-        {
-            await using var host = new TestHost();
-            host.AddFile("/fixture", "f; printf skipped\nprintf '[%s:%s:%s]' \"$?\" \"${PIPESTATUS[*]}\" \"$i\"\n");
-            var status = prepared
-                ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
-                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+        await using var host = new TestHost();
+        host.AddFile("/fixture", "f; printf skipped\nprintf '[%s:%s:%s]' \"$?\" \"${PIPESTATUS[*]}\" \"$i\"\n");
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-            Assert.Equal(expectedStatus, status);
-            Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
-            Assert.Equal(diagnosticPrefix + "v: readonly variable\n", host.StandardError.TextContent);
-            Assert.False(host.FileExists("/skipped"));
-            Assert.Equal(0, host.OpenFileCount);
-        }
+        Assert.Equal(expectedStatus, status);
+        Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
+        Assert.Equal(diagnosticPrefix + "v: readonly variable\n", host.StandardError.TextContent);
+        Assert.False(host.FileExists("/skipped"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     private static async Task AssertUnitsAsync(string source, string output, int status, bool syntaxError)
