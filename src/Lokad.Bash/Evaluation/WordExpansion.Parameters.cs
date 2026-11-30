@@ -1362,6 +1362,12 @@ internal static partial class WordExpansion
                 return;
             if (output.TryAppendSelectedFields(fieldJoin, fields, allowWordSplitting, globQuoted, quoteContext))
                 return;
+            if (projected && parsed.Kind == BracedParameterOperatorKind.Transform && parameter.Kind == VariableReferenceKind.Star
+                && parameter.RangeSource != null && quoteContext == ExpansionQuoteContext.DoubleQuoted)
+            {
+                output.AppendQuotedTransformedStarFields(fields);
+                return;
+            }
             if (output.Purpose == ExpansionPurpose.ConditionalPattern && quoteContext == ExpansionQuoteContext.Unquoted
                 && parameter.Kind == VariableReferenceKind.Star && parameter.RangeSource is ParameterSource.Indexed or ParameterSource.Associative
                 && parsed.Kind is BracedParameterOperatorKind.None or BracedParameterOperatorKind.Transform
@@ -2296,7 +2302,7 @@ internal static partial class WordExpansion
                             or ExpansionPurpose.IndexedCompoundOperand or ExpansionPurpose.AssociativeCompound))
                     {
                         var starSeparator = scope.Variables.FirstFieldJoin(FieldSeparators.FromVariables(scope.Variables));
-                        if (output.TryAppendQuotedStarSlice(fields, starSeparator))
+                        if (output.TryAppendQuotedStarFields(fields, starSeparator))
                             return;
                     }
                 }

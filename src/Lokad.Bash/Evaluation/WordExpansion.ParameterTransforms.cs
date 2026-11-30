@@ -152,7 +152,10 @@ internal static partial class WordExpansion
                 fieldJoin = ParameterFieldJoin.IfsOrSpace;
             if (output.TryAppendSelectedFields(fieldJoin, fields, allowWordSplitting, globQuoted, quoteContext))
                 return;
-            if (hereDocument && kind is VariableReferenceKind.At or VariableReferenceKind.Star)
+            if (kind == VariableReferenceKind.Star && parameter.RangeSource != null
+                && quoteContext == ExpansionQuoteContext.DoubleQuoted)
+                output.AppendQuotedTransformedStarFields(fields);
+            else if (hereDocument && kind is VariableReferenceKind.At or VariableReferenceKind.Star)
                 output.AppendSeparatedFields(fields, SpaceSeparator, allowWordSplitting, globQuoted);
             else if (assignmentContext && kind == VariableReferenceKind.At)
                 output.AppendJoinedFields(fields, allowWordSplitting, globQuoted);

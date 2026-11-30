@@ -1038,7 +1038,14 @@ internal sealed class ExpandedWordBuilder
         }
     }
 
-    internal bool TryAppendQuotedStarSlice(IEnumerable<ShellValue> fields, ShellValue separator)
+    internal void AppendQuotedTransformedStarFields(IEnumerable<ShellValue> fields)
+    {
+        var separator = _variables.FirstFieldJoin(FieldSeparators.FromVariables(_variables));
+        if (!TryAppendQuotedStarFields(fields, separator))
+            AppendSeparatedFields(fields, separator, allowWordSplitting: false, globQuoted: true);
+    }
+
+    internal bool TryAppendQuotedStarFields(IEnumerable<ShellValue> fields, ShellValue separator)
     {
         if (_doubleQuote == DoubleQuoteState.Outside || separator.Bytes.Span is not [CaseQuoteEscape or CaseQuoteNull])
             return false;
@@ -1303,6 +1310,9 @@ internal sealed class ExpandedWordBuilder
         var decodeQuotedGroup = quotedGroup && _doubleQuoteHasEncodedExpansion;
         var decodeIndexedValue = !quotedGroup && IsIndexedCompound && !IsParameterOperand
             && (_hasControlQuotedAggregate || _decodeIndexedOperandJoin);
+        // Assignment quote removal drops unescaped null markers before dequoting the value.
+        var removeQuoteNulls = splitCasePattern || splitEncodedFields || decodeIndexedValue || decodeSlice
+            || decodeQuotedGroup && Purpose == ExpansionPurpose.Assignment;
         var decodeUnsplit = decodeIndexedValue || decodeSlice && !splitEncodedFields
             || decodeQuotedGroup && !splitQuotedAggregate;
         var outputProtected = splitQuotedAggregate || decodeUnsplit;
@@ -1891,8 +1901,7 @@ internal sealed class ExpandedWordBuilder
                         var spellingStart = start;
                         if (quote)
                             start++;
-                        else if ((splitCasePattern || splitEncodedFields || decodeIndexedValue || decodeSlice)
-                            && span[start] == CaseQuoteNull)
+                        else if (removeQuoteNulls && span[start] == CaseQuoteNull)
                         {
                             if (splitCasePattern)
                                 caseNullCount = Math.Min(2, caseNullCount + 1);

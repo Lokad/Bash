@@ -817,6 +817,50 @@ public sealed class ParameterOperatorTests
     }
 
     [Theory]
+    [InlineData("""
+        shopt -u promptvars
+        fields=(one two)
+        IFS=$'\001'
+        set -- "${fields[@]}"
+        printf '<%s>' "${*@P}" "${*@E}"
+        """, "<\u0001o\u0001n\u0001e\u007f\u0001t\u0001w\u0001o><\u0001o\u0001n\u0001e\u007f\u0001t\u0001w\u0001o>")]
+    [InlineData("""
+        shopt -u promptvars
+        IFS=$'\177'
+        pair=('' '')
+        triple=('' '' '')
+        result="${triple[*]@E}"
+        printf '<%s>' "${pair[*]@P}" "L${triple[*]@E}R" "$result"
+        """, "<><L\u007f\u007fR><>")]
+    [InlineData("""
+        shopt -u promptvars
+        IFS=$'\177'
+        fields=($'a\001b' $'\177' $'\001')
+        result="${fields[*]@P}"
+        printf '<%s>' "$result"
+        """, "<a\u0001b\u007f\u0001>")]
+    [InlineData("""
+        IFS=$'\001'
+        fields=('' '' abc '')
+        printf '<%s>' "${fields[*]@k}"
+        """, "<0\u00011\u00012\u0001abc\u00013>")]
+    public async Task Evaluation_QuotedStarTransformsRemoveControlQuoteBytesAtTheConsumer(string script, string expected)
+    {
+        foreach (var prepared in new[] { false, true })
+        {
+            await using var host = new TestHost();
+            var status = prepared
+                ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+            Assert.Equal(0, status);
+            Assert.Equal(expected, host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.TextContent);
+            Assert.Equal(0, host.OpenFileCount);
+        }
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]

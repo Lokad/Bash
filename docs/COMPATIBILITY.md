@@ -753,6 +753,9 @@ digits, or one or two digits at the end of the prompt field. They omit
 decoded NUL bytes. Prompt expansion preserves the enclosing command status
 and its prior command-substitution status.
 Recoverable errors report a diagnostic and yield the decoded prompt text.
+Quoted aggregate `*` transforms assemble the selected values before quote
+removal when the join separator is SOH or DEL. A simple assignment drops
+unescaped DEL quote markers and preserves DEL bytes protected by a quote prefix.
 When a streamed command list encounters an unexpected closer or separator, the
 diagnostic shows the token and the physical source line. Missing conditional
 operands identify the unary or binary grammar role and any open parentheses.
