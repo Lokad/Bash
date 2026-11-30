@@ -74,6 +74,30 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
         }
     }
 
+    [Theory]
+    [InlineData("! { printf unreached; } <missing", "1:", "line 1: missing: No such file or directory\n")]
+    [InlineData("! (( 1 )) <missing", "1:", "line 1: missing: No such file or directory\n")]
+    [InlineData("! [[ -n ok ]] <missing", "1:", "line 1: missing: No such file or directory\n")]
+    [InlineData("! ( printf unreached ) <missing", "1:0", "line 1: missing: No such file or directory\n")]
+    [InlineData("! : <missing", "0:1", "line 1: missing: No such file or directory\n")]
+    [InlineData("! { printf unreached; } 2>&- <missing && printf wrong", "1:", "")]
+    public async Task NegatedCompoundOpenFailureKeepsItsStatusAndReachedDescriptors(
+        string command, string output, string diagnostic)
+    {
+        var script = command + "\nprintf '%s:%s' \"$?\" \"${PIPESTATUS[*]}\"\n";
+        foreach (var prepared in new[] { false, true })
+        {
+            await using var host = new TestHost();
+            var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+            Assert.Equal(0, exitCode);
+            Assert.Equal(output, host.StandardOutput.TextContent);
+            Assert.Equal(diagnostic, host.StandardError.TextContent);
+            Assert.Equal(0, host.OpenFileCount);
+        }
+    }
+
     [Fact]
     public async Task FailedOpenUsesEarlierErrorMappingAndExpandsTheTargetOnce()
     {

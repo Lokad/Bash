@@ -819,9 +819,11 @@ public sealed partial class Evaluation : IFileTester
         Exception? scopeFailure = null;
         var result = EvaluationResult.FromExitCode(0);
         OperationError? closeError = null;
+        var redirectionFailed = false;
         try
         {
-            if (_state.TryConsumeExpansionError(out var redirectionExitCode, out var errorKind))
+            redirectionFailed = _state.TryConsumeExpansionError(out var redirectionExitCode, out var errorKind);
+            if (redirectionFailed)
             {
                 result = await CompleteRedirectionFailureAsync(redirectionExitCode, errorKind, scope, redirectionScope,
                     isolated: false, fromSimpleCommand: false).ConfigureAwait(false);
@@ -845,7 +847,7 @@ public sealed partial class Evaluation : IFileTester
             closeError = await redirectionScope.CloseAsync(scopeFailure != null || result.ExitCode != 0).ConfigureAwait(false);
         }
         result = await ApplyCloseErrorAsync(result, closeError).ConfigureAwait(false);
-        return ApplyNegation(result, negated);
+        return ApplyNegation(result, negated && !redirectionFailed);
 
         ScopedEvaluation HereDocumentRedirectionScope(ScopedEvaluation commandScope)
         {
@@ -1001,6 +1003,7 @@ public sealed partial class Evaluation : IFileTester
         childVars.RebindShellState(childState);
         var result = EvaluationResult.FromExitCode(0);
         OperationError? closeError = null;
+        var failedOpening = false;
 
         var savedDescriptorBytes = parentState.RetainedDescriptorMemoryBytes;
         var savedShellStateBytes = parentState.RetainedShellStorageBytes;
@@ -1034,11 +1037,16 @@ public sealed partial class Evaluation : IFileTester
                     reportMoveRestorationFailure: false)
                     .ConfigureAwait(false);
                 if (_state.TryConsumeExpansionError(out var redirectionExitCode, out var errorKind))
-                    result = IsHereDocumentSyntaxFailure(errorKind)
-                        ? await CompleteHereDocumentSyntaxFailureAsync(errorKind, childScope, redirections: null,
-                            isolated: false, fromSimpleCommand: false)
-                            .ConfigureAwait(false)
-                        : EvaluationResult.FromExitCode(redirectionExitCode);
+                {
+                    if (IsHereDocumentSyntaxFailure(errorKind))
+                        result = await CompleteHereDocumentSyntaxFailureAsync(errorKind, childScope, redirections: null,
+                            isolated: false, fromSimpleCommand: false).ConfigureAwait(false);
+                    else
+                    {
+                        failedOpening = _state.FatalExpansion == null;
+                        result = EvaluationResult.FromExitCode(redirectionExitCode);
+                    }
+                }
             }
 
             if (result.ExitCode == 0)
@@ -1079,8 +1087,10 @@ public sealed partial class Evaluation : IFileTester
         result = await ApplyCloseErrorAsync(result, closeError).ConfigureAwait(false);
         result = EvaluationResult.FromExitCode(result.ExitCode);
 
-        scope.Variables.SetPipelineStatuses([result.ExitCode], scope.Context, _cancellationToken);
-        return ApplyNegation(result, negated);
+        // A child with a failed redirection inverts its wait status before the parent inverts it again.
+        var waitStatus = negated && failedOpening ? 0 : result.ExitCode;
+        scope.Variables.SetPipelineStatuses([waitStatus], scope.Context, _cancellationToken);
+        return ApplyNegation(result, negated && !failedOpening);
     }
 
 
