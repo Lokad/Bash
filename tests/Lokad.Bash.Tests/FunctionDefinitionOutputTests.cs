@@ -680,6 +680,40 @@ public sealed class FunctionDefinitionOutputTests
         Assert.Empty(result.StdErr);
     }
 
+    [Theory]
+    [BothExecutionModes("IFS= read -r a <<'A' && IFS= read -r b <<'B' && printf '%s|%s\\n' \"$a\" \"$b\" > \"$1\"",
+        "first\nA\nsecond\nB\n", 0, "first|second\ntail\n")]
+    [BothExecutionModes("IFS= read -r a <<'A' && IFS= read -r b <<'B' && printf 'right\\n' > \"$1\"",
+        "first\nA\nB\n", 1, "tail\n")]
+    [BothExecutionModes("IFS= read -r a <<'A' || IFS= read -r b <<'B' || printf 'right\\n' > \"$1\"",
+        "A\nB\n", 0, "right\ntail\n")]
+    [BothExecutionModes("IFS= read -r a <<'A' && IFS= read -r b <<'B' || printf 'right\\n' > \"$1\"",
+        "first\nA\nB\n", 0, "right\ntail\n")]
+    [BothExecutionModes("false | IFS= read -r a <<'A' || printf 'right\\n' > \"$1\"",
+        "first\nA\n", 0, "right\ntail\n")]
+    public async Task DefinitionReloadPreservesLogicalChainsWithHereDocuments(
+        bool prepared, string command, string documents, int chainStatus, string marks)
+    {
+        var source = "f(){\n" + command + "\n" + documents
+            + "printf 'chain:%s\\n' \"$?\"\nprintf 'tail\\n' >> \"$1\"\n}\n"
+            + "f original\nsaved=$(declare -f f)\nunset -f f\neval \"$saved\"\nprintf 'loaded:%s\\n' \"$?\"\nf restored\n";
+        var budget = new MemoryGovernor(1024 * 1024);
+        await using var host = new TestHost { MemoryBudget = budget };
+        RunResult result;
+        using (var owner = budget.CreateScope())
+            result = prepared
+                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+                : await host.RunAsync(source, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal($"chain:{chainStatus}\nloaded:0\nchain:{chainStatus}\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(marks, host.ReadFile("/original"));
+        Assert.Equal(marks, host.ReadFile("/restored"));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
     [Fact]
     public async Task DefinitionReloadPreservesAdjacentCaptureLineLayout()
     {

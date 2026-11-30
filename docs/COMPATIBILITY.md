@@ -1018,8 +1018,9 @@ syntax handling. They are independent of execution duration. There are no lifeti
 word, character, brace, argument-copy or pattern-step quotas. Callers supply
 cancellation and a live-memory allowance. Here-document bodies are collected in
 physical source order across pipeline/list headers and completed through timing,
-negation and compound-command wrappers. An incomplete body is rejected rather
-than accepted with GNU's end-of-input warning. Builtins implement their documented option subsets;
+negation and compound-command wrappers. Script EOF completes pending bodies
+and warns before the reached unit executes. An unterminated compound command
+still requires its closing syntax. Builtins implement their documented option subsets;
 `set` sets positional parameters and supports `-a`/`+a`, `-e`/`+e`, `-f`/`+f`,
 `-n`/`+n`, `-t`/`+t`, `-u`/`+u`, `-v`/`+v`, `-x`/`+x`, and `-B`/`+B`,
 with named `-o`/`+o` forms for the same options. With no expanded operands, it lists visible variable
@@ -1872,9 +1873,11 @@ newlines needed to delimit its body. Pending here-documents from the left side
 of `&&` and `||` print before the right command. The connector stays on the
 preceding command line so the listing can be reloaded, including after a
 pipeline's final stage. A sequence separator that drains a command chain's
-final here-documents leaves later statement separators intact. This layout
-can preserve execution and reload for forms that the pinned Bash builds
-reject after rendering. A protected delimiter is displayed as a single-quoted
+final here-documents leaves later statement separators intact. Both pinned Bash
+builds can place a connector at the beginning of a new line after the document
+from a middle command in a logical chain or the last stage of a pipeline.
+`eval` rejects those listings.
+A protected delimiter is displayed as a single-quoted
 word, with escaped apostrophes where needed.
 Reloading the listing with `eval` locates commands using the printed lines.
 When a command substitution starts with an authored adjacent parenthesis,
