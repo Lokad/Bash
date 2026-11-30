@@ -174,7 +174,7 @@ public sealed class MemoryCapacity : IDisposable
         if (dictionary.Count < previous)
             return true;
 
-        var (target, replacement) = IndexGrowth(previous, bytesPerEntry);
+        var (target, replacement) = IndexGrowth(previous, bytesPerEntry, minimumCapacity: 3);
         if (!TryResize(checked(Bytes + replacement)))
             return false;
         var capacity = dictionary.EnsureCapacity(target);
@@ -183,21 +183,24 @@ public sealed class MemoryCapacity : IDisposable
     }
 
     /// <summary>Admits replacement backing before adding a missing item to a full set.</summary>
-    internal void PrepareSetCapacity<T>(HashSet<T> set, T item, long bytesPerEntry)
+    internal void PrepareSetCapacity<T>(HashSet<T> set, T item, long bytesPerEntry) =>
+        PrepareSetCapacity(set, item, bytesPerEntry, minimumCapacity: 3);
+
+    internal void PrepareSetCapacity<T>(HashSet<T> set, T item, long bytesPerEntry, int minimumCapacity)
     {
         var previous = set.EnsureCapacity(0);
         if (set.Count < previous || set.Contains(item))
             return;
 
-        var (target, replacement) = IndexGrowth(previous, bytesPerEntry);
+        var (target, replacement) = IndexGrowth(previous, bytesPerEntry, minimumCapacity);
         Grow(replacement);
         var capacity = set.EnsureCapacity(target);
         FinishIndexGrowth(previous, capacity, replacement, bytesPerEntry);
     }
 
-    private static (int Target, long Replacement) IndexGrowth(int previous, long bytesPerEntry)
+    private static (int Target, long Replacement) IndexGrowth(int previous, long bytesPerEntry, int minimumCapacity)
     {
-        var target = (int)Math.Min(int.MaxValue, Math.Max(3L, 2L * previous));
+        var target = (int)Math.Min(int.MaxValue, Math.Max(minimumCapacity, 2L * previous));
         // Account for prime rounding and the previous index until EnsureCapacity returns.
         var replacement = IndexBackingBytes(2L * target + 1, bytesPerEntry);
         return (target, replacement);

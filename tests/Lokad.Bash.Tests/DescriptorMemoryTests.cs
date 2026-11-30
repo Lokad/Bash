@@ -10,6 +10,64 @@ namespace Lokad.Bash.Tests;
 public sealed class DescriptorMemoryTests
 {
     [Fact]
+    public void TouchedDescriptorsRetainOnlyTheCurrentIndexBacking()
+    {
+        var governor = new MemoryGovernor(64 * 1024);
+        using var owner = governor.CreateScope();
+        var memory = new EvaluationMemory(owner);
+        var descriptors = new HashSet<LogicalDescriptor>();
+        const long OtherWorkspace = 128;
+        memory.Charge(OtherWorkspace);
+
+        for (var index = 0; index < 64; index++)
+        {
+            var descriptor = new LogicalDescriptor(10 + index);
+            RedirectionEvaluation.AddDescriptorToSet(descriptors, descriptor, memory);
+            var retained = OtherWorkspace + 64L + 32L * descriptors.EnsureCapacity(0);
+            Assert.Equal(retained, memory.Workspace.Bytes);
+
+            RedirectionEvaluation.AddDescriptorToSet(descriptors, descriptor, memory);
+            Assert.Equal(index + 1, descriptors.Count);
+            Assert.Equal(retained, memory.Workspace.Bytes);
+        }
+
+        memory.Finish(retainVariables: false);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void RefusedTouchedDescriptorGrowthPreservesMembershipForRetry()
+    {
+        var governor = new MemoryGovernor(64 * 1024);
+        using var owner = governor.CreateScope();
+        var memory = new EvaluationMemory(owner);
+        var descriptors = new HashSet<LogicalDescriptor>();
+        RedirectionEvaluation.AddDescriptorToSet(descriptors, new LogicalDescriptor(10), memory);
+        var limit = descriptors.EnsureCapacity(0);
+        for (var index = 1; index < limit; index++)
+            RedirectionEvaluation.AddDescriptorToSet(descriptors, new LogicalDescriptor(10 + index), memory);
+        memory.ReleaseUnusedCapacity();
+        var retained = memory.Workspace.Bytes;
+        var next = new LogicalDescriptor(10 + limit);
+
+        using (owner.Reserve(governor.LimitBytes - governor.ReservedBytes))
+        {
+            RedirectionEvaluation.AddDescriptorToSet(descriptors, new LogicalDescriptor(10), memory);
+            Assert.Throws<MemoryBudgetExceededException>(() => RedirectionEvaluation.AddDescriptorToSet(descriptors, next, memory));
+            Assert.Equal(retained, memory.Workspace.Bytes);
+            Assert.Equal(limit, descriptors.EnsureCapacity(0));
+            Assert.True(descriptors.SetEquals(Enumerable.Range(10, limit).Select(static number => new LogicalDescriptor(number))));
+        }
+
+        RedirectionEvaluation.AddDescriptorToSet(descriptors, next, memory);
+        Assert.Contains(next, descriptors);
+        Assert.Equal(limit + 1, descriptors.Count);
+        Assert.True(descriptors.EnsureCapacity(0) > limit);
+        memory.Finish(retainVariables: false);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
     public void SparseBorrowedMapsAdmitCompactedBackingBeforeTheWrite()
     {
         var bindings = Bindings(256);

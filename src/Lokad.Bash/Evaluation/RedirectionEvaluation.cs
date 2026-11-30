@@ -494,15 +494,7 @@ internal sealed class RedirectionEvaluation
     /// <summary>Grows command-owned descriptor membership before publishing a newly touched number.</summary>
     internal static void AddDescriptorToSet(HashSet<LogicalDescriptor> descriptors, LogicalDescriptor descriptor, EvaluationMemory memory)
     {
-        if (descriptors.Contains(descriptor))
-            return;
-        var capacity = descriptors.EnsureCapacity(0);
-        if (descriptors.Count == capacity)
-        {
-            var requested = Math.Min(int.MaxValue, Math.Max(4L, 2L * capacity));
-            memory.Charge(checked(128L + 32L * (2L * requested + 1)));
-            descriptors.EnsureCapacity((int)requested);
-        }
+        memory.PrepareSetCapacity(descriptors, descriptor, bytesPerEntry: 32, minimumCapacity: 4);
         descriptors.Add(descriptor);
     }
 

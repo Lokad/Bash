@@ -79,6 +79,12 @@ internal sealed class EvaluationMemory
         catch (MemoryBudgetExceededException) { _refused = true; throw; }
     }
 
+    internal void PrepareSetCapacity<T>(HashSet<T> set, T item, long bytesPerEntry, int minimumCapacity)
+    {
+        try { _memory.PrepareSetCapacity(set, item, bytesPerEntry, minimumCapacity); }
+        catch (MemoryBudgetExceededException) { _refused = true; throw; }
+    }
+
     public void ReleaseUnusedCapacity() => _memory.ReleaseUnusedCapacity();
 
     /// <summary>Captures the live scratch to keep when an operation abandons its staged result.</summary>
