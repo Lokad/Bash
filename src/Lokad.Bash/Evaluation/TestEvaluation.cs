@@ -98,7 +98,7 @@ public sealed class TestEvaluation
             return step.Kind switch
             {
                 StepKind.Constant => step.Value != 0,
-                StepKind.File => fileResults[step.Value],
+                StepKind.File => fileResults[step.Value] ^ step.Negated,
                 _ => false
             };
         }
@@ -111,10 +111,9 @@ public sealed class TestEvaluation
             switch (step.Kind)
             {
                 case StepKind.Constant: values[count++] = step.Value != 0; break;
-                case StepKind.File: values[count++] = fileResults[step.Value]; break;
-                case StepKind.Not: Negate(values, count); break;
+                case StepKind.File: values[count++] = fileResults[step.Value] ^ step.Negated; break;
                 case StepKind.And:
-                case StepKind.Or: ReduceBinary(values, --count, step.Kind); break;
+                case StepKind.Or: ReduceBinary(values, --count, step); break;
             }
         }
         return count == 1 && values[0];
@@ -153,35 +152,29 @@ public sealed class TestEvaluation
                             literalAssociativeSubscript: scope.Effects.AssocExpandOnceEnabled)
                         .ConfigureAwait(false);
                     break;
-                case StepKind.Not:
-                    if (reduce)
-                        Negate(values, count);
-                    continue;
                 case StepKind.And:
                 case StepKind.Or:
                     if (reduce)
-                        ReduceBinary(values, --count, step.Kind);
+                        ReduceBinary(values, --count, step);
                     continue;
                 default: throw new InvalidOperationException("Unsupported test predicate step.");
             }
             if (singleStep)
             {
                 _cancellationToken.ThrowIfCancellationRequested();
-                return value;
+                return value ^ step.Negated;
             }
             if (reduce)
-                values[count++] = value;
+                values[count++] = value ^ step.Negated;
         }
         if (reduce)
             _cancellationToken.ThrowIfCancellationRequested();
         return count == 1 && values[0];
     }
 
-    private static void Negate(bool[] values, int count) => values[count - 1] = !values[count - 1];
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ReduceBinary(bool[] values, int right, StepKind kind) =>
-        values[right - 1] = Combine(values[right - 1], values[right], kind);
+    private static void ReduceBinary(bool[] values, int right, Step step) =>
+        values[right - 1] = Combine(values[right - 1], values[right], step.Kind) ^ step.Negated;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool Combine(bool left, bool right, StepKind kind) =>
@@ -437,10 +430,11 @@ public sealed class TestEvaluation
         if (HasParseError)
             return;
         var steps = Steps;
-        if (steps[^1] is { Kind: StepKind.Constant } operand)
-            steps[^1] = new(StepKind.Constant, operand.Value == 0 ? 1 : 0);
-        else
-            AppendStep(StepKind.Not, 0);
+        // The last postfix step produces the value of the negated term.
+        var operand = steps[^1];
+        steps[^1] = operand.Kind == StepKind.Constant
+            ? operand with { Value = operand.Value == 0 ? 1 : 0 }
+            : operand with { Negated = !operand.Negated };
     }
 
     private void AppendBinaryOperator(StepKind kind)
@@ -493,8 +487,13 @@ public sealed class TestEvaluation
     private void Fail(ShellValue operand, string suffix) => Fail(string.Empty, operand, suffix);
 
     private void Fail(string prefix, ShellValue operand, string suffix) => ParseError ??= (prefix, operand, suffix);
-    private enum StepKind { Constant, File, VariableIsSet, NamerefIsSet, Not, And, Or }
-    private readonly record struct Step(StepKind Kind, int Value);
+    private enum StepKind : byte { Constant, File, VariableIsSet, NamerefIsSet, And, Or }
+
+    // Keep the flag beside the kind so the operand and step still occupy eight bytes.
+    private readonly record struct Step(StepKind Kind, bool Negated, int Value)
+    {
+        internal Step(StepKind kind, int value) : this(kind, false, value) { }
+    }
 
     private const int InlineStepCapacity = 2;
 

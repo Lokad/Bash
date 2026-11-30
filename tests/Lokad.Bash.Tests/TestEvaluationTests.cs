@@ -107,17 +107,19 @@ public sealed class TestEvaluationTests
         }
     }
 
-    [Fact]
-    public void TestEvaluation_SingleFileResultUsesNoReductionArray()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TestEvaluation_SingleFileResultUsesNoReductionArray(bool negated)
     {
-        var parsed = TestEvaluation.Parse(["-f", "file"]);
+        var parsed = TestEvaluation.Parse(negated ? ["!", "-f", "file"] : ["-f", "file"]);
         bool[] present = [true];
         bool[] absent = [false];
 
         Assert.Single(parsed.CollectFileTests(out var result));
         Assert.Null(result);
-        Assert.True(parsed.CompleteFileTests(present));
-        Assert.False(parsed.CompleteFileTests(absent));
+        Assert.Equal(!negated, parsed.CompleteFileTests(present));
+        Assert.Equal(negated, parsed.CompleteFileTests(absent));
         AllocationAssert.SustainedReuse(() => _ = parsed.CompleteFileTests(present), 64, maximumBytes: 0);
     }
 
@@ -193,6 +195,10 @@ public sealed class TestEvaluationTests
         Assert.False(Parse("-t 0", memory).HasParseError);
         var fileBytes = memory.Workspace.Bytes;
         Assert.Equal(MemoryCapacity.ArrayBackingBytes<UnresolvedFileTest>(4), fileBytes);
+        memory.Workspace.Resize(0);
+
+        Assert.False(Parse("! -t 0", memory).HasParseError);
+        Assert.Equal(fileBytes, memory.Workspace.Bytes);
         memory.Workspace.Resize(0);
 
         Assert.True(Parse("-t 0 -a -n yes extra", memory).HasParseError);

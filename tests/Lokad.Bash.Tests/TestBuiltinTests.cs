@@ -5,6 +5,25 @@ namespace Lokad.Bash.Tests;
 public sealed class TestBuiltinTests
 {
     [Theory]
+    [BothExecutionModes("test ! -v 'items[i++]'", "<1:1>")]
+    [BothExecutionModes("[ ! ! -v 'items[i++]' ]", "<0:1>")]
+    [BothExecutionModes("test ! '(' -f file -o -v 'items[i++]' ')'", "<1:1>")]
+    [BothExecutionModes("[ ! '(' -f file -a -v 'items[++i]' ')' ]", "<0:1>")]
+    public async Task NegatedPredicatesPreserveReachedSelectorEffects(bool prepared, string command, string expected)
+    {
+        var script = "items=(value); i=0\n" + command + "\nprintf '<%s:%s>' \"$?\" \"$i\"\n";
+        await using var host = new TestHost();
+        host.AddFile("/file", "data");
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("test", 1)]
     [InlineData("test ''", 1)]
     [InlineData("test -z", 0)]
