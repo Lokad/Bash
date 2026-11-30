@@ -300,14 +300,7 @@ internal sealed class ShellSourceCursor
         var position = startIndex;
         foreach (var character in expected)
         {
-            while (true)
-            {
-                position = SkipLineContinuations(bytes, position);
-                var next = readAhead?.SkipBodies(source, position) ?? position;
-                if (next == position)
-                    break;
-                position = next;
-            }
+            position = SkipLogicalGap(bytes, source, readAhead, position);
             if (position >= bytes.Length || bytes[position] != character)
             {
                 endIndex = startIndex;
@@ -318,6 +311,22 @@ internal sealed class ShellSourceCursor
         endIndex = position;
         return true;
     }
+
+    internal static int SkipLogicalGap(ShellSource source, HereDocumentReadAhead? readAhead, int position) =>
+        SkipLogicalGap(source.AsSpan(), source, readAhead, position);
+
+    private static int SkipLogicalGap(ReadOnlySpan<byte> bytes, ShellSource source, HereDocumentReadAhead? readAhead, int position)
+    {
+        while (true)
+        {
+            position = SkipLineContinuations(bytes, position);
+            var next = readAhead?.SkipBodies(source, position) ?? position;
+            if (next == position)
+                return position;
+            position = next;
+        }
+    }
+
 
     /// <summary>
     /// Removes this lexical layer's continuations using the cursor's quote/escape rules.

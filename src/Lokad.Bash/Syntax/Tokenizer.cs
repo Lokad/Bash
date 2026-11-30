@@ -1415,41 +1415,57 @@ internal sealed class Tokenizer
     /// <summary>Reads one shell metacharacter token with its physical range.</summary>
     internal static Token ReadShellOperator(ShellSource source, ShellScanContext context, int start)
     {
-        var end = start;
-        var token = source[start] switch
+        var first = source[start];
+        if (first is not ((byte)';' or (byte)'&' or (byte)'|' or (byte)'<' or (byte)'>'))
+            return Token.None() with { Source = start..start };
+
+        // Both readers have already skipped trivia at the first byte. Look ahead
+        // once per gap and keep the range of the longest matched spelling.
+        var firstEnd = start + 1;
+        var second = ReadNext(firstEnd, out var secondEnd);
+        var thirdEnd = secondEnd;
+        var third = (first, second) is ((byte)';', (byte)';') or ((byte)'<', (byte)'<') or ((byte)'&', (byte)'>')
+            ? ReadNext(secondEnd, out thirdEnd)
+            : (byte)0;
+        var (token, end) = (first, second, third) switch
         {
-            (byte)';' when Match(";;&") => Token.CaseTerminator(CaseContinuation.Retest),
-            (byte)';' when Match(";&") => Token.CaseTerminator(CaseContinuation.FallThrough),
-            (byte)';' when Match(";;") => Token.CaseTerminator(CaseContinuation.Stop),
-            (byte)';' => Single(Token.Semicolon()),
-            (byte)'&' when Match("&&") => Token.FromListOperator(ListOperator.And),
-            (byte)'&' when Match("&>>") => Token.Redirection(RedirectionKind.OutputAndErrorAppend),
-            (byte)'&' when Match("&>") => Token.Redirection(RedirectionKind.OutputAndError),
-            (byte)'|' when Match("||") => Token.FromListOperator(ListOperator.Or),
-            (byte)'|' when Match("|&") => Token.FromPipelineOperator(PipelineOperator.PipeAndError),
-            (byte)'|' => Single(Token.FromPipelineOperator(PipelineOperator.Pipe)),
-            (byte)'<' when Match("<&") => Token.Redirection(RedirectionKind.DuplicateInput),
-            (byte)'<' when Match("<<-") => Token.Redirection(RedirectionKind.HereDocumentStripTabs),
-            (byte)'<' when Match("<<<") => Token.Redirection(RedirectionKind.HereString),
-            (byte)'<' when Match("<<") => Token.Redirection(RedirectionKind.HereDocument),
-            (byte)'<' when Match("<>") => Token.Redirection(RedirectionKind.InputOutput),
-            (byte)'<' => Single(Token.Redirection(RedirectionKind.Input)),
-            (byte)'>' when Match(">|") => Token.Redirection(RedirectionKind.ForceOutput),
-            (byte)'>' when Match(">&") => Token.Redirection(RedirectionKind.DuplicateOutput),
-            (byte)'>' when Match(">>") => Token.Redirection(RedirectionKind.OutputAppend),
-            (byte)'>' => Single(Token.Redirection(RedirectionKind.Output)),
-            _ => Token.None()
+            ((byte)';', (byte)';', (byte)'&') => (Token.CaseTerminator(CaseContinuation.Retest), thirdEnd),
+            ((byte)';', (byte)'&', _) => (Token.CaseTerminator(CaseContinuation.FallThrough), secondEnd),
+            ((byte)';', (byte)';', _) => (Token.CaseTerminator(CaseContinuation.Stop), secondEnd),
+            ((byte)';', _, _) => (Token.Semicolon(), firstEnd),
+            ((byte)'&', (byte)'&', _) => (Token.FromListOperator(ListOperator.And), secondEnd),
+            ((byte)'&', (byte)'>', (byte)'>') => (Token.Redirection(RedirectionKind.OutputAndErrorAppend), thirdEnd),
+            ((byte)'&', (byte)'>', _) => (Token.Redirection(RedirectionKind.OutputAndError), secondEnd),
+            ((byte)'|', (byte)'|', _) => (Token.FromListOperator(ListOperator.Or), secondEnd),
+            ((byte)'|', (byte)'&', _) => (Token.FromPipelineOperator(PipelineOperator.PipeAndError), secondEnd),
+            ((byte)'|', _, _) => (Token.FromPipelineOperator(PipelineOperator.Pipe), firstEnd),
+            ((byte)'<', (byte)'&', _) => (Token.Redirection(RedirectionKind.DuplicateInput), secondEnd),
+            ((byte)'<', (byte)'<', (byte)'-') => (Token.Redirection(RedirectionKind.HereDocumentStripTabs), thirdEnd),
+            ((byte)'<', (byte)'<', (byte)'<') => (Token.Redirection(RedirectionKind.HereString), thirdEnd),
+            ((byte)'<', (byte)'<', _) => (Token.Redirection(RedirectionKind.HereDocument), secondEnd),
+            ((byte)'<', (byte)'>', _) => (Token.Redirection(RedirectionKind.InputOutput), secondEnd),
+            ((byte)'<', _, _) => (Token.Redirection(RedirectionKind.Input), firstEnd),
+            ((byte)'>', (byte)'|', _) => (Token.Redirection(RedirectionKind.ForceOutput), secondEnd),
+            ((byte)'>', (byte)'&', _) => (Token.Redirection(RedirectionKind.DuplicateOutput), secondEnd),
+            ((byte)'>', (byte)'>', _) => (Token.Redirection(RedirectionKind.OutputAppend), secondEnd),
+            ((byte)'>', _, _) => (Token.Redirection(RedirectionKind.Output), firstEnd),
+            _ => (Token.None(), start)
         };
         return token with { Source = start..end };
 
-        bool Match(string spelling) => ShellSourceCursor.TryMatchLogicalText(source, context, start, spelling, out end);
-
-        Token Single(Token matched)
+        byte ReadNext(int position, out int end)
         {
-            end = start + 1;
-            return matched;
+            var next = ShellSourceCursor.SkipLogicalGap(source, context.HereDocumentReadAhead, position);
+            if (next >= source.Length)
+            {
+                end = next;
+                return 0;
+            }
+            end = next + 1;
+            return source[next];
         }
     }
+
 
     /// <summary>Identifies operators whose reader checks for a longer spelling.</summary>
     internal static bool PeeksPastShellOperator(Token token) => token is

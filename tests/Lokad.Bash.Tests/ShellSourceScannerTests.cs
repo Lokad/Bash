@@ -84,6 +84,41 @@ public sealed class ShellSourceScannerTests
     }
 
     [Theory]
+    [InlineData(";\\\ntail", ";")]
+    [InlineData(";;\\\ntail", ";;")]
+    [InlineData(";\\\n;\\\n&\\\ntail", ";\\\n;\\\n&")]
+    [InlineData(">\\\ntail", ">")]
+    [InlineData("<<\\\ntail", "<<")]
+    [InlineData("<\\\n<\\\n-\\\ntail", "<\\\n<\\\n-")]
+    [InlineData("&>\\\ntail", "&>")]
+    [InlineData("&\\\n>\\\n>\\\ntail", "&\\\n>\\\n>")]
+    public void ContinuedOperatorLookaheadLeavesTheNextTokenOutsideItsRange(string source, string spelling)
+    {
+        var tokenizer = new Tokenizer(ShellSource.FromText(source));
+
+        var token = tokenizer.NextToken();
+        Assert.Equal(spelling, source[token.Source]);
+        Assert.Equal("tail", source[tokenizer.NextToken().Source]);
+    }
+
+    [Fact]
+    public void ContinuedOperatorSkipsPreviouslyCollectedBodiesBetweenCharacters()
+    {
+        const string Text = "<\\\nbody\n<\\\n-tail";
+        var source = ShellSource.FromText(Text);
+        var context = new ShellScanContext { ScriptInput = source };
+        var readAhead = context.BeginHereDocumentReadAhead();
+        var bodyStart = readAhead.FindBodyStart(afterCloser: 0);
+        const int BodyLength = 5;
+        readAhead.Add(afterCloser: 0, bodyStart, bodyStart + BodyLength, lineFeeds: 1, memory: null);
+
+        var token = Tokenizer.ReadShellOperator(source, context, 0);
+
+        Assert.Equal(RedirectionKind.HereDocumentStripTabs, token.RedirectionKind);
+        Assert.Equal("tail", Text[token.Source.End.Value..]);
+    }
+
+    [Theory]
     [InlineData("$\\\n((1+\\\n2)\\\n)tail")]
     [InlineData("$\\\n[1+\\\n2]tail")]
     public void ContinuedExpansionClosersRetainPhysicalOffsets(string source)
