@@ -462,33 +462,53 @@ public sealed class PrintfFieldSizeTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task UnpaddedEscapedPercentBNeedsOnlyTheOutputAllowance(bool assignOutput)
+    [InlineData(false, "%b", 0)]
+    [InlineData(true, "%b", 0)]
+    [InlineData(false, "%.65537b", 0)]
+    [InlineData(true, "%.65537b", 0)]
+    [InlineData(false, "%-65536.65529b", 8)]
+    [InlineData(true, "%-65536.65529b", 8)]
+    public async Task EscapedPercentBWithoutLeadingPaddingNeedsOnlyTheOutputAllowance(
+        bool assignOutput, string field, int trailingSpaces)
     {
         const int Length = 64 * 1024;
-        var input = new byte[Length + 1];
-        input.AsSpan(0, Length - 1).Fill((byte)'x');
-        input[Length - 1] = (byte)'\\';
-        input[Length] = (byte)'t';
+        var decodedLength = Length - trailingSpaces;
+        var input = new byte[decodedLength + 1];
+        input.AsSpan(0, decodedLength - 1).Fill((byte)'x');
+        input[^2] = (byte)'\\';
+        input[^1] = (byte)'t';
         var memory = new MemoryGovernor(Length);
         using var owner = memory.CreateScope();
         var counts = new List<PrintfVariableAssignment>();
-        var result = await PrintfFormatting.EvaluateAsync(ShellValue.FromText("%b%n"),
+        var result = await PrintfFormatting.EvaluateAsync(ShellValue.FromText(field + "%n"),
             [ShellValue.FromBytes(input), ShellValue.FromText("count")], DateTimeOffset.UnixEpoch, assignOutput, owner,
             assignment => { counts.Add(assignment); return ValueTask.FromResult(true); },
             reportDiagnostic: null, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(Length, result.Output.Length);
-        Assert.True(result.Output.Span[..^1].SequenceEqual(input.AsSpan(0, Length - 1)));
-        Assert.Equal((byte)'\t', result.Output.Span[^1]);
+        Assert.True(result.Output.Span[..(decodedLength - 1)].SequenceEqual(input.AsSpan(0, decodedLength - 1)));
+        Assert.Equal((byte)'\t', result.Output.Span[decodedLength - 1]);
+        Assert.True(result.Output.Span[decodedLength..].IndexOfAnyExcept((byte)' ') < 0);
         Assert.False(result.DiscardedSuffix);
         Assert.Equal(new PrintfVariableAssignment("count", Length), Assert.Single(counts));
         Assert.Equal(Length, memory.PeakBytes);
         owner.Dispose();
         Assert.Equal(0, memory.ReservedBytes);
     }
+
+    [Theory]
+    [BothExecutionModes("printf '<%-8.8b>%n' 'a\\x\\cz' count\nprintf '|%s:%s|' \"$?\" \"${count-unset}\"",
+        "<a\\x     |0:unset|", "line 1: printf: missing hex digit for \\x\n")]
+    [BothExecutionModes("printf -v saved 'prefix\\0%-8.8b%n' 'a\\tb' count\nprintf '<%s:%s:%s>' \"$?\" \"$saved\" \"$count\"",
+        "<0:prefix:15>", "")]
+    [BothExecutionModes("printf '<%*.4b>%n' -8 'a\\tb' count\nprintf '|%s:%s|' \"$?\" \"$count\"",
+        "<a\tb     >|0:10|", "")]
+    public Task LeftAlignedEscapedPercentBPreservesCountsAndStopEffects(
+        bool prepared, string source, string output, string diagnostic) =>
+        CheckAsync(prepared, source, source, 0,
+            Convert.ToHexString(ShellValue.FromText(output).Bytes.Span),
+            Convert.ToHexString(ShellValue.FromText(diagnostic).Bytes.Span));
 
     [Theory]
     [InlineData(2, "<    ab>", false)]

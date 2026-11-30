@@ -141,8 +141,10 @@ also rule out leading padding. The writer rolls back an incomplete quote at the 
 limit. Conversions that stage their bytes carry their logical lengths into
 field padding and precision.
 An escape-free `%b` operand goes directly through the text field writer.
-An escaped `%b` field with zero width and no precision can decode into the
-final buffer when the source length fits the remaining output.
+An escaped `%b` field can decode into the final buffer when its source length
+and field width fit the remaining output. The precision must permit the
+full source length, and padding must follow the decoded bytes. The decoder
+uses the result buffer's logical byte count for trailing spaces.
 Staged conversions retain a prefix while those bytes can reach the
 assignment. `%b` and `%q` cap that scratch prefix at output field precision
 for both stdout and assignment. Decoding and quoting still count the full

@@ -486,9 +486,11 @@ public static partial class PrintfFormatting
                     }
 
                     // Escape decoding consumes at least as many source bytes as it writes.
-                    // A field that fits without padding or truncation can use the final buffer.
-                    var writeDirectly = escapedSpecification.Width == 0
-                        && !escapedSpecification.Precision.HasValue && argument.Length <= remaining;
+                    var width = escapedSpecification.Width;
+                    var writeDirectly = argument.Length <= remaining && width >= 0 && width <= remaining
+                        && (width == 0 || (escapedSpecification.Flags & FormatFlags.LeftJustify) != 0)
+                        && (escapedSpecification.Precision is not { } limit || limit >= argument.Length);
+                    var start = _output.Length;
                     var bytes = writeDirectly
                         ? _output : GetTemporaryOutput(argument.Length, remaining, escapedSpecification.Precision);
                     if (literalEnd != 0 && !TryAppendBytes(bytes, argument[..literalEnd]))
@@ -534,7 +536,9 @@ public static partial class PrintfFormatting
                         }
                     }
 
-                    if (!writeDirectly)
+                    if (writeDirectly)
+                        AppendTrailingSpaces(width, start);
+                    else
                         ApplyTextWithLength(escapedSpecification, bytes.RetainedBytes.Span, bytes.Length, ignorePrecision: false);
                 }
 
@@ -571,9 +575,7 @@ public static partial class PrintfFormatting
                                 FailOutputLimit();
                                 return;
                             }
-                            var padding = (int)width - (_output.Length - start);
-                            if (padding > 0)
-                                AppendPadding(padding, (byte)' ');
+                            AppendTrailingSpaces((int)width, start);
                             return;
                         }
                     }
@@ -587,6 +589,13 @@ public static partial class PrintfFormatting
                         return;
                     }
                     ApplyTextWithLength(adjusted, quoted.RetainedBytes.Span, quoted.Length, ignorePrecision: false);
+                }
+
+                void AppendTrailingSpaces(int width, int start)
+                {
+                    var padding = width - (_output.Length - start);
+                    if (padding > 0)
+                        AppendPadding(padding, (byte)' ');
                 }
 
                 ShellValue GetValueArgument() =>
