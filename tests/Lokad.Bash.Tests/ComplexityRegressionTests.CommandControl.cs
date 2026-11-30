@@ -52,20 +52,21 @@ public sealed partial class ComplexityRegressionTests
 
     [Theory]
     [InlineData("command", "-p")]
+    [InlineData("builtin", "builtin")]
     [InlineData("exec", "-c")]
-    public void WrapperOptionAllocationScalesWithFieldCount(string command, string option)
+    public void LiteralWrapperFieldsDoNotAllocatePerField(string command, string field)
     {
         _ = Measure(16);
-        var smaller = Measure(1000);
-        var larger = Measure(2000);
+        var smaller = Measure(32);
+        var larger = Measure(512);
 
-        Assert.True(larger <= smaller * 3 + 64 * 1024,
-            $"Doubling option fields allocated {smaller:N0} then {larger:N0} bytes.");
+        Assert.True(larger <= smaller + 8 * 1024,
+            $"Literal wrapper fields allocated {smaller:N0} then {larger:N0} bytes.");
 
         long Measure(int count)
         {
             var state = new Evaluation.Evaluation(Parser.Parse(
-                command + " " + string.Concat(Enumerable.Repeat(option + " ", count)) + "true"));
+                command + " " + string.Concat(Enumerable.Repeat(field + " ", count)) + "true"));
             var before = GC.GetAllocatedBytesForCurrentThread();
             var next = state.GetNextStep();
             var allocated = GC.GetAllocatedBytesForCurrentThread() - before;

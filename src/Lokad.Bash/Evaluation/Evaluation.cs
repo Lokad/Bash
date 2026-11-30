@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -2279,7 +2280,7 @@ public sealed partial class Evaluation : IFileTester
                     break;
                 if (fields.Count == 0)
                     continue;
-                return new CommandWords(source, index + 1, CaptureLiteralWords(fields, start: 0, first: null));
+                return new CommandWords(source, index + 1, CaptureLiteralWords(CollectionsMarshal.AsSpan(fields), first: null));
             }
             return new CommandWords([]);
         }
@@ -5881,16 +5882,16 @@ public sealed partial class Evaluation : IFileTester
         && (_state.HasOption(ShellOption.Noglob) || literal.Segments is [{ IsGlobQuoted: true }]
             || !GlobPattern.RequiresExpansion(literal)) ? literal : null;
 
-    private Word[] CaptureLiteralWords(List<ShellValue> fields, int start, ShellValue? first)
+    private Word[] CaptureLiteralWords(ReadOnlySpan<ShellValue> fields, ShellValue? first)
     {
-        var count = checked(fields.Count - start + (first.HasValue ? 1 : 0));
+        var count = checked(fields.Length + (first.HasValue ? 1 : 0));
         Memory.Charge(MemoryCapacity.ArrayBackingBytes<Word>(count));
         var words = new Word[count];
         var index = 0;
         if (first is { } value)
             words[index++] = Capture(value);
-        for (var field = start; field < fields.Count; field++)
-            words[index++] = Capture(fields[field]);
+        foreach (var field in fields)
+            words[index++] = Capture(field);
         return words;
 
         Word Capture(ShellValue field)

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
@@ -104,172 +105,180 @@ public sealed partial class Evaluation
             { Kind: BuiltinKind.Builtin or BuiltinKind.Command or BuiltinKind.Exec })
             return Executable(sourceWords, resolution);
 
-        using var fieldMemory = new MemoryCapacity(Memory.Budget, 0);
-        var fields = new List<ShellValue>();
+        MemoryCapacity? fieldMemory = null;
+        List<ShellValue>? fields = null;
         var fieldIndex = 0;
 
-        while (resolution is CommandResolution.EvaluatorBuiltin
-               { Kind: BuiltinKind.Builtin or BuiltinKind.Command or BuiltinKind.Exec } wrapper)
+        try
         {
-            var builtinKind = wrapper.Kind;
-
-            var next = await ReadFieldAsync().ConfigureAwait(false);
-            if (builtinKind == BuiltinKind.Builtin)
+            while (resolution is CommandResolution.EvaluatorBuiltin
+                   { Kind: BuiltinKind.Builtin or BuiltinKind.Command or BuiltinKind.Exec } wrapper)
             {
-                allowsPersistentRedirections = false;
-                if (next is not { } first)
-                    return Terminal(0, diagnostic: null, help: null, builtinKind);
-                var field = ClassifyShortOptionField(first.Bytes.Span);
-                if (field == ShortOptionField.Help)
-                    return Help(builtinKind);
-                if (field == ShortOptionField.Terminator)
-                    next = await ReadFieldAsync().ConfigureAwait(false);
-                else if (field == ShortOptionField.Flags)
-                    return InvalidOption(builtinKind, first.Bytes.Span[1]);
+                var builtinKind = wrapper.Kind;
 
-                if (next is not { } name)
-                    return Terminal(0, diagnostic: null, help: null, builtinKind);
-                if (!BuiltinClassification.TryResolve(name.Bytes.Span, out var targetName, out var targetKind))
+                var next = await ReadFieldAsync().ConfigureAwait(false);
+                if (builtinKind == BuiltinKind.Builtin)
                 {
-                    return Terminal(1, new PreparedWrapperDiagnostic(commandValue, name, "not a shell builtin",
-                        UsageKind: null, commandName), help: null, builtinKind);
-                }
+                    allowsPersistentRedirections = false;
+                    if (next is not { } first)
+                        return Terminal(0, diagnostic: null, help: null, builtinKind);
+                    var field = ClassifyShortOptionField(first.Bytes.Span);
+                    if (field == ShortOptionField.Help)
+                        return Help(builtinKind);
+                    if (field == ShortOptionField.Terminator)
+                        next = await ReadFieldAsync().ConfigureAwait(false);
+                    else if (field == ShortOptionField.Flags)
+                        return InvalidOption(builtinKind, first.Bytes.Span[1]);
 
-                resolution = CommandResolution.ForBuiltin(targetKind);
-                commandName = targetName;
-                commandValue = name;
-                lookupMode = CommandLookupMode.BuiltinOnly;
-                continue;
-            }
-
-            CommandQueryOutputMode? outputMode = null;
-            ShellValue? argumentZero = null;
-            var login = false;
-            var clearEnvironment = false;
-            while (next is { } first)
-            {
-                var field = ClassifyShortOptionField(first.Bytes.Span);
-                if (field == ShortOptionField.Help)
-                    return Help(builtinKind);
-                if (field == ShortOptionField.Terminator)
-                {
-                    next = await ReadFieldAsync().ConfigureAwait(false);
-                    break;
-                }
-
-                if (field == ShortOptionField.Operand)
-                    break;
-
-                var flags = first.Bytes[1..];
-                while (!flags.IsEmpty)
-                {
-                    var flag = flags.Span[0];
-                    flags = flags[1..];
-                    switch (builtinKind, flag)
+                    if (next is not { } name)
+                        return Terminal(0, diagnostic: null, help: null, builtinKind);
+                    if (!BuiltinClassification.TryResolve(name.Bytes.Span, out var targetName, out var targetKind))
                     {
-                        case (BuiltinKind.Command, (byte)'p'):
-                            // The controlled host already uses a fixed registry, independent of PATH.
-                            break;
-                        case (BuiltinKind.Command, (byte)'v'):
-                            outputMode = CommandQueryOutputMode.CommandName;
-                            break;
-                        case (BuiltinKind.Command, (byte)'V'):
-                            outputMode = CommandQueryOutputMode.TypeDescription;
-                            break;
-                        case (BuiltinKind.Exec, (byte)'c'):
-                            clearEnvironment = true;
-                            break;
-                        case (BuiltinKind.Exec, (byte)'l'):
-                            login = true;
-                            break;
-                        case (BuiltinKind.Exec, (byte)'a'):
-                            if (!flags.IsEmpty)
-                            {
-                                argumentZero = ShellValue.FromBytes(flags);
-                                flags = default;
-                                break;
-                            }
-
-                            argumentZero = await ReadFieldAsync().ConfigureAwait(false);
-                            if (!argumentZero.HasValue)
-                                return OptionFailure(builtinKind, ShellValue.FromText("-a"), "option requires an argument");
-                            break;
-                        default:
-                            return InvalidOption(builtinKind, flag);
-                    }
-                }
-
-                next = await ReadFieldAsync().ConfigureAwait(false);
-            }
-
-            if (outputMode.HasValue)
-            {
-                var names = new List<ShellValue>();
-                Memory.PrepareListCapacity(names, checked((next.HasValue ? 1 : 0) + fields.Count - fieldIndex));
-                if (next is { } firstName)
-                    AddCapturedName(firstName);
-                for (var index = fieldIndex; index < fields.Count; index++)
-                    AddCapturedName(AppendTraceWord(trace, fields[index]));
-                fields.Clear();
-                fieldMemory.Dispose();
-
-                for (var index = wordIndex; index < sourceWords.Count && !_state.HasPendingExpansionError; index++)
-                {
-                    var word = sourceWords[index];
-                    if (word.Parts is [LiteralWordPart { Kind: WordPartKind.SingleQuoted } literal])
-                    {
-                        AddCapturedName(AppendTraceWord(trace, literal.Value));
-                        continue;
+                        return Terminal(1, new PreparedWrapperDiagnostic(commandValue, name, "not a shell builtin",
+                            UsageKind: null, commandName), help: null, builtinKind);
                     }
 
-                    var firstAdded = names.Count;
-                    await AppendOperandValuesAsync(word, scope, names).ConfigureAwait(false);
-                    if (_state.HasPendingExpansionError)
+                    resolution = CommandResolution.ForBuiltin(targetKind);
+                    commandName = targetName;
+                    commandValue = name;
+                    lookupMode = CommandLookupMode.BuiltinOnly;
+                    continue;
+                }
+
+                CommandQueryOutputMode? outputMode = null;
+                ShellValue? argumentZero = null;
+                var login = false;
+                var clearEnvironment = false;
+                while (next is { } first)
+                {
+                    var field = ClassifyShortOptionField(first.Bytes.Span);
+                    if (field == ShortOptionField.Help)
+                        return Help(builtinKind);
+                    if (field == ShortOptionField.Terminator)
+                    {
+                        next = await ReadFieldAsync().ConfigureAwait(false);
                         break;
-                    AppendTraceWords(trace, names, firstAdded);
-                    // Reserve decoding before later operand effects; malformed bytes need no text copy.
-                    for (var nameIndex = firstAdded; nameIndex < names.Count; nameIndex++)
-                        ReserveNameDecoding(names[nameIndex]);
+                    }
+
+                    if (field == ShortOptionField.Operand)
+                        break;
+
+                    var flags = first.Bytes[1..];
+                    while (!flags.IsEmpty)
+                    {
+                        var flag = flags.Span[0];
+                        flags = flags[1..];
+                        switch (builtinKind, flag)
+                        {
+                            case (BuiltinKind.Command, (byte)'p'):
+                                // The controlled host already uses a fixed registry, independent of PATH.
+                                break;
+                            case (BuiltinKind.Command, (byte)'v'):
+                                outputMode = CommandQueryOutputMode.CommandName;
+                                break;
+                            case (BuiltinKind.Command, (byte)'V'):
+                                outputMode = CommandQueryOutputMode.TypeDescription;
+                                break;
+                            case (BuiltinKind.Exec, (byte)'c'):
+                                clearEnvironment = true;
+                                break;
+                            case (BuiltinKind.Exec, (byte)'l'):
+                                login = true;
+                                break;
+                            case (BuiltinKind.Exec, (byte)'a'):
+                                if (!flags.IsEmpty)
+                                {
+                                    argumentZero = ShellValue.FromBytes(flags);
+                                    flags = default;
+                                    break;
+                                }
+
+                                argumentZero = await ReadFieldAsync().ConfigureAwait(false);
+                                if (!argumentZero.HasValue)
+                                    return OptionFailure(builtinKind, ShellValue.FromText("-a"), "option requires an argument");
+                                break;
+                            default:
+                                return InvalidOption(builtinKind, flag);
+                        }
+                    }
+
+                    next = await ReadFieldAsync().ConfigureAwait(false);
                 }
 
-                return new PreparedCommand.Query(
-                    names,
-                    names.Count == 0 ? lastReadArgument : names[^1],
-                    outputMode.Value,
-                    executionOptions,
-                    completion,
-                    RedirectionLifetime.Command);
-
-                void AddCapturedName(ShellValue name)
+                if (outputMode.HasValue)
                 {
-                    AddOperand(names, name);
-                    ReserveNameDecoding(name);
+                    var names = new List<ShellValue>();
+                    var remainingCount = (fields?.Count ?? 0) - fieldIndex;
+                    Memory.PrepareListCapacity(names, checked((next.HasValue ? 1 : 0) + remainingCount));
+                    if (next is { } firstName)
+                        AddCapturedName(firstName);
+                    if (fields != null)
+                    {
+                        for (var index = fieldIndex; index < fields.Count; index++)
+                            AddCapturedName(AppendTraceWord(trace, fields[index]));
+                        fields.Clear();
+                        fieldMemory?.Dispose();
+                    }
+
+                    for (var index = wordIndex; index < sourceWords.Count && !_state.HasPendingExpansionError; index++)
+                    {
+                        var word = sourceWords[index];
+                        if (word.Parts is [LiteralWordPart { Kind: WordPartKind.SingleQuoted } literal])
+                        {
+                            AddCapturedName(AppendTraceWord(trace, literal.Value));
+                            continue;
+                        }
+
+                        var firstAdded = names.Count;
+                        await AppendOperandValuesAsync(word, scope, names).ConfigureAwait(false);
+                        if (_state.HasPendingExpansionError)
+                            break;
+                        AppendTraceWords(trace, names, firstAdded);
+                        // Reserve decoding before later operand effects; malformed bytes need no text copy.
+                        for (var nameIndex = firstAdded; nameIndex < names.Count; nameIndex++)
+                            ReserveNameDecoding(names[nameIndex]);
+                    }
+
+                    return new PreparedCommand.Query(
+                        names,
+                        names.Count == 0 ? lastReadArgument : names[^1],
+                        outputMode.Value,
+                        executionOptions,
+                        completion,
+                        RedirectionLifetime.Command);
+
+                    void AddCapturedName(ShellValue name)
+                    {
+                        AddOperand(names, name);
+                        ReserveNameDecoding(name);
+                    }
+
+                    void ReserveNameDecoding(ShellValue name)
+                    {
+                        if (System.Text.Unicode.Utf8.IsValid(name.Bytes.Span))
+                            Memory.Charge(PreparedQueryDecodeBytes(name));
+                    }
                 }
 
-                void ReserveNameDecoding(ShellValue name)
+                if (next is not { } target)
+                    return Terminal(0, diagnostic: null, help: null, builtinKind);
+
+                commandValue = target;
+                lookupMode = CommandLookupMode.BypassFunctions;
+                resolution = ResolveCommandName(commandValue, lookupMode, out registeredName);
+                commandName = registeredName ?? await DecodeExpandedValueAsync(commandValue).ConfigureAwait(false);
+                if (builtinKind == BuiltinKind.Exec)
                 {
-                    if (System.Text.Unicode.Utf8.IsValid(name.Bytes.Span))
-                        Memory.Charge(PreparedQueryDecodeBytes(name));
+                    // A nested virtual exec selects a new name, but cannot restore already-cleared exports.
+                    executionOptions = new ExecOptions(
+                        argumentZero, login, clearEnvironment || executionOptions?.ClearEnvironment == true);
+                    completion = CommandCompletion.ExitEvaluation;
                 }
             }
 
-            if (next is not { } target)
-                return Terminal(0, diagnostic: null, help: null, builtinKind);
-
-            commandValue = target;
-            lookupMode = CommandLookupMode.BypassFunctions;
-            resolution = ResolveCommandName(commandValue, lookupMode, out registeredName);
-            commandName = registeredName ?? await DecodeExpandedValueAsync(commandValue).ConfigureAwait(false);
-            if (builtinKind == BuiltinKind.Exec)
-            {
-                // A nested virtual exec selects a new name, but cannot restore already-cleared exports.
-                executionOptions = new ExecOptions(
-                    argumentZero, login, clearEnvironment || executionOptions?.ClearEnvironment == true);
-                completion = CommandCompletion.ExitEvaluation;
-            }
+            return Executable(RemainingWords(commandValue), resolution);
         }
-
-        return Executable(RemainingWords(commandValue), resolution);
+        finally { fieldMemory?.Dispose(); }
 
         PreparedCommand.Executable Executable(CommandWords words, CommandResolution selected) => new(
             words,
@@ -304,15 +313,23 @@ public sealed partial class Evaluation
         {
             while (!_state.HasPendingExpansionError)
             {
-                if (fieldIndex < fields.Count)
+                if (fields != null && fieldIndex < fields.Count)
                     return lastReadArgument = AppendTraceWord(trace, fields[fieldIndex++]);
                 if (wordIndex >= sourceWords.Count)
                     break;
-                fields.Clear();
+                fields?.Clear();
                 fieldIndex = 0;
                 var word = sourceWords[wordIndex++];
                 if (word.Parts.Count == 1 && word.Parts[0].Kind == WordPartKind.SingleQuoted)
                     return lastReadArgument = AppendTraceWord(trace, word.Parts[0].GetUnexpandedValue());
+                if (scope.CanExpand && GetLiteralWithoutGlob(word) is { } literal)
+                {
+                    CheckCancellation();
+                    return lastReadArgument = AppendTraceWord(trace, literal.ToValue(Memory));
+                }
+
+                fields ??= [];
+                fieldMemory ??= new MemoryCapacity(Memory.Budget, 0);
                 await AppendOperandValuesAsync(word, scope, fields, fieldMemory).ConfigureAwait(false);
                 if (_state.HasPendingExpansionError)
                     fields.Clear();
@@ -322,13 +339,14 @@ public sealed partial class Evaluation
 
         CommandWords RemainingWords(ShellValue? first)
         {
-            if (!first.HasValue && fieldIndex == fields.Count)
+            var remaining = CollectionsMarshal.AsSpan(fields)[fieldIndex..];
+            if (!first.HasValue && remaining.IsEmpty)
                 return sourceWords.Slice(wordIndex);
             // A target read from the captured prefix can stay at the head of that range.
             // Wrapper expansion only fills its own buffer after consuming the prefix.
             if (wordIndex <= sourceWords.CapturedCount)
                 return sourceWords.Slice(wordIndex - 1);
-            return sourceWords.WithCapturedPrefix(wordIndex, CaptureLiteralWords(fields, fieldIndex, first));
+            return sourceWords.WithCapturedPrefix(wordIndex, CaptureLiteralWords(remaining, first));
         }
     }
 
