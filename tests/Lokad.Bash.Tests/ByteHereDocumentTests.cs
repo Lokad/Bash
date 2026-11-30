@@ -597,6 +597,44 @@ public sealed class ByteHereDocumentTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData(false, "unset guard", "\"${missing:-M${missing:-${val\\\nue}}N}\"", "LMVNR\n|0")]
+    [InlineData(true, "unset guard", "\"${missing:-M${missing:-${val\\\nue}}N}\"", "LMVNR\n|0")]
+    [InlineData(false, "unset guard", "${missing:-M${missing:-${cells[n+=1]}}N}", "LMoneNR\n|1")]
+    [InlineData(true, "unset guard", "${missing:-M${missing:-${cells[n+=1]}}N}", "LMoneNR\n|1")]
+    [InlineData(false, "guard=kept", "${missing:-M${missing:-${cells[n+=1]}}N}", "LkeptR\n|0")]
+    [InlineData(true, "guard=kept", "${missing:-M${missing:-${cells[n+=1]}}N}", "LkeptR\n|0")]
+    [InlineData(false, "unset guard", "${missing:-M${missing:-$(printf sub)}N}${missing:-S}${missing:-$(printf sub)}", "LMsubNSsubR\n|0")]
+    [InlineData(true, "unset guard", "${missing:-M${missing:-$(printf sub)}N}${missing:-S}${missing:-$(printf sub)}", "LMsubNSsubR\n|0")]
+    public async Task NestedHereDocumentBraceReadsPreserveProjectionAndReachedEffects(
+        bool prepared, string setup, string operand, string expected)
+    {
+        var source = $$"""
+            {{setup}}
+            value=V
+            n=0
+            cells=([1]=one [2]=two)
+            IFS=:
+            read -r -d '' <<END
+            L${guard:-{{operand}}}R
+            END
+            printf '%s|%s' "$REPLY" "$n"
+            """;
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     public static IEnumerable<object[]> MalformedSubstitutions()
     {
         foreach (var body in new[] { "${v", "$(printf sub", "`printf sub", "\\`printf sub`", "\\\\\\`printf sub`", "$((1+2)", "$(if)" })

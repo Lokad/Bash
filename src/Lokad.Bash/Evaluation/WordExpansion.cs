@@ -41,7 +41,8 @@ internal static partial class WordExpansion
             ImplicitEmptyPolicy.Preserve, scope.Effects.CancellationToken);
         await ExpandSegmentAsync(source, syntax: null, scope, builder, allowWordSplitting: false,
             globQuoted: true, ExpansionQuoteContext.HereDocument, new WordPosition(0, 0),
-            assignment: null, originalWord: null, SegmentReader.TracePrefix, inheritAssignmentTildes: false).ConfigureAwait(false);
+            assignment: null, originalWord: null, SegmentReader.TracePrefix, inheritAssignmentTildes: false,
+            hereDocumentParameters: null).ConfigureAwait(false);
         return scope.CanExpand ? ExpandedWord.JoinValuesWithSpaces(builder.Build(), scope.Effects.Memory) : source.ToValue();
     }
 
@@ -547,7 +548,7 @@ internal static partial class WordExpansion
             {
                 var next = await ExpandSegmentAsync(source.Source, source, scope, builder, allowWordSplitting, globQuoted: false,
                         ExpansionQuoteContext.Unquoted, position, assignment, word, SegmentReader.Word,
-                        inheritAssignmentTildes)
+                        inheritAssignmentTildes, hereDocumentParameters: null)
                     .ConfigureAwait(false);
                 if (next is { } selected)
                 {
@@ -727,7 +728,7 @@ internal static partial class WordExpansion
                         globQuoted: true,
                         ExpansionQuoteContext.DoubleQuoted, new WordPosition(0, 0), assignment: null,
                         originalWord: quoted.HasExpandedParameterQuoteSyntax || quoted.ExtendedQuotesDisabled ? word : null,
-                        SegmentReader.Word, inheritAssignmentTildes: false)
+                        SegmentReader.Word, inheritAssignmentTildes: false, hereDocumentParameters: null)
                     .ConfigureAwait(false);
                 break;
             case WordPartKind.CommandSubstitution:
@@ -749,15 +750,21 @@ internal static partial class WordExpansion
                     .ConfigureAwait(false);
                 break;
             case WordPartKind.HereDocument:
+            {
+                var document = (SourceWordPart)part;
+                using var parameters = new HereDocumentParameterReads(document.Source, scope.Effects.Memory.Budget);
                 await ExpandSegmentAsync(
-                        (SourceWordPart)part,
+                        document.Source,
+                        document,
                         scope with { ExpansionOrigin = LegacySubstitutionOrigin.HereDocument },
                         builder,
                         allowWordSplitting: false,
                         globQuoted: true,
-                        quoteContext: ExpansionQuoteContext.HereDocument)
+                        ExpansionQuoteContext.HereDocument, new WordPosition(0, 0), assignment: null,
+                        originalWord: null, SegmentReader.Word, inheritAssignmentTildes: false, parameters)
                     .ConfigureAwait(false);
                 break;
+            }
             case WordPartKind.SingleQuoted:
             case WordPartKind.Escaped:
                 var literal = ((LiteralWordPart)part).Value;
@@ -1007,12 +1014,6 @@ internal static partial class WordExpansion
         return scope.Variables.TryGetExpansionValue(sign == (byte)'-' ? "OLDPWD" : "HOME", out expanded);
     }
 
-    private static Task ExpandSegmentAsync(
-        SourceWordPart part, ScopedEvaluation scope, ExpandedWordBuilder output,
-        bool allowWordSplitting, bool globQuoted, ExpansionQuoteContext quoteContext) =>
-        ExpandSegmentAsync(part.Source, part, scope, output, allowWordSplitting, globQuoted, quoteContext,
-            new WordPosition(0, 0), null, null, SegmentReader.Word, inheritAssignmentTildes: false);
-
     private static async Task<WordPosition?> ExpandSegmentAsync(
         ShellSource content,
         SourceWordPart? syntax,
@@ -1025,7 +1026,8 @@ internal static partial class WordExpansion
         AssignmentTildes? assignment,
         Word? originalWord,
         SegmentReader reader,
-        bool inheritAssignmentTildes)
+        bool inheritAssignmentTildes,
+        HereDocumentParameterReads? hereDocumentParameters)
     {
         var length = content.Length;
         var inHereDocumentOperand = reader == SegmentReader.HereDocumentOperand;
@@ -1600,6 +1602,7 @@ internal static partial class WordExpansion
         ShellScanContext CreateHereDocumentScanContext() => new()
         {
             SyntaxMemory = scope.Effects.Memory.Workspace,
+            HereDocumentParameters = hereDocumentParameters,
             LegacyOrigin = LegacySubstitutionOrigin.HereDocument,
             ExtendedQuotesDisabled = ExpansionDisablesExtendedQuotes(scope, extendedQuotesDisabledAtRead: false),
             ReadHereDocumentArithmeticDelimiters = true
@@ -1832,7 +1835,8 @@ internal static partial class WordExpansion
         }
         await ExpandSegmentAsync(expression, syntax: null, scope with { InTraceOperand = scope.InTracePrefix }, builder,
             allowWordSplitting: false, globQuoted: true, ExpansionQuoteContext.HereDocument, new WordPosition(0, 0),
-            assignment: null, originalWord: null, SegmentReader.HereDocumentOperand, inheritAssignmentTildes: false)
+            assignment: null, originalWord: null, SegmentReader.HereDocumentOperand, inheritAssignmentTildes: false,
+            scanContext.HereDocumentParameters)
             .ConfigureAwait(false);
 
         static ShellSource RemoveQuotes(ShellSource source, ShellScanContext scanned, ScopedEvaluation scope)

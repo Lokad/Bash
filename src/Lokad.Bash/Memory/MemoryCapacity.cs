@@ -163,13 +163,23 @@ public sealed class MemoryCapacity : IDisposable
     internal void PrepareDictionaryCapacity<TKey, TValue>(Dictionary<TKey, TValue> dictionary, long bytesPerEntry)
         where TKey : notnull
     {
+        if (!TryPrepareDictionaryCapacity(dictionary, bytesPerEntry))
+            throw new MemoryBudgetExceededException();
+    }
+
+    internal bool TryPrepareDictionaryCapacity<TKey, TValue>(Dictionary<TKey, TValue> dictionary, long bytesPerEntry)
+        where TKey : notnull
+    {
         var previous = dictionary.EnsureCapacity(0);
         if (dictionary.Count < previous)
-            return;
+            return true;
 
-        var (target, replacement) = AdmitIndexGrowth(previous, bytesPerEntry);
+        var (target, replacement) = IndexGrowth(previous, bytesPerEntry);
+        if (!TryResize(checked(Bytes + replacement)))
+            return false;
         var capacity = dictionary.EnsureCapacity(target);
         FinishIndexGrowth(previous, capacity, replacement, bytesPerEntry);
+        return true;
     }
 
     /// <summary>Admits replacement backing before adding a missing item to a full set.</summary>
@@ -179,17 +189,17 @@ public sealed class MemoryCapacity : IDisposable
         if (set.Count < previous || set.Contains(item))
             return;
 
-        var (target, replacement) = AdmitIndexGrowth(previous, bytesPerEntry);
+        var (target, replacement) = IndexGrowth(previous, bytesPerEntry);
+        Grow(replacement);
         var capacity = set.EnsureCapacity(target);
         FinishIndexGrowth(previous, capacity, replacement, bytesPerEntry);
     }
 
-    private (int Target, long Replacement) AdmitIndexGrowth(int previous, long bytesPerEntry)
+    private static (int Target, long Replacement) IndexGrowth(int previous, long bytesPerEntry)
     {
         var target = (int)Math.Min(int.MaxValue, Math.Max(3L, 2L * previous));
         // Account for prime rounding and the previous index until EnsureCapacity returns.
         var replacement = IndexBackingBytes(2L * target + 1, bytesPerEntry);
-        Grow(replacement);
         return (target, replacement);
     }
 

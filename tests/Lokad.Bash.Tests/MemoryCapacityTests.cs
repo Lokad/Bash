@@ -108,6 +108,32 @@ public sealed class MemoryCapacityTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Fact]
+    public void RefusedDictionaryGrowthKeepsItsEntriesAndAllowance()
+    {
+        var governor = new MemoryGovernor(600);
+        using var owner = governor.CreateScope();
+        using var capacity = new MemoryCapacity(owner, 0);
+        var dictionary = new Dictionary<int, int>();
+        Assert.True(capacity.TryPrepareDictionaryCapacity(dictionary, bytesPerEntry: 32));
+        var entries = dictionary.EnsureCapacity(0);
+        for (var index = 0; index < entries; index++)
+            dictionary.Add(index, index + 1);
+        var used = capacity.Bytes;
+        var reserved = governor.ReservedBytes;
+
+        Assert.False(capacity.TryPrepareDictionaryCapacity(dictionary, bytesPerEntry: 32));
+        Assert.Throws<MemoryBudgetExceededException>(() => capacity.PrepareDictionaryCapacity(dictionary, bytesPerEntry: 32));
+        Assert.Equal(entries, dictionary.EnsureCapacity(0));
+        Assert.Equal(entries, dictionary.Count);
+        for (var index = 0; index < entries; index++)
+            Assert.Equal(index + 1, dictionary[index]);
+        Assert.Equal(used, capacity.Bytes);
+        Assert.Equal(reserved, governor.ReservedBytes);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Theory]
     [InlineData(0L, 128 * 1024L)]
     [InlineData(172L, 128 * 1024L)]

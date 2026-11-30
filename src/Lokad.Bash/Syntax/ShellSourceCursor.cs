@@ -1019,6 +1019,7 @@ internal sealed class ShellScanContext
 
     /// <summary>One reached command unit's coarse syntax and payload allowance; null denotes caller-owned parsing.</summary>
     internal MemoryCapacity? SyntaxMemory { get; set; }
+    internal HereDocumentParameterReads? HereDocumentParameters { get; init; }
     internal bool ReadEmptyCommandUnit { get; set; }
     internal bool ExtendedQuotesDisabled { get; set; }
     internal bool RetainAuthoredReader { get; init; }
@@ -1427,6 +1428,15 @@ internal sealed class ShellScanContext
 
     private void RecordLookaheadDepth(int expansion, int command) => _lookaheadPeak =
         new ScanDepth(Math.Max(_lookaheadPeak.Expansion, expansion), Math.Max(_lookaheadPeak.Command, command));
+
+    internal bool TryReuseExpansionDepth(int requiredDepth)
+    {
+        var depth = _nestedExpansionDepth + requiredDepth;
+        if (depth > ShellSourceCursor.MaximumNestedExpansionDepth || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            return false;
+        RecordLookaheadDepth(depth, _commandDepth);
+        return true;
+    }
 
     internal bool ParsingLimitExceeded { get; private set; }
 

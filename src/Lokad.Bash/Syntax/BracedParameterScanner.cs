@@ -220,6 +220,15 @@ internal static class BracedParameterScanner
         hasLateSubscript = false;
         if (!HasPrefix(text, startIndex))
             return BracedParameterScanStatus.NotBraced;
+        var reads = phase != ScanPhase.Lexical && quotes == LexicalQuotes.Preserve && !trackRenderedLines
+            && !edits.ProjectNameArithmetic && context.HereDocumentReadAhead == null ? context.HereDocumentParameters : null;
+        if (reads != null && reads.TryGet(text, startIndex, out var known) && context.TryReuseExpansionDepth(known.Depth))
+        {
+            endIndex = startIndex + known.Length - 1;
+            if (capturePayload)
+                payload = text.Slice(startIndex + 2, known.Length - 3);
+            return BracedParameterScanStatus.Found;
+        }
         if (!context.TryEnter())
             return BracedParameterScanStatus.InvalidNestedSyntax;
 
@@ -233,6 +242,8 @@ internal static class BracedParameterScanner
             var cursor = new ShellSourceCursor(text, nameEnd, context);
             var openingBracket = nameEnd > nameStart && nameEnd < text.Length
                 && text[nameEnd] == (byte)'[' ? nameEnd : -1;
+            var reusableDepth = reads != null && payloadStart == startIndex + 2 && openingBracket < 0
+                && !text.AsSpan(payloadStart, nameEnd - payloadStart).Contains((byte)'\\') ? 1 : 0;
             var selectorDepth = 0;
             var selectorEnd = -1;
             var selectorDocuments = SubscriptDocumentReads.None;
@@ -255,7 +266,10 @@ internal static class BracedParameterScanner
             while (!cursor.IsAtEnd)
             {
                 if (cursor.TrySkipReadAheadBodies())
+                {
+                    reusableDepth = 0;
                     continue;
+                }
                 if (phase == ScanPhase.Lexical && cursor.TryConsumeShellIdentity())
                 {
                     var second = cursor.Position - 1;
@@ -285,7 +299,10 @@ internal static class BracedParameterScanner
                         edits.OmitLocalePrefix(context, literalStart, contentStart - 1);
                 }
                 if (cursor.TryConsumeQuoteOrEscape(quotes != LexicalQuotes.RuntimeDoubleQuoted || quotePattern || selectorDepth != 0))
+                {
+                    reusableDepth = 0;
                     continue;
+                }
 
                 var nestedStart = cursor.Position;
                 var previousFailure = context.SubstitutionFailure;
@@ -294,6 +311,9 @@ internal static class BracedParameterScanner
                     selectorDepth == 0 ? quotes : LexicalQuotes.Preserve, ref edits, ref delimiters);
                 if (nestedResult is ShellNestedExpansionScan.Complete nested)
                 {
+                    if (reusableDepth != 0 && reads != null)
+                        reusableDepth = nested.Kind == ShellNestedExpansionKind.Parameter && reads.TryGet(text, nestedStart, out var child)
+                            ? Math.Max(reusableDepth, child.Depth + 1) : 0;
                     if (nestedStart == identityOpener && nested.Kind == ShellNestedExpansionKind.Parameter)
                         consumedIdentityBrace = nestedStart;
                     containsCommandSubstitution |= nested.ContainsCommandSubstitution;
@@ -427,7 +447,15 @@ internal static class BracedParameterScanner
                             selectorDelimiters.Ranges);
                     if (selectorDepth != 0)
                         subscriptFailure = lengthForm ? ParameterSubscriptFailure.Length : ParameterSubscriptFailure.Direct;
-                    if (capturePayload)
+                    if (reusableDepth != 0 && reads != null)
+                    {
+                        // The scan found only original payload bytes and reusable nested parameters.
+                        if (phase == ScanPhase.Operand)
+                            reads.Remember(text, startIndex, endIndex + 1 - startIndex, reusableDepth);
+                        if (capturePayload)
+                            payload = text.Slice(payloadStart, endIndex - payloadStart);
+                    }
+                    else if (capturePayload)
                         payload = edits.BuildPayload(context, text, payloadStart, endIndex, ref renderedLineAdjustment);
                     return BracedParameterScanStatus.Found;
                 }
@@ -739,6 +767,36 @@ internal static class BracedParameterScanner
         while (index < text.Length && VariableNames.IsNamePart((char)text[index]));
         return index;
     }
+}
+
+/// <summary>Owns reusable, projection-free parameter extents for one expanded here-document.</summary>
+internal sealed class HereDocumentParameterReads(ShellSource source, IMemoryBudget budget) : IDisposable
+{
+    private readonly MemoryCapacity _memory = new(budget, 0);
+    private Dictionary<int, Extent>? _extents;
+
+    internal readonly record struct Extent(int Length, int Depth);
+
+    internal bool TryGet(ShellSource view, int start, out Extent extent)
+    {
+        if (_extents is { Count: > 0 } extents && source.TryGetViewOffset(view, out var offset)
+            && extents.TryGetValue(offset + start, out extent) && extent.Length <= view.Length - start)
+            return true;
+        extent = default;
+        return false;
+    }
+
+    internal void Remember(ShellSource view, int start, int length, int depth)
+    {
+        if (!source.TryGetViewOffset(view, out var offset))
+            return;
+        var extents = _extents ??= [];
+        var key = offset + start;
+        if (!extents.ContainsKey(key) && _memory.TryPrepareDictionaryCapacity(extents, bytesPerEntry: 32))
+            extents.Add(key, new Extent(length, depth));
+    }
+
+    public void Dispose() => _memory.Dispose();
 }
 
 /// <summary>The narrowed diagnostic operand or the outer parameter failure after a rejected selector.</summary>
