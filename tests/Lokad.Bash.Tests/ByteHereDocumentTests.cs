@@ -501,6 +501,36 @@ public sealed class ByteHereDocumentTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NestedHereDocumentOperandsJoinWithinTheBodyAllowance(bool prepared)
+    {
+        const int depth = 24;
+        var operand = string.Concat(Enumerable.Repeat("${missing:-word ", depth)) + "$@" + new string('}', depth);
+        var source = $$"""
+            set -- left right
+            IFS=$'\001'
+            cat <<END
+            {{operand}}
+            END
+            """;
+        var expected = string.Concat(Enumerable.Repeat(" w o r d  ", depth)) + " l e f t\u007f r i g h t \n";
+        var governor = new MemoryGovernor(160 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     public static IEnumerable<object[]> MalformedSubstitutions()
     {
         foreach (var body in new[] { "${v", "$(printf sub", "`printf sub", "\\`printf sub`", "\\\\\\`printf sub`", "$((1+2)", "$(if)" })
