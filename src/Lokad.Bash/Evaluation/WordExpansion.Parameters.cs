@@ -492,8 +492,13 @@ internal static partial class WordExpansion
         {
             if (quoteContext == ExpansionQuoteContext.HereDocument)
             {
+                ExpandedWordBuilder.HereDocumentOperand? boundary =
+                    scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument && !output.IsParameterOperand
+                    ? output.BeginHereDocumentOperand() : null;
                 await ExpandHereDocumentOperandAsync(parsed.Word, scanContext, scope, output)
                     .ConfigureAwait(false);
+                if (boundary is { } selected && scope.CanExpand)
+                    output.EndHereDocumentOperand(selected);
                 return;
             }
 

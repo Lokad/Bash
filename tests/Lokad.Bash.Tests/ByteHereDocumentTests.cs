@@ -183,37 +183,48 @@ public sealed class ByteHereDocumentTests
     }
 
     [Theory]
-    [InlineData("one '' two", "\\001", "P", "204C206F206E2065202020742077206F2052200A")]
-    [InlineData("one '' two", "\\177", "E", "4C6F6E6520202074776F520A")]
-    [InlineData("one '' two", ":", "E", "4C6F6E65202074776F520A")]
-    [InlineData("''", "\\177", "E", "4C520A")]
-    [InlineData("", "\\001", "P", "204C2052200A")]
-    [InlineData("$'a\\377b' $'c\\177d'", "\\001", "E", "204C206120FF20622020637F20642052200A")]
-    public async Task IndirectPositionalTransformsSelectFieldsInTheWholeHereDocument(
-        string positionals, string separator, string transform, string expectedHex)
+    [InlineData("one '' two", "\\001", "L${!ref@P}R", "204C206F206E2065202020742077206F2052200A")]
+    [InlineData("one '' two", "\\177", "L${!ref@E}R", "4C6F6E6520202074776F520A")]
+    [InlineData("one '' two", ":", "L${!ref@E}R", "4C6F6E65202074776F520A")]
+    [InlineData("''", "\\177", "L${!ref@E}R", "4C520A")]
+    [InlineData("", "\\001", "L${!ref@P}R", "204C2052200A")]
+    [InlineData("$'a\\377b' $'c\\177d'", "\\001", "L${!ref@E}R", "204C206120FF20622020637F20642052200A")]
+    [InlineData("one '' two", "\\001\\177", "L${missing:-${!ref@P}}R", "204C20206F206E206520202020742077206F2052200A")]
+    [InlineData("one '' two", "\\001\\177", "L${missing:-M${other:-${!ref@P}}N}R",
+        "204C20204D2020206F206E206520202020742077206F204E2052200A")]
+    [InlineData("$'a\\001b' $'c\\177d'", "\\001", "L${present:+M${!ref@E}N}R", "204C204D20617F7F20622020637F2064204E2052200A")]
+    [InlineData("", "\\001\\177", "L${missing:-M${!ref@E}N}R", "204C20204D204E2052200A")]
+    [InlineData("one '' two", "\\001\\177", "L${missing:+${!ref@P}}R", "4C520A")]
+    public async Task IndirectPositionalTransformsSelectFieldsAtReachedHereDocumentBoundaries(
+        string positionals, string separator, string body, string expectedHex)
     {
         var source = $$"""
             shopt -u promptvars
             set -- {{positionals}}
             ref='@'
+            present=on
             IFS=$'{{separator}}'
             cat <<END
-            L${!ref@{{transform}}}R
+            {{body}}
             END
             """;
 
         foreach (var prepared in new[] { false, true })
         {
             using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            await using var host = new TestHost();
+            var governor = new MemoryGovernor(1024 * 1024);
+            using var owner = governor.CreateScope();
+            await using var host = new TestHost { MemoryBudget = owner };
             var result = prepared
-                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, cancellation.Token)
+                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, cancellation.Token)
                 : await host.RunAsync(source, cancellation.Token);
 
             Assert.Equal(0, result.ExitCode);
             Assert.Equal(Convert.FromHexString(expectedHex), host.StandardOutput.Content.ToArray());
             Assert.Empty(host.StandardError.Content.ToArray());
             Assert.Equal(0, host.OpenFileCount);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
         }
     }
 
