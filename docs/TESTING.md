@@ -81,7 +81,10 @@ admission before requesting a host pipe; both paths assert immediate refunds.
 
 `EndToEndHarness.RunScriptAsync` prepares the complete script before execution.
 Use `TestHost.RunAsync` for public command-unit behavior and its earlier effects
-before later syntax failure. The mock `cat` resolves byte-validated text paths
+before later syntax failure. `BothExecutionModes` gives each path a separate
+test result when they share a fixture and its assertions.
+
+The mock `cat` resolves byte-validated text paths
 against the invocation directory. Ordinary mock files support truncate, append and
 read/write handles with shared file content and per-handle positions. Writes are
 visible before close; captured read snapshots retain their original bytes. Fixture
