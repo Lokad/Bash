@@ -19,7 +19,6 @@ public sealed partial class Evaluation
     private async Task<EvaluationResult> EvaluateConditionalCommandAsync(
         ConditionalCommand command, ScopedEvaluation scope, bool negated)
     {
-        PreparePipelineStatusStorage(1);
         var status = 1;
         if (command.Condition is not (ConditionalExpression.Logical or ConditionalExpression.Negated))
         {

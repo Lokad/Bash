@@ -19,12 +19,14 @@ public sealed partial class Evaluation
         ICommand command,
         ScopedEvaluation scope,
         bool negated) =>
-        EvaluateCommandAsync(command, scope, negated, authoredReader: null, readerUnit: -1, renderedReader: null);
+        EvaluateCommandAsync(command, scope, negated, deferExpressionStatus: false,
+            authoredReader: null, readerUnit: -1, renderedReader: null);
 
     private async Task<EvaluationResult> EvaluateCommandAsync(
         ICommand command,
         ScopedEvaluation scope,
         bool negated,
+        bool deferExpressionStatus,
         ParsedScript.AuthoredReader? authoredReader,
         int readerUnit,
         ParsedScript? renderedReader)
@@ -85,7 +87,12 @@ public sealed partial class Evaluation
             // if command execution returns normally to the caller.
             if (command is ArithmeticCommand or ConditionalCommand && result.Flow == FlowControlKind.None
                 && !ShouldExitForFailure(result))
-                scope.Variables.SetPipelineStatuses([result.ExitCode], scope.Context, _cancellationToken);
+            {
+                if (deferExpressionStatus)
+                    result = result with { PendingExpressionStatus = true };
+                else
+                    scope.Variables.SetPipelineStatuses([result.ExitCode], scope.Context, _cancellationToken);
+            }
         }
         catch (MemoryBudgetExceededException)
         {
@@ -242,7 +249,8 @@ public sealed partial class Evaluation
                     return await EvaluatePipelineAsync(pipelineCommand, scope, negated).ConfigureAwait(false);
                 case ArithmeticCommand arithmeticCommand:
                     _state.PreparationDiagnosticName = ArithmeticDiagnosticName;
-                    PreparePipelineStatusStorage(1);
+                    if (!deferExpressionStatus)
+                        PreparePipelineStatusStorage(1);
                     var arithmeticScope = scope with { AssignsCaptureArithmetic = true };
                     var arithmeticResult = await EvaluateArithmeticCommandOperandAsync(arithmeticCommand.Syntax, arithmeticScope, loopClause: false)
                         .ConfigureAwait(false);
@@ -251,6 +259,8 @@ public sealed partial class Evaluation
                         EvaluationResult.FromExitCode(arithmeticStatus), negated);
                 case ConditionalCommand conditionalCommand:
                     _state.PreparationDiagnosticName = ConditionalDiagnosticName;
+                    if (!deferExpressionStatus)
+                        PreparePipelineStatusStorage(1);
                     return await EvaluateConditionalCommandAsync(conditionalCommand, scope, negated).ConfigureAwait(false);
                 case CaseCommand caseCommand:
                     return await EvaluateCaseAsync(caseCommand, scope, negated).ConfigureAwait(false);
@@ -359,7 +369,8 @@ public sealed partial class Evaluation
                         }
                         var currentScope = step.ErrexitIgnored
                             ? unitScope with { Context = unitScope.Context.WithErrexitIgnored() } : unitScope;
-                        result = await EvaluateCommandAsync(step.Command, currentScope, negated: false, unitReader,
+                        result = await EvaluateCommandAsync(step.Command, currentScope, negated: false,
+                            deferExpressionStatus: false, unitReader,
                             unitReader != null ? nextReaderUnit++ : -1, renderedReader: null).ConfigureAwait(false);
                         if (result.Flow != FlowControlKind.None)
                         {

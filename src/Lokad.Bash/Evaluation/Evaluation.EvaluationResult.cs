@@ -71,6 +71,9 @@ public partial class Evaluation
         /// <summary>EXIT still needs the loaded reader's binding policy. Without a saved redirection, the outer reader runs it.</summary>
         public bool DefersLoadedErrexit { get; private init; }
 
+        /// <summary>A completed expression leaves singleton status publication to its redirecting command.</summary>
+        public bool PendingExpressionStatus { get; init; }
+
         private ExitCause Cause { get; init; }
         private int RejectedCommandLine { get; init; }
 

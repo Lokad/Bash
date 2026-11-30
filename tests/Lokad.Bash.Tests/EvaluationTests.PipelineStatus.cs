@@ -169,6 +169,78 @@ public partial class EvaluationTests
     }
 
     [Theory]
+    [InlineData("! ((1)) <input", "1|1")]
+    [InlineData("! ((0)) <input", "0|0")]
+    [InlineData("! [[ -n yes ]] <input", "1|1")]
+    [InlineData("! [[ -n '' ]] <input", "0|0")]
+    [InlineData("! { ((1)); } <input", "1|0")]
+    [InlineData("! : | [[ -n yes ]] <input", "1|0 0")]
+    public async Task RedirectedExpressionPublishesTheStatusOfItsOwnCommand(string command, string expected)
+    {
+        var script = command + "\nprintf '%s|%s' \"$?\" \"${PIPESTATUS[*]}\"\n";
+        foreach (var prepared in new[] { false, true })
+        {
+            await using var host = new TestHost();
+            host.AddFile("/input", "data");
+            var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+            Assert.Equal(0, exitCode);
+            Assert.Equal(expected, host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.TextContent);
+            Assert.Equal(0, host.OpenFileCount);
+        }
+    }
+
+    [Fact]
+    public async Task RedirectedExpressionStatusStaysAdmittedThroughPendingClose()
+    {
+        var state = new Eval(Parser.Parse("! ((value+=1)) >/out"));
+        var governor = new MemoryGovernor(128 * 1024);
+        using var owner = governor.CreateScope();
+        state.Memory.Budget = owner;
+        var descriptor = new FileDescriptor(17);
+        var open = Assert.IsType<OpenFileOperation>(await NextStepAsync(state));
+        open.SetResult(FileOpenResult.Opened(descriptor, readSize: null));
+
+        var close = Assert.IsType<CloseDescriptorOperation>(await NextStepAsync(state));
+        Assert.Equal(descriptor, close.Descriptor);
+        Assert.Equal(ShellValue.FromText("1"), state.Variables["value"]);
+        Assert.False(state.IndexedArrays.ContainsKey("PIPESTATUS"));
+        state.Memory.ReleaseUnusedCapacity();
+        using (governor.Reserve(governor.LimitBytes - governor.ReservedBytes))
+        {
+            close.SetResult(null);
+            Assert.Null(await NextStepAsync(state));
+        }
+
+        Assert.Equal(1, state.LastExitCode);
+        Assert.Equal(ShellValue.FromText("1"), Assert.Single(state.IndexedArrays["PIPESTATUS"]));
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task RedirectedExpressionPublishesTheHostCloseFailure()
+    {
+        var state = new Eval(Parser.Parse("[[ -n yes ]] >/out"));
+        var descriptor = new FileDescriptor(17);
+        var open = Assert.IsType<OpenFileOperation>(await NextStepAsync(state));
+        open.SetResult(FileOpenResult.Opened(descriptor, readSize: null));
+
+        var close = Assert.IsType<CloseDescriptorOperation>(await NextStepAsync(state));
+        Assert.Equal(descriptor, close.Descriptor);
+        close.SetResult(new OperationError("publication failed\n"));
+
+        var diagnostic = await NextWriteAsync(state);
+        Assert.Equal("shell: publication failed\n", Text(diagnostic.Content));
+        diagnostic.SetResult(DescriptorWriteResult.Open);
+        Assert.Null(await NextStepAsync(state));
+        Assert.Equal(1, state.LastExitCode);
+        Assert.Equal(ShellValue.FromText("1"), Assert.Single(state.IndexedArrays["PIPESTATUS"]));
+    }
+
+    [Theory]
     [InlineData("((0))", "<1|0>")]
     [InlineData("[[ x == y ]]", "<1|0>")]
     [InlineData("PIPESTATUS=manual false", "<1|0>")]

@@ -494,7 +494,11 @@ checking cancellation. Declaration-only indexed status entries remain hidden
 until an explicit assignment exposes the array. Simple commands and pipelines
 publish before negation.
 Arithmetic and conditional commands publish the final status when they return
-normally, while most other compound forms keep the last command's metadata.
+normally. A redirected expression admits its status storage after opening the
+redirections and publishes after closing them and applying negation. A direct
+pipeline stage publishes its expression status before its EXIT action, which
+still uses the reached descriptors. Most other compound forms keep the last
+command's metadata.
 Ordinary builtins with a temporary `PIPESTATUS` assignment keep the caller's
 metadata. Functions, eval, source, unset, read and mapfile can publish after
 restoring the caller's scope.

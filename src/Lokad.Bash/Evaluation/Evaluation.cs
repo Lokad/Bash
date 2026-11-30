@@ -750,7 +750,7 @@ public sealed partial class Evaluation : IFileTester
             CheckCancellation();
             if (command is not ScriptCommand && ReadsNumberedCommandUnits && !_state.NoExecEnabled)
                 _state.CommandNumber++;
-            var result = await EvaluateCommandAsync(command, scope, negated: false, authoredReader,
+            var result = await EvaluateCommandAsync(command, scope, negated: false, deferExpressionStatus: false, authoredReader,
                 readerUnit: command is ListCommand ? -1 : 0,
                 renderedReader: CaptureUsesRenderedReader && authoredReader == null && command is ListCommand
                     && (script.ExtendedQuotesDisabled || script.RenderedLineBreaks != 0) ? script : null)
@@ -812,6 +812,8 @@ public sealed partial class Evaluation : IFileTester
         if (redirectedCommand.Body is SubshellCommand subshell)
             return await EvaluateSubshellAsync(subshell, scope, negated, redirectedCommand.Redirections).ConfigureAwait(false);
         var stageEntry = IsPipelineStageCommand(redirectedCommand);
+        // A direct pipeline stage exposes the body's status to EXIT before retiring its redirections.
+        var deferExpressionStatus = !stageEntry && redirectedCommand.Body is ArithmeticCommand or ConditionalCommand;
         var redirectionScope = await OpenRedirectionScopeAsync(redirectedCommand.Redirections, HereDocumentRedirectionScope(scope),
             RedirectionPersistence.AllocationsAndMoves, RedirectionLifetime.Command, RedirectionOrigin.Command,
             reportMoveRestorationFailure: !stageEntry)
@@ -832,7 +834,10 @@ public sealed partial class Evaluation : IFileTester
             {
                 if (stageEntry)
                     scope = scope with { PipelineExitReader = scope.PipelineExitReader with { RedirectionDepth = _state.RedirectionDepth } };
-                result = await EvaluateCommandAsync(redirectedCommand.Body, scope, negated: false).ConfigureAwait(false);
+                if (deferExpressionStatus)
+                    PreparePipelineStatusStorage(1);
+                result = await EvaluateCommandAsync(redirectedCommand.Body, scope, negated: false, deferExpressionStatus,
+                    authoredReader: null, readerUnit: -1, renderedReader: null).ConfigureAwait(false);
                 if (stageEntry && result.Flow is FlowControlKind.None or FlowControlKind.Return)
                     result = await RunExitTrapAsync(scope, result).ConfigureAwait(false);
             }
@@ -847,7 +852,13 @@ public sealed partial class Evaluation : IFileTester
             closeError = await redirectionScope.CloseAsync(scopeFailure != null || result.ExitCode != 0).ConfigureAwait(false);
         }
         result = await ApplyCloseErrorAsync(result, closeError).ConfigureAwait(false);
-        return ApplyNegation(result, negated && !redirectionFailed);
+        result = ApplyNegation(result, negated && !redirectionFailed);
+        if (result.PendingExpressionStatus)
+        {
+            scope.Variables.SetPipelineStatuses([result.ExitCode], scope.Context, _cancellationToken);
+            result = result with { PendingExpressionStatus = false };
+        }
+        return result;
 
         ScopedEvaluation HereDocumentRedirectionScope(ScopedEvaluation commandScope)
         {
