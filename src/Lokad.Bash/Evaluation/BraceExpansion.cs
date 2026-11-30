@@ -62,7 +62,7 @@ internal static class BraceExpansion
     }
 
     private readonly record struct Continuation(FragmentRange Range, int Next);
-    private readonly record struct Fragment(ShellSource Source, WordPart? Opaque, bool GeneratedPunctuation);
+    private readonly record struct Fragment(ShellSource Source, WordPart? Opaque, bool GeneratedPunctuation, int QuotedPart);
     // Counts mark the shared prefix and suffix links to restore before taking a sibling.
     private readonly record struct Choice(Brace Brace, int Suffix, int FragmentCount, int ContinuationCount, int NextIndex);
 
@@ -169,11 +169,17 @@ internal static class BraceExpansion
     internal static IReadOnlyList<Word>? ExpandAlternatives(Word word, EvaluationMemory memory, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!word.Parts.Any(static part => part is SourceWordPart { Kind: WordPartKind.Unquoted } source
+        if (!word.Parts.Any(static part => part is SourceWordPart source && CanScan(source)
             && source.Source.AsSpan().Contains((byte)'{')))
             return null;
+        return ExpandAlternatives(word, memory, cancellationToken, rereadWord: false);
+    }
+
+    private static IReadOnlyList<Word>? ExpandAlternatives(Word word, EvaluationMemory memory,
+        CancellationToken cancellationToken, bool rereadWord)
+    {
         using var scratch = new MemoryCapacity(memory.Budget, 0);
-        var braces = Scan(word.Parts, scratch, cancellationToken);
+        var braces = Scan(word.Parts, scratch, cancellationToken, keepLiteralGroups: false, renderedQuotes: rereadWord);
         if (braces.Count == 0)
             return null;
 
@@ -214,6 +220,18 @@ internal static class BraceExpansion
             return null;
 
         var wholeWord = new FragmentRange(new(new(0, 0), 0), new(new(word.Parts.Count, 0), braces.Count));
+        if (!rereadWord && word.Parts.Any(static part => part.Kind == WordPartKind.DoubleQuoted) && RequiresWordReread())
+        {
+            // A cut through an authored quote or generated escape can change later lexical parts.
+            using var spelling = new ShellScanContext { SyntaxMemory = memory.Workspace }
+                .CreateBoundedByteBuilder(0, ByteMemoryBuilder.MaxMemoryBuilderBytes - 1);
+            if (!FunctionDefinitionFormatter.TryAppendWordSource(word, spelling, memory.Budget, cancellationToken))
+                throw new ByteMemoryBuilder.LimitExceededException();
+            var source = ShellSource.FromBytes(spelling.DetachSnapshot());
+            var extendedQuotesDisabled = word.Parts.Any(static part => part is SourceWordPart { ExtendedQuotesDisabled: true });
+            var projected = new Word([new SourceWordPart(WordPartKind.Unquoted, source, memory.Workspace, extendedQuotesDisabled)]);
+            return ExpandAlternatives(projected, memory, cancellationToken, rereadWord: true);
+        }
         var total = Count(wholeWord);
         if (total >= Array.MaxLength)
             throw new ByteMemoryBuilder.LimitExceededException();
@@ -251,7 +269,7 @@ internal static class BraceExpansion
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            result.Add(Materialize(CollectionsMarshal.AsSpan(fragments), memory, cancellationToken));
+            result.Add(Materialize(CollectionsMarshal.AsSpan(fragments), word.Parts, memory, cancellationToken, rereadWord));
             if (choices.Count == 0)
                 return result;
 
@@ -272,7 +290,9 @@ internal static class BraceExpansion
 
             var values = brace.SequenceValues ??= MaterializeSequence(sequence, memory, scratch, cancellationToken);
             var value = values[index];
-            Append(value, null, sequence.IsCharacter && value[0] is (byte)'\\' or (byte)'`');
+            var part = brace.Opening.Position.Part;
+            Append(value, null, sequence.IsCharacter && value[0] is (byte)'\\' or (byte)'`',
+                word.Parts[part].Kind == WordPartKind.DoubleQuoted ? part : -1);
             return suffix;
         }
 
@@ -301,6 +321,41 @@ internal static class BraceExpansion
             return (int)count;
         }
 
+        bool RequiresWordReread()
+        {
+            for (var index = nextBrace[0]; index < braces.Count;)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var brace = braces[index];
+                index = brace.Kind == BraceKind.LiteralSequence ? brace.Closing.BraceIndex : index + 1;
+                if (brace.Kind is BraceKind.None or BraceKind.LiteralSequence)
+                    continue;
+                var opening = brace.Opening.Position.Part;
+                var closing = brace.Closing.Position.Part;
+                if (word.Parts[opening].Kind == WordPartKind.DoubleQuoted)
+                {
+                    if (opening != closing || brace.Sequence is { IsCharacter: true } sequence
+                        && (Includes(sequence, (byte)'\\') || Includes(sequence, (byte)'`')))
+                        return true;
+                }
+                else if (word.Parts[closing].Kind == WordPartKind.DoubleQuoted)
+                    return true;
+                if (brace.Commas != null)
+                    foreach (var boundary in brace.Commas)
+                        if (boundary.Position.Part != opening
+                            && word.Parts[boundary.Position.Part].Kind == WordPartKind.DoubleQuoted)
+                            return true;
+            }
+            return false;
+
+            static bool Includes(Sequence sequence, byte value)
+            {
+                var distance = (Int128)value - sequence.Start;
+                var index = distance / sequence.Step;
+                return index >= 0 && index < sequence.Count && distance % sequence.Step == 0;
+            }
+        }
+
         void AppendRange(Position start, Position end)
         {
             for (var partIndex = start.Part; partIndex < word.Parts.Count && partIndex <= end.Part; partIndex++)
@@ -314,18 +369,27 @@ internal static class BraceExpansion
                     var begin = partIndex == start.Part ? start.Offset : 0;
                     var limit = partIndex == end.Part ? end.Offset : source.Source.Length;
                     if (begin < limit)
-                        Append(source.Source.Slice(begin, limit - begin), null, generatedPunctuation: false);
+                        Append(source.Source.Slice(begin, limit - begin), null, generatedPunctuation: false,
+                            quotedPart: -1);
+                }
+                else if (part is SourceWordPart { Kind: WordPartKind.DoubleQuoted } quoted
+                    && (partIndex == start.Part && start.Offset != 0 || partIndex == end.Part))
+                {
+                    var begin = partIndex == start.Part ? start.Offset : 0;
+                    var limit = partIndex == end.Part ? end.Offset : quoted.Source.Length;
+                    if (begin < limit)
+                        Append(quoted.Source.Slice(begin, limit - begin), null, generatedPunctuation: false, partIndex);
                 }
                 else
-                    Append(default, part, generatedPunctuation: false);
+                    Append(default, part, generatedPunctuation: false, quotedPart: -1);
             }
         }
 
-        void Append(ShellSource source, WordPart? opaque, bool generatedPunctuation)
+        void Append(ShellSource source, WordPart? opaque, bool generatedPunctuation, int quotedPart)
         {
             cancellationToken.ThrowIfCancellationRequested();
             scratch.PrepareListCapacity(fragments, 1);
-            fragments.Add(new Fragment(source, opaque, generatedPunctuation));
+            fragments.Add(new Fragment(source, opaque, generatedPunctuation, quotedPart));
         }
     }
 
@@ -437,8 +501,14 @@ internal static class BraceExpansion
     private static List<Brace> Scan(IReadOnlyList<WordPart> parts, MemoryCapacity scratch, CancellationToken cancellationToken) =>
         Scan(parts, scratch, cancellationToken, keepLiteralGroups: false);
 
+    private static bool CanScan(SourceWordPart source) => source.Kind == WordPartKind.Unquoted
+        || source.Kind == WordPartKind.DoubleQuoted && source.Source.AsSpan().Contains((byte)'"');
+
     private static List<Brace> Scan(IReadOnlyList<WordPart> parts, MemoryCapacity scratch, CancellationToken cancellationToken,
-        bool keepLiteralGroups)
+        bool keepLiteralGroups) => Scan(parts, scratch, cancellationToken, keepLiteralGroups, renderedQuotes: false);
+
+    private static List<Brace> Scan(IReadOnlyList<WordPart> parts, MemoryCapacity scratch, CancellationToken cancellationToken,
+        bool keepLiteralGroups, bool renderedQuotes)
     {
         const int BraceBytes = 192;
         const int MaximumScanBytes = 4096;
@@ -452,7 +522,7 @@ internal static class BraceExpansion
             cancellationToken.ThrowIfCancellationRequested();
             var part = parts[partIndex];
             var rawOffset = 0;
-            if (part is not SourceWordPart { Kind: WordPartKind.Unquoted } unquoted)
+            if (part is not SourceWordPart wordPart || !CanScan(wordPart))
             {
                 if (open.Count != 0 && part.Kind != WordPartKind.Escaped)
                 {
@@ -462,22 +532,25 @@ internal static class BraceExpansion
                 continue;
             }
 
-            var source = unquoted.Source;
+            var source = wordPart.Source;
             var bytes = source.AsSpan();
             if (bytes.IndexOfAny("{},."u8) < 0)
                 continue;
-            var cursor = new ShellSourceCursor(source, 0, context);
+            var quotedPart = part.Kind == WordPartKind.DoubleQuoted;
+            context.ExtendedQuotesDisabled = wordPart.ExtendedQuotesDisabled;
+            var cursor = new ShellSourceCursor(source, 0, context, quotedPart ? ShellQuoteKind.Double : ShellQuoteKind.None);
+            var nextCapture = 0;
             while (!cursor.IsAtEnd)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var offset = cursor.Position;
-                if (!BraceScanMarkers.Contains(cursor.Current) && !cursor.IsQuoted)
+                if (!BraceScanMarkers.Contains(cursor.Current))
                 {
                     // Plain bytes cannot change the cursor's quote or brace state.
                     var next = offset + 1;
                     var window = bytes.Slice(next, Math.Min(bytes.Length - next, MaximumScanBytes - 1));
                     var marker = window.IndexOfAny(BraceScanMarkers);
-                    cursor = new ShellSourceCursor(source, next + (marker < 0 ? window.Length : marker), context);
+                    cursor.Skip(1 + (marker < 0 ? window.Length : marker));
                     continue;
                 }
 
@@ -485,19 +558,30 @@ internal static class BraceExpansion
                     continue;
                 if (cursor.Current is (byte)'$' or (byte)'`')
                 {
-                    if (!cursor.IsQuoted)
+                    // In double quotes the brace pass consumes only the opening delimiter of
+                    // a parameter. Inner quote pairs can expose braces before parameter lookup.
+                    if ((quotedPart || renderedQuotes || !cursor.IsQuoted)
+                        && cursor.TrySkipBraceParameterOpener(out var protectedParameter))
                     {
-                        // During brace generation, plain braces inside a parameter
-                        // expression also balance its outer delimiter.
-                        if (ShellSourceCursor.TryMatchLogicalText(bytes, offset, "${", out var after))
-                        {
+                        if (protectedParameter)
                             parameterBraces++;
-                            cursor = new ShellSourceCursor(source, after, context);
-                            continue;
-                        }
-                        if (unquoted.TryGetArithmetic(offset, out var arithmetic))
+                        continue;
+                    }
+                    if ((!cursor.IsQuoted || quotedPart) && wordPart.TryGetArithmetic(offset, out var arithmetic))
+                    {
+                        cursor.Skip(arithmetic.End + 1 - offset);
+                        continue;
+                    }
+                    if (quotedPart && wordPart.SpellingCaptures is { } captures)
+                    {
+                        var absolute = wordPart.SourceOffset + offset;
+                        while (nextCapture < captures.Count && captures[nextCapture].Offset < absolute)
+                            nextCapture++;
+                        if (nextCapture < captures.Count && captures[nextCapture] is
+                            { Syntax: CommandSubstitutionSyntax.Parsed, Offset: var captureOffset, Length: var captureLength }
+                            && captureOffset == absolute && captureLength <= source.Length - offset)
                         {
-                            cursor = new ShellSourceCursor(source, arithmetic.End + 1, context);
+                            cursor.Skip(captureLength);
                             continue;
                         }
                     }
@@ -609,21 +693,22 @@ internal static class BraceExpansion
         }
     }
 
-    private static Word Materialize(ReadOnlySpan<Fragment> fragments, EvaluationMemory memory, CancellationToken cancellationToken)
+    private static Word Materialize(ReadOnlySpan<Fragment> fragments, IReadOnlyList<WordPart> original,
+        EvaluationMemory memory, CancellationToken cancellationToken, bool rereadWord)
     {
         if (fragments.IsEmpty)
             return new Word([]);
 
         var partCount = 0;
-        var adjoiningSource = false;
+        var adjoining = -2;
         foreach (ref readonly var fragment in fragments)
         {
             cancellationToken.ThrowIfCancellationRequested();
             // Adjacent source fragments become one part. Each opaque part breaks the run.
             var isSource = fragment.Opaque == null;
-            if (!isSource || !adjoiningSource)
+            if (!isSource || adjoining != fragment.QuotedPart)
                 partCount++;
-            adjoiningSource = isSource;
+            adjoining = isSource ? fragment.QuotedPart : -2;
         }
 
         memory.Charge(MemoryCapacity.ArrayBackingBytes<WordPart>(partCount));
@@ -643,14 +728,26 @@ internal static class BraceExpansion
             // parameter, tilde, generated escape and pathname semantics.
             var source = fragments[index].Source;
             var generatedPunctuation = fragments[index].GeneratedPunctuation;
+            var quotedPart = fragments[index].QuotedPart;
             long length = source.Length;
             var end = index + 1;
-            while (end < fragments.Length && fragments[end].Opaque == null)
+            while (end < fragments.Length && fragments[end].Opaque == null && fragments[end].QuotedPart == quotedPart)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 length += fragments[end].Source.Length;
                 generatedPunctuation |= fragments[end].GeneratedPunctuation;
                 end++;
+            }
+
+            if (quotedPart >= 0)
+            {
+                var quoted = (SourceWordPart)original[quotedPart];
+                var rewritten = ReadQuotedPart(fragments[index..end], quoted, length, memory, cancellationToken);
+                memory.PrepareListCapacity(parts, rewritten.Parts.Count);
+                for (var partIndex = 0; partIndex < rewritten.Parts.Count; partIndex++)
+                    parts.Add(rewritten.Parts[partIndex]);
+                index = end;
+                continue;
             }
 
             if (end > index + 1)
@@ -669,6 +766,14 @@ internal static class BraceExpansion
                 }
                 source = ShellSource.FromBytes(combined);
             }
+
+            if (rereadWord)
+                return Tokenizer.ReadGeneratedWord(source, new ShellScanContext
+                {
+                    SyntaxMemory = memory.Workspace,
+                    LegacyOrigin = LegacySubstitutionOrigin.Temporary,
+                    ExtendedQuotesDisabled = original[0] is SourceWordPart { ExtendedQuotesDisabled: true },
+                }, reportMissingParameterBrace: true);
 
             if (rebuildFrom < 0 && generatedPunctuation && end < fragments.Length)
                 rebuildFrom = parts.Count;
@@ -692,6 +797,63 @@ internal static class BraceExpansion
             parts.AddRange(rebuilt.Parts);
         }
         return new Word(parts);
+    }
+
+    private static Word ReadQuotedPart(ReadOnlySpan<Fragment> fragments, SourceWordPart original, long length,
+        EvaluationMemory memory, CancellationToken cancellationToken)
+    {
+        if (length + 2 >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
+            throw new ByteMemoryBuilder.LimitExceededException();
+        memory.Charge(checked(34L + length));
+        var bytes = new byte[(int)length + 2];
+        bytes[0] = bytes[^1] = (byte)'"';
+        var source = ShellSource.FromBytes(bytes);
+        var context = new ShellScanContext
+        {
+            SyntaxMemory = memory.Workspace,
+            LegacyOrigin = LegacySubstitutionOrigin.Temporary,
+            ExtendedQuotesDisabled = original.ExtendedQuotesDisabled,
+            // Preserve the rebuilt quote's document reads before any operand is selected.
+            RetainSelectorQuoteDocuments = original.SpellingCaptures != null,
+        };
+        var offset = 1;
+        var nextCapture = 0;
+        using var captureMemory = original.SpellingCaptures == null ? null : new MemoryCapacity(memory.Budget, 0);
+        List<ShellScanContext.CaptureRead>? lookahead = null;
+        foreach (ref readonly var fragment in fragments)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            fragment.Source.AsSpan().CopyTo(bytes.AsSpan(offset));
+            if (captureMemory != null && original.SpellingCaptures is { } captures
+                && original.Source.TryGetViewOffset(fragment.Source, out var sourceOffset))
+            {
+                var start = original.SourceOffset + sourceOffset;
+                var end = start + fragment.Source.Length;
+                while (nextCapture < captures.Count && captures[nextCapture].Offset < end)
+                {
+                    var capture = captures[nextCapture++];
+                    if (capture.Offset >= start && capture.Length <= end - capture.Offset
+                        && capture.Syntax is CommandSubstitutionSyntax.Parsed)
+                    {
+                        if (lookahead == null)
+                        {
+                            captureMemory.Grow(32);
+                            lookahead = [];
+                        }
+                        captureMemory.PrepareListCapacity(lookahead, 1);
+                        lookahead.Add(new ShellScanContext.CaptureRead(offset + capture.Offset - start,
+                            new ShellScanContext.CachedParse(capture.Length, capture.Syntax, default)));
+                    }
+                }
+            }
+            offset += fragment.Source.Length;
+        }
+        if (lookahead != null)
+            context.BorrowCommandSubstitutionLookahead(source, lookahead);
+        var word = Tokenizer.ReadGeneratedWord(source, context, reportMissingParameterBrace: false);
+        if (word.Parts.Count != 0 && word.Parts[0].DoubleQuote == DoubleQuoteBoundary.Start)
+            word.Parts[0].DoubleQuote = original.DoubleQuote;
+        return word;
     }
 
     /// <summary>

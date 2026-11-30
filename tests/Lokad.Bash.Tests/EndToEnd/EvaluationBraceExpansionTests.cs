@@ -135,6 +135,108 @@ public sealed class EvaluationBraceExpansionTests
     }
 
     [Theory]
+    [BothExecutionModes("""unset x; printf '<%s>' "${x:-"{1..3}"}" """, "<1><2><3>")]
+    [BothExecutionModes("""x=live; printf '<%s>' "${x:-"{a,b}"}" """, "<live><live>")]
+    [BothExecutionModes("""unset x; printf '<%s>' "${x:="{a,b}"}" "$x" """, "<a><a><a>")]
+    [BothExecutionModes("""unset x; values=("${x:-"{a,b}"}"); printf '<%s>' "${values[@]}" """, "<a><b>")]
+    [BothExecutionModes("""unset x; printf '<%s>' "${x:-"{a,b}"}"{1,2} """, "<a1><a2><b1><b2>")]
+    [BothExecutionModes("""set +B; unset x; printf '<%s>' "${x:-"{a,b}"}" """, "<{a,b}>")]
+    public async Task NestedQuoteBraceChoicesPrecedeParameterSelection(bool prepared, string script, string output)
+    {
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [BothExecutionModes("""{left,"${x:-"a,b"}",right}""", "\"${x:-\"a")]
+    [BothExecutionModes("\"${x:-\"{Z..a}\"}\"", "\"${x:-\"\\\"}\"")]
+    public async Task GeneratedQuoteBoundariesRetainTheFailingParameterSpelling(
+        bool prepared, string word, string spelling)
+    {
+        var script = "unset x\nprintf '<%s>' " + word + "\nprintf '[%s]' \"$?\"\n";
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("[1]", host.StandardOutput.TextContent);
+        Assert.Equal("line 2: bad substitution: no closing `}' in " + spelling + "\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [BothExecutionModes]
+    public async Task NestedQuoteChoicesRetainTheReachedCaptureAndNeighborEffects(bool prepared)
+    {
+        const string Script = """
+            unset x
+            printf '<%s>' "$(printf pre; printf P >> effects)${x:-"{a,$(printf b; printf B >> effects)}"}$(printf post; printf S >> effects)"
+            """;
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(Script, host)).ExitCode
+            : (await host.RunAsync(Script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("<preapost><prebpost>", host.StandardOutput.TextContent);
+        Assert.Equal("PSPBS", host.ReadFile("/effects"));
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [BothExecutionModes]
+    public async Task QuotedBraceChoicesKeepDocumentReadsInTheReachedQuotePass(bool prepared)
+    {
+        await using var host = new TestHost();
+        host.AddFile("/part.sh", """
+            set -v
+            printf "<%s>" "${x:-"{left,$(
+            IFS= read -r field <<DOC
+            inside
+            DOC
+            printf '%s' "$field"
+            )}"}"
+            set +v
+            """ + "\n");
+        const string Script = "unset x\nsource ./part.sh\n";
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(Script, host)).ExitCode
+            : (await host.RunAsync(Script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("<left><inside>", host.StandardOutput.TextContent);
+        Assert.Equal("printf \"<%s>\" \"${x:-\"{left,$(\n"
+            + string.Concat(Enumerable.Repeat("inside\nDOC\n", 9)) + "set +v\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [BothExecutionModes]
+    public async Task NestedQuoteBraceChoicesRejectAmbiguousRedirectionBeforeOpening(bool prepared)
+    {
+        await using var host = new TestHost();
+        const string Script = "unset x\nprintf hi > \"${x:-\"{a,b}\"}\"\nprintf '<status:%s>' \"$?\"\n";
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(Script, host)).ExitCode
+            : (await host.RunAsync(Script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("<status:1>", host.StandardOutput.TextContent);
+        Assert.Equal("line 2: \"${x:-\"{a,b}\"}\": ambiguous redirect\n", host.StandardError.TextContent);
+        Assert.Empty(host.CaptureEntries());
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData(4095)]
     [InlineData(4096)]
     [InlineData(4097)]
@@ -445,6 +547,41 @@ public sealed class EvaluationBraceExpansionTests
         Assert.True(governor.PeakBytes > 4096);
         Assert.Equal(4096, governor.ReservedBytes);
         Assert.Equal(0, memory.Workspace.Bytes);
+    }
+
+    [Fact]
+    public void ProtectedBraceWordKeepsItsSourceWithoutRenderingIt()
+    {
+        var word = new Word([WordPart.FromText(WordPartKind.DoubleQuoted,
+            new string('p', 16 * 1024) + """${x:-"\{a,b}"}""")]);
+        var governor = new MemoryGovernor(8192);
+        using var owner = governor.CreateScope();
+        using var retained = owner.Reserve(4096);
+        var memory = new EvaluationMemory(owner);
+
+        Assert.Same(word, Assert.Single(BraceExpansion.Expand(word, memory, CancellationToken.None)));
+        Assert.Equal(4096, governor.PeakBytes);
+        Assert.Equal(4096, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void QuotedChoicesReuseAdjacentCaptureParts()
+    {
+        var script = Parser.Parse("""printf '<%s>' "$(printf pre)${x:-"{a,b}"}$(printf post)" """);
+        var word = Assert.IsType<SimpleCommand>(Assert.Single(script.Commands)).Words[^1];
+        using var owner = new MemoryGovernor(1024 * 1024).CreateScope();
+        var memory = new EvaluationMemory(owner);
+
+        var expanded = BraceExpansion.Expand(word, memory, CancellationToken.None);
+
+        Assert.Equal(2, expanded.Count);
+        Assert.IsType<CommandSubstitutionWordPart>(word.Parts[0]);
+        Assert.IsType<CommandSubstitutionWordPart>(word.Parts[^1]);
+        Assert.All(expanded, branch =>
+        {
+            Assert.Same(word.Parts[0], branch.Parts[0]);
+            Assert.Same(word.Parts[^1], branch.Parts[^1]);
+        });
     }
 
     [Fact]

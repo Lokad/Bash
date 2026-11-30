@@ -295,9 +295,12 @@ internal sealed class QuotedExpansionFailureWordPart(ShellSource source, Expansi
 }
 
 /// <summary>A failed substitution in generated syntax, reported in expansion order.</summary>
-internal sealed class BraceExpansionFailureWordPart(ShellValue message) : WordPart(WordPartKind.Unquoted)
+internal sealed class BraceExpansionFailureWordPart(ShellValue message, bool missingParameterBrace) : WordPart(WordPartKind.Unquoted)
 {
+    internal BraceExpansionFailureWordPart(ShellValue message) : this(message, missingParameterBrace: false) { }
+
     internal ShellValue Message { get; } = message;
+    internal bool MissingParameterBrace { get; } = missingParameterBrace;
     public override string GetUtf8Text() => Message.ToUtf8String();
     public override ShellValue GetUnexpandedValue() => Message;
 

@@ -39,6 +39,9 @@ internal sealed class ShellSourceCursor
         Position = position;
     }
 
+    internal ShellSourceCursor(ShellSource text, int position, ShellScanContext context, ShellQuoteKind quote)
+        : this(text, position, context) => _quote = quote;
+
     /// <summary>Gets the next source position to inspect.</summary>
     public int Position { get; private set; }
 
@@ -66,6 +69,20 @@ internal sealed class ShellSourceCursor
     {
         if (!IsAtEnd)
             Position++;
+    }
+
+    /// <summary>Skips a span already classified by the caller, retaining quote state.</summary>
+    internal void Skip(int length) => Position += length;
+
+    internal bool TrySkipBraceParameterOpener(out bool protectedParameter)
+    {
+        protectedParameter = false;
+        if (Current != (byte)'$' || _quote is not (ShellQuoteKind.None or ShellQuoteKind.Double)
+            || !TryMatchLogicalText(_text.AsSpan(), Position, "${", out var after))
+            return false;
+        protectedParameter = !IsDoubleQuoted;
+        Position = after;
+        return true;
     }
 
     internal bool TrySkipReadAheadBodies()

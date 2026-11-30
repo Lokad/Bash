@@ -699,7 +699,11 @@ internal static partial class WordExpansion
     {
         if (part is BraceExpansionFailureWordPart failure)
         {
-            await scope.Effects.ReportBraceExpansionFailureAsync(failure.Message, scope).ConfigureAwait(false);
+            if (failure.MissingParameterBrace)
+                await ReportParameterSyntaxAsync(failure.Message, missingBrace: true, scope, hereDocument: false)
+                    .ConfigureAwait(false);
+            else
+                await scope.Effects.ReportBraceExpansionFailureAsync(failure.Message, scope).ConfigureAwait(false);
             return;
         }
         if (part is QuotedExpansionFailureWordPart rejected)

@@ -571,6 +571,12 @@ as `declare x+={a,b}`, the generated words undergo ordinary argument expansion.
 The builtin then applies each resulting operand in order. A backslash or backtick generated
 by a character range can change how subsequent quotes and substitutions are read.
 An incomplete generated substitution fails when that branch reaches expansion.
+An inner double-quote pair in a double-quoted parameter operand can expose
+braces to the earlier brace pass. In `"${value:-"{a,b}"}"`, an unset
+or empty parameter selects `a` and `b` in separate words. A nonempty
+value is reused for each choice. Ordinary scalar assignments retain their
+assignment expansion rules. Several redirection words report ambiguity
+before a path opens.
 Brace sequences accept signed 64-bit decimal endpoints or single ASCII letters.
 The endpoints choose direction and a zero step selects unit magnitude. Leading
 zeros on unprefixed or negative endpoints request padding to the wider endpoint,

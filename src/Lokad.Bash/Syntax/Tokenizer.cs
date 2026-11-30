@@ -1589,13 +1589,24 @@ internal sealed class Tokenizer
     private bool _retainArithmeticSubscripts;
     private bool _isExpansionOperand;
     private FinalBackslash _finalBackslash;
+    private bool _reportMissingGeneratedParameterBrace;
+    private bool _missingGeneratedParameterBrace;
 
     /// <summary>Reads one already-delimited word after generated punctuation changes its quote context.</summary>
     internal static Word ReadGeneratedWord(ShellSource content, MemoryCapacity memory)
+        => ReadGeneratedWord(content, new ShellScanContext { SyntaxMemory = memory, LegacyOrigin = LegacySubstitutionOrigin.Temporary },
+            reportMissingParameterBrace: false);
+
+    internal static Word ReadGeneratedWord(ShellSource content, ShellScanContext context, bool reportMissingParameterBrace)
     {
-        var tokenizer = new Tokenizer(content, 0,
-            new ShellScanContext { SyntaxMemory = memory, LegacyOrigin = LegacySubstitutionOrigin.Temporary }) { _isExpansionOperand = true };
+        var tokenizer = new Tokenizer(content, 0, context)
+        {
+            _isExpansionOperand = true,
+            _reportMissingGeneratedParameterBrace = reportMissingParameterBrace,
+        };
         var word = tokenizer.ReadWord(content.AsSpan(), content.Length, ExpansionWordSyntax.BraceExpanded, ShellQuoteKind.None);
+        if (tokenizer._missingGeneratedParameterBrace)
+            return new Word([new BraceExpansionFailureWordPart(content.ToValue(), missingParameterBrace: true)]);
         return tokenizer.Error is { } error
             ? new Word([new BraceExpansionFailureWordPart(ShellValue.FromText(error.Message))])
             : word;
@@ -2063,7 +2074,14 @@ internal sealed class Tokenizer
             return true;
         }
 
-        if (status == BracedParameterScanStatus.UnterminatedCommandSubstitution)
+        if (_reportMissingGeneratedParameterBrace
+            && status is BracedParameterScanStatus.Unterminated or BracedParameterScanStatus.UnterminatedOperand
+                or BracedParameterScanStatus.UnterminatedCommandSubstitution or BracedParameterScanStatus.MissingBraceAfterSelector)
+        {
+            _missingGeneratedParameterBrace = true;
+            RecordError("Unterminated generated parameter expansion.", start);
+        }
+        else if (status == BracedParameterScanStatus.UnterminatedCommandSubstitution)
             RecordUnterminatedExpansion(error, "Unterminated command substitution.", errorIndex);
         else if (status == BracedParameterScanStatus.Unterminated && !_isExpansionOperand)
             RecordUnterminatedExpansion(error, quoted ? "Unterminated double-quoted string." : "Unterminated parameter expansion.", errorIndex);
