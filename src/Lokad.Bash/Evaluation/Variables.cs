@@ -2184,50 +2184,66 @@ public sealed partial class Variables
         TryResolveBinding(name, selectOwner: null, out var binding) && binding.Reference.Kind == VariableReferenceKind.Name
         && binding.Owner.AssociativeArrays.ContainsKey(binding.Name);
 
-    /// <summary>Renders the raw binding, without following namerefs or changing attributes.</summary>
-    /// <remarks>False leaves an incomplete row; the caller must discard it.</remarks>
-    internal bool TryAppendVariable(BindingName name, ByteMemoryBuilder output, VariableDisplayStyle style)
-        => TryAppendVariable(name, output, style, named: true);
-
-    internal bool TryAppendVariable(BindingName name, ByteMemoryBuilder output, VariableDisplayStyle style, bool named)
+    /// <summary>Borrows a reached declaration for synchronous rendering before the next host write.</summary>
+    internal readonly ref struct VariableDeclaration
     {
-        TryGetBinding(name, detachBorrowed: false, out var slot);
-        if (style == VariableDisplayStyle.Assignment && slot is not (null or AttributeSlot) && !IsAssigned(slot))
-            return true;
-        if (style != VariableDisplayStyle.Assignment)
+        private readonly Variables _variables;
+        private readonly BindingName _name;
+        private readonly VariableSlot _slot;
+
+        private VariableDeclaration(Variables variables, BindingName name, VariableSlot slot)
         {
-            Span<byte> flags = stackalloc byte[8];
-            var count = style == VariableDisplayStyle.LocalDeclaration && slot is UnassignedSlot { RestoresShellIdentity: true }
-                ? 0 : WriteDeclarationAttributes(slot, flags);
-            if (!output.TryAppend("declare -"u8)
-                || !output.TryAppend(count == 0 ? "-"u8 : flags[..count])
-                || !output.TryAppend((byte)' '))
-                return false;
+            _variables = variables;
+            _name = name;
+            _slot = slot;
         }
-        if (!output.CanAppend(name.ByteLength)
-            || !output.TryAppend(name.ToValue().Bytes.Span))
+
+        internal static bool TrySelect(Variables variables, BindingName name, out VariableDeclaration declaration)
+        {
+            if (variables.TryGetBinding(name, detachBorrowed: false, out var slot) && slot is not AttributeSlot)
+            {
+                declaration = new VariableDeclaration(variables, name, slot);
+                return true;
+            }
+
+            declaration = default;
             return false;
-
-        var appendScalarValue = style != VariableDisplayStyle.DeclarationWithoutScalarValues;
-        var valueStyle = style == VariableDisplayStyle.Assignment ? ShellQuoteStyle.AssignmentValue : ShellQuoteStyle.DoubleQuoted;
-        var appended = slot switch
-        {
-            ScalarSlot scalar => !appendScalarValue || AppendScalar(scalar),
-            BashCommandNamerefSlot command when named => !appendScalarValue || AppendValue(ReadBashCommandNameref(command).Value, valueStyle),
-            NamerefSlot reference when !reference.Value.IsUnset => !appendScalarValue || AppendValue(reference.Value.Value, valueStyle),
-            _ => TryAppendArrayAssignment(slot, output, CancellationToken.None)
-        };
-        return appended && output.TryAppend((byte)'\n');
-
-        bool AppendScalar(ScalarSlot scalar)
-        {
-            var value = named ? ReadScalarValue(scalar) : scalar.StoredListingValue;
-            return !value.HasValue || AppendValue(value.Value, valueStyle);
         }
 
-        bool AppendValue(ShellValue value, ShellQuoteStyle quoteStyle) => output.TryAppend((byte)'=')
-            && ShellArgumentEscaping.TryAppendQuoted(output, value.Bytes.Span, quoteStyle);
+        /// <summary>Renders the raw binding without following namerefs or changing attributes.</summary>
+        /// <remarks>False leaves an incomplete row; the caller must discard it.</remarks>
+        internal bool TryAppend(ByteMemoryBuilder output, VariableDisplayStyle style, bool named)
+        {
+            if (style == VariableDisplayStyle.Assignment && !IsAssigned(_slot))
+                return true;
+            if (style != VariableDisplayStyle.Assignment)
+            {
+                Span<byte> flags = stackalloc byte[8];
+                var count = style == VariableDisplayStyle.LocalDeclaration && _slot is UnassignedSlot { RestoresShellIdentity: true }
+                    ? 0 : WriteDeclarationAttributes(_slot, flags);
+                if (!output.TryAppend("declare -"u8)
+                    || !output.TryAppend(count == 0 ? "-"u8 : flags[..count])
+                    || !output.TryAppend((byte)' '))
+                    return false;
+            }
+            if (!output.CanAppend(_name.ByteLength)
+                || !output.TryAppend(_name.ToValue().Bytes.Span))
+                return false;
 
+            var appendScalarValue = style != VariableDisplayStyle.DeclarationWithoutScalarValues;
+            var valueStyle = style == VariableDisplayStyle.Assignment ? ShellQuoteStyle.AssignmentValue : ShellQuoteStyle.DoubleQuoted;
+            var appended = _slot switch
+            {
+                ScalarSlot scalar => !appendScalarValue || AppendValue(named ? _variables.ReadScalarValue(scalar) : scalar.StoredListingValue),
+                BashCommandNamerefSlot command when named => !appendScalarValue || AppendValue(_variables.ReadBashCommandNameref(command).Value),
+                NamerefSlot reference when !reference.Value.IsUnset => !appendScalarValue || AppendValue(reference.Value.Value),
+                _ => TryAppendArrayAssignment(_slot, output, CancellationToken.None)
+            };
+            return appended && output.TryAppend((byte)'\n');
+
+            bool AppendValue(ShellValue? value) => !value.HasValue || output.TryAppend((byte)'=')
+                && ShellArgumentEscaping.TryAppendQuoted(output, value.Value.Bytes.Span, valueStyle);
+        }
     }
 
     internal ShellValue GetDeclarationAttributes(BindingName name)

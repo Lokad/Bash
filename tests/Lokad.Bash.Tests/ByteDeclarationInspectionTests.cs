@@ -62,7 +62,8 @@ public sealed class ByteDeclarationInspectionTests
         var expected = Utf8Text.Encode("declare -r x=$'\\377'\n");
         var complete = ByteMemoryBuilder.CreateUnaccounted(0);
 
-        Assert.True(variables.TryAppendVariable("x", complete, VariableDisplayStyle.Declaration));
+        Assert.True(Variables.VariableDeclaration.TrySelect(variables, "x", out var declaration));
+        Assert.True(declaration.TryAppend(complete, VariableDisplayStyle.Declaration, named: true));
         Assert.Equal(expected.ToArray(), complete.ToMemory().ToArray());
         Assert.True(variables.TryGetScalar("x", out var retained));
         Assert.Equal(value, retained);

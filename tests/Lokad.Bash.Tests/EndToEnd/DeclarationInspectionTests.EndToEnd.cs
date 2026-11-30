@@ -260,7 +260,8 @@ public sealed class DeclarationInspectionTestsEndToEnd
         Assert.True(variables.TryDeclareArray("x", kind, ScalarArrayPromotion.RetainValue));
         Assert.True(variables.TryUnset("x", UnsetFlags.ScalarOnly));
         var output = ByteMemoryBuilder.CreateUnaccounted(32);
-        Assert.True(variables.TryAppendVariable("x", output, VariableDisplayStyle.Declaration));
+        Assert.True(Variables.VariableDeclaration.TrySelect(variables, "x", out var declaration));
+        Assert.True(declaration.TryAppend(output, VariableDisplayStyle.Declaration, named: true));
         Assert.Equal(kind == ArrayKind.Indexed ? "declare -a x\n" : "declare -A x\n", Utf8Text.Decode(output.ToMemory()));
 
         Assert.True(variables.TryUnset("x", UnsetFlags.ArrayOnly));
@@ -268,7 +269,8 @@ public sealed class DeclarationInspectionTestsEndToEnd
         Assert.True(variables.TrySetScalar("x", ShellValue.Empty));
         Assert.True(variables.TryUnset("x", UnsetFlags.ArrayOnly));
         output = ByteMemoryBuilder.CreateUnaccounted(32);
-        Assert.True(variables.TryAppendVariable("x", output, VariableDisplayStyle.Declaration));
+        Assert.True(Variables.VariableDeclaration.TrySelect(variables, "x", out declaration));
+        Assert.True(declaration.TryAppend(output, VariableDisplayStyle.Declaration, named: true));
         Assert.Equal("declare -- x=\"\"\n", Utf8Text.Decode(output.ToMemory()));
     }
 }

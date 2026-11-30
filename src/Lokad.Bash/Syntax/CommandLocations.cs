@@ -12,7 +12,7 @@ internal readonly record struct CommandLocation(int StartLine, int CommandLine, 
     internal int LastWordLine { get; init; }
     /// <summary>Diagnostic line for a redirection immediately after an initial word.</summary>
     internal int RedirectionDiagnosticLine { get; init; }
-    /// <summary>Overrides the command line when reporting a failed redirection open.</summary>
+    /// <summary>Records the open coordinate used for compound redirection operands and diagnostics.</summary>
     internal int RedirectionOpenLine { get; init; }
     /// <summary>Latest function brace read in this unit when the definition was completed.</summary>
     internal int FunctionBraceLine { get; init; }

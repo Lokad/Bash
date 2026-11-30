@@ -15,6 +15,7 @@ using Lokad.Bash.Memory;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Syntax;
 using BindingAttributes = Lokad.Bash.Evaluation.Variables.BindingAttributes;
+using VariableDeclaration = Lokad.Bash.Evaluation.Variables.VariableDeclaration;
 
 namespace Lokad.Bash.Evaluation;
 
@@ -2662,7 +2663,8 @@ public sealed partial class Evaluation : IFileTester
                     var optionSnapshot = name == "-"
                         && (listing ? listOptionSnapshot : HasOptionSnapshot());
                     var variables = SelectVariables(name);
-                    if (!optionSnapshot && (!variables.HasBinding(name)
+                    var declaration = default(VariableDeclaration);
+                    if (!optionSnapshot && (!VariableDeclaration.TrySelect(variables, name, out declaration)
                         || localBuiltinFrame != null && !localBuiltinFrame.Locals.Declares(name)))
                     {
                         printStatus = 1;
@@ -2680,7 +2682,7 @@ public sealed partial class Evaluation : IFileTester
                     using var output = new ByteMemoryBuilder(0, Memory.Budget);
                     if (optionSnapshot)
                         output.Append(listing && localBuiltinFrame != null ? "local -\n"u8 : "declare -- -\n"u8);
-                    else if (!variables.TryAppendVariable(name, output, style, named: !listing))
+                    else if (!declaration.TryAppend(output, style, named: !listing))
                     {
                         printStatus = 1;
                         await ReportExpansionDiagnosticAsync(ShellValue.FromText(commandName), ShellValue.FromText("output limit exceeded")).ConfigureAwait(false);

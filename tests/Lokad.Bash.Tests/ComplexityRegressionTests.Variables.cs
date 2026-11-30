@@ -283,7 +283,8 @@ public sealed partial class ComplexityRegressionTests
         {
             var command = Variables.CreateCommandScope(variables, memory, CancellationToken.None);
             using var output = new ByteMemoryBuilder(outputBytes, governor);
-            Assert.True(command.TryAppendVariable("large", output, VariableDisplayStyle.DeclarationWithoutScalarValues));
+            Assert.True(Variables.VariableDeclaration.TrySelect(command, "large", out var declaration));
+            Assert.True(declaration.TryAppend(output, VariableDisplayStyle.DeclarationWithoutScalarValues, named: true));
             Assert.True(output.ToMemory().Span.StartsWith("declare -a large=([0]=\"value\" "u8));
             Assert.True(output.ToMemory().Span.EndsWith(" [4095]=\"value\")\n"u8));
             Assert.Equal(outputBytes, output.Capacity);

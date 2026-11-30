@@ -67,7 +67,8 @@ public sealed class ByteAssociativeKeyTests
         var expected = Utf8Text.Encode("declare -A a=([$'\\377\\r']=\"value\" )\n");
         var complete = ByteMemoryBuilder.CreateUnaccounted(0);
 
-        Assert.True(variables.TryAppendVariable("a", complete, VariableDisplayStyle.Declaration));
+        Assert.True(Variables.VariableDeclaration.TrySelect(variables, "a", out var declaration));
+        Assert.True(declaration.TryAppend(complete, VariableDisplayStyle.Declaration, named: true));
         Assert.Equal(expected.ToArray(), complete.ToMemory().ToArray());
         Assert.Equal(key, Assert.Single(variables.AssociativeArrays["a"].PresentKeys));
     }
