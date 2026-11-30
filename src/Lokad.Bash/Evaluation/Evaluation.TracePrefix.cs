@@ -175,6 +175,7 @@ public sealed partial class Evaluation
                     case (byte)'a': result.Append((byte)'\a'); break;
                     case (byte)'e': result.Append((byte)0x1b); break;
                     case (byte)'\\': result.Append((byte)'\\'); break;
+                    case (byte)'$': AppendProtected((byte)'$'); break;
                     case (byte)'[':
                     case (byte)']': break;
                     case (byte)'#':

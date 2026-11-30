@@ -872,6 +872,27 @@ public sealed class EvaluationTraceTests
     }
 
     [Theory]
+    [BothExecutionModes(false, "[$value|$$value|$$] ")]
+    [BothExecutionModes(true, "[$value|$expanded|$$] ")]
+    public async Task TraceDecodesTheDollarIndicator(bool prepared, bool promptVariables, string prefix)
+    {
+        var setting = promptVariables ? "" : "shopt -u promptvars\n";
+        var script = setting + """
+            value=expanded
+            PS4='[\$value|\$$value|\$\$] '
+            set -x
+            : reached
+            set +x
+            """;
+
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal(prefix + ": reached\n" + prefix + "set +x\n", host.StandardError.TextContent);
+        Assert.Empty(host.StandardOutput.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task PromptVariablesToggleKeepsEscapeDecodingAndSkipsExpansionEffects(bool prepared)

@@ -1196,6 +1196,8 @@ with home abbreviation and `PROMPT_DIRTRIM`.
 Time escapes and `\D{format}` use the evaluation timestamp and its offset.
 `\v` and `\V` render the fixed GNU Bash 5.2.21 compatibility profile.
 The non-interactive values for `\!`, `\j` and `\l` are `1`, `0` and `tty`.
+`\$` renders a literal dollar in both `PS4` and `@P`, including when
+`promptvars` is disabled.
 Host identity escapes `\u`, `\h` and `\H` remain literal.
 Trace arguments use Bash's C-locale quoting, including octal escapes for
 unprintable bytes. Hosted `bash -x` enables tracing before command input.

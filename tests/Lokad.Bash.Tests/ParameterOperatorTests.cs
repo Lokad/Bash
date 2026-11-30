@@ -779,6 +779,31 @@ public sealed class ParameterOperatorTests
     }
 
     [Theory]
+    [BothExecutionModes(false, "<$><$value><$$value><$$><\\$>")]
+    [BothExecutionModes(true, "<$><$value><$expanded><$$><\\$>")]
+    public async Task Evaluation_PromptTransformDecodesTheDollarIndicator(
+        bool prepared, bool promptVariables, string expected)
+    {
+        var setting = promptVariables ? "" : "shopt -u promptvars\n";
+        var script = setting + """
+            value=expanded
+            scalar='\$'
+            fields=('\$value' '\$$value' '\$\$' '\\\$')
+            printf '<%s>' "${scalar@P}" "${fields[@]@P}"
+            """;
+
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Evaluation_PromptTransformDecodesShortOctalAtEachFieldEnd(bool prepared)
