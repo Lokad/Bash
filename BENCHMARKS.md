@@ -234,9 +234,10 @@ records borrow windows and move survivors only on refill. Cancellation/refusal,
 prefetched bytes, pending writes and reader closure have controlled checks. Reader closure is distinct from
 write failure. No external utilities or pathname enumeration are supplied.
 
-File snapshots retain immutable byte versions until the invocation ends. This
-deliberate host retention, copies, metadata and dispatch belong to host-workflow
-costs; native real filesystem behavior is a different lane. Language cases,
+File snapshots retain immutable byte versions until the invocation ends. Writes
+reuse unpublished capacity and return its allowance when replacing or truncating
+it. Retention of captured versions, backing growth, metadata and dispatch belong
+to host-workflow costs. Language cases,
 byte-I/O cases and file workflows retain separate domain labels. Do not turn an
 in-memory-file comparison into a claim about pure interpreter parity. A matched
 effect lane needs an explicitly comparable host/utility boundary.

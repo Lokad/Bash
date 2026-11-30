@@ -5,13 +5,13 @@ using Lokad.Bash.Memory;
 
 namespace Lokad.Bash.Benchmarks;
 
-/// <summary>Synthetic byte host. File snapshots are immutable; file versions remain owned until the run ends.</summary>
+/// <summary>Synthetic byte host that retains captured file versions until the run ends.</summary>
 internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
 {
     private readonly IMemoryScope _memory;
     private readonly ConcurrentDictionary<int, BenchDescriptor> _handles = new();
-    private readonly Dictionary<string, ReadOnlyMemory<byte>> _files = new(StringComparer.Ordinal);
-    private readonly List<ReadOnlyMemory<byte>> _versions = [];
+    private readonly Dictionary<string, FileContent> _files = new(StringComparer.Ordinal);
+    private readonly List<ReadOnlyMemory<byte>> _capturedVersions = [];
     private readonly Lock _fileGate = new();
     private readonly DigestOutput _stdout;
     private readonly DigestOutput _stderr;
@@ -36,7 +36,7 @@ internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
         _handles[0] = new MemoryInput(input, _memory);
         _handles[1] = _stdout;
         _handles[2] = _stderr;
-        foreach (var file in files) _files.Add("/" + file.Key, file.Value);
+        foreach (var file in files) _files.Add("/" + file.Key, new FileContent(file.Value));
     }
 
     public ContentDigest Stdout => _stdout.Snapshot();
@@ -47,7 +47,11 @@ internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
         get
         {
             lock (_fileGate)
-                return _files.ToDictionary(pair => pair.Key[1..], pair => new ContentDigest(pair.Value.Length, Blob.Hash(pair.Value.Span)), StringComparer.Ordinal);
+                return _files.ToDictionary(pair => pair.Key[1..], pair =>
+                {
+                    var content = pair.Value.Content;
+                    return new ContentDigest(content.Length, Blob.Hash(content.Span));
+                }, StringComparer.Ordinal);
         }
     }
 
@@ -105,16 +109,18 @@ internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
             for (var index = 0; index < paths.Count; index++)
             {
                 var path = Resolve(paths[index]);
-                var exists = _files.TryGetValue(path, out var bytes);
-                var kind = exists ? FilePathKind.File : path == "/" ? FilePathKind.Directory : FilePathKind.Missing;
+                var file = _files.GetValueOrDefault(path);
+                var kind = file != null ? FilePathKind.File : path == "/" ? FilePathKind.Directory : FilePathKind.Missing;
                 var info = request == FilePathInfoRequest.KindOnly || kind == FilePathKind.Missing
-                    ? FilePathInfo.FromKind(kind) : new FilePathInfo(kind, new FileMetadata(exists ? bytes.Length : 0,
+                    ? FilePathInfo.FromKind(kind) : new FilePathInfo(kind, new FileMetadata(file?.Content.Length ?? 0,
                         DateTimeOffset.UnixEpoch, FileAccessRights.Read | FileAccessRights.Write | FileAccessRights.Execute,
                         null, null, null, null, null));
                 results[index] = FilePathResolutionResult.Success(info) with
                 {
                     File = snapshots == FileSnapshotRequest.Capture
-                        ? exists ? FileSnapshotResult.Success(new Snapshot(this, bytes)) : FileSnapshotResult.NotFile(kind) : null
+                        ? file != null ? FileSnapshotResult.Success(new Snapshot(this, file.Capture(_capturedVersions)))
+                            : FileSnapshotResult.NotFile(kind)
+                        : null
                 };
             }
         }
@@ -138,16 +144,23 @@ internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
         if (path == "/")
             return Task.FromResult(FileOpenResult.Failed(new OperationError("Is a directory\n") { Kind = OperationErrorKind.IsDirectory }));
         Interlocked.Increment(ref _opens);
+        FileContent? file;
         lock (_fileGate)
         {
-            var exists = _files.ContainsKey(path);
-            if (creation == FileCreationMode.CreateNew && exists)
+            file = _files.GetValueOrDefault(path);
+            if (creation == FileCreationMode.CreateNew && file != null)
                 return Task.FromResult(FileOpenResult.Failed(new OperationError("File exists\n") { Kind = OperationErrorKind.AlreadyExists }));
-            if (creation == FileCreationMode.OpenExisting && !exists)
+            if (creation == FileCreationMode.OpenExisting && file == null)
                 return Task.FromResult(FileOpenResult.Failed(new OperationError("No such file or directory\n") { Kind = OperationErrorKind.NotFound }));
-            if (!exists || mode == WritableFileOpenMode.WriteTruncate) _files[path] = ReadOnlyMemory<byte>.Empty;
+            if (file == null)
+            {
+                file = new FileContent(ReadOnlyMemory<byte>.Empty);
+                _files.Add(path, file);
+            }
+            else if (mode == WritableFileOpenMode.WriteTruncate)
+                file.Truncate();
         }
-        return Task.FromResult(FileOpenResult.Opened(Add(new FileOutput(this, path, mode == WritableFileOpenMode.WriteAppend)), null));
+        return Task.FromResult(FileOpenResult.Opened(Add(new FileOutput(this, file, mode == WritableFileOpenMode.WriteAppend)), null));
     }
 
     private FileDescriptor Add(BenchDescriptor descriptor)
@@ -179,7 +192,7 @@ internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
         // Close both pipe ends concurrently so a pending producer cannot block reader retirement.
         await Task.WhenAll(_handles.Keys.Select(id => CloseDescriptorAsync(new FileDescriptor(id)))).ConfigureAwait(false);
         _stdout.Dispose(); _stderr.Dispose();
-        _files.Clear(); _versions.Clear();
+        _files.Clear(); _capturedVersions.Clear();
         _memory.Dispose();
     }
 
@@ -189,25 +202,87 @@ internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
         public ReadOnlyMemory<byte> Content => bytes;
         public override bool TryGetKnownMd5(Span<byte> destination) => false;
     }
-    private sealed class FileOutput(BenchmarkHost owner, string path, bool append) : BenchDescriptor
+
+    // The host serializes these operations with its file gate.
+    private sealed class FileContent(ReadOnlyMemory<byte> content)
+    {
+        private byte[]? _writable;
+        private IMemoryReservation? _reservation;
+
+        public ReadOnlyMemory<byte> Content { get; private set; } = content;
+
+        public ReadOnlyMemory<byte> Capture(List<ReadOnlyMemory<byte>> capturedVersions)
+        {
+            if (_writable != null)
+            {
+                capturedVersions.Add(Content);
+                // The host scope keeps the charge for this backing through disposal.
+                _writable = null;
+                _reservation = null;
+            }
+            return Content;
+        }
+
+        public void Truncate()
+        {
+            Content = ReadOnlyMemory<byte>.Empty;
+            _writable = null;
+            _reservation?.Dispose();
+            _reservation = null;
+        }
+
+        public int Write(int position, ReadOnlySpan<byte> bytes, IMemoryBudget memory)
+        {
+            var end = checked(position + bytes.Length);
+            var length = Math.Max(Content.Length, end);
+            if (bytes.IsEmpty && end <= Content.Length)
+                return end;
+            if (_writable is { } buffer && length <= buffer.Length)
+            {
+                bytes.CopyTo(buffer.AsSpan(position));
+                Content = buffer.AsMemory(0, length);
+                return end;
+            }
+
+            var capacity = (int)Math.Max(length, Math.Min(Array.MaxLength, 2L * (_writable?.Length ?? 0)));
+            if (!memory.TryReserve(64L + capacity, out var reservation))
+            {
+                if (capacity == length)
+                    throw new MemoryBudgetExceededException();
+                capacity = length;
+                reservation = memory.Reserve(64L + capacity);
+            }
+
+            byte[] replacement;
+            try
+            {
+                replacement = new byte[capacity];
+                Content.Span.CopyTo(replacement);
+                bytes.CopyTo(replacement.AsSpan(position));
+            }
+            catch
+            {
+                reservation.Dispose();
+                throw;
+            }
+
+            var previous = _reservation;
+            Content = replacement.AsMemory(0, length);
+            _writable = replacement;
+            _reservation = reservation;
+            previous?.Dispose();
+            return end;
+        }
+    }
+
+    private sealed class FileOutput(BenchmarkHost owner, FileContent file, bool append) : BenchDescriptor
     {
         private int _position;
         protected override ValueTask<DescriptorWriteResult> WriteCoreAsync(ReadOnlyMemory<byte> content, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             lock (owner._fileGate)
-            {
-                var previous = owner._files[path];
-                if (append) _position = previous.Length;
-                var length = Math.Max(previous.Length, checked(_position + content.Length));
-                owner._memory.Reserve(checked(64L + length));
-                var bytes = new byte[length];
-                previous.CopyTo(bytes);
-                content.CopyTo(bytes.AsMemory(_position));
-                _position += content.Length;
-                owner._versions.Add(bytes);
-                owner._files[path] = bytes;
-            }
+                _position = file.Write(append ? file.Content.Length : _position, content.Span, owner._memory);
             return ValueTask.FromResult(DescriptorWriteResult.Open);
         }
     }

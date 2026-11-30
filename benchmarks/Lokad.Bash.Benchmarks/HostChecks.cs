@@ -117,6 +117,116 @@ internal static class HostChecks
                 "Partial pipe acquisition failed to refund its already acquired transport.");
         }
         Check(partial.ReservedBytes == 0, "Refused host pipe retained storage after host cleanup.");
+
+        await CheckFileWritesAsync(deadline.Token);
+    }
+
+    private static async Task CheckFileWritesAsync(CancellationToken token)
+    {
+        var lookup = new FilePathLookup(new ShellPath("/result"), FileLinkFollowing.Follow);
+        const int hostBytes = 16 * 1024;
+        var appendMemory = new MemoryGovernor(hostBytes + 8 * 1024);
+        await using (var host = new BenchmarkHost(appendMemory, ReadOnlyMemory<byte>.Empty,
+            new Dictionary<string, ReadOnlyMemory<byte>>(), null, null))
+        {
+            var writer = await OpenAsync(host, WritableFileOpenMode.WriteAppend);
+            var expected = new byte[4096];
+            for (var index = 0; index < expected.Length; index++) expected[index] = (byte)(index ^ (index >> 8));
+            for (var offset = 0; offset < expected.Length; offset += 256)
+                await WriteAsync(host, writer, expected.AsMemory(offset, 256));
+            await host.CloseDescriptorAsync(writer);
+            CheckFile(host, expected);
+            Check(appendMemory.ReservedBytes == hostBytes + 64 + expected.Length,
+                "Append retained superseded private versions after close.");
+        }
+        Check(appendMemory.ReservedBytes == 0, "Append control retained storage after teardown.");
+
+        var snapshotMemory = new MemoryGovernor(1024 * 1024);
+        await using (var host = new BenchmarkHost(snapshotMemory, ReadOnlyMemory<byte>.Empty,
+            new Dictionary<string, ReadOnlyMemory<byte>> { ["result"] = "original"u8.ToArray() }, null, null))
+        {
+            var original = await CaptureAsync(host);
+            var writer = await OpenAsync(host, WritableFileOpenMode.WriteTruncate);
+            await WriteAsync(host, writer, "ab"u8.ToArray());
+            var append = await OpenAsync(host, WritableFileOpenMode.WriteAppend);
+            await WriteAsync(host, append, "cdef"u8.ToArray());
+            var beforeOverwrite = await CaptureAsync(host);
+            await WriteAsync(host, writer, "XY"u8.ToArray());
+            CheckFile(host, "abXYef"u8);
+            var beforeTruncate = await CaptureAsync(host);
+
+            var truncating = await OpenAsync(host, WritableFileOpenMode.WriteTruncate);
+            CheckFile(host, ""u8);
+            Check(snapshotMemory.ReservedBytes == hostBytes + 2 * (64 + 6),
+                "Truncation released backing still owned by snapshots.");
+            await WriteAsync(host, truncating, "!"u8.ToArray());
+            await WriteAsync(host, writer, "Q"u8.ToArray());
+            CheckFile(host, "!\0\0\0Q"u8);
+            await CheckSnapshotAsync(host, original, "original"u8.ToArray());
+            await CheckSnapshotAsync(host, beforeOverwrite, "abcdef"u8.ToArray());
+            await CheckSnapshotAsync(host, beforeTruncate, "abXYef"u8.ToArray());
+            await host.CloseDescriptorAsync(append);
+            await host.CloseDescriptorAsync(writer);
+            await host.CloseDescriptorAsync(truncating);
+        }
+        Check(snapshotMemory.ReservedBytes == 0, "Snapshot control retained storage after teardown.");
+
+        var growthMemory = new MemoryGovernor(hostBytes + (64 + 8) + (64 + 9));
+        await using (var host = new BenchmarkHost(growthMemory, ReadOnlyMemory<byte>.Empty,
+            new Dictionary<string, ReadOnlyMemory<byte>>(), null, null))
+        {
+            var writer = await OpenAsync(host, WritableFileOpenMode.WriteTruncate);
+            await WriteAsync(host, writer, "abcd"u8.ToArray());
+            await WriteAsync(host, writer, "efgh"u8.ToArray());
+            var before = growthMemory.ReservedBytes;
+            try
+            {
+                await WriteAsync(host, writer, "ij"u8.ToArray());
+                throw new InvalidOperationException("Backing growth unexpectedly fitted the allowance.");
+            }
+            catch (MemoryBudgetExceededException) { }
+            CheckFile(host, "abcdefgh"u8);
+            Check(growthMemory.ReservedBytes == before, "Refused backing growth changed the retained charge.");
+
+            await WriteAsync(host, writer, "k"u8.ToArray());
+            CheckFile(host, "abcdefghk"u8);
+            Check(growthMemory.ReservedBytes == hostBytes + 64 + 9, "Exact growth retained the replaced backing.");
+            var truncate = await OpenAsync(host, WritableFileOpenMode.WriteTruncate);
+            Check(growthMemory.ReservedBytes == hostBytes, "Truncation retained unpublished backing.");
+            await host.CloseDescriptorAsync(truncate);
+            await host.CloseDescriptorAsync(writer);
+        }
+        Check(growthMemory.ReservedBytes == 0, "Growth control retained storage after teardown.");
+
+        async Task<FileDescriptor> OpenAsync(BenchmarkHost host, WritableFileOpenMode mode) =>
+            (await host.OpenWritableFileAsync(lookup, mode, FileCreationMode.OpenOrCreate,
+                FileWriteRetention.AllowInMemory, token)).FileDescriptor
+                ?? throw new InvalidOperationException("Could not open the file control.");
+
+        async Task WriteAsync(BenchmarkHost host, FileDescriptor descriptor, ReadOnlyMemory<byte> bytes) =>
+            Check((await host.WriteAsync(descriptor, bytes, token)).CanAcceptMore, "File control rejected a write.");
+
+        async Task<FileSnapshot> CaptureAsync(BenchmarkHost host)
+        {
+            var results = await host.ResolvePathsAsync([lookup], FilePathInfoRequest.KindOnly, FileSnapshotRequest.Capture, token);
+            return results[0].File?.Snapshot ?? throw new InvalidOperationException("Could not capture the file control.");
+        }
+
+        async Task CheckSnapshotAsync(BenchmarkHost host, FileSnapshot snapshot, ReadOnlyMemory<byte> expected)
+        {
+            var reader = (await host.OpenReadAsync(snapshot, FileReadOpenMode.Immediate, token)).FileDescriptor
+                ?? throw new InvalidOperationException("Could not open the captured file control.");
+            using (var buffer = await host.ReadAsync(reader, DescriptorReadRequest.UpTo(32), token))
+            {
+                Check(buffer.Content.Span.SequenceEqual(expected.Span), "A captured file version changed.");
+                buffer.Consume(buffer.Content.Length);
+            }
+            await host.CloseDescriptorAsync(reader);
+        }
+
+        static void CheckFile(BenchmarkHost host, ReadOnlySpan<byte> expected) =>
+            Check(host.FileDigests["result"] == new ContentDigest(expected.Length, Blob.Hash(expected)),
+                "File output changed its bytes.");
     }
     private static void Check(bool condition, string message)
     {
