@@ -1407,6 +1407,9 @@ public sealed partial class Evaluation : IFileTester
         var wordsBeforeExpansion = simpleCommand.Words;
         if (_state.HasOption(ShellOption.Keyword))
             (wordsBeforeExpansion, assignments) = SelectKeywordAssignments();
+        var defersCaptureExportRefresh = assignments.Count != 0 && wordsBeforeExpansion.Count != 0;
+        if (defersCaptureExportRefresh)
+            scope = scope with { DefersCaptureExportRefresh = true };
         PreparedDeclaration? declaration = null;
         if (simpleCommand.DeclarationAssignments.Count > 0 && ReferenceEquals(wordsBeforeExpansion, simpleCommand.Words))
         {
@@ -1450,6 +1453,8 @@ public sealed partial class Evaluation : IFileTester
                     exitCode = 1;
             }
 
+            if (defersCaptureExportRefresh)
+                scope = scope with { DefersCaptureExportRefresh = false };
             var isolateRedirections = simpleCommand.Redirections.Any(RequiresCommandlessRedirectionIsolation);
             var assignmentRedirections = isolateRedirections ? IsolateRedirectionBindings() : scope;
             var redirectionScope = await OpenRedirectionScopeAsync(simpleCommand.Redirections, assignmentRedirections,
@@ -1599,6 +1604,8 @@ public sealed partial class Evaluation : IFileTester
             && declaration is { Options.PromotesTemporaryBindings: true };
         List<BindingName>? declarationPrefixOrder = mayDeferPrefixPromotion && assignments.Count > 1 ? [] : null;
         var assignmentError = await AwaitWordExpansionAsync(PrepareAssignmentsAsync()).ConfigureAwait(false);
+        if (defersCaptureExportRefresh)
+            scope = scope with { DefersCaptureExportRefresh = false };
         if (prefixCollections != null)
         {
             commandVars.CompletePrefixPreparation();

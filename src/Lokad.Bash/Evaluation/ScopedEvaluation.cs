@@ -95,6 +95,9 @@ internal readonly record struct ScopedEvaluation(
     /// <summary>Diagnostic expansion retains command substitution spelling.</summary>
     internal bool PreserveCommandSubstitutionSpelling { get; init; }
 
+    /// <summary>A prefixed command's word and assignment expansions use the existing capture export snapshot.</summary>
+    internal bool DefersCaptureExportRefresh { get; init; }
+
     /// <summary>Retains the enclosing lexical word through nested operand expansion for diagnostics.</summary>
     internal Word? ExpansionWord { get; init; }
 

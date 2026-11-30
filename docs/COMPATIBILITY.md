@@ -2226,6 +2226,10 @@ before taking the stage snapshot. A command substitution that starts a child
 refreshes it at the calling command's line. Empty captures and the direct
 `$(< file)` read do not refresh it. The stored line is visible in operand-free
 listings.
+During expansion of a simple command with prefix assignments and authored
+command words, captures inherit the existing export snapshot. The same
+rule applies when those command words expand away. Assignment-only commands
+and redirection operands use their own capture boundaries.
 
 A host launch reuses the exported `LINENO` until an export change requires
 regeneration. A named read updates the stored listing value at the reached

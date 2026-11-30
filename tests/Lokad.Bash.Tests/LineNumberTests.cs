@@ -46,6 +46,27 @@ public sealed class LineNumberTests
             expected, host => host.AddFile("/input", "a\n"));
 
     [Theory]
+    [InlineData("other=2 $(:)")]
+    [InlineData("other=$(:) $(:)")]
+    public Task CommandWordsThatExpandAwayStillDeferTheCaptureExport(string command) =>
+        CheckBothEntryPointsAsync(SelectStoredLine + "export LINENO=27\n" + command + "\n" + ReadParentListing, "LINENO=27\n");
+
+    [Theory]
+    [InlineData("other=2 printf 'child:%s\\n' \"$(show)\"", "27", "5")]
+    [InlineData("other=$(show) report", "27", "27")]
+    [InlineData("other=$(child=$(show); printf %s \"$child\") report", "5", "27")]
+    [InlineData("other=$(show)\nreport", "5", "5")]
+    [InlineData("set -k\nprintf 'child:%s\\n' \"$(show)\" other=2", "27", "6")]
+    [InlineData("other=2 read -r row <<<\"$(show)\"\nprintf 'child:%s\\n' \"$row\"", "5", "5")]
+    [InlineData("other=2 eval 'printf \"child:%s\\n\" \"$(show)\"'", "5", "5")]
+    public Task CapturedExportFollowsTheReachedExpansionPhase(string command, string child, string parent) =>
+        CheckBothEntryPointsAsync(SelectStoredLine
+            + "show(){ set > rows; pick < rows; : > rows; }\n"
+            + "report(){ printf 'child:%s\\n' \"$other\"; }\n"
+            + "export LINENO=27\n" + command + "\nprintf parent:\nshow\n",
+            $"child:LINENO={child}\nparent:LINENO={parent}\n");
+
+    [Theory]
     [InlineData(": \"$LINENO\"", "3\n3\nLINENO=4\n")]
     [InlineData("export other=64", "3\n5\nLINENO=5\n")]
     public Task HostLaunchUsesTheExportRevision(string intervening, string expected) =>

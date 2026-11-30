@@ -111,7 +111,7 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
             if (finalInput != null && readInCaller)
                 return await outer.ReadInputSubstitutionAsync(finalInput.Redirections, scope, writeToCapture: false).ConfigureAwait(false);
 
-            if (parsed.Commands.Count != 0)
+            if (parsed.Commands.Count != 0 && !scope.DefersCaptureExportRefresh)
                 scope.Variables.RefreshExportedLineNumber(scope.Context.Coordinates.Line);
             outer.PrepareOwnedDescriptors(2);
             var creation = await outer.ExecuteCreatePipeAsync().ConfigureAwait(false);
