@@ -279,7 +279,11 @@ internal sealed class GlobEvaluation
                             }
 
                             if (parentOwnedBytes != 0)
+                            {
                                 _memory.Resize(_memory.Bytes - parentOwnedBytes);
+                                // Let later directory lookups reuse the allowance from retired paths.
+                                _memory.TrimExcess();
+                            }
                             if (pending is not { Count: > 0 })
                                 break;
                             var reached = pending[^1];

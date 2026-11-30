@@ -379,6 +379,75 @@ public sealed class GlobPatternTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GlobstarReturnsCompletedPathAllowanceBeforeALaterListing(bool cancel)
+    {
+        const int branchCount = 1024;
+        var prefix = new string('d', 96);
+        var branchPathPrefix = "/" + prefix;
+        var entries = new List<DirectoryEntry> { new("tail", FilePathKind.Directory), new("leaf", FilePathKind.File) };
+        for (var index = 0; index < branchCount; index++)
+            entries.Add(new DirectoryEntry(prefix + index.ToString("D4", System.Globalization.CultureInfo.InvariantCulture),
+                FilePathKind.Directory));
+
+        var governor = new MemoryGovernor(2 * 1024 * 1024);
+        using var owner = governor.CreateScope();
+        var budget = new EvaluationMemory(owner);
+        using var paths = new MemoryCapacity(owner, 0);
+        using var cancellation = new CancellationTokenSource();
+        var word = new ExpandedWord([new ExpandedSegment(ShellValue.FromText("**/leaf"), false)]);
+        Assert.True(GlobPattern.TryFromExpandedWord(word, budget, out var pattern));
+
+        var firstReserved = 0L;
+        var visited = 0;
+        var listing = new PendingGlobDirectory("/tail", path =>
+        {
+            if (path == "/")
+                return entries;
+            Assert.StartsWith(branchPathPrefix, path, StringComparison.Ordinal);
+            if (visited++ == 0)
+                firstReserved = governor.ReservedBytes;
+            return [];
+        });
+        var operation = new GlobEvaluation(pattern, ShellPath.Root, paths, cancellation.Token,
+            ShellOptions.Default | ShellOption.Globstar).EvaluateAsync(listing);
+        var tailReserved = governor.ReservedBytes;
+        Assert.False(operation.IsCompleted);
+        if (cancel)
+        {
+            cancellation.Cancel();
+            Assert.False(operation.IsCompleted);
+            Assert.Equal(tailReserved, governor.ReservedBytes);
+        }
+        listing.Result.SetResult(DirectoryListingResult.Success([new("leaf", FilePathKind.File)]));
+        if (cancel)
+        {
+            var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation);
+            Assert.Equal(cancellation.Token, failure.CancellationToken);
+        }
+        else
+            Assert.Equal(["leaf", "tail/leaf"], await operation);
+
+        Assert.Equal(branchCount, visited);
+        Assert.True(firstReserved - tailReserved >= 256 * 1024,
+            $"The frontier reserved {firstReserved:N0} bytes at the first listing and {tailReserved:N0} bytes at the final listing.");
+        paths.Dispose();
+        budget.Finish(retainVariables: false);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    private sealed class PendingGlobDirectory(string pendingPath, Func<string, IReadOnlyList<DirectoryEntry>> list) : IFileTester
+    {
+        public TaskCompletionSource<DirectoryListingResult> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<DirectoryListingResult> ListDirectoryAsync(string path) => path == pendingPath
+            ? Result.Task : Task.FromResult(DirectoryListingResult.Success(list(path)));
+
+        public Task<bool> IsDirectoryAsync(string path) => throw new InvalidOperationException("No link targets expected.");
+    }
+
     [Fact]
     public async Task LongLiteralPrefixUsesOneLookupWithinLinearAllowance()
     {
