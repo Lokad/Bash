@@ -57,6 +57,31 @@ public sealed class ReadTargetBindingTests
     }
 
     [Theory]
+    [InlineData(4095, 1, "")]
+    [InlineData(4096, 2, "\\")]
+    [InlineData(4097, 3, "\\")]
+    [InlineData(8193, 0, "")]
+    public async Task ReadTrimsTheFinalRemainderAcrossWhitespaceRuns(int spaces, int backslashes, string suffix)
+    {
+        const string script = """
+            IFS=' '
+            read first last
+            status=$?
+            IFS= read -r next
+            printf '<%s><%s><%s><%s>' "$status" "$first" "$last" "$next"
+            """;
+        var trailingBackslashes = new string('\\', backslashes);
+        var input = System.Text.Encoding.UTF8.GetBytes("head tail rest" + trailingBackslashes + new string(' ', spaces) + "\nnext\n");
+        await using var host = new TestHost();
+        var result = await EndToEndHarness.RunScriptAsync(script, host, input);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal($"<0><head><tail rest{suffix}><next>", result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void NamedReadFieldsFitTheReachedRecordWithinTheAllowance(bool emptyIfs)

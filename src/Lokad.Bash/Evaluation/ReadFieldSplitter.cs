@@ -288,7 +288,14 @@ internal static class ReadFieldSplitter
                     if (!IsTrimWhitespace(end - 1, whitespace))
                         break;
 
-                    end--;
+                    if (shortAscii && end - start > 1 && whitespace.Contains(bytes[end - 2]))
+                    {
+                        const int TrimChunkBytes = 4096;
+                        var chunkStart = Math.Max(start, end - TrimChunkBytes);
+                        end = chunkStart + bytes[chunkStart..end].LastIndexOfAnyExcept(whitespace) + 1;
+                    }
+                    else
+                        end--;
                     if (!interpretEscapes)
                         continue;
                     // Trim the escape of removed whitespace, retaining any preceding literal backslashes.
