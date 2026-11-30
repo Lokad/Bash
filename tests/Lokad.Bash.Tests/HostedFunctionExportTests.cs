@@ -317,6 +317,9 @@ public sealed class HostedFunctionExportTests
     [InlineData("outer() {\n  g() { :; }\n  g\n} <missing", "environment: line 1: missing: No such file or directory\n")]
     [InlineData("outer() {\n  inner() {\n    g() { :; }\n  } <missing\n  inner\n}",
         "environment: line 3: missing: No such file or directory\n")]
+    [InlineData("outer() {\n  f() { captured=$(g() { :; }); }\n}", "environment: line 3: f: readonly function\n")]
+    [InlineData("outer() {\n  f() { printf new; }\n} >\"$(h(){ :; }; printf sink)\"",
+        "environment: line 5: f: readonly function\n")]
     public async Task ImportedFunctionDiagnosticsUseTheReachedDefinitionReader(string definition, string diagnostic)
     {
         var script = "f() { printf old; }\n" + definition + "\nexport -f f outer\n"

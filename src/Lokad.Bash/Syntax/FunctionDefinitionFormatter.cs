@@ -35,7 +35,7 @@ internal static class FunctionDefinitionFormatter
     internal static int ProjectImportLocations(FunctionDefinition definition, CommandLocations locations,
         IMemoryBudget budget, CancellationToken cancellationToken)
     {
-        var lines = new LineCounter(false, null);
+        var lines = new LineCounter(false, null) { ProjectsImportBraces = true };
         TryAppend(new Step.Function(definition, 0, Nested: false), lines, budget,
             Format.ImportCoordinates, cancellationToken, locations);
         return lines.FunctionBraceLine;
@@ -275,7 +275,7 @@ internal static class FunctionDefinitionFormatter
                     break;
                 case Step.EnterFunction:
                     functionDepth++;
-                    if (importCoordinates && lines != null)
+                    if (lines is { ProjectsImportBraces: true })
                         lines.RecordFunctionBraceLine(lines.Line);
                     break;
                 case Step.LeaveFunction(var completedFunction, var resetHereDocuments):
@@ -1278,6 +1278,7 @@ internal static class FunctionDefinitionFormatter
 
     private sealed class LineCounter(bool collectOmittedSeparators, MemoryCapacity? memory) : IByteMemoryWriter
     {
+        internal bool ProjectsImportBraces { get; init; }
         internal bool HasDecodedNulWord { get; set; }
         internal int Line { get; private set; } = 1;
         internal int FunctionBraceLine { get; private set; }
