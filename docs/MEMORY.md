@@ -87,9 +87,11 @@ The word builder admits bytes it copies or retains before advancing a transforme
 parameter field. The projection then releases the consumed field's logical
 charge and can reuse its prepaid capacity for the next transform.
 An aggregate prompt transform borrows wholly literal fields through synchronous
-emission. If any selected field needs decoding or expansion, the transform
-snapshots the selected values before processing that field so subsequent
-expansion sees the selected values even when it writes to their source array.
+emission. With `promptvars` disabled, it decodes one field at a time and
+releases its scratch charge after the word builder admits the result. With
+`promptvars` enabled, a field that can reach prompt processing takes the snapshot
+path so subsequent expansion sees the selected values even when it writes to
+their source array.
 
 Pathname expansion owns decoded pattern text and quote masks through the current
 match and its host queries. Once matching settles, the original joined bytes

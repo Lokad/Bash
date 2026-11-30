@@ -19,12 +19,14 @@ public sealed partial class Evaluation
     private static readonly SearchValues<byte> PromptLiteralBytes = SearchValues.Create(VisiblePromptBytes);
     private static readonly SearchValues<byte> PromptExpansionLiteralBytes = SearchValues.Create(VisiblePromptBytes[..^4]);
 
-    /// <summary>Finds where prompt processing must begin, including any depth diagnostic.</summary>
-    internal int? FindFirstNonLiteralPromptField(IEnumerable<ShellValue> fields, ScopedEvaluation scope)
+    /// <summary>Finds where prompt processing begins and whether decoding can run during emission.</summary>
+    internal int? FindFirstNonLiteralPromptField(IEnumerable<ShellValue> fields, ScopedEvaluation scope, out bool decodeOnly)
     {
+        decodeOnly = false;
         if (!CanReadPromptParameter(scope))
             return 0;
         var expandVariables = _state.HasOption(ShellOption.PromptVariables);
+        decodeOnly = !expandVariables;
         var index = 0;
         foreach (var field in fields)
         {
@@ -39,6 +41,16 @@ public sealed partial class Evaluation
     private static bool CanReadPromptParameter(ScopedEvaluation scope) =>
         scope.PromptParameterDepth < ShellSourceCursor.MaximumNestedExpansionDepth
         && RuntimeHelpers.TryEnsureSufficientExecutionStack();
+
+    internal ShellValue DecodePromptParameter(ShellValue value, ScopedEvaluation scope, MemoryCapacity storage)
+    {
+        var bytes = value.Bytes.Span;
+        var firstEscape = FindPromptMarker(bytes, expandVariables: false);
+        if (firstEscape < 0)
+            return value;
+        using var decoded = DecodePromptString(bytes, firstEscape, scope, expandVariables: false, storage);
+        return ShellValue.FromBytes(decoded.DetachSnapshot());
+    }
 
     internal async ValueTask<ShellValue> ExpandPromptParameterAsync(ShellValue value, ScopedEvaluation scope, MemoryCapacity storage)
     {

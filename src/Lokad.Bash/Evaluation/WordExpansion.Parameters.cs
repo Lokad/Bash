@@ -1429,11 +1429,18 @@ internal static partial class WordExpansion
             var firstNonLiteral = 0;
             if (selected != null)
             {
-                var first = scope.Effects.FindFirstNonLiteralPromptField(selected, scope);
+                var first = scope.Effects.FindFirstNonLiteralPromptField(selected, scope, out var decodeOnly);
                 if (!first.HasValue)
                 {
                     if (scope.CanExpand)
                         EmitFields(selected, projected: true);
+                    return;
+                }
+                if (decodeOnly)
+                {
+                    if (scope.CanExpand)
+                        EmitFields(ProjectParameterFields(selected,
+                            (field, scratch) => scope.Effects.DecodePromptParameter(field, scope, scratch), scope), projected: true);
                     return;
                 }
                 firstNonLiteral = first.Value;

@@ -790,23 +790,31 @@ public sealed class ParameterOperatorTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Evaluation_LiteralAggregatePromptBorrowsSelectedFields(bool prepared)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Evaluation_SynchronousAggregatePromptBorrowsSelectedFields(bool decodeEscapes, bool prepared)
     {
-        var field = "v" + new string('a', 63);
-        var setup = "elements=(" + string.Join(' ', Enumerable.Repeat(field, 32)) + ")\n";
+        var field = "v" + new string('a', decodeEscapes ? 61 : 63);
+        var sourceField = decodeEscapes ? "'" + field + "\\n'" : field;
+        var setup = "elements=(" + string.Join(' ', Enumerable.Repeat(sourceField, 32)) + ")\n";
+        if (decodeEscapes)
+        {
+            setup = "shopt -u promptvars\n" + setup;
+            field += "\n";
+        }
         var expected = string.Concat(Enumerable.Repeat(field, 32));
 
-        var ordinary = await MeasureAsync("${elements[@]}");
-        var prompt = await MeasureAsync("${elements[@]@P}");
+        var ordinary = await MeasureAsync(decodeEscapes ? "%b" : "%s", "${elements[@]}");
+        var prompt = await MeasureAsync("%s", "${elements[@]@P}");
 
-        // The prompt spelling adds two source bytes. It needs no second allowance for the selected values.
+        // Allow the prompt spelling and one field of decoder scratch above the ordinary expansion.
         Assert.InRange(prompt - ordinary, 0, 512);
 
-        async Task<long> MeasureAsync(string expansion)
+        async Task<long> MeasureAsync(string format, string expansion)
         {
-            var script = setup + "printf \"%s\" \"" + expansion + "\"\n";
+            var script = setup + "printf \"" + format + "\" \"" + expansion + "\"\n";
             var governor = new MemoryGovernor(256 * 1024);
             using var owner = governor.CreateScope();
             await using var host = new TestHost { MemoryBudget = governor };
