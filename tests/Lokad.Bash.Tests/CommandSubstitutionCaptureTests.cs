@@ -10,6 +10,50 @@ namespace Lokad.Bash.Tests;
 
 public sealed class CommandSubstitutionCaptureTests
 {
+    [Theory]
+    [BothExecutionModes("$()", "<7:x7>")]
+    [BothExecutionModes("$( \t\n )", "<7:x7>")]
+    [BothExecutionModes("$(\\\n\t)", "<7:x7>")]
+    [BothExecutionModes("$(# ignored\n)", "<7:x7>")]
+    [BothExecutionModes("``", "<7:x7>")]
+    [BothExecutionModes("`\\\n\t`", "<7:x7>")]
+    [BothExecutionModes("`# ignored`", "<0:x0>")]
+    [BothExecutionModes("$(:)", "<0:x0>")]
+    public async Task BlankCommandSubstitutionPreservesThePreviousCaptureStatus(
+        bool prepared, string substitution, string expected)
+    {
+        await using var host = new TestHost();
+        var script = "value=\"$(printf x; exit 7)" + substitution + "$?\"\n"
+            + "printf '<%s:%s>' \"$?\" \"$value\"";
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [BothExecutionModes("$()", "x7")]
+    [BothExecutionModes("$(# ignored\n)", "x0")]
+    public async Task HereDocumentUsesTheAuthoredSubstitutionBodyForBlankDetection(
+        bool prepared, string substitution, string expected)
+    {
+        await using var host = new TestHost();
+        var script = "read value <<END\n$(printf x; exit 7)" + substitution
+            + "$?\nEND\nprintf '%s' \"$value\"";
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task CancelingAnAssignmentCaptureSettlesTheTemporaryCommandAndRefundsItsStorage()
     {

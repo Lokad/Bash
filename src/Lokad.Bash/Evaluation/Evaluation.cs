@@ -8037,6 +8037,20 @@ public sealed partial class Evaluation : IFileTester
     /// </summary>
     internal async Task<ShellValue> ExecuteCommandSubstitutionAsync(CommandSubstitutionSyntax script, ScopedEvaluation scope)
     {
+        // Modern word captures run from rendered commands. Here-document captures use authored bytes.
+        var emptyBody = script switch
+        {
+            CommandSubstitutionSyntax.Parsed { CanRenderBody: true, Script.Commands.Count: 0 } =>
+                scope.ExpansionOrigin != LegacySubstitutionOrigin.HereDocument || IsBlank(script.Source),
+            CommandSubstitutionSyntax.Legacy or CommandSubstitutionSyntax.Deferred => IsBlank(script.Source),
+            _ => false
+        };
+        if (emptyBody)
+        {
+            CheckCancellation();
+            return ShellValue.Empty;
+        }
+
         // Before the child starts, the caller reads the rendered capture from its current line.
         if (script is CommandSubstitutionSyntax.Parsed parsed)
             ApplyReadFunctionBraceLine(scope.Context.Coordinates.Line, parsed.Script.RenderedFunctionBraceLine);
@@ -8051,6 +8065,9 @@ public sealed partial class Evaluation : IFileTester
             await WriteSyntaxDiagnosticLineAsync(descriptor, prefix, CommandSubstitutionNulWarning).ConfigureAwait(false);
         }
         return result.Output;
+
+        static bool IsBlank(ShellSource source) =>
+            source.AsSpan().IndexOfAnyExcept((byte)' ', (byte)'\t', (byte)'\n') < 0;
     }
 
     /// <summary>

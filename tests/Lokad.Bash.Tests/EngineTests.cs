@@ -282,6 +282,26 @@ public class EngineTests
     }
 
     [Theory]
+    [InlineData("$()")]
+    [InlineData("$(# ignored\n)")]
+    [InlineData("` \t `")]
+    public async Task BlankCommandSubstitutionCompletesWithNoPipeAvailable(string substitution)
+    {
+        var state = new Eval(Parser.Parse("value=" + substitution));
+        var visitor = new TestOperationVisitor([]) { RecordAppends = true };
+        visitor.EnqueuePipeResult(PipeCreationResult.Failed(new OperationError("capture pipe unavailable\n")));
+        visitor.EnqueueAppendResult(DescriptorWriteResult.Open);
+
+        var result = await new Engine().RunAsync(state, visitor);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.True(state.Variables["value"].IsEmpty);
+        Assert.Empty(visitor.Appends);
+        Assert.Empty(visitor.ClosedDescriptors);
+        Assert.Empty(state.GetDescriptorsForCleanup());
+    }
+
+    [Theory]
     [InlineData("unexpected 2>/err 3<<<first <<<second")]
     [InlineData("unexpected 2>/err 3<<FIRST <<SECOND\nfirst\nFIRST\nsecond\nSECOND\n")]
     public async Task HereInputPipeFailureUsesRedirectedErrorAndClosesEarlierAcquisitions(string script)

@@ -593,6 +593,10 @@ including its sign. The pinned Bash 5.2 profile formats padded results as signed
 32-bit values after computing the sequence in 64 bits. Empty or overflowing
 increments remain literal.
 Command substitution removes NUL bytes and trailing LF bytes while retaining status.
+An empty substitution adds no bytes and preserves the preceding expansion status.
+Modern substitutions in shell words use their normalized command body for this
+check, including comment-only bodies. Backticks and substitutions in expanded
+here-documents use the reached source bytes. Spaces, tabs and LF are blank.
 Removing NUL bytes emits a warning at the reached command's source location.
 Case subject and pattern expansion use the line where the subject ends.
 An adjacent subshell opener can begin a command substitution, as in
