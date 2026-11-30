@@ -1623,7 +1623,7 @@ public sealed partial class Evaluation : IFileTester
         var prefixNames = assignments.Count == 0 ? null : new Variables.PreparedPrefixNames();
         using var prefixCollections = prefixNames == null ? null : new MemoryCapacity(Memory.Budget, 0);
         await using var tracePrefix = prefixNames == null ? default : new TraceDescriptorPrefix(
-            this, scope.Variables, prefixNames, GetTraceDescriptorDiagnosticPrefix(scope));
+            this, scope.Variables, prefixNames, GetTraceDiagnosticLocation(scope));
         var mayDeferPrefixPromotion = prefixNames != null && scope.Context.FunctionContext == null
             && declaration is { Options.PromotesTemporaryBindings: true };
         List<BindingName>? declarationPrefixOrder = mayDeferPrefixPromotion && assignments.Count > 1 ? [] : null;
@@ -2486,7 +2486,7 @@ public sealed partial class Evaluation : IFileTester
                 commandVars.UpdateBindingAttributes(name, BindingAttributes.None, BindingAttributes.Integer | BindingAttributes.Case);
                 commandVars.SetExported(name, true);
                 if (name == global::Lokad.Bash.Evaluation.Variables.TraceDescriptorName)
-                    await RefreshTraceDescriptorAsync(commandVars, GetTraceDescriptorDiagnosticPrefix(scope)).ConfigureAwait(false);
+                    await RefreshTraceDescriptorAsync(commandVars, GetTraceDiagnosticLocation(scope)).ConfigureAwait(false);
                 if (Tracing)
                 {
                     await TraceAssignmentAsync(assignment.Target.Bytes, assignment.Operator, traceValue, assignmentScope).ConfigureAwait(false);
@@ -6821,9 +6821,11 @@ public sealed partial class Evaluation : IFileTester
     }
 
     private static SyntaxDiagnosticPrefix GetCommandDiagnosticPrefix(EvaluationContext context, int? line) =>
-        new(context.DiagnosticName, SyntaxDiagnosticOrigin.ScriptLine,
-            context.Coordinates.Locations == null || (line == 0 && context.SourceMemory?.Kind == SourceMemory.ReaderKind.ImportedFunction)
-                ? null : line);
+        new(context.DiagnosticName, SyntaxDiagnosticOrigin.ScriptLine, GetCommandDiagnosticLine(context, line));
+
+    private static int? GetCommandDiagnosticLine(EvaluationContext context, int? line) =>
+        context.Coordinates.Locations == null || (line == 0 && context.SourceMemory?.Kind == SourceMemory.ReaderKind.ImportedFunction)
+            ? null : line;
 
     private Task<DescriptorWriteResult> WriteDiagnosticAsync(ReadOnlySpan<ShellValue> name, ReadOnlySpan<ShellValue> message,
         BuiltinDiagnosticScope? scope, ClosedStderrHandling closedStderr) =>

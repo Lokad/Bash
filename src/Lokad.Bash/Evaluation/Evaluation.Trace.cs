@@ -318,13 +318,15 @@ public sealed partial class Evaluation
         SetFatalExpansionError(new ExpansionFailure(ExpansionFailureKind.TracePrefix, 1));
     }
 
+    private readonly record struct TraceDiagnosticLocation(ShellValue? ReaderName, int? Line);
+
     private readonly struct TraceDescriptorPrefix(
-        Evaluation evaluator, Variables caller, Variables.PreparedPrefixNames names, SyntaxDiagnosticPrefix diagnostic)
+        Evaluation evaluator, Variables caller, Variables.PreparedPrefixNames names, TraceDiagnosticLocation location)
     {
         public ConfiguredValueTaskAwaitable DisposeAsync() => (names is { TraceDescriptorExposed: false }
             && names.Contains(global::Lokad.Bash.Evaluation.Variables.TraceDescriptorName)
             && !evaluator._cancellationToken.IsCancellationRequested
-                ? new ValueTask(evaluator.RefreshTraceDescriptorAsync(caller, diagnostic))
+                ? new ValueTask(evaluator.RefreshTraceDescriptorAsync(caller, location))
                 : ValueTask.CompletedTask).ConfigureAwait(false);
     }
 
@@ -333,26 +335,26 @@ public sealed partial class Evaluation
         if (_state.PendingTraceDescriptor is not { } value)
             return Task.CompletedTask;
         _state.PendingTraceDescriptor = null;
-        return SelectTraceDescriptorAsync(value, GetTraceDescriptorDiagnosticPrefix(scope));
+        return SelectTraceDescriptorAsync(value, GetTraceDiagnosticLocation(scope));
     }
 
-    private static SyntaxDiagnosticPrefix GetTraceDescriptorDiagnosticPrefix(ScopedEvaluation scope)
+    private static TraceDiagnosticLocation GetTraceDiagnosticLocation(ScopedEvaluation scope)
     {
         var context = scope.Context;
-        if (!context.DiagnosticName.HasValue && context.FunctionContext != null)
-            return new SyntaxDiagnosticPrefix(AnonymousTraceFunctionSource, SyntaxDiagnosticOrigin.ScriptLine,
-                context.Coordinates.Locations == null ? null : context.Coordinates.Line);
-        return GetCommandDiagnosticPrefix(scope);
+        var name = context.DiagnosticName;
+        if (!name.HasValue && context.FunctionContext != null)
+            name = AnonymousTraceFunctionSource;
+        return new TraceDiagnosticLocation(name, GetCommandDiagnosticLine(context, context.Coordinates.Line));
     }
 
-    private Task RefreshTraceDescriptorAsync(Variables variables, SyntaxDiagnosticPrefix diagnostic)
+    private Task RefreshTraceDescriptorAsync(Variables variables, TraceDiagnosticLocation location)
     {
         _state.PendingTraceDescriptor = null;
         return SelectTraceDescriptorAsync(variables.TryGetExpansionValue(global::Lokad.Bash.Evaluation.Variables.TraceDescriptorName, out var value)
-            ? value : ShellValue.Empty, diagnostic);
+            ? value : ShellValue.Empty, location);
     }
 
-    private async Task SelectTraceDescriptorAsync(ShellValue value, SyntaxDiagnosticPrefix diagnostic)
+    private async Task SelectTraceDescriptorAsync(ShellValue value, TraceDiagnosticLocation location)
     {
         if (value.IsEmpty)
         {
@@ -385,7 +387,8 @@ public sealed partial class Evaluation
 
         Task ReportDescriptorAsync(string reason) =>
             WriteDiagnosticAsync([global::Lokad.Bash.Evaluation.Variables.TraceDescriptorName.ToValue()], [value, ShellValue.FromText(reason)],
-                _builtinDiagnostics, ClosedStderrHandling.AttemptWrite, diagnostic);
+                _builtinDiagnostics, ClosedStderrHandling.AttemptWrite,
+                new SyntaxDiagnosticPrefix(location.ReaderName, SyntaxDiagnosticOrigin.ScriptLine, location.Line));
     }
 
 }

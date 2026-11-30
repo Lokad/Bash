@@ -116,7 +116,7 @@ public sealed partial class Evaluation
                         await ReportReadonlyUnsetAsync(nameValue, function: false, context).ConfigureAwait(false);
                     }
                     else
-                        await RefreshTraceDescriptorAsync(commandVars, GetTraceDescriptorDiagnosticPrefix(scope)).ConfigureAwait(false);
+                        await RefreshTraceDescriptorAsync(commandVars, GetTraceDiagnosticLocation(scope)).ConfigureAwait(false);
                 }
                 continue;
             }
@@ -198,7 +198,7 @@ public sealed partial class Evaluation
             if (removedName == traceDescriptorName)
                 await ApplyTraceDescriptorAsync(scope).ConfigureAwait(false);
             if (nameValue == traceDescriptorName.ToValue())
-                await RefreshTraceDescriptorAsync(commandVars, GetTraceDescriptorDiagnosticPrefix(scope)).ConfigureAwait(false);
+                await RefreshTraceDescriptorAsync(commandVars, GetTraceDiagnosticLocation(scope)).ConfigureAwait(false);
         }
 
         return await FinalizeResultAsync(EvaluationResult.FromExitCode(exitCode), negated);
