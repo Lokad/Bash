@@ -549,6 +549,23 @@ public sealed class ByteValuedWordTests
         Assert.Throws<System.Text.DecoderFallbackException>(() => value.ToUtf8String());
     }
 
+    [Theory]
+    [InlineData(256, true)]
+    [InlineData(256, false)]
+    [InlineData(257, true)]
+    [InlineData(257, false)]
+    public void TextBoundaries_ValidateTheLastScalarAcrossTheSmallBufferCutoff(int length, bool valid)
+    {
+        var prefix = new string('x', length - 4);
+        byte[] bytes = [.. Utf8Text.Encode(prefix).Span, .. "🙂"u8];
+        if (!valid)
+            bytes[^1] = 0xff;
+        var value = ShellValue.FromBytes(bytes);
+
+        Assert.Equal(valid, value.TryGetUtf8Text(out var text));
+        Assert.Equal(valid ? prefix + "🙂" : string.Empty, text);
+    }
+
     [Fact]
     public void TextInspection_ConcatenatesBeforeCheckingUtf8()
     {

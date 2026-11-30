@@ -78,8 +78,16 @@ public readonly struct ShellValue : IEquatable<ShellValue>
             return false;
         }
 
-        text = Utf8Text.Decode(_bytes);
+        text = _bytes.Length is > 0 and <= 256 ? DecodeShort(_bytes.Span) : Utf8Text.Decode(_bytes);
         return true;
+
+        static string DecodeShort(ReadOnlySpan<byte> bytes)
+        {
+            // Short names and arguments fit in scratch without a separate UTF-16 length pass.
+            Span<char> characters = stackalloc char[bytes.Length];
+            var written = Utf8Text.StrictUtf8.GetChars(bytes, characters);
+            return new string(characters[..written]);
+        }
     }
 
     /// <summary>Returns the prefix before the first NUL, retaining the original storage.</summary>
