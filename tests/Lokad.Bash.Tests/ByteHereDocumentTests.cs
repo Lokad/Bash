@@ -195,6 +195,11 @@ public sealed class ByteHereDocumentTests
     [InlineData("$'a\\001b' $'c\\177d'", "\\001", "L${present:+M${!ref@E}N}R", "204C204D20617F7F20622020637F2064204E2052200A")]
     [InlineData("", "\\001\\177", "L${missing:-M${!ref@E}N}R", "204C20204D204E2052200A")]
     [InlineData("one '' two", "\\001\\177", "L${missing:+${!ref@P}}R", "4C520A")]
+    [InlineData("one '' two", "\\177", "L${missing:-M$@N${!ref@E}O}R",
+        "4C4D6F6E65202020202074776F4E6F6E6520202074776F4F520A")]
+    [InlineData("one '' two", "\\001", "L$@R", "204C206F206E20657F2020742077206F2052200A")]
+    [InlineData("''", "\\177", "L$@R", "4C20520A")]
+    [InlineData("''", "\\177", "L${@}R", "4C520A")]
     public async Task IndirectPositionalTransformsSelectFieldsAtReachedHereDocumentBoundaries(
         string positionals, string separator, string body, string expectedHex)
     {

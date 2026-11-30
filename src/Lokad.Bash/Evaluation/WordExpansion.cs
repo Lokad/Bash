@@ -1370,12 +1370,11 @@ internal static partial class WordExpansion
 
             if (next == (byte)'@')
             {
-                output.AppendFields(
-                    scope.Variables.PositionalParameters,
-                    allowWordSplitting,
-                    globQuoted,
-                    quoteContext,
-                    AtFieldSource.Positional);
+                var positional = scope.Variables.PositionalParameters;
+                if (quoteContext == ExpansionQuoteContext.HereDocument)
+                    output.AppendUnbracedHereDocumentAt(positional);
+                else
+                    output.AppendFields(positional, allowWordSplitting, globQuoted, quoteContext, AtFieldSource.Positional);
                 index++;
                 continue;
             }

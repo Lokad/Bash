@@ -634,17 +634,29 @@ internal sealed class ExpandedWordBuilder
     }
 
     /// <summary>Records the protected text and exposed separators until the complete body is expanded.</summary>
-    internal void AppendHereDocumentFields(IEnumerable<ShellValue> fields, HereDocumentJoin join)
+    internal void AppendHereDocumentFields(IEnumerable<ShellValue> fields, HereDocumentJoin join) =>
+        AppendHereDocumentFields(fields, join, markSingleEmpty: false);
+
+    internal void AppendUnbracedHereDocumentAt(IEnumerable<ShellValue> fields) =>
+        AppendHereDocumentFields(fields, HereDocumentJoin.At, markSingleEmpty: true);
+
+    private void AppendHereDocumentFields(IEnumerable<ShellValue> fields, HereDocumentJoin join, bool markSingleEmpty)
     {
         var preserveEmptyFields = join == HereDocumentJoin.At;
-        _hereDocumentHasAt |= preserveEmptyFields;
         var separator = Space;
         if (join is not (HereDocumentJoin.PositionalStar or HereDocumentJoin.SpaceBetweenProtectedValues)
             && !(preserveEmptyFields && AssigningHereDocumentOperand))
         {
             var ifs = FieldSeparators.FromVariables(_variables);
             separator = ifs.IsEmpty ? preserveEmptyFields ? Space : ShellValue.Empty : ifs.First;
+            if (preserveEmptyFields && Purpose == ExpansionPurpose.Assignment && !IsParameterOperand
+                && ifs.CaseQuoteDelimiters != CaseQuoteBytes.None)
+            {
+                AppendEncodedHereDocumentAt(fields, separator, markSingleEmpty);
+                return;
+            }
         }
+        _hereDocumentHasAt |= preserveEmptyFields;
         var origin = join is HereDocumentJoin.PositionalStar or HereDocumentJoin.UnprotectedIfs
             ? PartOrigin.Expansion : PartOrigin.Protected;
         AppendHereDocumentFields(fields, separator, origin, preserveEmptyFields);
@@ -721,7 +733,10 @@ internal sealed class ExpandedWordBuilder
         }
     }
 
-    internal void AppendHereDocumentTransformedAt(IEnumerable<ShellValue> fields)
+    internal void AppendHereDocumentTransformedAt(IEnumerable<ShellValue> fields) =>
+        AppendEncodedHereDocumentAt(fields, Space, markSingleEmpty: false);
+
+    private void AppendEncodedHereDocumentAt(IEnumerable<ShellValue> fields, ShellValue separator, bool markSingleEmpty)
     {
         _hereDocumentEncodedAtCount++;
         var first = true;
@@ -735,10 +750,10 @@ internal sealed class ExpandedWordBuilder
                 if (emptyFirst)
                     encoded.AppendCopy([CaseQuoteNull]);
                 emptyFirst = false;
-                encoded.AppendValue(Space);
+                encoded.AppendCopy(separator.Bytes.Span);
             }
-            // A singleton empty expansion supplies no quote marker to the body.
-            if (first && field.IsEmpty)
+            // A lone empty braced field contributes no marker to the body.
+            if (first && field.IsEmpty && !markSingleEmpty)
                 emptyFirst = true;
             else
                 AppendFullyQuotedField(encoded, field, quoteEmptyField: true);
