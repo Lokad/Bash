@@ -312,6 +312,43 @@ public sealed class ByteHereDocumentTests
         }
     }
 
+    [Theory]
+    [InlineData(@"\001", "<$@<", "< a b c< \n")]
+    [InlineData(@"\001", @"\<$@\<", "\\< a b c\\< \n")]
+    [InlineData(@"\001", "$mark${@}$mark", " < a b c < \n")]
+    [InlineData(@"\074", "<$@<", " abc \n")]
+    [InlineData(@"\001:", ":$@:", "   a b c   \n")]
+    [InlineData(@"\001", "A${missing:-<$@<}Z", " A< a b c< Z \n")]
+    [InlineData(@"\001", "L<<R", "L<<R\n")]
+    public async Task LiteralHereDocumentPunctuationPreservesItsExpansionOrigin(
+        string separator, string body, string expected)
+    {
+        var source = $$"""
+            set -- abc
+            mark='<'
+            IFS=$'{{separator}}'
+            cat <<END
+            {{body}}
+            END
+            """;
+        foreach (var prepared in new[] { false, true })
+        {
+            var governor = new MemoryGovernor(1024 * 1024);
+            using var owner = governor.CreateScope();
+            await using var host = new TestHost { MemoryBudget = owner };
+            var result = prepared
+                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+                : await host.RunAsync(source, CancellationToken.None);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(expected, host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.Content.ToArray());
+            Assert.Equal(0, host.OpenFileCount);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+        }
+    }
+
     public static IEnumerable<object[]> MalformedSubstitutions()
     {
         foreach (var body in new[] { "${v", "$(printf sub", "`printf sub", "\\`printf sub`", "\\\\\\`printf sub`", "$((1+2)", "$(if)" })

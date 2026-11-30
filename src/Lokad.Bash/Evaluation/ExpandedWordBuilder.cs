@@ -105,6 +105,10 @@ internal sealed class ExpandedWordBuilder
     private static readonly ShellValue Space = ShellValue.FromText(" ");
     private static readonly ShellValue SliceQuoteEscape = ShellValue.FromByte(CaseQuoteEscape);
     private static readonly ShellValue QuotedNullByte = ShellValue.FromText("\u007f");
+    private static readonly SearchValues<byte> HereDocumentPunctuation = SearchValues.Create(":~=<>[\"'"u8);
+    private static readonly SearchValues<byte> HereDocumentPunctuationWithoutColon = SearchValues.Create("~=<>[\"'"u8);
+    private static readonly SearchValues<byte> HereDocumentPunctuationWithoutEquals = SearchValues.Create(":~<>[\"'"u8);
+    private static readonly SearchValues<byte> HereDocumentPunctuationWithoutAssignmentSeparators = SearchValues.Create("~<>[\"'"u8);
     private static readonly ExpandedWord QuotedNullField =
         new([new ExpandedSegment(QuotedNullByte, isGlobQuoted: true)]);
     private static readonly ExpandedWord CaseQuotedNullField =
@@ -331,25 +335,40 @@ internal sealed class ExpandedWordBuilder
             return;
         }
         if (sourceSeparators == UntrackedSourceSeparators)
-        {
-            var ifs = FieldSeparators.FromVariables(_variables);
-            if (ifs.IsEmpty)
-                sourceSeparators = EmptySourceSeparators;
-            else if (ReferenceEquals(ifs, FieldSeparators.Default))
-                sourceSeparators = DefaultSourceSeparators;
-            else
-            {
-                var membership = FieldSeparators.CaptureSourceBytes(ref ifs, _variables, _memory, _cancellationToken);
-                var snapshots = _sourceSeparators;
-                if (snapshots == null || snapshots[^1] != membership)
-                {
-                    _memory.Charge(_storage, 128);
-                    (snapshots ??= _sourceSeparators = []).Add(membership);
-                }
-                sourceSeparators = snapshots.Count;
-            }
-        }
+            sourceSeparators = CaptureSourceSeparators();
         GetPart(PartOrigin.Source, globQuoted: false, sourceSeparators).AppendValue(source.ToValue(), retainCompactBacking);
+    }
+
+    internal void AppendHereDocumentLiteral(ShellSource source, bool retainCompactBacking)
+    {
+        var part = GetPart(PartOrigin.Protected, globQuoted: true);
+        var start = part.Length;
+        part.AppendValue(source.ToValue(), retainCompactBacking);
+        var bytes = source.AsSpan();
+        if (!bytes.ContainsAny(HereDocumentPunctuation))
+            return;
+
+        // A colon or equals sign that is already in IFS is quoted by the source reader.
+        var separators = bytes.ContainsAny((byte)':', (byte)'=') ? CaptureSourceSeparators() : UntrackedSourceSeparators;
+        part.MarkHereDocumentRun(start, separators);
+    }
+
+    private int CaptureSourceSeparators()
+    {
+        var ifs = FieldSeparators.FromVariables(_variables);
+        if (ifs.IsEmpty)
+            return EmptySourceSeparators;
+        if (ReferenceEquals(ifs, FieldSeparators.Default))
+            return DefaultSourceSeparators;
+
+        var membership = FieldSeparators.CaptureSourceBytes(ref ifs, _variables, _memory, _cancellationToken);
+        var snapshots = _sourceSeparators;
+        if (snapshots == null || snapshots[^1] != membership)
+        {
+            _memory.Charge(_storage, 128);
+            (snapshots ??= _sourceSeparators = []).Add(membership);
+        }
+        return snapshots.Count;
     }
 
     public void AppendValue(ShellValue value, bool globQuoted) =>
@@ -395,7 +414,7 @@ internal sealed class ExpandedWordBuilder
         var part = GetIntegerExpansionPart(allowWordSplitting, globQuoted, quoteContext, out var numberStart);
         part.AppendInteger(value);
         if (numberStart is { } start)
-            part.MarkHereDocumentNumber(start);
+            part.MarkHereDocumentRun(start, sourceSeparators: null);
     }
 
     internal void AppendIntegerExpansion(ShellValue value, bool allowWordSplitting, bool globQuoted, ExpansionQuoteContext quoteContext)
@@ -403,7 +422,7 @@ internal sealed class ExpandedWordBuilder
         var part = GetIntegerExpansionPart(allowWordSplitting, globQuoted, quoteContext, out var numberStart);
         part.AppendValue(value);
         if (numberStart is { } start)
-            part.MarkHereDocumentNumber(start);
+            part.MarkHereDocumentRun(start, sourceSeparators: null);
     }
 
     private SegmentBuilder GetIntegerExpansionPart(bool allowWordSplitting, bool globQuoted, ExpansionQuoteContext quoteContext,
@@ -1583,6 +1602,7 @@ internal sealed class ExpandedWordBuilder
         var encodesCaseQuoting = assembleCasePattern && (_casePatternHasRawQuoteBytes || splitsEscape || splitsNull);
         var encodesQuoting = outputProtected || encodesCaseQuoting || splitIndexedOperand || splitCommandSlice;
         var splitHereDocument = !quotedGroup && _hereDocumentHasAt && !AssigningHereDocumentOperand;
+        var splitHereDocumentPunctuation = splitHereDocument && fieldSeparators.Bytes.Span.ContainsAny(HereDocumentPunctuation);
         var aggregateSliceSuppressesSplit = _hasUnquotedAggregateSlice && fieldSeparators.SuppressesIndexedSplitting;
         var splitAggregateOnSpace = (!quotedGroup && (_splitOnSpaces
             || _splitIndirectSliceOnSpaces && !fieldSeparators.SuppressesIndexedSplitting))
@@ -1615,6 +1635,7 @@ internal sealed class ExpandedWordBuilder
                 continue;
             var split = assembleCasePattern || outputProtected || splitIndexedOperand || splitCommandSlice || quotedGroup || joinWords || splitOperandAt
                 || splitHereDocument && word.Parts.Exists(static part => part.Origin == PartOrigin.Expansion)
+                || splitHereDocumentPunctuation && word.Parts.Exists(static part => part.Segment.HasHereDocumentPunctuation)
                 || (splitAggregateOnSpace ? word.HasUnquotedSpaces : !fieldSeparators.IsEmpty
                     && (word.NeedsSplitting || _hasNormalQuotedAggregate && HasExposedSource(word)));
             if (!split)
@@ -1762,6 +1783,12 @@ internal sealed class ExpandedWordBuilder
                     }
                     return;
                 }
+                if (splitHereDocumentPunctuation && part.Segment.HasHereDocumentPunctuation
+                    && part.Segment.HereDocumentRuns is { } runs)
+                {
+                    AppendHereDocumentRuns(part.Segment.Memory, runs, 0, encode: false);
+                    return;
+                }
                 if ((splitHereDocument || splitCasePattern) && part.Origin == PartOrigin.Protected)
                 {
                     if (splitCasePattern && part.Segment.IsEmpty)
@@ -1852,19 +1879,9 @@ internal sealed class ExpandedWordBuilder
                     pendingBytes.Append(bytes);
                     return;
                 }
-                if (splitEncodedHereDocument && part.Segment.HereDocumentNumbers is { Count: > 0 } numbers)
+                if (splitEncodedHereDocument && part.Segment.HereDocumentRuns is { Count: > 0 } runs)
                 {
-                    // Numbers remain exposed even when literals and scalars share their segment.
-                    for (var index = FindNumberRun(numbers, offset); index < numbers.Count; index++)
-                    {
-                        _cancellationToken.ThrowIfCancellationRequested();
-                        var number = numbers[index];
-                        if (offset < number.Start)
-                            BufferFullyQuoted(segmentBytes[offset..number.Start]);
-                        pendingBytes.Append(segmentBytes[Math.Max(offset, number.Start)..number.End]);
-                        offset = number.End;
-                    }
-                    BufferFullyQuoted(segmentBytes[offset..]);
+                    AppendHereDocumentRuns(part.Segment.Memory, runs, offset, encode: true);
                     return;
                 }
                 if (part.Origin == PartOrigin.SingleEmptyQuotedAt && (quotedGroup || keepQuotedBytes))
@@ -1904,7 +1921,7 @@ internal sealed class ExpandedWordBuilder
                     && (rawBytes & (CaseQuoteBytes.Captured | CaseQuoteBytes.Expansion)) == 0
                     ? quoteDelimiters : rawBytes;
                 var sourceIfs = part.Origin != PartOrigin.Source ? null
-                    : splitCommandSlice ? SourceSeparators(part) : splitQuotedAggregate ? EarlierSourceSeparators(part) : null;
+                    : splitCommandSlice ? SourceSeparators(part.SourceSeparators) : splitQuotedAggregate ? EarlierSourceSeparators(part) : null;
                 var releaseSpaceProtection = splitRefreshedIfs && (rawBytes & CaseQuoteBytes.ReleaseSpaceProtectionOnRefresh) != 0;
                 var protectSpace = commandSlice && (part.Origin == PartOrigin.ExpansionWithProtectedSpaces && !releaseSpaceProtection
                     || (rawBytes & CaseQuoteBytes.ProtectSpace) != 0);
@@ -1924,15 +1941,60 @@ internal sealed class ExpandedWordBuilder
                     pendingBytes.Append(bytes.Slice(position, length));
                     position += length;
                 }
+            }
 
-                void BufferFullyQuoted(ReadOnlySpan<byte> input)
+            void AppendHereDocumentRuns(ReadOnlyMemory<byte> bytes, IReadOnlyList<HereDocumentRun> runs, int offset, bool encode)
+            {
+                // Numbers and source punctuation can be exposed even when they share a segment with scalar values.
+                for (var index = FindHereDocumentRun(runs, offset); index < runs.Count; index++)
                 {
-                    Span<byte> buffer = stackalloc byte[QuoteChunkSize];
-                    while (!input.IsEmpty)
+                    _cancellationToken.ThrowIfCancellationRequested();
+                    var run = runs[index];
+                    if (!encode && run.SourceSeparators == null)
+                        continue;
+                    if (offset < run.Start)
+                        AppendProtected(bytes[offset..run.Start]);
+                    var remaining = bytes[Math.Max(offset, run.Start)..run.End];
+                    if (run.SourceSeparators is { } sourceSeparators)
                     {
-                        var length = EncodeFullyQuotedChunk(ref input, buffer);
-                        pendingBytes.Append(buffer[..length]);
+                        var sourcePunctuation = ExposedHereDocumentPunctuation(SourceSeparators(sourceSeparators));
+                        while (remaining.Span.IndexOfAny(sourcePunctuation) is >= 0 and var next)
+                        {
+                            _cancellationToken.ThrowIfCancellationRequested();
+                            AppendProtected(remaining[..next]);
+                            var punctuation = remaining.Slice(next, 1);
+                            if (encode)
+                                pendingBytes.Append(punctuation);
+                            else
+                                QueueExpansion(punctuation, globQuoted: true);
+                            remaining = remaining[(next + 1)..];
+                        }
+                        AppendProtected(remaining);
                     }
+                    else
+                        pendingBytes.Append(remaining);
+                    offset = run.End;
+                }
+                AppendProtected(bytes[offset..]);
+
+                void AppendProtected(ReadOnlyMemory<byte> value)
+                {
+                    if (value.IsEmpty)
+                        return;
+                    if (encode)
+                        BufferFullyQuoted(value.Span);
+                    else
+                        AppendLiteral(value, globQuoted: true);
+                }
+            }
+
+            void BufferFullyQuoted(ReadOnlySpan<byte> input)
+            {
+                Span<byte> buffer = stackalloc byte[QuoteChunkSize];
+                while (!input.IsEmpty)
+                {
+                    var length = EncodeFullyQuotedChunk(ref input, buffer);
+                    pendingBytes.Append(buffer[..length]);
                 }
             }
 
@@ -2278,20 +2340,20 @@ internal sealed class ExpandedWordBuilder
 
         FieldSeparators.ByteMembership? EarlierSourceSeparators(InputPart part)
         {
-            if (splitOnSpace || SourceSeparators(part) is not { } earlier)
+            if (splitOnSpace || SourceSeparators(part.SourceSeparators) is not { } earlier)
                 return null;
             finalSourceSeparators ??= FieldSeparators.CaptureSourceBytes(
                 ref fieldSeparators, _variables, _memory, _cancellationToken);
             return earlier == finalSourceSeparators ? null : earlier;
         }
 
-        FieldSeparators.ByteMembership? SourceSeparators(InputPart part) =>
-            part.SourceSeparators switch
+        FieldSeparators.ByteMembership? SourceSeparators(int sourceSeparators) =>
+            sourceSeparators switch
             {
                 UntrackedSourceSeparators => null,
                 EmptySourceSeparators => default(FieldSeparators.ByteMembership),
                 DefaultSourceSeparators => FieldSeparators.ByteMembership.Default,
-                _ => _sourceSeparators?[part.SourceSeparators - 1],
+                _ => _sourceSeparators?[sourceSeparators - 1],
             };
 
         bool HasExposedSource(InputWord word)
@@ -2313,6 +2375,19 @@ internal sealed class ExpandedWordBuilder
                 : !ContainsAggregateSeparator(ref fieldSeparators, quotedSplitSeparator, word.SeparatorBefore)),
             WordBoundary.ProtectedQuoteSeparator => true,
             _ => false,
+        };
+    }
+
+    private static SearchValues<byte> ExposedHereDocumentPunctuation(FieldSeparators.ByteMembership? protectedSeparators)
+    {
+        var protectColon = protectedSeparators?.Contains((byte)':') == true;
+        var protectEquals = protectedSeparators?.Contains((byte)'=') == true;
+        return (protectColon, protectEquals) switch
+        {
+            (true, true) => HereDocumentPunctuationWithoutAssignmentSeparators,
+            (true, false) => HereDocumentPunctuationWithoutColon,
+            (false, true) => HereDocumentPunctuationWithoutEquals,
+            _ => HereDocumentPunctuation,
         };
     }
 
@@ -2391,16 +2466,17 @@ internal sealed class ExpandedWordBuilder
     /// <summary>A glob-quote run ending at a byte offset, independent of IFS character boundaries.</summary>
     private readonly record struct QuoteRun(int End, bool IsGlobQuoted);
 
-    private readonly record struct HereDocumentNumber(int Start, int End);
+    // Only source runs carry a separator snapshot. The remaining runs are numeric.
+    private readonly record struct HereDocumentRun(int Start, int End, int? SourceSeparators);
 
-    private static int FindNumberRun(IReadOnlyList<HereDocumentNumber> numbers, int offset)
+    private static int FindHereDocumentRun(IReadOnlyList<HereDocumentRun> runs, int offset)
     {
         var first = 0;
-        var last = numbers.Count;
+        var last = runs.Count;
         while (first < last)
         {
             var middle = first + (last - first) / 2;
-            if (numbers[middle].End <= offset)
+            if (runs[middle].End <= offset)
                 first = middle + 1;
             else
                 last = middle;
@@ -2414,7 +2490,7 @@ internal sealed class ExpandedWordBuilder
         private readonly MemoryCapacity _storage;
         private ShellValue _retained;
         private ByteMemoryBuilder? _bytes;
-        private List<HereDocumentNumber>? _hereDocumentNumbers;
+        private List<HereDocumentRun>? _hereDocumentRuns;
 
         public SegmentBuilder(bool isGlobQuoted, EvaluationMemory memory, MemoryCapacity storage)
         {
@@ -2429,19 +2505,21 @@ internal sealed class ExpandedWordBuilder
         public int Length => _bytes?.Length ?? _retained.Bytes.Length;
         public bool IsEmpty => Length == 0;
         public ReadOnlySpan<byte> Bytes => _bytes == null ? _retained.Bytes.Span : _bytes.WrittenSpan;
-        public IReadOnlyList<HereDocumentNumber>? HereDocumentNumbers => _hereDocumentNumbers;
+        public ReadOnlyMemory<byte> Memory => _bytes?.ToMemory() ?? _retained.Bytes;
+        public IReadOnlyList<HereDocumentRun>? HereDocumentRuns => _hereDocumentRuns;
+        public bool HasHereDocumentPunctuation => _hereDocumentRuns?.Exists(static run => run.SourceSeparators.HasValue) == true;
 
-        public void MarkHereDocumentNumber(int start)
+        public void MarkHereDocumentRun(int start, int? sourceSeparators)
         {
             if (start == Length)
                 return;
-            var numbers = _hereDocumentNumbers ??= [];
-            if (numbers.Count > 0 && numbers[^1].End == start)
-                numbers[^1] = numbers[^1] with { End = Length };
+            var runs = _hereDocumentRuns ??= [];
+            if (runs.Count > 0 && runs[^1].End == start && runs[^1].SourceSeparators == sourceSeparators)
+                runs[^1] = runs[^1] with { End = Length };
             else
             {
-                _memory.PrepareListCapacity(_storage, numbers, 1);
-                numbers.Add(new HereDocumentNumber(start, Length));
+                _memory.PrepareListCapacity(_storage, runs, 1);
+                runs.Add(new HereDocumentRun(start, Length, sourceSeparators));
             }
         }
 
@@ -2453,15 +2531,15 @@ internal sealed class ExpandedWordBuilder
                 _bytes.Truncate(length);
             else
                 _retained = ShellValue.FromBytes(_retained.Bytes[..length]);
-            if (_hereDocumentNumbers is { } numbers)
+            if (_hereDocumentRuns is { } runs)
             {
-                var firstRemoved = FindNumberRun(numbers, length);
-                if (firstRemoved < numbers.Count && numbers[firstRemoved].Start < length)
+                var firstRemoved = FindHereDocumentRun(runs, length);
+                if (firstRemoved < runs.Count && runs[firstRemoved].Start < length)
                 {
-                    numbers[firstRemoved] = numbers[firstRemoved] with { End = length };
+                    runs[firstRemoved] = runs[firstRemoved] with { End = length };
                     firstRemoved++;
                 }
-                numbers.RemoveRange(firstRemoved, numbers.Count - firstRemoved);
+                runs.RemoveRange(firstRemoved, runs.Count - firstRemoved);
             }
         }
 

@@ -1029,6 +1029,7 @@ internal static partial class WordExpansion
     {
         var length = content.Length;
         var inHereDocumentOperand = reader == SegmentReader.HereDocumentOperand;
+        var inHereDocumentBody = quoteContext == ExpansionQuoteContext.HereDocument && reader == SegmentReader.Word;
         ShellScanContext? parameterScan = null;
         var checkArithmeticComments = false;
         var trackSourceIfs = output.Purpose == ExpansionPurpose.Normal && allowWordSplitting && !globQuoted
@@ -1080,13 +1081,15 @@ internal static partial class WordExpansion
                     index++;
                     continue;
                 }
-                if (reader != SegmentReader.Word)
-                {
-                    var size = Utf8Text.FirstCharacterLength(content.AsSpan()[(index + 1)..]);
-                    output.AppendHereDocumentUnprotected(content.Slice(index, size + 1).ToValue());
-                    index += size;
-                    continue;
-                }
+                var escapedBytes = content.AsSpan()[(index + 1)..];
+                var size = Utf8Text.FirstCharacterLength(escapedBytes);
+                var spelling = content.Slice(index, size + 1);
+                if (inHereDocumentBody && IsHereDocumentSeparator(escapedBytes[..size]))
+                    output.AppendSource(spelling, globQuoted: true);
+                else
+                    output.AppendHereDocumentUnprotected(spelling.ToValue());
+                index += size;
+                continue;
             }
 
             // A final backtick in the decoded trace prompt is literal.
@@ -1141,7 +1144,8 @@ internal static partial class WordExpansion
                 var literal = content.Slice(index, literalLength);
                 // In a here-document operand, punctuation handled by the word scanner
                 // can participate in the enclosing body's IFS split.
-                if (inHereDocumentOperand && value is (byte)':' or (byte)'=' or (byte)'~' or (byte)'\'')
+                if (inHereDocumentOperand && value is (byte)':' or (byte)'=' or (byte)'~' or (byte)'\''
+                    or (byte)'<' or (byte)'>' or (byte)'[')
                     output.AppendHereDocumentUnprotected(literal.ToValue());
                 else
                     AppendLiteral(literal);
@@ -1614,10 +1618,22 @@ internal static partial class WordExpansion
         {
             // A batched append copies into the result, just like the earlier byte-wise appends.
             var retainCompactBacking = literal.Length == 1;
-            if (trackSourceIfs)
+            if (inHereDocumentBody)
+                output.AppendHereDocumentLiteral(literal, retainCompactBacking);
+            else if (trackSourceIfs)
                 output.AppendUnquotedSource(literal, ref sourceSeparators, retainCompactBacking);
             else
                 output.AppendSource(literal, globQuoted, retainCompactBacking);
+        }
+
+        bool IsHereDocumentSeparator(ReadOnlySpan<byte> bytes)
+        {
+            var separators = FieldSeparators.FromVariables(scope.Variables);
+            var memory = scope.Effects.Memory;
+            var cancellation = scope.Effects.CancellationToken;
+            return Rune.DecodeFromUtf8(bytes, out var character, out _) == OperationStatus.Done
+                ? separators.PrepareCharacters(scope.Variables, memory, cancellation).Contains(character)
+                : separators.PrepareBytes(scope.Variables, memory, cancellation).Contains(bytes[0]);
         }
 
         static bool TryGetPromptCaptureRead(ParserFailure error, ShellSource source, int start, out int payloadStart, out int readEnd)

@@ -789,8 +789,11 @@ Direct positional star expansions, indirect array key stars and aggregate slices
 in the body join with spaces. Direct array value stars use the first IFS character.
 An at expansion anywhere in the body enables the final IFS split of exposed
 bytes, including separators in other expansions. Results are joined with spaces.
-Quoted values and literal source keep their protected bytes. Parameter default
-and alternate operands remove embedded double quotes before scanning for
+Quoted values and most literal source keep their protected bytes. Authored
+angle brackets, left square bracket, tilde and quote characters remain exposed.
+A literal colon or equals sign is protected when already in IFS at its source
+position. A backslash before an ordinary IFS character protects both bytes.
+Parameter default and alternate operands remove embedded double quotes before scanning for
 expansions. Authored nested expansions retain their internal spelling, and
 the resulting bytes can form a new expansion. Assignment defaults use the
 same rules and form their stored value before the enclosing body is split.
