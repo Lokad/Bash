@@ -562,6 +562,41 @@ public sealed class ByteHereDocumentTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData(false, "left right", @"\001", "$@", " L l e f t\u007f r i g h t l e f t\u007f r i g h t R \n|\u0001")]
+    [InlineData(true, "left right", @"\001", "$@", " L l e f t\u007f r i g h t l e f t\u007f r i g h t R \n|\u0001")]
+    [InlineData(false, @"$'\177'", @"\177", "$*", "L\u007fR\n|\u007f")]
+    [InlineData(true, @"$'\177'", @"\177", "$*", "L\u007fR\n|\u007f")]
+    [InlineData(false, "left right", @"\001", "${cells[IFS=2]}", "Lleft\u007frightR\n|2")]
+    [InlineData(true, "left right", @"\001", "${cells[IFS=2]}", "Lleft\u007frightR\n|2")]
+    public async Task NestedHereDocumentOperandsRecheckChangedInputs(
+        bool prepared, string values, string separator, string suffix, string expected)
+    {
+        var operand = "${outer:-${mid:-${inner:-$@}}" + suffix + "}";
+        var source = $$"""
+            set -- {{values}}
+            cells=([0]=zero)
+            IFS=$'{{separator}}'
+            read -r -d '' <<END
+            L{{operand}}R
+            END
+            printf '%s|%s' "$REPLY" "$IFS"
+            """;
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     public static IEnumerable<object[]> MalformedSubstitutions()
     {
         foreach (var body in new[] { "${v", "$(printf sub", "`printf sub", "\\`printf sub`", "\\\\\\`printf sub`", "$((1+2)", "$(if)" })

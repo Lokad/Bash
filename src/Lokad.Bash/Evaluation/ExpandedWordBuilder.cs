@@ -1756,6 +1756,20 @@ internal sealed class ExpandedWordBuilder
                 continue;
             }
 
+            var (borrowed, borrowedOffset) = operandJoin != null && !joinWords && !preserveAssociativeRuns
+                ? BorrowEncodedOperand() : default;
+            var completeBorrow = borrowed != null && first == firstWord && inputIndex == _words.Count;
+            // With these flags, the encoded operand starts with empty splitter state and only IFS can change selection.
+            var cacheSeparator = completeBorrow && splitEncodedHereDocument && !splitOnSpace && !decodeUnsplit
+                && !splitQuotedAggregate && !splitIndexedOperand && !splitCommandSlice && singleQuoteSeparator is >= 0 and < 0x80
+                ? singleQuoteSeparator : -1;
+            var encoded = borrowed == null ? default : borrowed.Memory[borrowedOffset..];
+            if (cacheSeparator >= 0 && borrowed?.IsStableHereDocumentSelection(cacheSeparator, borrowedOffset) == true)
+            {
+                operandJoin?.Keep(encoded);
+                return;
+            }
+
             using var caseFieldScratch = assembleCasePattern ? new MemoryCapacity(_memory.Budget, 0) : null;
             if (operandJoin == null)
                 _memory.Charge(fieldStorage, 256);
@@ -1775,12 +1789,12 @@ internal sealed class ExpandedWordBuilder
             using var quoteScratch = new MemoryCapacity(_memory.Budget, 0);
             var quoteRuns = new List<QuoteRun>();
 
-            if (operandJoin != null && !joinWords && !preserveAssociativeRuns && TryBorrowEncodedOperand(out var encoded))
+            if (borrowed != null)
             {
                 pendingSlice = encoded;
                 // Only a borrow covering the complete operand can keep its original parts.
-                if (first == firstWord && inputIndex == _words.Count)
-                    operandJoin.CompareWith(encoded);
+                if (completeBorrow)
+                    operandJoin?.CompareWith(encoded);
             }
             else
             {
@@ -1828,10 +1842,12 @@ internal sealed class ExpandedWordBuilder
             if (HasFirstCasePatternField())
                 return;
             CompleteField();
+            if (cacheSeparator >= 0 && operandJoin is { KeepsInput: true })
+                borrowed?.RememberStableHereDocumentSelection(cacheSeparator, borrowedOffset);
             if (HasFirstCasePatternField())
                 return;
 
-            bool TryBorrowEncodedOperand(out ReadOnlyMemory<byte> bytes)
+            (SegmentBuilder? Segment, int Offset) BorrowEncodedOperand()
             {
                 var index = first == firstWord ? firstPart : 0;
                 var offset = first == firstWord ? firstPartOffset : null;
@@ -1842,12 +1858,8 @@ internal sealed class ExpandedWordBuilder
                 }
                 // The input segment stays unchanged until the selected operand is published.
                 if (word.Parts.Count == index + 1 && word.Parts[index] is { Origin: PartOrigin.EncodedQuotedExpansion } part)
-                {
-                    bytes = part.Segment.Memory[offset.GetValueOrDefault()..];
-                    return true;
-                }
-                bytes = default;
-                return false;
+                    return (part.Segment, offset.GetValueOrDefault());
+                return default;
             }
 
             void AppendPart(InputPart part)
@@ -2606,6 +2618,12 @@ internal sealed class ExpandedWordBuilder
 
         public void CompareWith(ReadOnlyMemory<byte> input) => _input = input;
 
+        public void Keep(ReadOnlyMemory<byte> input)
+        {
+            _input = input;
+            _length = input.Length;
+        }
+
         // Finish any borrowed prefix before the caller truncates the input.
         public SegmentBuilder? Finish() => _length == 0 ? null : Materialize();
 
@@ -2690,6 +2708,7 @@ internal sealed class ExpandedWordBuilder
         private List<HereDocumentRun>? _hereDocumentRuns;
         private int _hereDocumentOperandSourceEnd = -1;
         private int _hereDocumentOperandEnd = -1;
+        private (int Separator, int Offset, int Length)? _stableHereDocumentSelection;
 
         public SegmentBuilder(bool isGlobQuoted, EvaluationMemory memory, MemoryCapacity storage)
         {
@@ -2710,6 +2729,12 @@ internal sealed class ExpandedWordBuilder
         public bool HasHereDocumentPunctuation => _hereDocumentRuns?.Exists(static run => run.SourceSeparators.HasValue) == true;
         public bool EndsWithHereDocumentOperandSource => _hereDocumentOperandSourceEnd == Length;
         public bool EndsAtHereDocumentOperandBoundary => _hereDocumentOperandEnd == Length;
+
+        public bool IsStableHereDocumentSelection(int separator, int offset) =>
+            _stableHereDocumentSelection == (separator, offset, Length);
+
+        public void RememberStableHereDocumentSelection(int separator, int offset) =>
+            _stableHereDocumentSelection = (separator, offset, Length);
 
         public void MarkHereDocumentOperandSource() => _hereDocumentOperandSourceEnd = Length;
 
@@ -2739,6 +2764,7 @@ internal sealed class ExpandedWordBuilder
                 return;
             _hereDocumentOperandSourceEnd = -1;
             _hereDocumentOperandEnd = -1;
+            _stableHereDocumentSelection = null;
             if (_bytes != null)
                 _bytes.Truncate(length);
             else
