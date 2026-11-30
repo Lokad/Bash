@@ -53,8 +53,10 @@ public sealed partial class Evaluation
         var listing = first == words.Count;
         var status = 0;
         var outputClosed = (flags & ShoptFlags.Quiet) != 0;
-        using var output = new ByteMemoryBuilder(0, Memory.Budget);
-        if (listing && !outputClosed)
+        using var output = !outputClosed && (listing || mode == ShoptFlags.None)
+            ? new ByteMemoryBuilder(0, Memory.Budget)
+            : null;
+        if (listing && output != null)
         {
             var entries = ShellOptions.Names(setOptions);
             var batch = false;
@@ -128,7 +130,7 @@ public sealed partial class Evaluation
 
         async Task WriteRowAsync(ShellValue name, bool enabled)
         {
-            if (outputClosed)
+            if (outputClosed || output == null)
                 return;
             output.Truncate(0);
             FormatRow(name, enabled, output);

@@ -101,6 +101,26 @@ public sealed class ErrexitTests
         Assert.Equal("line 1: shopt: invalid_test_option: invalid shell option name\n", host.StandardError.TextContent);
     }
 
+    [Theory]
+    [InlineData("shopt -q nullglob", 1)]
+    [InlineData("shopt -pq", 0)]
+    [InlineData("shopt -s nullglob", 0)]
+    [InlineData("shopt -oup braceexpand", 0)]
+    public async Task ShoptWithoutRowsSkipsOutputReservation(string command, int status)
+    {
+        var governor = new MemoryGovernor(1024 * 1024);
+        var admissions = new CountingMemoryBudget(governor);
+        using var owner = admissions.CreateScope();
+        var state = new Eval(Parser.Parse(command));
+        state.Memory.Budget = owner;
+
+        Assert.Null(await state.GetNextStep());
+        Assert.Equal(status, state.LastExitCode);
+        Assert.Equal(0, admissions.EmptyReservationCalls);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Fact]
     public async Task ShoptListingRetainsItsBytesWhenBatchAdmissionIsRefused()
     {
