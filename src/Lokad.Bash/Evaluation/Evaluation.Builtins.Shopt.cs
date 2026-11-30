@@ -11,7 +11,7 @@ public sealed partial class Evaluation
     private enum ShoptFlags { None = 0, Print = 1, Quiet = 2, SetOptions = 4, Enable = 8, Disable = 16 }
 
     private async Task<EvaluationResult> EvaluateBuiltinShoptAsync(
-        IReadOnlyList<ShellValue> words, EvaluationContext context, bool negated)
+        IReadOnlyList<ShellValue> words, Variables variables, EvaluationContext context, bool negated)
     {
         var command = words[0];
         var prefix = GetBuiltinDiagnosticPrefix(context);
@@ -116,8 +116,12 @@ public sealed partial class Evaluation
             else if (!fixedOption)
                 _state.SetOption(option, enabled);
         }
-        if (!setOptions && !listing && mode != ShoptFlags.None)
-            _state.PublishBashOptions();
+        if (!listing && mode != ShoptFlags.None)
+        {
+            if (!setOptions)
+                _state.PublishBashOptions();
+            InvalidateOptionExport(variables, setOptions ? ShellOptions.SetOptionsName : ShellOptions.BashOptionsName);
+        }
         return await FinishAsync(status).ConfigureAwait(false);
 
         bool IsListed(bool enabled) => mode == ShoptFlags.None || enabled == (mode == ShoptFlags.Enable);

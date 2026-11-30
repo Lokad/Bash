@@ -319,6 +319,7 @@ public sealed partial class Evaluation
     {
         var sourcePrefix = GetBuiltinDiagnosticPrefix(context);
         var inspectionClosed = false;
+        var publishesOptions = false;
         // Validate the leading groups before publishing option changes. A bare
         // plus ends validation but is skipped when applying the options.
         for (var candidate = 1; candidate < words.Count; candidate++)
@@ -360,6 +361,7 @@ public sealed partial class Evaluation
             {
                 _state.SetOption(ShellOption.Verbose, false);
                 _state.SetOption(ShellOption.Xtrace, false);
+                publishesOptions = true;
                 index++;
                 break;
             }
@@ -379,6 +381,7 @@ public sealed partial class Evaluation
                 if (selected != ShellOption.None)
                 {
                     _state.SetOption(selected, enabled);
+                    publishesOptions = true;
                     var nextFlag = option.Bytes.Span[(flagIndex + 1)..].IndexOfAnyExcept(flag);
                     if (nextFlag < 0)
                         break;
@@ -391,6 +394,7 @@ public sealed partial class Evaluation
                 {
                     var name = words[++index];
                     var named = ShellOptions.Find(name.Bytes.Span, setOptions: true);
+                    publishesOptions = true;
                     if ((named & ShellOptions.MutableSet) == 0)
                         return await InvalidOptionAsync(name, ": invalid option name", 2).ConfigureAwait(false);
                     _state.SetOption(named, enabled);
@@ -415,12 +419,19 @@ public sealed partial class Evaluation
             Memory.Charge(checked(32L * (words.Count - index)));
             commandVars.ReplacePositionalParametersFromSet(words, index, inFunction: context.FunctionContext != null);
         }
-        return await FinalizeResultAsync(EvaluationResult.FromExitCode(status), negated).ConfigureAwait(false);
+        return await FinishAsync(status).ConfigureAwait(false);
 
         static bool IsSetOption(ReadOnlySpan<byte> bytes) =>
             bytes.Length > 1 && bytes[0] is (byte)'-' or (byte)'+';
 
         bool CanWriteOptionDiagnostic() => !inspectionClosed || GetStdErrDescriptor() != GetStdOutDescriptor();
+
+        Task<EvaluationResult> FinishAsync(int exitCode)
+        {
+            if (publishesOptions)
+                InvalidateOptionExport(commandVars, ShellOptions.SetOptionsName);
+            return FinalizeResultAsync(EvaluationResult.FromExitCode(exitCode), negated);
+        }
 
         async Task<EvaluationResult> RejectFlagAsync(ShellValue group, int flagIndex, int exitCode)
         {
@@ -432,7 +443,7 @@ public sealed partial class Evaluation
             if (CanWriteOptionDiagnostic())
                 await WriteInvalidShortOptionUnlessStderrClosedAsync(words[0], ShellValue.FromBytes(group.Bytes[..1]),
                     flag, BuiltinKind.Set, "set", sourcePrefix).ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(exitCode), negated).ConfigureAwait(false);
+            return await FinishAsync(exitCode).ConfigureAwait(false);
         }
 
         async Task<EvaluationResult> InvalidOptionAsync(ShellValue option, string message, int exitCode)
@@ -440,7 +451,7 @@ public sealed partial class Evaluation
             if (CanWriteOptionDiagnostic())
                 await WriteDiagnosticAsync([words[0]], [option, ShellValue.FromText(message)],
                     _builtinDiagnostics, ClosedStderrHandling.AttemptWrite, sourcePrefix).ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(exitCode), negated).ConfigureAwait(false);
+            return await FinishAsync(exitCode).ConfigureAwait(false);
         }
     }
 

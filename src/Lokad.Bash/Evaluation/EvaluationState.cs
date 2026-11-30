@@ -1090,7 +1090,7 @@ internal sealed partial class EvaluationState
         var coordinates = context.Coordinates;
         var bodyLine = coordinates.Locations?.TryGet(functionDefinition.Body, out var body) == true
             ? coordinates.Offset + body.StartLine : coordinates.Line;
-        SetFunctionBinding(new FunctionBinding(functionDefinition, attributes, context.SourceMemory, memory)
+        RegisterFunctionDefinition(new FunctionBinding(functionDefinition, attributes, context.SourceMemory, memory)
         {
             Coordinates = coordinates with
             {
@@ -1123,6 +1123,13 @@ internal sealed partial class EvaluationState
     }
 
     public void SetFunctionBinding(FunctionBinding function) => SetFunctionBinding(function, inheritedRank: 0);
+
+    internal void RegisterFunctionDefinition(FunctionBinding function)
+    {
+        SetFunctionBinding(function);
+        if (function.Attributes.HasFlag(FunctionAttributes.Exported))
+            InvalidateExportEnvironment();
+    }
 
     private void SetFunctionBinding(FunctionBinding function, long inheritedRank)
     {
@@ -1232,7 +1239,10 @@ internal sealed partial class EvaluationState
         _freeFunctionSlot = position;
         SetOccupiedMembership(position, occupied: false);
         if (function.Attributes.HasFlag(FunctionAttributes.Exported))
+        {
             SetExportMembership(position, exported: false);
+            InvalidateExportEnvironment();
+        }
         function.Release();
         return true;
     }

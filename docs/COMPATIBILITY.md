@@ -1152,8 +1152,10 @@ Trace arguments use Bash's C-locale quoting, including octal escapes for
 unprintable bytes. Hosted `bash -x` enables tracing before command input.
 A bare `set -` clears verbose and tracing.
 
-`allexport` is off at startup. `set -a` marks reached scalar assignments
-and function definitions for export. New global scalar declarations can
+`allexport` is off at startup. `set -a` marks ordinary scalar assignments
+and function definitions for export. Direct assignments to dynamic `LINENO`,
+`BASH_ARGV0`, `BASH_SUBSHELL` and `BASHPID` preserve the binding's existing
+export attribute. New global scalar declarations can
 carry the export attribute before they have a value. Scalar writes through
 a nameref mark the selected binding. Writes through a whole array name can
 mark the array for export, while explicit element and compound array
@@ -2231,6 +2233,11 @@ command. A lookup-only command or a missing name leaves that value alone.
 An explicit path reaches the launch boundary even if the file is absent.
 Retiring a simple command's temporary environment uses its restored execution
 line. Function and scoped builtin prefixes retire with their binding scopes.
+Function export requests and changes to exported definitions invalidate the
+environment snapshot. Publishing an option list also invalidates it when the
+list is exported or `allexport` is active. Direct dynamic `LINENO` assignments
+update the stored value. A `declare` assignment to the exported binding
+invalidates the snapshot.
 
 `BASH_ARGV0` initially exposes `$0`. A write to its dynamic scalar binding
 sets the active shell name. A direct `BASH_ARGV0+=value` uses the

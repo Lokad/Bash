@@ -81,6 +81,81 @@ public sealed class LineNumberTests
             """ + ReadParentListing, "64\nLINENO=4\n", CreateLineNumberHost, setup: null, check: null);
 
     [Theory]
+    [InlineData("export -f f", "7")]
+    [InlineData("export -nf missing 2>/dev/null", "7")]
+    [InlineData("declare -fx f", "7")]
+    [InlineData("f(){ true; }", "7")]
+    [InlineData("unset -f f", "7")]
+    [InlineData("readonly -f f", "5")]
+    public Task FunctionChangesPublishTheReachedExportRevision(string operation, string line) =>
+        CheckBothEntryPointsAsync(SelectStoredLine + "f(){ :; }\nexport -f f\nexport LINENO=27\n: | :\n"
+            + operation + "\nset | pick\n", $"LINENO={line}\n");
+
+    [Theory]
+    [InlineData("export LINENO=27", "set -a", "5")]
+    [InlineData("export LINENO=27", "set -a +a", "3")]
+    [InlineData("export SHELLOPTS LINENO", "set +f", "5")]
+    [InlineData("export SHELLOPTS LINENO", "set -o > sink", "3")]
+    [InlineData("export BASHOPTS LINENO", "shopt -s dotglob", "5")]
+    [InlineData("export SHELLOPTS LINENO", "shopt -so noglob", "5")]
+    public Task OptionPublicationInvalidatesTheReachedExport(string initial, string operation, string line) =>
+        CheckBothEntryPointsAsync(SelectStoredLine + initial + "\n: | :\n" + operation + "\nset | pick\n", $"LINENO={line}\n");
+
+    [Fact]
+    public Task RestoredFunctionOptionsInvalidateTheExport()
+    {
+        const string script = """
+            export SHELLOPTS LINENO
+            : | :
+            f(){
+                local -
+                set -f
+                set | pick
+            }
+            f
+            set | pick
+            """;
+        return CheckBothEntryPointsAsync(SelectStoredLine + script, "LINENO=7\nLINENO=10\n");
+    }
+
+    [Theory]
+    [InlineData("LINENO=44", "44")]
+    [InlineData("printf -v LINENO %s 44", "44")]
+    [InlineData("declare LINENO=44", "5")]
+    public Task AssignmentAndDeclarationPublishDifferentLineValues(string operation, string line) =>
+        CheckBothEntryPointsAsync(SelectStoredLine + "export LINENO=27\n: | :\n" + operation + "\nset | pick\n",
+            $"LINENO={line}\n");
+
+    [Theory]
+    [InlineData("LINENO", "private")]
+    [InlineData("BASH_ARGV0", "private")]
+    [InlineData("BASH_SUBSHELL", "private")]
+    [InlineData("BASHPID", "private")]
+    [InlineData("BASH_COMMAND", "exported")]
+    public Task AllexportPreservesSpecialAssignmentAttributes(string name, string visibility) =>
+        CheckBothEntryPointsAsync($$"""
+            set -a
+            {{name}}=27
+            case $(declare -p {{name}}) in
+                declare\ -*x*\ {{name}}=*) printf 'exported\n';;
+                *) printf 'private\n';;
+            esac
+            """, visibility + "\n");
+
+    [Theory]
+    [InlineData("declare", "exported")]
+    [InlineData("readonly", "private")]
+    public Task AllexportFollowsTheDeclarationAssignmentPhase(string declaration, string visibility) =>
+        CheckBothEntryPointsAsync($$"""
+            set -a
+            {{declaration}} LINENO=27
+            case $(declare -p LINENO) in
+                declare\ -*x*\ LINENO=*) printf 'exported\n';;
+                *) printf 'private\n';;
+            esac
+            """, visibility + "\n");
+
+    [Theory]
     [InlineData("LINENO=42 after=$LINENO\nprintf '<%s>' \"$after\"\nprintf '<%s>' \"$LINENO\"", "<42><3>")]
     [InlineData("unset LINENO\nLINENO=42\nprintf '<%s>' \"$LINENO\"", "<42>")]
     [InlineData("f(){\nlocal LINENO=84\nprintf '<%s>' \"$LINENO\"\n}\nf\nprintf '<%s>' \"$LINENO\"", "<84><6>")]

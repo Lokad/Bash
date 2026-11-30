@@ -293,6 +293,13 @@ public sealed partial class Evaluation : IFileTester
     internal bool BraceExpansionEnabled => _state.HasOption(ShellOption.BraceExpand);
     internal bool NounsetEnabled => _state.HasOption(ShellOption.Nounset);
     internal bool AllexportEnabled => _state.HasOption(ShellOption.Allexport);
+
+    private void InvalidateOptionExport(Variables variables, BindingName optionName)
+    {
+        // Publishing an option list under allexport dirties the environment even when the list stays private.
+        if (AllexportEnabled || variables.IsExported(optionName, detachBorrowed: false))
+            _state.InvalidateExportEnvironment();
+    }
     internal bool IgnoreCaseInPatterns => _state.HasOption(ShellOption.NoCaseMatch);
     internal bool PatternReplacementExpandsMatch => _state.HasOption(ShellOption.PatsubReplacement);
     internal bool AssocExpandOnceEnabled => _state.HasOption(ShellOption.AssocExpandOnce);
@@ -2076,7 +2083,7 @@ public sealed partial class Evaluation : IFileTester
                     BuiltinKind.Set when byteOperands.Count == 1 => await AwaitWordExpansionAsync(EvaluateBuiltinDeclarationAsync(
                         new DeclarationOptions(BuiltinKind.Set), [], commandVars, bindings, builtinScope, false)).ConfigureAwait(false),
                     BuiltinKind.Set => await EvaluateBuiltinSetAsync(byteOperands, commandVars, builtinScope.Context, false).ConfigureAwait(false),
-                    BuiltinKind.Shopt => await EvaluateBuiltinShoptAsync(byteOperands, builtinScope.Context, false).ConfigureAwait(false),
+                    BuiltinKind.Shopt => await EvaluateBuiltinShoptAsync(byteOperands, commandVars, builtinScope.Context, false).ConfigureAwait(false),
                     BuiltinKind.Unset => await AwaitWordExpansionAsync(EvaluateBuiltinUnsetAsync(byteOperands, commandVars, builtinScope, bindings, false)).ConfigureAwait(false),
                     BuiltinKind.Eval or BuiltinKind.Source => await EvaluateBuiltinScriptingAsync(evaluatorBuiltin.Kind,
                         commandName, byteOperands, builtinScope with
@@ -2597,6 +2604,11 @@ public sealed partial class Evaluation : IFileTester
                 return await FinalizeResultAsync(EvaluationResult.FromExitCode(2), declarationNegated).ConfigureAwait(false);
             }
             var listing = operands.Count == 0;
+            // Attribute requests can dirty the export snapshot before any operand resolves.
+            if (options.Builtin == BuiltinKind.Export ? !listing
+                : options.ListingAttributes.HasFlag(DeclarationListingAttributes.Exported)
+                    || options.ExportChange == DeclarationAttributeChange.Clear)
+                _state.InvalidateExportEnvironment();
             if (options.Functions && (!listing || options.Builtin != BuiltinKind.Local))
                 return await FinalizeResultAsync(EvaluationResult.FromExitCode(await EvaluateFunctionsAsync().ConfigureAwait(false)), declarationNegated).ConfigureAwait(false);
             if (listing || options.PrintNamedVariables)
@@ -5115,9 +5127,15 @@ public sealed partial class Evaluation : IFileTester
                     ? GetIntegerPromotionScope(writeScope, commandBindings) : writeScope;
                 var assigned = await target.AssignValueAsync(writeScope, destination, reference.Name, value, operation,
                     ShellValue.FromText(commandName), declarationWrite, valueScope).ConfigureAwait(false) is not null;
-                if (assigned && target.Name == FieldSeparators.Name && reference.Name == target.Name
-                    && options.Builtin is BuiltinKind.Declare or BuiltinKind.Local)
-                    destination.RefreshIndexedFieldSeparators();
+                if (assigned)
+                {
+                    if (target is WordExpansion.ResolvedVariableReference.Scalar
+                        && options.Builtin is BuiltinKind.Declare or BuiltinKind.Local)
+                        destination.PublishDynamicScalarDeclaration(target.Name, AllexportEnabled);
+                    if (target.Name == FieldSeparators.Name && reference.Name == target.Name
+                        && options.Builtin is BuiltinKind.Declare or BuiltinKind.Local)
+                        destination.RefreshIndexedFieldSeparators();
+                }
                 return assigned;
             }
 
@@ -6189,7 +6207,7 @@ public sealed partial class Evaluation : IFileTester
         // Host initialization is admitted at Engine startup; callbacks during execution
         // share the active namespace's prepublication admission.
         if (Memory.HasCommand) Memory.Charge(EvaluationState.FunctionPublicationBytes);
-        _state.SetFunctionBinding(new FunctionBinding(definition, FunctionAttributes.Exported, sourceMemory: null, Memory));
+        _state.RegisterFunctionDefinition(new FunctionBinding(definition, FunctionAttributes.Exported, sourceMemory: null, Memory));
     }
 
     internal long RetainedFunctionMemoryBytes => _state.EstimatedFunctionMemoryBytes;

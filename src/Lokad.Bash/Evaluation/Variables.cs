@@ -1642,7 +1642,9 @@ public sealed partial class Variables
     {
         if (slot?.IsArrayNameref == true)
             return;
-        if (export || (slot?.Attributes & BindingAttributes.Exported) == BindingAttributes.Exported)
+        if (slot is LineNumberSlot || UsesDirectShellStateAssignment(slot))
+            export = false; // These slots assign their own value without the ordinary export step.
+        else if (export || (slot?.Attributes & BindingAttributes.Exported) == BindingAttributes.Exported)
             VisibleShellState?.InvalidateExportEnvironment();
         if (slot is UnassignedSlot { RestoresShellIdentity: true })
             StoreBinding(resolved, new CurrentShellIdentitySlot(this), slot.Attributes | (export ? BindingAttributes.Exported : 0));
@@ -1658,6 +1660,19 @@ public sealed partial class Variables
         }
         else
             ReplaceValue(resolved, new ScalarSlot(value) { Attributes = export ? BindingAttributes.Exported : BindingAttributes.None });
+    }
+
+    internal void PublishDynamicScalarDeclaration(BindingName name, bool export)
+    {
+        if ((name == LineNumberName || IsShellStateName(name))
+            && TryGetBinding(name, detachBorrowed: false, out var slot)
+            && (slot is LineNumberSlot || UsesDirectShellStateAssignment(slot)))
+        {
+            if (export)
+                SetExported(name, true);
+            else if ((slot.Attributes & BindingAttributes.Exported) != 0)
+                VisibleShellState?.InvalidateExportEnvironment();
+        }
     }
 
     /// <summary>

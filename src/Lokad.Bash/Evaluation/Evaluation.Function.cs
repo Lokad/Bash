@@ -115,7 +115,10 @@ public sealed partial class Evaluation
         finally
         {
             if (!preserveExitOptions && functionContext.SavedOptions is { } saved)
+            {
                 _state.EnabledOptions = (_state.EnabledOptions & ~ShellOptions.LocalSnapshot) | saved;
+                InvalidateOptionExport(scope.Variables, ShellOptions.SetOptionsName);
+            }
             functionContext.Locals.Restore();
         }
 
