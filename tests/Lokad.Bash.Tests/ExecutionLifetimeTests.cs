@@ -26,14 +26,21 @@ public sealed class ExecutionLifetimeTests
         return VerifyPendingWriteAsync("{ : \"" + subject + "\"; } 2>out; after=1", "line 1: " + subject + ": bad substitution\n");
     }
 
-    [Fact]
-    public async Task AmbiguousRedirectionWritesOneExactBufferToReachedDescriptor()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(9)]
+    [InlineData(10)]
+    [InlineData(99)]
+    [InlineData(100)]
+    public async Task AmbiguousRedirectionWritesOneExactBufferToReachedDescriptor(int line)
     {
         var operand = new byte[4096];
         operand.AsSpan().Fill((byte)'x');
         operand[^1] = 0xff;
-        byte[] expected = [.. "line 1: "u8, .. operand, .. ": ambiguous redirect\n"u8];
-        var state = new Eval(Parser.Parse("a=('two fields' \"$1\"); i=0; : 2>out >${a[i++]} >later"));
+        var prefix = System.Text.Encoding.ASCII.GetBytes($"line {line}: ");
+        byte[] expected = [.. prefix, .. operand, .. ": ambiguous redirect\n"u8];
+        var script = new string('\n', line - 1) + "a=('two fields' \"$1\"); i=0; : 2>out >${a[i++]} >later";
+        var state = new Eval(Parser.Parse(script));
         state.ReplacePositionalParameters([ShellValue.FromBytes(operand)]);
         var governor = new MemoryGovernor(128 * 1024);
         using var owner = governor.CreateScope();

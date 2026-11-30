@@ -1623,7 +1623,7 @@ public sealed partial class Evaluation : IFileTester
         var prefixNames = assignments.Count == 0 ? null : new Variables.PreparedPrefixNames();
         using var prefixCollections = prefixNames == null ? null : new MemoryCapacity(Memory.Budget, 0);
         await using var tracePrefix = prefixNames == null ? default : new TraceDescriptorPrefix(
-            this, scope.Variables, prefixNames, GetTraceDiagnosticLocation(scope));
+            this, scope.Variables, prefixNames, GetTraceDescriptorDiagnosticPrefix(scope));
         var mayDeferPrefixPromotion = prefixNames != null && scope.Context.FunctionContext == null
             && declaration is { Options.PromotesTemporaryBindings: true };
         List<BindingName>? declarationPrefixOrder = mayDeferPrefixPromotion && assignments.Count > 1 ? [] : null;
@@ -2486,7 +2486,7 @@ public sealed partial class Evaluation : IFileTester
                 commandVars.UpdateBindingAttributes(name, BindingAttributes.None, BindingAttributes.Integer | BindingAttributes.Case);
                 commandVars.SetExported(name, true);
                 if (name == global::Lokad.Bash.Evaluation.Variables.TraceDescriptorName)
-                    await RefreshTraceDescriptorAsync(commandVars, GetTraceDiagnosticLocation(scope)).ConfigureAwait(false);
+                    await RefreshTraceDescriptorAsync(commandVars, GetTraceDescriptorDiagnosticPrefix(scope)).ConfigureAwait(false);
                 if (Tracing)
                 {
                     await TraceAssignmentAsync(assignment.Target.Bytes, assignment.Operator, traceValue, assignmentScope).ConfigureAwait(false);
@@ -6953,7 +6953,8 @@ public sealed partial class Evaluation : IFileTester
         private readonly ShellValue? _readerName;
         private readonly ShellValue _subject;
         private readonly SyntaxDiagnosticOrigin _origin;
-        private readonly ReadOnlyMemory<byte> _lineNumber;
+        private readonly int? _lineNumber;
+        private readonly int _fixedLength;
 
         internal SyntaxDiagnosticPrefix(ShellValue? readerName, SyntaxDiagnosticOrigin origin, int? line)
             : this(readerName, ShellValue.Empty, origin, line) { }
@@ -6964,25 +6965,38 @@ public sealed partial class Evaluation : IFileTester
             _subject = subject;
             _origin = origin;
             var hasPrefix = readerName != null || !subject.IsEmpty || origin != SyntaxDiagnosticOrigin.Script;
-            _lineNumber = hasPrefix && line is { } value ? NumberFormatting.FormatNumber(value) : ReadOnlyMemory<byte>.Empty;
-            Length = hasPrefix ? (readerName is { } name ? name.Bytes.Length + 2 : 0)
-                + (subject.IsEmpty ? 0 : subject.Bytes.Length + 2) + GetOrigin().Length
-                + (_lineNumber.IsEmpty ? 0 : "line "u8.Length + _lineNumber.Length + ": "u8.Length) : 0;
+            _lineNumber = hasPrefix ? line : null;
+            _fixedLength = (readerName is { } name ? name.Bytes.Length + 2 : 0)
+                + (subject.IsEmpty ? 0 : subject.Bytes.Length + 2) + GetOrigin().Length;
         }
 
-        internal int Length { get; }
+        internal int Length
+        {
+            get
+            {
+                if (_lineNumber is not { } line)
+                    return _fixedLength;
+                var digits = line < 0 ? 2 : 1;
+                for (var magnitude = Math.Abs((long)line); magnitude >= 10; magnitude /= 10)
+                    digits++;
+                return _fixedLength + "line "u8.Length + digits + ": "u8.Length;
+            }
+        }
 
         internal void AppendTo(ByteMemoryBuilder diagnostic)
         {
-            if (Length == 0)
+            if (_fixedLength == 0 && !_lineNumber.HasValue)
                 return;
             if (_readerName is { } name)
                 diagnostic.Append(name.Bytes).Append(": "u8);
             if (!_subject.IsEmpty)
                 diagnostic.Append(_subject.Bytes.Span).Append(": "u8);
             diagnostic.Append(GetOrigin());
-            if (!_lineNumber.IsEmpty)
-                diagnostic.Append("line "u8).Append(_lineNumber.Span).Append(": "u8);
+            if (_lineNumber is { } line)
+            {
+                Span<byte> digits = stackalloc byte[NumberFormatting.MaximumNumberLength];
+                diagnostic.Append("line "u8).Append(NumberFormatting.FormatNumber(line, digits)).Append(": "u8);
+            }
         }
 
         private ReadOnlySpan<byte> GetOrigin() => _origin switch
@@ -7131,9 +7145,10 @@ public sealed partial class Evaluation : IFileTester
         var expressionPrefix = "syntax error: `(("u8;
         var expressionSuffix = "))'\n"u8;
         var includeExpression = detail != SyntaxDiagnosticDetail.PrimaryOnly;
-        var length = (long)prefix.Length + reason.Length;
+        var prefixLength = prefix.Length;
+        var length = (long)prefixLength + reason.Length;
         if (includeExpression)
-            length += prefix.Length + expressionPrefix.Length + (long)header.Expression.Length + expressionSuffix.Length;
+            length += prefixLength + expressionPrefix.Length + (long)header.Expression.Length + expressionSuffix.Length;
         if (!TryReserveDiagnostic(length, out var reservation))
             throw new MemoryBudgetExceededException();
 
@@ -7342,12 +7357,13 @@ public sealed partial class Evaluation : IFileTester
     private async Task WriteSyntaxDiagnosticLineAsync(FileDescriptor descriptor, SyntaxDiagnosticPrefix prefix,
         ReadOnlyMemory<byte> message)
     {
-        if (prefix.Length == 0)
+        var prefixLength = prefix.Length;
+        if (prefixLength == 0)
         {
             await ExecuteWriteAsync(descriptor, message).ConfigureAwait(false);
             return;
         }
-        var length = (long)prefix.Length + message.Length;
+        var length = (long)prefixLength + message.Length;
         if (!TryReserveDiagnostic(length, out var reservation))
             throw new MemoryBudgetExceededException();
         using var memory = reservation;
