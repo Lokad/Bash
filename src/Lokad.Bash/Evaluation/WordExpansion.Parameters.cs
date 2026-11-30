@@ -1903,6 +1903,12 @@ internal static partial class WordExpansion
                 length = bounds.Length;
                 source = bounds.Source;
             }
+            else if ((source is null or ParameterSource.Positional) && borrowedBinding == null
+                && ReadLiteralSliceBounds(expression, cancellationToken) is { } literalBounds)
+            {
+                start = literalBounds.Offset;
+                length = literalBounds.Length;
+            }
             else
             {
                 var boundsScan = new ShellScanContext

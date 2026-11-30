@@ -7,6 +7,27 @@ namespace Lokad.Bash.Tests;
 public sealed class ParameterSubstringTests
 {
     [Theory]
+    [InlineData("value", "0x2:8#2", "1<cd>")]
+    [InlineData("value", " -4:-1", "1<cde>")]
+    [InlineData("@", " +2:2", "2<><two words>")]
+    [InlineData("*", "0x2:8#2", "1< two words>")]
+    public async Task LiteralBoundsPreserveScalarAndPositionalSliceFields(string parameter, string bounds, string expected)
+    {
+        var slice = "${" + parameter + ":" + bounds + "}";
+        var result = await EvaluationTestHelper.RunAsync($$"""
+            unset IFS
+            value=abcdef
+            set -- head '' 'two words' last
+            set -- "{{slice}}"
+            printf '%s' "$#"; for field; do printf '<%s>' "$field"; done
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task OffsetReusesTheCaptureReadWhileLocatingTheLength(bool prepared)
