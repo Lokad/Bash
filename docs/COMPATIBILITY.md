@@ -795,7 +795,9 @@ A literal colon or equals sign is protected when already in IFS at its source
 position. A backslash before an ordinary IFS character protects both bytes.
 Parameter default and alternate operands remove embedded double quotes before scanning for
 expansions. Authored nested expansions retain their internal spelling, and
-the resulting bytes can form a new expansion. Assignment defaults use the
+the resulting bytes can form a new expansion. In ordinary IFS selection, a
+final exposed separator in an operand that reaches an at expansion is consumed
+before the enclosing text is appended. Assignment defaults use the
 same rules and form their stored value before the enclosing body is split.
 For unquoted delimiters, escaped LF is removed while collecting the body, before
 delimiter recognition. Continued lines can form a delimiter; a physical line that

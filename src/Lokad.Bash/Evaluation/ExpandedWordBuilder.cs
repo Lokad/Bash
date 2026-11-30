@@ -750,8 +750,12 @@ internal sealed class ExpandedWordBuilder
         _doubleQuoteHasAggregate |= operand._casePatternHasAt && _doubleQuote != DoubleQuoteState.Outside;
     }
 
-    internal void AppendHereDocumentUnprotected(ShellValue value) =>
-        GetPart(PartOrigin.Expansion, globQuoted: true).AppendValue(value);
+    internal void AppendHereDocumentUnprotected(ShellValue value)
+    {
+        var segment = GetPart(PartOrigin.Expansion, globQuoted: true);
+        segment.AppendValue(value);
+        segment.MarkHereDocumentOperandSource();
+    }
 
     internal readonly record struct HereDocumentOperand(WordCursor Start, int AtCount, int EncodedAtCount, int NumberCount);
 
@@ -776,7 +780,10 @@ internal sealed class ExpandedWordBuilder
         if (operand.EncodedAtCount == _hereDocumentEncodedAtCount)
         {
             if (operand.NumberCount == _hereDocumentNumberCount || !HasNumericSeparator(ref ifs))
+            {
+                ConsumeTrailingSeparator(operand.Start, ifs);
                 return;
+            }
             _hereDocumentEncodedAtCount++;
         }
         using var temporary = new MemoryCapacity(_memory.Budget, 0);
@@ -801,6 +808,33 @@ internal sealed class ExpandedWordBuilder
             else
                 foreach (var segment in field.Segments)
                     encoded.AppendCopy(segment.Content.Bytes.Span);
+        }
+
+        void ConsumeTrailingSeparator(WordCursor start, FieldSeparators separators)
+        {
+            var parts = _current.Parts;
+            for (var index = parts.Count - 1; index >= start.Part; index--)
+            {
+                _cancellationToken.ThrowIfCancellationRequested();
+                var part = parts[index];
+                var offset = index == start.Part ? start.Offset.GetValueOrDefault() : 0;
+                var segment = part.Segment;
+                // A nested operand may have consumed this separator already, even if it left no bytes.
+                if (segment.EndsAtHereDocumentOperandBoundary)
+                    return;
+                var text = segment.Bytes[offset..];
+                if (text.IsEmpty)
+                    continue;
+                if (!segment.EndsWithHereDocumentOperandSource)
+                    return;
+                var valid = Rune.DecodeLastFromUtf8(text, out var rune, out var width) == OperationStatus.Done;
+                var delimiter = valid
+                    ? separators.PrepareCharacters(_variables, _memory, _cancellationToken).Contains(rune)
+                    : separators.PrepareBytes(_variables, _memory, _cancellationToken).Contains(text[^1]);
+                if (delimiter)
+                    segment.ConsumeHereDocumentOperandSeparator(valid ? width : 1);
+                return;
+            }
         }
     }
 
@@ -2491,6 +2525,8 @@ internal sealed class ExpandedWordBuilder
         private ShellValue _retained;
         private ByteMemoryBuilder? _bytes;
         private List<HereDocumentRun>? _hereDocumentRuns;
+        private int _hereDocumentOperandSourceEnd = -1;
+        private int _hereDocumentOperandEnd = -1;
 
         public SegmentBuilder(bool isGlobQuoted, EvaluationMemory memory, MemoryCapacity storage)
         {
@@ -2508,6 +2544,16 @@ internal sealed class ExpandedWordBuilder
         public ReadOnlyMemory<byte> Memory => _bytes?.ToMemory() ?? _retained.Bytes;
         public IReadOnlyList<HereDocumentRun>? HereDocumentRuns => _hereDocumentRuns;
         public bool HasHereDocumentPunctuation => _hereDocumentRuns?.Exists(static run => run.SourceSeparators.HasValue) == true;
+        public bool EndsWithHereDocumentOperandSource => _hereDocumentOperandSourceEnd == Length;
+        public bool EndsAtHereDocumentOperandBoundary => _hereDocumentOperandEnd == Length;
+
+        public void MarkHereDocumentOperandSource() => _hereDocumentOperandSourceEnd = Length;
+
+        public void ConsumeHereDocumentOperandSeparator(int width)
+        {
+            Truncate(Length - width);
+            _hereDocumentOperandEnd = Length;
+        }
 
         public void MarkHereDocumentRun(int start, int? sourceSeparators)
         {
@@ -2527,6 +2573,8 @@ internal sealed class ExpandedWordBuilder
         {
             if (length == Length)
                 return;
+            _hereDocumentOperandSourceEnd = -1;
+            _hereDocumentOperandEnd = -1;
             if (_bytes != null)
                 _bytes.Truncate(length);
             else
