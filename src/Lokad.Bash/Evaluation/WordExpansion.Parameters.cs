@@ -1347,9 +1347,10 @@ internal static partial class WordExpansion
             MarkAggregateStarSplit();
             if (parsed.Modifier == ParameterModifier.Length
                 || parsed.Modifier == ParameterModifier.None && parsed.Kind == BracedParameterOperatorKind.None
-                    && GetSpecialParameterKind(parsed.Name.AsSpan()) is SpecialParameterKind.Status or SpecialParameterKind.Count)
+                    && GetSpecialParameterKind(parsed.Name.AsSpan()) is SpecialParameterKind.Status
+                        or SpecialParameterKind.Count or SpecialParameterKind.ShellIdentity)
             {
-                output.AppendIntegerExpansion(parameter.Value, allowWordSplitting, globQuoted);
+                output.AppendIntegerExpansion(parameter.Value, allowWordSplitting, globQuoted, quoteContext);
                 return;
             }
             var fieldJoin = parameter.FieldJoin;

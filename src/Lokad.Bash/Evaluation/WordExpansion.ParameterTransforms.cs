@@ -77,16 +77,10 @@ internal static partial class WordExpansion
     }
 
     private static bool TryAppendHereDocumentTransformedAt(IEnumerable<ShellValue> fields, ExpandedWordBuilder output,
-        ScopedEvaluation scope, ExpansionQuoteContext quoteContext, FieldSeparators ifs)
-    {
-        if (quoteContext != ExpansionQuoteContext.HereDocument || scope.ExpansionOrigin != LegacySubstitutionOrigin.HereDocument
-            || output.IsParameterOperand || ifs.CaseQuoteDelimiters == CaseQuoteBytes.None)
-            return false;
-
-        // Here-document expansion selects fields from the complete quoted body.
-        output.AppendHereDocumentTransformedAt(fields);
-        return true;
-    }
+        ScopedEvaluation scope, ExpansionQuoteContext quoteContext, FieldSeparators ifs) =>
+        quoteContext == ExpansionQuoteContext.HereDocument
+        && scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument
+        && !output.IsParameterOperand && output.TryAppendHereDocumentTransformedAt(fields, ifs);
 
     private static bool TryAppendFieldlessTransformedAt(IEnumerable<ShellValue> fields, ExpandedWordBuilder output,
         ScopedEvaluation scope, ExpansionQuoteContext quoteContext)

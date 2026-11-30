@@ -1172,7 +1172,7 @@ internal static partial class WordExpansion
             var next = content[index + 1];
             if (next == (byte)'$')
             {
-                output.AppendIntegerExpansion(scope.Effects.ShellIdentity, allowWordSplitting, globQuoted);
+                output.AppendIntegerExpansion(scope.Effects.ShellIdentity, allowWordSplitting, globQuoted, quoteContext);
                 index++;
                 continue;
             }
@@ -1276,7 +1276,7 @@ internal static partial class WordExpansion
                             && currentIfsOverride?.SuppressesIndexedSplitting == true;
                         output.RefreshedIndexedIfs |= priorIfsOverride != null && currentIfsOverride == null;
                     }
-                    output.AppendIntegerExpansion(number, allowWordSplitting, globQuoted);
+                    output.AppendIntegerExpansion(number, allowWordSplitting, globQuoted, quoteContext);
                 }
                 index = arithmeticEnd;
                 continue;
@@ -1356,14 +1356,14 @@ internal static partial class WordExpansion
 
             if (next == (byte)'?')
             {
-                output.AppendIntegerExpansion(scope.Effects.LastExitCode ?? 0, allowWordSplitting, globQuoted);
+                output.AppendIntegerExpansion(scope.Effects.LastExitCode ?? 0, allowWordSplitting, globQuoted, quoteContext);
                 index++;
                 continue;
             }
 
             if (next == (byte)'#')
             {
-                output.AppendIntegerExpansion(scope.Variables.PositionalParameters.Count, allowWordSplitting, globQuoted);
+                output.AppendIntegerExpansion(scope.Variables.PositionalParameters.Count, allowWordSplitting, globQuoted, quoteContext);
                 index++;
                 continue;
             }

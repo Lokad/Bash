@@ -233,6 +233,49 @@ public sealed class ByteHereDocumentTests
         }
     }
 
+    [Theory]
+    [InlineData("2", "LM$@N$((24))OR", "LMfirst secondN 4OR\n<2>")]
+    [InlineData("2", "LM${!ref@E}N${?}OR", "LMfirst secondN OR\n<2>")]
+    [InlineData("2", "LM$@N${#text}OR", "LMfirst secondN OR\n<2>")]
+    [InlineData("2", "LM$@N2$value-OR", "LMfirst secondN22-OR\n<2>")]
+    [InlineData("2", "LM$((24))OR", "LM24OR\n<2>")]
+    [InlineData(":", "L${missing:-M${!ref@E}N$((IFS=0))}$((IFS=1))R", "LMfirst secondN R\n<:>")]
+    public async Task HereDocumentNumbersSelectFieldsAtTheReachedAggregateBoundary(
+        string separator, string body, string expected)
+    {
+        var source = $$"""
+            set -- first second
+            ref='@'
+            text=ab
+            value=2
+            IFS=$'{{separator}}'
+            ret() { return 2; }
+            ret
+            cat <<END
+            {{body}}
+            END
+            printf '<%s>' "$IFS"
+            """;
+
+        foreach (var prepared in new[] { false, true })
+        {
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var governor = new MemoryGovernor(1024 * 1024);
+            using var owner = governor.CreateScope();
+            await using var host = new TestHost { MemoryBudget = owner };
+            var result = prepared
+                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, cancellation.Token)
+                : await host.RunAsync(source, cancellation.Token);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(expected, host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.Content.ToArray());
+            Assert.Equal(0, host.OpenFileCount);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+        }
+    }
+
     public static IEnumerable<object[]> MalformedSubstitutions()
     {
         foreach (var body in new[] { "${v", "$(printf sub", "`printf sub", "\\`printf sub`", "\\\\\\`printf sub`", "$((1+2)", "$(if)" })
