@@ -606,20 +606,34 @@ public sealed class ParameterSubstringTests
         Assert.Empty(result.StdErr);
     }
 
-    [Fact]
-    public async Task DirectStarSlicesConcatenateBeforeSelectingSpacesAfterEmptyIfsPromotion()
+    [Theory]
+    [BothExecutionModes("((IFS[383]=7))\nset -- ${*:1:3}", "2[a][bz]")]
+    [BothExecutionModes("((IFS[383]=7))\nset -- \"7${*:1:3}\"", "1[7a bz]")]
+    [BothExecutionModes("set -- \"$((IFS[383]=7))\"${*:1:3}", "2[7a][bz]")]
+    [BothExecutionModes("set -- $((IFS[383]=7))${*:1:3}", "1[7a bz]")]
+    public async Task DirectStarSlicesSelectFieldsAtTheReachedPromotionPhase(
+        bool prepared, string command, string expected)
     {
-        var result = await EvaluationTestHelper.RunAsync("""
+        var script = $$"""
             set -- 'a b' '' 'z'
             IFS=
-            ((IFS[383]=7))
-            set -- ${*:1:3}
+            {{command}}
+            printf '%s:' "${IFS[383]}"
             unset IFS; printf '%s' "$#"; for v; do printf '[%s]' "$v"; done; printf '\n'
-            """);
+            """;
+        var memory = new MemoryGovernor(1024 * 1024);
+        using var owner = memory.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("2[a][bz]\n", result.StdOut);
-        Assert.Empty(result.StdErr);
+        Assert.Equal("7:" + expected + "\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, memory.ReservedBytes);
     }
 
     [Fact]

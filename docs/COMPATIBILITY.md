@@ -895,9 +895,16 @@ the saved slice join while indexed splitting is suppressed. Indirect
 positional slices join with spaces. A selected at operand with a non-space
 first IFS byte selects its fields before the operand rejoins with spaces.
 A direct positional star slice reached with an empty indexed IFS projection
-selects spaces even when another expansion changes IFS. With a promoted empty
-scalar IFS, a direct positional star can select spaces in its concatenated
-slice. An indirect positional slice keeps its space join when indexed splitting
+selects spaces even when another expansion changes IFS. When an unquoted
+arithmetic prefix promotes empty scalar IFS in the same word, a following
+direct positional star slice concatenates its values and preserves their
+spaces. If the promotion takes place in a prior command or in a quoted
+arithmetic prefix, an unquoted direct star slice selects fields at spaces
+after concatenation. Quoting the slice preserves the joined value.
+The pinned GNU Bash builds have produced different field counts for the
+same unquoted prefix and slice with different preceding assignment layouts.
+Lokad.Bash uses the quoting and promotion phase for that case.
+An indirect positional slice keeps its space join when indexed splitting
 is suppressed. A selected arithmetic prefix can expose quote bytes in a
 following unquoted aggregate slice. A later refresh in the same word uses the
 reached indexed separators and the quote bytes from the previously joined
