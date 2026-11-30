@@ -635,6 +635,27 @@ public sealed class ByteHereDocumentTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Fact]
+    public void HereDocumentSourceChecksUseTheCurrentViewAfterProjection()
+    {
+        var budget = new MemoryGovernor(1024);
+        var plain = ShellSource.FromText("plain text");
+        using var plainReads = new HereDocumentParameterReads(plain, budget);
+        Assert.False(plainReads.ContainsDoubleQuote(plain));
+        Assert.False(plainReads.HasPossibleArithmeticComment(plain));
+
+        var decorated = ShellSource.FromText("plain text \"quote\" # comment");
+        Assert.True(plainReads.ContainsDoubleQuote(decorated));
+        Assert.True(plainReads.HasPossibleArithmeticComment(decorated));
+
+        using var decoratedReads = new HereDocumentParameterReads(decorated, budget);
+        Assert.True(decoratedReads.ContainsDoubleQuote(decorated));
+        Assert.True(decoratedReads.HasPossibleArithmeticComment(decorated));
+        Assert.False(decoratedReads.ContainsDoubleQuote(decorated.Slice(0, plain.Length)));
+        Assert.False(decoratedReads.HasPossibleArithmeticComment(decorated.Slice(0, plain.Length)));
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
     public static IEnumerable<object[]> MalformedSubstitutions()
     {
         foreach (var body in new[] { "${v", "$(printf sub", "`printf sub", "\\`printf sub`", "\\\\\\`printf sub`", "$((1+2)", "$(if)" })

@@ -1430,7 +1430,8 @@ internal static partial class WordExpansion
                         ? CreateHereDocumentScanContext() : CreateExpansionScanContext(scope);
                     if (syntax != null)
                         parameterScan.ExtendedQuotesDisabled = syntax.ExtendedQuotesDisabled;
-                    checkArithmeticComments = ArithmeticExpansionScanner.HasPossibleExpansionComment(content.AsSpan());
+                    checkArithmeticComments = hereDocumentParameters?.HasPossibleArithmeticComment(content)
+                        ?? ArithmeticExpansionScanner.HasPossibleExpansionComment(content.AsSpan());
                 }
                 parameterScan.ReadArithmeticExpansionComments = checkArithmeticComments;
                 var echoParameter = !scope.PreserveCommandSubstitutionSpelling && scope.Effects.CanEchoCaptureSource;
@@ -1830,7 +1831,8 @@ internal static partial class WordExpansion
         {
             if (!scope.PreserveCommandSubstitutionSpelling && scope.Effects.CanEchoCaptureSource)
                 await EchoScannedCaptureDocumentsAsync(expression, scanContext, scope).ConfigureAwait(false);
-            if (expression.AsSpan().Contains((byte)'"') && expression.AsSpan().ContainsAny("$\\"u8))
+            if ((scanContext.HereDocumentParameters?.ContainsDoubleQuote(expression) ?? expression.AsSpan().Contains((byte)'"'))
+                && expression.AsSpan().ContainsAny("$\\"u8))
                 expression = RemoveQuotes(expression, scanContext, scope);
         }
         await ExpandSegmentAsync(expression, syntax: null, scope with { InTraceOperand = scope.InTracePrefix }, builder,

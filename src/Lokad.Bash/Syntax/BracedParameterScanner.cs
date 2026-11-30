@@ -774,8 +774,28 @@ internal sealed class HereDocumentParameterReads(ShellSource source, IMemoryBudg
 {
     private readonly MemoryCapacity _memory = new(budget, 0);
     private Dictionary<int, Extent>? _extents;
+    private bool _sourceHasNoPossibleComment;
+    private bool? _sourceHasDoubleQuote;
 
     internal readonly record struct Extent(int Length, int Depth);
+
+    internal bool HasPossibleArithmeticComment(ShellSource view)
+    {
+        if (_sourceHasNoPossibleComment && source.TryGetViewOffset(view, out _))
+            return false;
+        var result = ArithmeticExpansionScanner.HasPossibleExpansionComment(view.AsSpan());
+        if (!result && source.Bytes.Equals(view.Bytes))
+            _sourceHasNoPossibleComment = true;
+        return result;
+    }
+
+    internal bool ContainsDoubleQuote(ShellSource view)
+    {
+        if (!source.TryGetViewOffset(view, out _))
+            return view.AsSpan().Contains((byte)'"');
+        var sourceHasQuote = _sourceHasDoubleQuote ??= source.AsSpan().Contains((byte)'"');
+        return sourceHasQuote && (view.Length == source.Length || view.AsSpan().Contains((byte)'"'));
+    }
 
     internal bool TryGet(ShellSource view, int start, out Extent extent)
     {
