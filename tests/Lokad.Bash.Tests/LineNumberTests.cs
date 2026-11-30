@@ -27,6 +27,65 @@ public sealed class LineNumberTests
         CheckBothEntryPointsAsync(":\n" + expression + " 2>\"${file:=$LINENO}\"\nprintf '%s' \"$file\"\n", $"{line}",
             check: host => Assert.Equal("", host.ReadFile($"/{line}")));
 
+    [Fact]
+    public Task ForItemsAndTrailingRedirectionsUseTheirOwnLines() =>
+        CheckBothEntryPointsAsync("""
+            :
+            for \
+             item in "$LINENO"; do
+              printf '%s:%s\n' "$item" "$LINENO"
+            done 2>"${file:=$LINENO}"
+            printf '%s:%s\n' "$file" "$LINENO"
+            """, "3:4\n5:6\n", check: host => Assert.Equal("", host.ReadFile("/5")));
+
+    [Theory]
+    [InlineData("2>", "body=4\nafter=8 file=7\n", "")]
+    [InlineData("<", "after=8 file=7\n", "line 7: 7: No such file or directory\n")]
+    public Task NestedCompoundRedirectionUsesTheCompletedReaderUnit(string op, string output, string diagnostic) =>
+        CheckBothEntryPointsAsync(":\n{\n{\n printf 'body=%s\\n' \"$LINENO\"\n} " + op + "\"${file:=$LINENO}\"\n : reached\n}\n"
+            + "printf 'after=%s file=%s\\n' \"$LINENO\" \"$file\"\n", output, static () => new TestHost(), setup: null, check: host =>
+            {
+                if (diagnostic.Length == 0)
+                    Assert.Equal("", host.ReadFile("/7"));
+            }, expectedError: diagnostic);
+
+    [Theory]
+    [InlineData("for i in once; do", "done")]
+    [InlineData("case once in once)", ";;\nesac")]
+    public Task CompoundRedirectionInheritsAForOrCaseExecutionLine(string opener, string closer) =>
+        CheckBothEntryPointsAsync(":\n" + opener + "\n{\n printf 'body=%s\\n' \"$LINENO\"\n} 2>\"${file:=$LINENO}\"\n"
+            + "printf 'after=%s file=%s\\n' \"$LINENO\" \"$file\"\n" + closer + "\n",
+            "body=4\nafter=6 file=2\n", check: host => Assert.Equal("", host.ReadFile("/2")));
+
+    [Theory]
+    [InlineData("{", "}", "4:7\n8\n")]
+    [InlineData("(", ")", "4:5\n8\n")]
+    public Task GroupAndSubshellHereDocumentsUseTheirOwnRedirectionLines(string opener, string closer, string expected) =>
+        CheckBothEntryPointsAsync(":\n" + opener + "\n IFS= read -r line\n printf '%s:%s\\n' \"$LINENO\" \"$line\"\n"
+            + closer + " <<EOF\n$LINENO\nEOF\nprintf '%s\\n' \"$LINENO\"\n", expected);
+
+    [Fact]
+    public Task RenderedSubshellRedirectionUsesItsCloseBeforeRenderingTheOperand() =>
+        CheckBothEntryPointsAsync("""
+            :
+            got=$(
+            (
+             printf 'b=%s target=<%s>\n' "$LINENO" "$target"
+            ) 2>"${target:=$LINENO}${unused:+
+            ignored}"
+            printf 'a=%s target=<%s>\n' "$LINENO" "$target"
+            )
+            printf '%s\n' "$got"
+            """, "b=8 target=<8>\na=10 target=<>\n", check: host => Assert.Equal("", host.ReadFile("/8")));
+
+    [Theory]
+    [InlineData("fn\n", "body=3\nafter=5 file=1\n", 1)]
+    [InlineData("export -f fn\nbash -c fn label\n", "body=2\nafter=4 file=0\n", 0)]
+    public Task CompoundRedirectionUsesTheRetainedOrImportedFunctionBrace(string call, string expected, int line) =>
+        CheckBothEntryPointsAsync("fn(){\nfor x in once; do\n printf 'body=%s\\n' \"$LINENO\"\n"
+            + "done 2>\"${file:=$LINENO}\"\nprintf 'after=%s file=%s\\n' \"$LINENO\" \"$file\"\n}\n" + call,
+            expected, check: host => Assert.Equal("", host.ReadFile($"/{line}")));
+
     [Theory]
     [InlineData("value=`\n [[\n ${probe:=$LINENO} == value\n ]]\n printf \"%s\" \"$probe\"\n`\nprintf '%s' \"$value\"\n", "8")]
     [InlineData("fn(){\n [[\n 'x\ny' == \"${probe:=$LINENO}\"\n ]]\n printf '%s' \"$probe\"\n}\nexport -f fn\nbash -c fn label\n", "1")]
@@ -132,7 +191,8 @@ public sealed class LineNumberTests
     [InlineData("export other=64", "3\n5\nLINENO=5\n")]
     public Task HostLaunchUsesTheExportRevision(string intervening, string expected) =>
         CheckBothEntryPointsAsync(SelectStoredLine + "export LINENO=27\n/usr/bin/printenv LINENO\n" + intervening
-            + "\n/usr/bin/printenv LINENO\n" + ReadParentListing, expected, CreateLineNumberHost, setup: null, check: null);
+            + "\n/usr/bin/printenv LINENO\n" + ReadParentListing, expected, CreateLineNumberHost,
+            setup: null, check: null, expectedError: "");
 
     [Theory]
     [InlineData("command -v /usr/bin/printenv > /dev/null", "LINENO=27\n")]
@@ -141,7 +201,7 @@ public sealed class LineNumberTests
     [InlineData("/usr/bin/printenv LINENO 2> /dev/null < absent", "LINENO=3\n")]
     public Task StoredLineTracksWhetherTheHostLaunchWasReached(string invocation, string expected) =>
         CheckBothEntryPointsAsync(SelectStoredLine + "export LINENO=27\n" + invocation + "\n" + ReadParentListing,
-            expected, CreateLineNumberHost, setup: null, check: null);
+            expected, CreateLineNumberHost, setup: null, check: null, expectedError: "");
 
     [Theory]
     [InlineData("other=2 \\\n:", "LINENO=4\n")]
@@ -160,7 +220,7 @@ public sealed class LineNumberTests
             }
             show
 
-            """ + ReadParentListing, "64\nLINENO=4\n", CreateLineNumberHost, setup: null, check: null);
+            """ + ReadParentListing, "64\nLINENO=4\n", CreateLineNumberHost, setup: null, check: null, expectedError: "");
 
     [Theory]
     [InlineData("export -f f", "7")]
@@ -343,10 +403,10 @@ public sealed class LineNumberTests
 
     private static Task CheckBothEntryPointsAsync(string script, string expected,
         Action<TestHost>? setup = null, Action<TestHost>? check = null) =>
-        CheckBothEntryPointsAsync(script, expected, static () => new TestHost(), setup, check);
+        CheckBothEntryPointsAsync(script, expected, static () => new TestHost(), setup, check, expectedError: "");
 
     private static async Task CheckBothEntryPointsAsync(string script, string expected, Func<TestHost> createHost,
-        Action<TestHost>? setup, Action<TestHost>? check)
+        Action<TestHost>? setup, Action<TestHost>? check, string expectedError)
     {
         foreach (var prepared in new[] { false, true })
         {
@@ -361,7 +421,7 @@ public sealed class LineNumberTests
 
             Assert.Equal(0, result.ExitCode);
             Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.TextContent);
+            Assert.Equal(expectedError, host.StandardError.TextContent);
             Assert.Equal(0, host.OpenFileCount);
             check?.Invoke(host);
             owner.Dispose();

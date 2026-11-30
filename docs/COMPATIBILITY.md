@@ -2207,6 +2207,11 @@ the line reached at their closing delimiter, including for trailing redirections
 An arithmetic `for` uses the opening `((` line for its clauses and trailing
 redirections. Its rendered header keeps clause line feeds and trailing blanks,
 including line feeds in an omitted initialization or update.
+Trailing redirection operands on an explicit subshell use the subshell's
+closing line. For a group, for-in, case, if, while or until command they use
+the enclosing for-in or case execution line, the retained function brace
+or subshell line, or the line reached by the command-unit reader, in that
+order. Open diagnostics use the same coordinate.
 Rendered word-capture diagnostics and array-reader callbacks use
 the same command coordinate. Functions defined in a script retain their defining
 source coordinates. Sourced files and EXIT action source start at line 1, and

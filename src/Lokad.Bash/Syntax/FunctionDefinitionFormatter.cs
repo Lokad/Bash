@@ -681,7 +681,7 @@ internal static class FunctionDefinitionFormatter
                             break;
                         case RedirectedCommand redirected:
                             PushStep(new Step.Redirections(redirected.Redirections, LeadingSpace: true, FirstElement: null));
-                            if (lines != null && redirected.Body is ArithmeticCommand or ConditionalCommand)
+                            if (lines != null && redirected.Body is ArithmeticCommand or ConditionalCommand or SubshellCommand)
                                 PushStep(new Step.Location(redirected, LocationEdge.RedirectionOpen));
                             PushStep(new Step.Command(redirected.Body, indent) { NegateAfterTiming = commandStep.NegateAfterTiming });
                             break;

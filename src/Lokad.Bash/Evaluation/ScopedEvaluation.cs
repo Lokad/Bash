@@ -44,34 +44,38 @@ internal readonly record struct CommandCoordinates(CommandLocations? Locations, 
         }
     }
 
-    internal CommandCoordinates At(ICommand command, CommandLocation location) => this with
+    internal CommandCoordinates At(ICommand command, CommandLocation location)
     {
-        Line = Offset + (command switch
-        {
-            SimpleCommand or ForCommand or ArithmeticForCommand or CaseCommand or ConditionalCommand => location.CommandLine,
-            ArithmeticCommand => location.EndLine,
-            RedirectedCommand { Body: ArithmeticCommand or ArithmeticForCommand or ConditionalCommand }
-                when location.RedirectionOpenLine != 0 => location.RedirectionOpenLine,
-            _ => location.StartLine
-        }),
-        EndLine = Offset + location.EndLine,
-        EnclosingExecutionLine = command is ForCommand { InvalidName.IsEmpty: true } or CaseCommand
-            ? Offset + location.CommandLine : EnclosingExecutionLine,
-        LastWordLine = Offset + (location.LastWordLine != 0 ? location.LastWordLine : location.EndLine),
-        RedirectionDiagnosticLine = location.RedirectionDiagnosticLine == 0 ? 0 : Offset + location.RedirectionDiagnosticLine,
-        RedirectionOpenLine = command switch
+        int? redirectionOpenLine = command switch
         {
             FunctionDefinition => location.FunctionBraceLine == 0 ? FunctionBraceBeforeUnit.GetValueOrDefault() : Offset + location.FunctionBraceLine,
             RedirectedCommand { Body: GroupCommand or ForCommand or WhileCommand or UntilCommand or IfCommand or CaseCommand }
-                when EnclosingExecutionLine.HasValue || CompoundOpenLine.HasValue => EnclosingExecutionLine ?? CompoundOpenLine,
+                when (EnclosingExecutionLine ?? CompoundOpenLine) is { } enclosingLine => enclosingLine,
             _ when location.RedirectionOpenLine != 0 => Offset + location.RedirectionOpenLine,
             RedirectedCommand { Body: ArithmeticForCommand } => Offset + location.StartLine,
             RedirectedCommand when location.CompoundHereDocumentLine != 0 => Offset + location.CompoundHereDocumentLine,
+            RedirectedCommand when UnitReadLine != 0 => UnitReadLine,
             RedirectedCommand => Offset + location.EndLine,
             _ => null
-        },
-        CompoundHereDocumentLine = location.CompoundHereDocumentLine == 0 ? 0 : Offset + location.CompoundHereDocumentLine
-    };
+        };
+        return this with
+        {
+            Line = command switch
+            {
+                SimpleCommand or ForCommand or ArithmeticForCommand or CaseCommand or ConditionalCommand => Offset + location.CommandLine,
+                ArithmeticCommand => Offset + location.EndLine,
+                RedirectedCommand when redirectionOpenLine is { } openLine => openLine,
+                _ => Offset + location.StartLine
+            },
+            EndLine = Offset + location.EndLine,
+            EnclosingExecutionLine = command is ForCommand { InvalidName.IsEmpty: true } or CaseCommand
+                ? Offset + location.CommandLine : EnclosingExecutionLine,
+            LastWordLine = Offset + (location.LastWordLine != 0 ? location.LastWordLine : location.EndLine),
+            RedirectionDiagnosticLine = location.RedirectionDiagnosticLine == 0 ? 0 : Offset + location.RedirectionDiagnosticLine,
+            RedirectionOpenLine = redirectionOpenLine,
+            CompoundHereDocumentLine = location.CompoundHereDocumentLine == 0 ? 0 : Offset + location.CompoundHereDocumentLine
+        };
+    }
 }
 
 /// <summary>
