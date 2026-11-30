@@ -26,6 +26,9 @@ internal readonly record struct CommandCoordinates(CommandLocations? Locations, 
     /// <summary>The active compound or reader line used by execution diagnostics.</summary>
     internal int ExecutionLine => EnclosingExecutionLine != 0 ? EnclosingExecutionLine : UnitReadLine;
 
+    /// <summary>The execution coordinate restored after a simple command returns.</summary>
+    internal int RestoredExecutionLine => ExecutionLine != 0 ? ExecutionLine : FunctionBodyLine != 0 ? FunctionBodyLine : Line;
+
     internal int? FunctionDefinitionDiagnosticLine
     {
         get

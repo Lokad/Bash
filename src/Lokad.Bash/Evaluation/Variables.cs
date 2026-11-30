@@ -240,11 +240,17 @@ public sealed partial class Variables
     /// <summary>Regenerates the stored exported line before a child inherits the active shell environment.</summary>
     internal void RefreshExportedLineNumber(int line)
     {
-        if (VisibleShellState is { } state
-            && TryGetBinding(LineNumberName, detachBorrowed: false, out var binding)
-            && binding is LineNumberSlot slot && (slot.Attributes & BindingAttributes.Exported) != 0)
+        if (VisibleShellState is { } state && FindExportedLineNumber() is { } slot)
             slot.RefreshExport(state.ExportEnvironmentRevision, line == 0 ? slot.Line : line);
     }
+
+    internal bool HasPendingLineNumberExport => VisibleShellState is { } state
+        && FindExportedLineNumber() is { } slot && !slot.IsExportCurrent(state.ExportEnvironmentRevision);
+
+    private LineNumberSlot? FindExportedLineNumber() =>
+        TryGetBinding(LineNumberName, detachBorrowed: false, out var binding)
+        && binding is LineNumberSlot slot && (slot.Attributes & BindingAttributes.Exported) != 0
+            ? slot : null;
 
     internal readonly struct LineNumberScope(Variables? owner, int previous) : IDisposable
     {
@@ -1085,7 +1091,10 @@ public sealed partial class Variables
                 declarationOwner = enclosing.DeclarationOwner(name);
             }
 
-            (prefixes?.Contains(name) == true ? command : savedBinding).RefreshBashCommandBinding(name);
+            var visibleBinding = prefixes?.Contains(name) == true ? command : savedBinding;
+            visibleBinding.RefreshBashCommandBinding(name);
+            if (name == LineNumberName)
+                visibleBinding.RefreshListingScalar(name);
             var updated = command;
             ShellStateSlot? shellStateAssignment = null;
             if (declarationOwner._names.Contains(name))
@@ -1115,7 +1124,7 @@ public sealed partial class Variables
                 var inherited = temporary ? command : inherit ? savedBinding : null;
                 if (inherited != null)
                 {
-                    if (inherit)
+                    if (inherit && name != LineNumberName)
                         inherited.RefreshListingScalar(name);
                     inherited.RefreshDirectoryStackListing(name);
                     memory.Charge(inherited.EstimateBindingBytes(name));
@@ -2757,7 +2766,7 @@ public sealed partial class Variables
     /// </summary>
     public IReadOnlyList<EnvironmentVariable> BuildExportedEnvironment() =>
         BuildExportedEnvironment(ExportedBindings, resultOwner: null, selectionMemory: null, CancellationToken.None,
-            replacement: null, out _);
+            replacement: null, exportRevision: null, line: 0, out _);
 
     /// <summary>The projected value remains borrowed until a host launch selects it for retention.</summary>
     internal readonly struct BashCommandExport(Variables owner, ShellValue value)
@@ -2796,14 +2805,46 @@ public sealed partial class Variables
         && slot is IBashCommandSlot { StoredValue: { } raw, CachedExport: null }
             ? new BashCommandExport(BindingOwner(BashCommandName), raw) : default;
 
+    internal readonly struct LineNumberExport(Variables owner, long revision, int line, ShellValue value)
+    {
+        private readonly Variables? _owner = owner;
+        private readonly LineNumberSlot? _slot = owner._bindings[LineNumberName] as LineNumberSlot;
+
+        internal bool IsPending => _slot != null;
+
+        internal void Publish()
+        {
+            if (_slot is { } slot && _owner is { } owner
+                && owner.VisibleShellState?.ExportEnvironmentRevision == revision
+                && ReferenceEquals(owner.FindExportedLineNumber(), slot) && !slot.IsExportCurrent(revision))
+                slot.StoreExport(revision, line, value);
+        }
+    }
+
+    /// <summary>Publishes dynamic values selected by the reached launch.</summary>
+    internal readonly record struct EnvironmentPublication(BashCommandExport BashCommand, LineNumberExport LineNumber)
+    {
+        internal bool IsPending => BashCommand.IsPending || LineNumber.IsPending;
+        internal void RetainAcrossRedirections(EvaluationMemory memory) => BashCommand.RetainAcrossRedirections(memory);
+        internal void Prepare(EvaluationMemory memory) => BashCommand.Prepare(memory);
+
+        internal void Publish()
+        {
+            BashCommand.Publish();
+            LineNumber.Publish();
+        }
+    }
+
     /// <summary>Projects a unique name sequence or selects the first assigned export from overlapping scopes.</summary>
     /// <remarks>Overlapping scopes supply an owner for the name selection backing.</remarks>
     internal static List<EnvironmentVariable> BuildExportedEnvironment(
         IEnumerable<VariableBinding> bindings, (EvaluationMemory Memory, MemoryCapacity Capacity)? resultOwner,
         MemoryCapacity? selectionMemory,
-        CancellationToken cancellationToken, EnvironmentVariable? replacement, out BashCommandExport bashCommandExport)
+        CancellationToken cancellationToken, EnvironmentVariable? replacement, long? exportRevision, int line,
+        out EnvironmentPublication publication)
     {
-        bashCommandExport = default;
+        var bashCommandExport = default(BashCommandExport);
+        var lineNumberExport = default(LineNumberExport);
         var results = new List<EnvironmentVariable>();
         var selected = selectionMemory == null ? null : new HashSet<BindingName>();
         foreach (var binding in bindings)
@@ -2829,6 +2870,16 @@ public sealed partial class Variables
                     if (command.CachedExport == null)
                         bashCommandExport = new BashCommandExport(scope.BindingOwner(BashCommandName), raw);
                     break;
+                case LineNumberSlot lineNumber when exportRevision is { } revision:
+                    if (lineNumber.IsExportCurrent(revision))
+                    {
+                        value = lineNumber.CachedExport;
+                        break;
+                    }
+                    var reachedLine = line == 0 ? lineNumber.Line : line;
+                    value = lineNumber.ProjectLine(reachedLine);
+                    lineNumberExport = new LineNumberExport(scope.BindingOwner(LineNumberName), revision, reachedLine, value);
+                    break;
                 case ScalarSlot scalar:
                     value = scalar.Value;
                     break;
@@ -2848,6 +2899,7 @@ public sealed partial class Variables
 
         if (replacement is { } extra)
             AppendEnvironmentExport(results, extra, resultOwner);
+        publication = new EnvironmentPublication(bashCommandExport, lineNumberExport);
         return results;
 
         void Select(BindingName name)

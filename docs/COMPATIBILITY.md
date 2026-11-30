@@ -2225,6 +2225,13 @@ refreshes it at the calling command's line. Empty captures and the direct
 `$(< file)` read do not refresh it. The stored line is visible in operand-free
 listings.
 
+A host launch reuses the exported `LINENO` until an export change requires
+regeneration. A named read updates the stored listing value at the reached
+command. A lookup-only command or a missing name leaves that value alone.
+An explicit path reaches the launch boundary even if the file is absent.
+Retiring a simple command's temporary environment uses its restored execution
+line. Function and scoped builtin prefixes retire with their binding scopes.
+
 `BASH_ARGV0` initially exposes `$0`. A write to its dynamic scalar binding
 sets the active shell name. A direct `BASH_ARGV0+=value` uses the
 right-hand value. Appending through a declaration or a nameref combines this

@@ -269,9 +269,7 @@ public sealed partial class Evaluation
                 var started = await AwaitOperationAsync(ReadTimingOperation.AsTask(PublishOperation)).ConfigureAwait(false);
                 // Timing reports after the inner command restores its execution line.
                 var coordinates = scope.Context.Coordinates;
-                var line = coordinates.ExecutionLine;
-                if (line == 0)
-                    line = coordinates.FunctionBodyLine != 0 ? coordinates.FunctionBodyLine : coordinates.Line;
+                var line = coordinates.RestoredExecutionLine;
                 var inner = timed.Inner;
                 while (inner is NegatedCommand negation)
                     inner = negation.Inner;

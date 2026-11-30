@@ -109,6 +109,7 @@ public sealed partial class Variables
     {
         private (int Line, ShellValue Value) _cached;
         private long? _exportRevision;
+        private int _exportLine;
         public int Line { get; set; } = line;
         public override ShellValue? StoredListingValue => _cached.Value.IsEmpty ? null : _cached.Value;
 
@@ -125,21 +126,33 @@ public sealed partial class Variables
 
         public void RefreshExport(long revision, int line)
         {
-            if (_exportRevision == revision)
-                return;
-            RememberLine(line);
+            if (!IsExportCurrent(revision))
+                StoreExport(revision, line, ProjectLine(line));
+        }
+
+        public bool IsExportCurrent(long revision) => _exportRevision == revision;
+
+        public ShellValue ProjectLine(int line) => _cached.Line == line && !_cached.Value.IsEmpty
+            ? _cached.Value : ShellValue.FromInteger(line);
+
+        public ShellValue CachedExport => ProjectLine(_exportLine);
+
+        public void StoreExport(long revision, int line, ShellValue value)
+        {
+            _cached = (line, value);
+            _exportLine = line;
             _exportRevision = revision;
         }
 
         private ShellValue RememberLine(int line)
         {
-            if (_cached.Value.IsEmpty || _cached.Line != line)
-                _cached = (line, ShellValue.FromInteger(line));
-            return _cached.Value;
+            var value = ProjectLine(line);
+            _cached = (line, value);
+            return value;
         }
 
         protected override VariableSlot CloneValue() => new LineNumberSlot(Line)
-            { _cached = _cached, _exportRevision = _exportRevision };
+            { _cached = _cached, _exportRevision = _exportRevision, _exportLine = _exportLine };
     }
 
     /// <summary>Projects shell state through a visible or saved binding.</summary>

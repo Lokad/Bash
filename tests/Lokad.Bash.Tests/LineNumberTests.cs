@@ -1,3 +1,4 @@
+using Lokad.Bash.Commands;
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
@@ -43,6 +44,41 @@ public sealed class LineNumberTests
     public Task ExportRefreshFollowsCommandSubstitutionWithAnEvaluator(string substitution, string expected) =>
         CheckBothEntryPointsAsync(SelectStoredLine + "export LINENO=27\nvalue=" + substitution + "\n" + ReadParentListing,
             expected, host => host.AddFile("/input", "a\n"));
+
+    [Theory]
+    [InlineData(": \"$LINENO\"", "3\n3\nLINENO=4\n")]
+    [InlineData("export other=64", "3\n5\nLINENO=5\n")]
+    public Task HostLaunchUsesTheExportRevision(string intervening, string expected) =>
+        CheckBothEntryPointsAsync(SelectStoredLine + "export LINENO=27\n/usr/bin/printenv LINENO\n" + intervening
+            + "\n/usr/bin/printenv LINENO\n" + ReadParentListing, expected, CreateLineNumberHost, setup: null, check: null);
+
+    [Theory]
+    [InlineData("command -v /usr/bin/printenv > /dev/null", "LINENO=27\n")]
+    [InlineData("unknown_lookup_only 2> /dev/null", "LINENO=27\n")]
+    [InlineData("/absent_fixture_command 2> /dev/null", "LINENO=3\n")]
+    [InlineData("/usr/bin/printenv LINENO 2> /dev/null < absent", "LINENO=3\n")]
+    public Task StoredLineTracksWhetherTheHostLaunchWasReached(string invocation, string expected) =>
+        CheckBothEntryPointsAsync(SelectStoredLine + "export LINENO=27\n" + invocation + "\n" + ReadParentListing,
+            expected, CreateLineNumberHost, setup: null, check: null);
+
+    [Theory]
+    [InlineData("other=2 \\\n:", "LINENO=4\n")]
+    [InlineData("IFS= read -r value < input", "LINENO=27\n")]
+    public Task TemporaryBindingsUseTheirReachedRetirementBoundary(string command, string expected) =>
+        CheckBothEntryPointsAsync(SelectStoredLine + "export LINENO=27\n" + command + "\n" + ReadParentListing,
+            expected, host => host.AddFile("/input", "value\n"));
+
+    [Fact]
+    public Task LocalShadowKeepsTheReachedValueInTheSavedBinding() =>
+        CheckBothEntryPointsAsync(SelectStoredLine + """
+            export LINENO=27
+            show() {
+                local LINENO=64
+                /usr/bin/printenv LINENO
+            }
+            show
+
+            """ + ReadParentListing, "64\nLINENO=4\n", CreateLineNumberHost, setup: null, check: null);
 
     [Theory]
     [InlineData("LINENO=42 after=$LINENO\nprintf '<%s>' \"$after\"\nprintf '<%s>' \"$LINENO\"", "<42><3>")]
@@ -146,14 +182,21 @@ public sealed class LineNumberTests
             printf '[%s]' "$LINENO"
             """, "<2>[5]", host => host.AddFile("/input", "a\n"));
 
-    private static async Task CheckBothEntryPointsAsync(string script, string expected,
-        Action<TestHost>? setup = null, Action<TestHost>? check = null)
+    private static TestHost CreateLineNumberHost() => new LineNumberExportHost();
+
+    private static Task CheckBothEntryPointsAsync(string script, string expected,
+        Action<TestHost>? setup = null, Action<TestHost>? check = null) =>
+        CheckBothEntryPointsAsync(script, expected, static () => new TestHost(), setup, check);
+
+    private static async Task CheckBothEntryPointsAsync(string script, string expected, Func<TestHost> createHost,
+        Action<TestHost>? setup, Action<TestHost>? check)
     {
         foreach (var prepared in new[] { false, true })
         {
             var governor = new MemoryGovernor(256 * 1024);
             using var owner = governor.CreateScope();
-            await using var host = new TestHost { MemoryBudget = owner };
+            await using var host = createHost();
+            host.MemoryBudget = owner;
             setup?.Invoke(host);
             var result = prepared
                 ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
@@ -166,6 +209,48 @@ public sealed class LineNumberTests
             check?.Invoke(host);
             owner.Dispose();
             Assert.Equal(0, governor.ReservedBytes);
+        }
+    }
+
+    private sealed class LineNumberExportHost : TestHost
+    {
+        private const string PrintEnvironment = "/usr/bin/printenv";
+
+        public override async Task<IReadOnlyList<CommandLookupResult>> ResolveCommandsAsync(
+            IReadOnlyList<string> names, ShellPath directory, IReadOnlyList<EnvironmentVariable> environment,
+            CancellationToken cancellationToken)
+        {
+            var results = (await base.ResolveCommandsAsync(names, directory, environment, cancellationToken)).ToArray();
+            for (var index = 0; index < names.Count; index++)
+                if (names[index] == PrintEnvironment)
+                    results[index] = new CommandLookupResult.Found(PrintEnvironment);
+            return results;
+        }
+
+        public override async Task<CommandExecutionResult> RunCommandAsync(
+            CommandInvocation command, CommandLaunchFailureReporting reporting, CancellationToken cancellationToken)
+        {
+            if (command.CommandName != PrintEnvironment)
+                return await base.RunCommandAsync(command, reporting, cancellationToken);
+
+            try
+            {
+                Assert.Equal("LINENO", Assert.Single(command.Arguments).ToUtf8String());
+                foreach (var binding in command.Environment)
+                {
+                    if (binding.Name != "LINENO")
+                        continue;
+                    await WriteAsync(command.StdOut, binding.Value.Bytes, cancellationToken);
+                    await WriteAsync(command.StdOut, "\n"u8.ToArray(), cancellationToken);
+                    return new CommandExecutionResult.Completed(0);
+                }
+                return new CommandExecutionResult.Completed(1);
+            }
+            finally
+            {
+                foreach (var descriptor in command.DescriptorsToClose)
+                    await CloseDescriptorAsync(descriptor);
+            }
         }
     }
 }

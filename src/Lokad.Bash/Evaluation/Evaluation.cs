@@ -1639,7 +1639,7 @@ public sealed partial class Evaluation : IFileTester
         using var diagnosticName = new EvaluationState.CommandDiagnosticScope(_state,
             preparation is PreparedCommand.Executable invocation ? invocation.CommandValue : commandValue);
         IReadOnlyList<EnvironmentVariable>? preparedLaunchEnvironment = null;
-        Variables.BashCommandExport preparedBashCommandExport = default;
+        Variables.EnvironmentPublication preparedExports = default;
         (ShellLevelDiagnostic Diagnostic, FileDescriptor Descriptor)? deferredLevel = null;
         if (externalRedirections && terminalLaunch && preparation is PreparedCommand.Executable launch)
         {
@@ -1653,7 +1653,7 @@ public sealed partial class Evaluation : IFileTester
             if (redirectionTarget.HasValue || reportsLevel)
             {
                 var environment = BuildExportedEnvironment(commandVars, scope.Context, Memory.Workspace, replacement: null,
-                    out preparedBashCommandExport);
+                    out preparedExports);
                 if (await ReachesLaunchAttemptAsync(launch.CommandName, _state.CurrentDirectory, environment).ConfigureAwait(false))
                 {
                     if (reportsLevel)
@@ -1671,15 +1671,15 @@ public sealed partial class Evaluation : IFileTester
             }
             else
                 preparedLaunchEnvironment = BuildExportedEnvironment(commandVars, scope.Context, Memory.Workspace, adjustment.Export,
-                    out preparedBashCommandExport);
+                    out preparedExports);
         }
-        else if (externalRedirections && commandVars.StageBashCommandExport().IsPending)
+        else if (externalRedirections && (commandVars.StageBashCommandExport().IsPending || commandVars.HasPendingLineNumberExport))
         {
             // A redirection operand can refresh the stored value after the launch environment is selected.
             preparedLaunchEnvironment = BuildExportedEnvironment(commandVars, scope.Context, Memory.Workspace, replacement: null,
-                out preparedBashCommandExport);
+                out preparedExports);
         }
-        preparedBashCommandExport.RetainAcrossRedirections(Memory);
+        preparedExports.RetainAcrossRedirections(Memory);
         var commandRedirections = await OpenRedirectionScopeAsync(
                 simpleCommand.Redirections, redirectionExpansionScope,
                 externalRedirections ? RedirectionPersistence.None : RedirectionPersistence.AllocationsAndMoves,
@@ -1722,7 +1722,16 @@ public sealed partial class Evaluation : IFileTester
                     _state.RestoreUnusedGlobIgnorePrefix(scope.Variables);
                     // Disposing the temporary environment publishes the restored export candidate.
                     if (prefixNames is { Count: > 0 })
+                    {
                         scope.Variables.StageBashCommandExport().Publish();
+                        if (preparation is not PreparedCommand.Executable { Resolution: CommandResolution.Function }
+                            && (preparation is not PreparedCommand.Executable
+                                { Resolution: CommandResolution.EvaluatorBuiltin builtin } || !UsesScopedTemporaryBindings(builtin.Kind)))
+                        {
+                            _state.InvalidateExportEnvironment();
+                            scope.Variables.RefreshExportedLineNumber(scope.Context.Coordinates.RestoredExecutionLine);
+                        }
+                    }
                 }
             }
             finally
@@ -1741,6 +1750,9 @@ public sealed partial class Evaluation : IFileTester
                         or RedirectionKind.CloseInput or RedirectionKind.CloseOutput
                     || redirection.Kind is RedirectionKind.DuplicateInput or RedirectionKind.DuplicateOutput
                         && !redirection.TryGetLiteralDescriptor(out _));
+
+        static bool UsesScopedTemporaryBindings(BuiltinKind kind) => kind is BuiltinKind.Eval or BuiltinKind.Source
+            or BuiltinKind.Unset or BuiltinKind.Read or BuiltinKind.Mapfile;
 
         async ValueTask ApplyRedirectionLevelAsync(VariableReference target, ShellValue value, bool writable)
         {
@@ -1836,13 +1848,13 @@ public sealed partial class Evaluation : IFileTester
                 _state.FatalExpansion = null;
             if (_state.TryConsumeExpansionError(out var redirectionError, out var errorKind))
             {
-                if (preparedBashCommandExport.IsPending && preparedLaunchEnvironment != null
+                if (preparedExports.IsPending && preparedLaunchEnvironment != null
                     && preparation is PreparedCommand.Executable launch
                     && await ReachesLaunchAttemptAsync(launch.CommandName, _state.CurrentDirectory, preparedLaunchEnvironment)
                         .ConfigureAwait(false))
                 {
-                    preparedBashCommandExport.Prepare(Memory);
-                    preparedBashCommandExport.Publish();
+                    preparedExports.Prepare(Memory);
+                    preparedExports.Publish();
                 }
                 // A failed redirection never enters exec, so it neither replaces the shell
                 // nor suppresses timing. Fatal expansion errors still terminate the evaluator.
@@ -1940,8 +1952,7 @@ public sealed partial class Evaluation : IFileTester
                     _state.UsesCommandStringExpansionExit = false;
                 // These builtins publish after their temporary environment has retired.
                 // Other builtins see the temporary scalar when selecting the status array.
-                publishStatus &= !hasStatusPrefix || evaluatorBuiltin.Kind is BuiltinKind.Eval or BuiltinKind.Source
-                    or BuiltinKind.Unset or BuiltinKind.Read or BuiltinKind.Mapfile;
+                publishStatus &= !hasStatusPrefix || UsesScopedTemporaryBindings(evaluatorBuiltin.Kind);
                 var builtinScope = invocationScope;
                 if (argumentZero is { } builtinName)
                 {
@@ -2125,11 +2136,11 @@ public sealed partial class Evaluation : IFileTester
                     => PrepareReplacementShellLevel(commandVars, prefixes: null, beforeRedirections: false),
                 _ => default
             };
-            var bashCommandExport = preparedBashCommandExport;
+            var publication = preparedExports;
             var environment = executable.ExecutionOptions is { ClearEnvironment: true }
                 ? [] : preparedLaunchEnvironment
-                    ?? BuildExportedEnvironment(commandVars, scope.Context, Memory.Workspace, adjustment.Export, out bashCommandExport);
-            bashCommandExport.Prepare(Memory);
+                    ?? BuildExportedEnvironment(commandVars, scope.Context, Memory.Workspace, adjustment.Export, out publication);
+            publication.Prepare(Memory);
             var commandInvocation = BashCommandInheritance.CreateInheritedCommand(
                 commandName,
                 argumentZero,
@@ -2148,7 +2159,9 @@ public sealed partial class Evaluation : IFileTester
                 executable.Completion == CommandCompletion.ExitEvaluation,
                 deferredLevel?.Diagnostic ?? adjustment.Diagnostic, deferredLevel?.Descriptor).ConfigureAwait(false);
             if (execution is not CommandExecutionResult.NotFound)
-                bashCommandExport.Publish();
+                publication.Publish();
+            else if (commandName.Contains('/'))
+                publication.LineNumber.Publish();
             var commandResult = await FinalizeResultAsync(
                     EvaluationResult.FromExitCode(execution.ShellExitCode),
                     false)
@@ -6004,13 +6017,14 @@ public sealed partial class Evaluation : IFileTester
 
     private List<EnvironmentVariable> BuildExportedEnvironment(
         Variables variables, EvaluationContext context, MemoryCapacity resultMemory, EnvironmentVariable? replacement,
-        out Variables.BashCommandExport bashCommandExport)
+        out Variables.EnvironmentPublication publication)
     {
         using var selectionMemory = context.FunctionContext == null && context.GlobalPrefixes == null
             ? null : new MemoryCapacity(Memory.Budget, 0);
         var exports = selectionMemory == null ? variables.ExportedBindings : ExportBindings(selectionMemory);
         return global::Lokad.Bash.Evaluation.Variables.BuildExportedEnvironment(
-            exports, (Memory, resultMemory), selectionMemory, _cancellationToken, replacement, out bashCommandExport);
+            exports, (Memory, resultMemory), selectionMemory, _cancellationToken, replacement,
+            _state.ExportEnvironmentRevision, context.Coordinates.Line, out publication);
 
         IEnumerable<VariableBinding> ExportBindings(MemoryCapacity selection)
         {
