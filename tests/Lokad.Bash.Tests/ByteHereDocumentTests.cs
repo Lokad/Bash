@@ -438,6 +438,34 @@ public sealed class ByteHereDocumentTests
     }
 
     [Theory]
+    [BothExecutionModes("C", @"a\001\303\251b", "204C6120C3A962207C2061202020C3A920622052200A")]
+    [BothExecutionModes("C.UTF-8", @"a\001\303\251b", "204C6120C3A962207C2061202020C3A920622052200A")]
+    [BothExecutionModes("C", @"a\001\342\202\254b", "204C6120E282AC62207C2061202020E282AC20622052200A")]
+    [BothExecutionModes("C", @"a\001\360\237\230\200b", "204C6120F09F988062207C2061202020F09F988020622052200A")]
+    [BothExecutionModes("C", @"a\001\303\377b", "204C6120C3FF62207C2061202020C320FF20622052200A")]
+    public async Task HereDocumentAtFieldSelectionUsesInvariantCharacterBoundaries(
+        bool prepared, string locale, string value, string expected)
+    {
+        var source = $$"""
+            export LC_ALL={{locale}}
+            set -- $'{{value}}'
+            IFS=$'\001'
+            cat <<END
+            L$*|$@R
+            END
+            """;
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(source, host)).ExitCode
+            : (await host.RunAsync(source, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal(Convert.FromHexString(expected), host.StandardOutput.Content.ToArray());
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [BothExecutionModes("''", @"\177", "${missing:-$@}", "LR\n")]
     [BothExecutionModes("''", @"\177", "${missing:-\"$@\"}", "LR\n")]
     [BothExecutionModes("''", @"\001\177", "${outer:-${missing:-$@}}", " L R \n")]

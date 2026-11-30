@@ -804,6 +804,9 @@ the enclosing quote-removal phase. Slices and named array stars retain their
 separate quoting rules.
 An at expansion anywhere in the body enables the final IFS split of exposed
 bytes, including separators in other expansions. Results are joined with spaces.
+Here-document field selection keeps valid UTF-8 characters intact, including
+when SOH is an IFS separator. This uses the invariant character profile even
+when the script sets `LC_ALL`.
 Quoted values and most literal source keep their protected bytes. Authored
 angle brackets, left square bracket, tilde and quote characters remain exposed.
 A literal colon or equals sign is protected when already in IFS at its source
