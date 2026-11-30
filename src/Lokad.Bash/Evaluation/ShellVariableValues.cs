@@ -240,7 +240,29 @@ internal sealed class IndexedArray
         : (_callerOwner ?? throw new InvalidOperationException("Expected a dense array owner.")).GetCallerEntry(position, _callerKind);
 
     /// <summary>Enumerates at most count present entries starting at an index, without materializing holes.</summary>
-    public IEnumerable<ShellValue> ValuesFrom(IndexedArrayIndex first, int count)
+    public IEnumerable<ShellValue> ValuesFrom(IndexedArrayIndex first, int count) => count switch
+    {
+        <= 0 => [],
+        1 => FirstValueFrom(first),
+        _ => RangeValuesFrom(first, count),
+    };
+
+    private IEnumerable<ShellValue> FirstValueFrom(IndexedArrayIndex first)
+    {
+        if (DenseCount is { } total)
+        {
+            if (first.Value < total)
+                yield return ReadDense((int)first.Value);
+        }
+        else if (SparseRangeFrom(first) is { } range)
+        {
+            if (!_elements.TryGetValue(range.Start, out var value))
+                value = _elements[PositionsInRange(range).Min];
+            yield return value.GetValueOrDefault();
+        }
+    }
+
+    private IEnumerable<ShellValue> RangeValuesFrom(IndexedArrayIndex first, int count)
     {
         if (DenseCount is { } total)
         {
@@ -253,24 +275,25 @@ internal sealed class IndexedArray
             }
             yield break;
         }
-        if (!IsInitialized || count <= 0 || _maximumIndex is not { } maximum || first.Value > maximum + _positionOffset)
+        if (SparseRangeFrom(first) is not { } range)
             yield break;
-        var startPosition = first.Value - _positionOffset;
-        if (count == 1 && _elements.TryGetValue(startPosition, out var exact))
-        {
-            yield return exact.GetValueOrDefault();
-            yield break;
-        }
-        // Seek into the existing position tree. Do not ask the subset for Count:
-        // that would enumerate its entire range before a small window can be read.
-        var positions = first.Value == 0 ? _positions : _positions.GetViewBetween(startPosition, maximum);
-        foreach (var position in positions)
+
+        foreach (var position in PositionsInRange(range))
         {
             yield return _elements[position].GetValueOrDefault();
             if (--count == 0)
                 yield break;
         }
     }
+
+    private (long Start, long End)? SparseRangeFrom(IndexedArrayIndex first) =>
+        IsInitialized && _maximumIndex is { } maximum && first.Value <= maximum + _positionOffset
+            ? (first.Value - _positionOffset, maximum) : null;
+
+    // Both singleton and range selection seek into the existing tree without counting the subset.
+    private SortedSet<long> PositionsInRange((long Start, long End) range) =>
+        range.Start == -_positionOffset ? _positions : _positions.GetViewBetween(range.Start, range.End);
+
     /// <summary>Enumerates index bytes in numeric order without a dense view.</summary>
     public IEnumerable<ShellValue> PresentKeys => DenseCount is { } count
         ? Enumerable.Range(0, count).Select(position => ShellValue.FromInteger(position))

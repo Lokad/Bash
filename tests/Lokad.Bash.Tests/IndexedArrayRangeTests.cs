@@ -239,6 +239,38 @@ public sealed class IndexedArrayRangeTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ValuesFrom_ExactSingletonLimitsAllocation(bool dense)
+    {
+        var value = ShellValue.FromByte(0xff);
+        var last = IndexedArrayIndex.FromUnsigned(dense ? 1U : 8192U);
+        var array = dense ? new IndexedArray([ShellValue.Empty, value]) : new IndexedArray(isInitialized: true);
+        if (!dense)
+        {
+            array.Set(default, ShellValue.Empty);
+            array.Set(last, value);
+        }
+
+        var actual = ShellValue.Empty;
+        var hasValue = false;
+        var hasAnother = false;
+        const int iterations = 256;
+        AllocationAssert.SustainedReuse(ReadSingleton, iterations, maximumBytes: 96 * iterations);
+        Assert.True(hasValue);
+        Assert.Equal(value, actual);
+        Assert.False(hasAnother);
+
+        void ReadSingleton()
+        {
+            using var iterator = array.ValuesFrom(last, 1).GetEnumerator();
+            hasValue = iterator.MoveNext();
+            actual = hasValue ? iterator.Current : ShellValue.Empty;
+            hasAnother = iterator.MoveNext();
+        }
+    }
+
+    [Theory]
     [InlineData(0, -1, "")]
     [InlineData(0, 0, "")]
     [InlineData(4, 1, "five")]
