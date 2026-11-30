@@ -833,14 +833,25 @@ public sealed class ByteHereDocumentTests
 
     public static IEnumerable<object[]> MalformedSubstitutions()
     {
-        foreach (var body in new[] { "${v", "$(printf sub", "`printf sub", "\\`printf sub`", "\\\\\\`printf sub`", "$((1+2)", "$(if)" })
+        const string MissingEscapedBacktick = "line 3: bad substitution: no closing \"`\" in `\n\n";
+        (string Body, string Diagnostic)[] cases =
+        [
+            ("${v", "line 3: ${v\n: bad substitution\n"),
+            ("$(printf sub", "command substitution: line 5: unexpected EOF while looking for matching `)'\n"),
+            ("`printf sub", "line 3: bad substitution: no closing \"`\" in `printf sub\n\n"),
+            ("\\`printf sub`", MissingEscapedBacktick),
+            ("\\\\\\`printf sub`", MissingEscapedBacktick),
+            ("$((1+2)", "line 3: bad substitution: no closing `)' in $((1+2)\n\n"),
+            ("$(if)", "command substitution: line 4: syntax error near unexpected token `)'\ncommand substitution: line 4: `if)'\n"),
+        ];
+        foreach (var (body, diagnostic) in cases)
             foreach (var prepared in new[] { false, true })
-                yield return [body, prepared];
+                yield return [body, prepared, diagnostic];
     }
 
     [Theory]
     [MemberData(nameof(MalformedSubstitutions))]
-    public async Task ReachedMalformedSubstitutionsFailSetupBeforeTheTargetRuns(string body, bool prepared)
+    public async Task ReachedMalformedSubstitutionsFailSetupBeforeTheTargetRuns(string body, bool prepared, string diagnostic)
     {
         var source = "target(){ printf forbidden; }\nprintf before\ntarget <<END\n" + body
             + "\nEND\nprintf ':after:%s' \"$?\"";
@@ -855,7 +866,7 @@ public sealed class ByteHereDocumentTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("before:after:1", host.StandardOutput.TextContent);
-        Assert.NotEmpty(host.StandardError.Content.ToArray());
+        Assert.Equal(diagnostic, host.StandardError.TextContent);
         Assert.Equal(0, host.OpenFileCount);
         Assert.Equal(0, memory.ReservedBytes);
     }
