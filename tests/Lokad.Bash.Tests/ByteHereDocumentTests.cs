@@ -502,11 +502,12 @@ public sealed class ByteHereDocumentTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task NestedHereDocumentOperandsJoinWithinTheBodyAllowance(bool prepared)
+    [InlineData(false, 8, 56)]
+    [InlineData(true, 8, 56)]
+    [InlineData(false, 24, 160)]
+    [InlineData(true, 24, 160)]
+    public async Task NestedHereDocumentOperandsJoinWithinTheBodyAllowance(bool prepared, int depth, int allowanceKiB)
     {
-        const int depth = 24;
         var operand = string.Concat(Enumerable.Repeat("${missing:-word ", depth)) + "$@" + new string('}', depth);
         var source = $$"""
             set -- left right
@@ -516,7 +517,7 @@ public sealed class ByteHereDocumentTests
             END
             """;
         var expected = string.Concat(Enumerable.Repeat(" w o r d  ", depth)) + " l e f t\u007f r i g h t \n";
-        var governor = new MemoryGovernor(160 * 1024);
+        var governor = new MemoryGovernor(allowanceKiB * 1024);
         using var owner = governor.CreateScope();
         await using var host = new TestHost { MemoryBudget = owner };
         var result = prepared

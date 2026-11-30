@@ -133,6 +133,7 @@ internal sealed class ExpandedWordBuilder
     private int _hereDocumentEncodedAtCount;
     private int _hereDocumentNumberCount;
     private int _hereDocumentRawStarCount;
+    private SegmentBuilder? _hereDocumentSpare;
     private bool _casePatternHasAt;
     private bool _casePatternHasRawQuoteBytes;
     private bool _hasQuotedAggregate;
@@ -807,17 +808,35 @@ internal sealed class ExpandedWordBuilder
             }
             _hereDocumentEncodedAtCount++;
         }
-        var join = new HereDocumentFieldJoin(_memory, _storage, ifs.IsEmpty ? Space : ifs.First);
+        var join = new HereDocumentFieldJoin(this, ifs.IsEmpty ? Space : ifs.First);
         AppendTo(null, ifs, CaseFieldSelection.None, operand.Start,
             FieldSelection.Word, preserveSliceQuotes: false, _storage, join);
         if (join.KeepsInput)
             return;
         var encoded = join.Finish();
+        var reusable = GetDiscardedJoin(operand.Start);
         Truncate(operand.Start);
+        if (reusable != null)
+        {
+            // The splitter has finished borrowing its input and the discarded part is no longer visible.
+            reusable.Truncate(0);
+            _hereDocumentSpare = reusable;
+        }
         // Publish the completed segment without copying it into the retained prefix.
         if (encoded != null)
             _current.Parts.Add(new InputPart(PartOrigin.EncodedQuotedExpansion, CaseQuoteBytes.None,
                 UntrackedSourceSeparators, encoded));
+
+        SegmentBuilder? GetDiscardedJoin(WordCursor start)
+        {
+            var parts = _current.Parts;
+            var firstDiscarded = start.Part + (start.Offset.HasValue ? 1 : 0);
+            if (_hereDocumentSpare == null && parts.Count != 0
+                && (_words.Count - 1 > start.Word || parts.Count > firstDiscarded)
+                && parts[^1] is { Origin: PartOrigin.EncodedQuotedExpansion, Segment: { IsHereDocumentJoin: true } segment })
+                return segment;
+            return null;
+        }
 
         void ConsumeTrailingSeparator(WordCursor start, FieldSeparators separators)
         {
@@ -2574,7 +2593,7 @@ internal sealed class ExpandedWordBuilder
     private readonly record struct HereDocumentRun(int Start, int End, int? SourceSeparators);
 
     /// <summary>Rejoins selected fields as the splitter emits their encoded bytes.</summary>
-    private sealed class HereDocumentFieldJoin(EvaluationMemory memory, MemoryCapacity storage, ShellValue separator)
+    private sealed class HereDocumentFieldJoin(ExpandedWordBuilder owner, ShellValue separator)
     {
         private ReadOnlyMemory<byte> _input;
         private SegmentBuilder? _segment;
@@ -2638,7 +2657,9 @@ internal sealed class ExpandedWordBuilder
         {
             if (_segment is { } existing)
                 return existing;
-            var segment = new SegmentBuilder(isGlobQuoted: true, memory, storage);
+            var segment = owner._hereDocumentSpare
+                ?? new SegmentBuilder(isGlobQuoted: true, owner._memory, owner._storage) { IsHereDocumentJoin = true };
+            owner._hereDocumentSpare = null;
             segment.AppendCopy(_input.Span[.._length]);
             _segment = segment;
             return segment;
@@ -2680,6 +2701,7 @@ internal sealed class ExpandedWordBuilder
 
         public bool IsGlobQuoted { get; }
         public bool IsCasePatternIfsProtected { get; init; }
+        public bool IsHereDocumentJoin { get; init; }
         public int Length => _bytes?.Length ?? _retained.Bytes.Length;
         public bool IsEmpty => Length == 0;
         public ReadOnlySpan<byte> Bytes => _bytes == null ? _retained.Bytes.Span : _bytes.WrittenSpan;
