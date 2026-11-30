@@ -48,8 +48,10 @@ internal readonly record struct CommandCoordinates(CommandLocations? Locations, 
     {
         Line = Offset + (command switch
         {
-            SimpleCommand or ForCommand or CaseCommand => location.CommandLine,
-            ArithmeticCommand or ConditionalCommand => location.EndLine,
+            SimpleCommand or ForCommand or CaseCommand or ConditionalCommand => location.CommandLine,
+            ArithmeticCommand => location.EndLine,
+            RedirectedCommand { Body: ArithmeticCommand or ConditionalCommand }
+                when location.RedirectionOpenLine != 0 => location.RedirectionOpenLine,
             _ => location.StartLine
         }),
         EndLine = Offset + location.EndLine,

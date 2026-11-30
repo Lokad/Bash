@@ -14,6 +14,26 @@ public sealed class LineNumberTests
     private const string ReadParentListing = "set > stored; pick < stored; : > stored\n";
 
     [Theory]
+    [InlineData("\n ${probe:=$LINENO} == value\n", 3, 5)]
+    [InlineData("\n (\n ${probe:=$LINENO} == value\n )\n", 5, 7)]
+    [InlineData("\n ${probe:=$LINENO} == value ||\n -n yes\n", 5, 6)]
+    public Task ConditionalPredicateUsesItsReachedLineAndRestoresTheCaller(string expression, int line, int after) =>
+        CheckBothEntryPointsAsync(":\n[[ " + expression + " ]]\nprintf '%s:%s' \"$probe\" \"$LINENO\"\n", $"{line}:{after}");
+
+    [Theory]
+    [InlineData("[[\n -n yes\n]]", 3)]
+    [InlineData("((\n 1\n))", 4)]
+    public Task ExpressionRedirectionExpandsItsTargetAtTheExpressionLine(string expression, int line) =>
+        CheckBothEntryPointsAsync(":\n" + expression + " 2>\"${file:=$LINENO}\"\nprintf '%s' \"$file\"\n", $"{line}",
+            check: host => Assert.Equal("", host.ReadFile($"/{line}")));
+
+    [Theory]
+    [InlineData("value=`\n [[\n ${probe:=$LINENO} == value\n ]]\n printf \"%s\" \"$probe\"\n`\nprintf '%s' \"$value\"\n", "8")]
+    [InlineData("fn(){\n [[\n 'x\ny' == \"${probe:=$LINENO}\"\n ]]\n printf '%s' \"$probe\"\n}\nexport -f fn\nbash -c fn label\n", "1")]
+    public Task ConditionalLineFollowsDecodedAndCompactReaders(string script, string expected) =>
+        CheckBothEntryPointsAsync(script, expected);
+
+    [Theory]
     [InlineData("export LINENO=27\n: |\n:\n", "LINENO=3\n")]
     [InlineData("export LINENO=27\n{\n:\n} |\n:\n", "LINENO=6\n")]
     [InlineData("export LINENO=27\n{\n:\n} | {\n:\n}\n", "LINENO=27\n")]

@@ -2201,7 +2201,10 @@ skipped operand. A negative exponent still reports an arithmetic error.
 `LINENO` follows the active parsed command. A simple command beginning with a
 word uses the line reached while reading the next token for function-definition
 lookahead. An initial assignment or redirection uses the line where that first
-element ends. Rendered word-capture diagnostics and array-reader callbacks use
+element ends. Conditional commands use the root predicate's completion line
+for both operand evaluation and trailing redirections. Arithmetic commands use
+the line reached at their closing delimiter, including for trailing redirections.
+Rendered word-capture diagnostics and array-reader callbacks use
 the same command coordinate. Functions defined in a script retain their defining
 source coordinates. Sourced files and EXIT action source start at line 1, and
 `eval` bases its coordinates on the calling command's parsed line.

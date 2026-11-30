@@ -304,6 +304,9 @@ internal static class FunctionDefinitionFormatter
                         {
                             LocationEdge.FirstElement => location with { CommandLine = lines.Line },
                             LocationEdge.LastWord => location with { LastWordLine = lines.Line },
+                            LocationEdge.RedirectionOpen => location with { RedirectionOpenLine = lines.Line },
+                            LocationEdge.CommandEnd when command is ConditionalCommand =>
+                                location with { CommandLine = lines.Line, EndLine = lines.Line },
                             _ => location with { EndLine = lines.Line }
                         });
                     break;
@@ -677,8 +680,10 @@ internal static class FunctionDefinitionFormatter
                                 displayRedirections ? new Step.CompactEnd(" )", Terminate: false) : new Step.Text(" )"));
                             break;
                         case RedirectedCommand redirected:
-                            Push(new Step.Command(redirected.Body, indent) { NegateAfterTiming = commandStep.NegateAfterTiming },
-                                new Step.Redirections(redirected.Redirections, LeadingSpace: true, FirstElement: null));
+                            PushStep(new Step.Redirections(redirected.Redirections, LeadingSpace: true, FirstElement: null));
+                            if (lines != null && redirected.Body is ArithmeticCommand or ConditionalCommand)
+                                PushStep(new Step.Location(redirected, LocationEdge.RedirectionOpen));
+                            PushStep(new Step.Command(redirected.Body, indent) { NegateAfterTiming = commandStep.NegateAfterTiming });
                             break;
                         case NegatedCommand { Inner: TimedCommand { Inner: SimpleCommand { IsEmpty: true }, Spelling: TimingSpelling.AsEvaluated } timed }
                             when captureSpelling is CaptureSpelling.Diagnostic or CaptureSpelling.Name:
@@ -1325,7 +1330,7 @@ internal static class FunctionDefinitionFormatter
         internal void Adjust(int lineBreaks) => Line += lineBreaks;
     }
 
-    private enum LocationEdge { FirstElement, LastWord, CommandEnd, ReaderEnd }
+    private enum LocationEdge { FirstElement, LastWord, RedirectionOpen, CommandEnd, ReaderEnd }
 
     /// <summary>Deferred syntax output; line steps also flush the current command line's here-documents.</summary>
     private abstract record Step
