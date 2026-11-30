@@ -6948,7 +6948,7 @@ public sealed partial class Evaluation : IFileTester
             .ConfigureAwait(false);
     }
 
-    private enum SyntaxDiagnosticOrigin { Script, ScriptLine, CommandString, Eval, ExitTrap, CommandSubstitution, ArrayAssignment }
+    private enum SyntaxDiagnosticOrigin { Script, ScriptLine, CommandString, Eval, ExitTrap, CommandSubstitution, ArrayAssignment, ArrayReaderCallback }
     private enum SyntaxDiagnosticDetail { Complete, WithoutSourceLine, PrimaryOnly }
 
     private readonly struct SyntaxDiagnosticPrefix
@@ -7009,6 +7009,7 @@ public sealed partial class Evaluation : IFileTester
             SyntaxDiagnosticOrigin.ExitTrap => "exit trap: "u8,
             SyntaxDiagnosticOrigin.CommandSubstitution => "command substitution: "u8,
             SyntaxDiagnosticOrigin.ArrayAssignment => "array assign: "u8,
+            SyntaxDiagnosticOrigin.ArrayReaderCallback => "stdin: "u8,
             _ => []
         };
     }

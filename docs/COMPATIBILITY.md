@@ -75,6 +75,11 @@ the unsigned index. `-c quantum` accepts positive unsigned 32-bit decimal
 values and defaults to 5,000. Skipped records are excluded from the interval.
 An invalid quantum fails before input is consumed. The callback evaluates
 with the current errexit option, including when the array reader is tested.
+A tested enclosing `eval` or `source` suppresses errexit inside its callback.
+Callback syntax diagnostics use the `stdin` reader label and the callback's
+invocation coordinates. With effective errexit, a syntax failure reports
+the primary diagnostic and exits with status 2 before storing the current
+record. Otherwise, the reader stores the record and continues.
 
 `read -a array` replaces an indexed array with all fields from one logical
 record using IFS and the ordinary delimiter and escape rules. It checks the

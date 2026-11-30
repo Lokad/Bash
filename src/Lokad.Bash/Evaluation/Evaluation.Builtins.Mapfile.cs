@@ -425,8 +425,13 @@ public sealed partial class Evaluation
             builder.Append(action.Bytes).Append((byte)' ').Append(indexText[..digits]).Append((byte)' ');
             if (!ShellArgumentEscaping.TryAppendLiteralSingleQuoted(builder, record.Bytes.Span, quotedLength))
                 throw new ByteMemoryBuilder.LimitExceededException();
-            // Bash evaluates the callback with errexit active even if the mapfile status is tested.
-            var context = scope.Context with { SourceMemory = sourceMemory, ErrexitIgnored = false };
+            // A tested array reader leaves callback errexit active. A tested eval or source
+            // suppresses it through the reader's nested commands.
+            var context = scope.Context with
+            {
+                SourceMemory = sourceMemory,
+                ErrexitIgnored = scope.Context.ErrexitIgnored && scope.LoadedReaderIgnoresErrexit
+            };
             // The builtin wrapper leaves its environment for the first reached callback command.
             if (callbackPrefixes is { PrefixNames.Count: > 0 })
                 context = context with

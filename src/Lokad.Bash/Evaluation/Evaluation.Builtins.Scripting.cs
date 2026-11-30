@@ -315,6 +315,7 @@ public sealed partial class Evaluation
         EvaluateCommandUnitsAsync(source, scope, kind, kind switch
         {
             ScriptExecutionKind.Eval => SyntaxDiagnosticOrigin.Eval,
+            ScriptExecutionKind.ArrayReaderCallback => SyntaxDiagnosticOrigin.ArrayReaderCallback,
             ScriptExecutionKind.Trap => SyntaxDiagnosticOrigin.ExitTrap,
             _ => SyntaxDiagnosticOrigin.Script
         });
@@ -431,11 +432,11 @@ public sealed partial class Evaluation
         var streamedRoot = kind == ScriptExecutionKind.Root
             && diagnosticOrigin is SyntaxDiagnosticOrigin.Script or SyntaxDiagnosticOrigin.CommandString;
         var fileReader = streamedRoot && diagnosticOrigin == SyntaxDiagnosticOrigin.Script;
-        var usesImmediateParserExit = streamedRoot || sourceOrEval || kind == ScriptExecutionKind.Trap;
+        var usesImmediateParserExit = streamedRoot || sourceOrEval
+            || kind is ScriptExecutionKind.ArrayReaderCallback or ScriptExecutionKind.Trap;
         var renderedCapture = CaptureUsesRenderedReader && diagnosticOrigin == SyntaxDiagnosticOrigin.CommandSubstitution
             && kind == ScriptExecutionKind.Root;
-        var reportReaderInput = usesImmediateParserExit || renderedCapture
-            || kind is ScriptExecutionKind.ArrayReaderCallback or ScriptExecutionKind.LegacyCapture;
+        var reportReaderInput = usesImmediateParserExit || renderedCapture || kind == ScriptExecutionKind.LegacyCapture;
         var readEnd = start;
         while (true)
         {

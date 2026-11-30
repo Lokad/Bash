@@ -139,6 +139,126 @@ public partial class EvaluationTests
 
 
     [Theory]
+    [BothExecutionModes(false, false, "", 3, "before:before[after:0:first]")]
+    [BothExecutionModes(true, false, "./unit.sh: ", 3, "before:before[after:0:first]")]
+    [BothExecutionModes(false, true, "", 3, "before:[after:0:first]")]
+    public async Task ArrayReaderCallbackSyntaxErrorsKeepTheirReaderAndLine(
+        bool prepared, bool namedReader, bool continuedWrapper, string prefix, int line, string output)
+    {
+        const string multiline = "mapfile -tn1 -c1 -C 'printf before\n; : ' values <records 2>errors\n";
+        const string continued = "command \\\nmapfile -tn1 -c1 -C '; : ' values <records 2>errors\n";
+        const string after = "printf '[after:%s:%s]' \"$?\" \"${values[0]-unset}\"";
+        var reached = (continuedWrapper ? continued : multiline) + after;
+        var script = "printf before:\n" + (namedReader ? "source ./unit.sh" : reached);
+        await using var host = new TestHost();
+        host.AddFile("/records", "first\nsecond\n");
+        if (namedReader)
+            host.AddFile("/unit.sh", "\n" + reached + "\n");
+
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal($"{prefix}stdin: line {line}: syntax error near unexpected token \x60;'\n"
+            + $"{prefix}stdin: line {line}: \x60; :  0 'first''\n", host.ReadFile("/errors"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [BothExecutionModes("mapfile", true, "; : ", "", 2, 4, "[exit:2:0:inside:unset]")]
+    [BothExecutionModes("builtin readarray", true, "; : ", " || printf handled", 2, 4, "[exit:2:0:inside:unset]")]
+    [BothExecutionModes("builtin readarray", true, "printf \"[first:%s]\" \"$label\";\n; : ", "", 2, 5, "[first:inside][exit:2:0:prior:unset]")]
+    [BothExecutionModes("mapfile", false, "set -e\n; : ", "", 2, 4, "[exit:2:0:inside:unset]")]
+    [BothExecutionModes("mapfile", true, "set +e\n; : ", "", 0, 5, "after[exit:0:0:prior:first]")]
+    public async Task ArrayReaderCallbackSyntaxFailureUsesTheReachedErrexitSetting(
+        bool prepared, string reader, bool enableErrexit, string action, string test, int exitCode, int line, string output)
+    {
+        var script = "label=prior\n" + (enableErrexit ? "set -e\n" : string.Empty) + $$"""
+            trap 'printf "[exit:%s:%s:%s:%s]" "$?" "${PIPESTATUS[*]}" "$label" "${values[0]-unset}"' EXIT
+            label=inside {{reader}} -tn1 -c1 -C '{{action}}' values <records 2>errors{{test}}
+            printf after
+            """;
+        await using var host = new TestHost();
+        host.AddFile("/records", "first\nsecond\n");
+
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(exitCode, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        var diagnostic = $"stdin: line {line}: syntax error near unexpected token \x60;'\n";
+        if (exitCode == 0)
+            diagnostic += $"stdin: line {line}: \x60; :  0 'first''\n";
+        Assert.Equal(diagnostic, host.ReadFile("/errors"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+
+    [Theory]
+    [BothExecutionModes(false, "", 7)]
+    [BothExecutionModes(true, "./nested.sh: ", 2)]
+    public async Task ArrayReaderCallbackSyntaxInTestedLoadedReaderKeepsErrexitSuppressed(
+        bool prepared, bool namedReader, string prefix, int line)
+    {
+        const string body = """
+            trap 'printf "[inner:%s:%s]" "$?" "${values[0]-unset}"' EXIT
+            builtin readarray -tn1 -c1 -C '; : ' values <records 2>errors
+            printf done
+            """;
+        const string before = "set -e\ntrap 'printf \"[parent:%s:%s]\" \"$?\" \"${captured-unset}\"' EXIT\n";
+        const string after = " || printf tested\nprintf 'after<%s>' \"${captured-unset}\"\n";
+        var invocation = namedReader ? "source ./nested.sh" : "eval '" + body.Replace("'", "'\\''", StringComparison.Ordinal) + "\n'";
+        await using var host = new TestHost();
+        host.AddFile("/records", "first\nsecond\n");
+        if (namedReader)
+            host.AddFile("/nested.sh", body + "\n");
+        var script = before + invocation + after;
+
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("doneafter<unset>[inner:0:first]", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal($"{prefix}stdin: line {line}: syntax error near unexpected token \x60;'\n"
+            + $"{prefix}stdin: line {line}: \x60; :  0 'first''\n", host.ReadFile("/errors"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+
+    [Theory]
+    [BothExecutionModes(false)]
+    [BothExecutionModes(true)]
+    public async Task ArrayReaderCallbackCommandFailureUsesTheContainingReader(bool prepared, bool namedReader)
+    {
+        var action = namedReader ? "false; printf reached; : " : "set -e; false; printf reached; : ";
+        var body = $"builtin mapfile -tn1 -c1 -C '{action}' values <records\n"
+            + "printf '[record:%s]' \"${values[0]-unset}\"\n";
+        var invocation = namedReader ? "set -e\nsource ./body.sh" : "eval '" + body.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
+        await using var host = new TestHost();
+        host.AddFile("/records", "sample\n");
+        if (namedReader)
+            host.AddFile("/body.sh", body);
+        var script = invocation + " || printf handled\nprintf after";
+
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("reached[record:sample]after", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+
+    [Theory]
     [InlineData("break", "<first>[callback]<tail:0:three><values:one two>")]
     [InlineData("continue", "<first>[callback]<second>[callback]<tail:1:><values:three four>")]
     public async Task ArrayReaderSettlesTheRequestedRecordsBeforeApplyingCallbackLoopControl(string action, string output)
