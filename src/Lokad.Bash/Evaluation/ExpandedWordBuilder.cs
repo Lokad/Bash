@@ -100,6 +100,7 @@ internal sealed class ExpandedWordBuilder
     private const int UntrackedSourceSeparators = 0;
     private const int EmptySourceSeparators = -1;
     private const int DefaultSourceSeparators = -2;
+    private const int QuoteChunkSize = 256;
 
     private static readonly ShellValue Space = ShellValue.FromText(" ");
     private static readonly ShellValue SliceQuoteEscape = ShellValue.FromByte(CaseQuoteEscape);
@@ -1307,14 +1308,29 @@ internal sealed class ExpandedWordBuilder
         var bytes = field.Bytes.Span;
         if (bytes.IsEmpty && quoteEmptyField)
             encoded.AppendCopy([CaseQuoteNull]);
+
+        Span<byte> buffer = stackalloc byte[QuoteChunkSize];
         while (!bytes.IsEmpty)
         {
-            _cancellationToken.ThrowIfCancellationRequested();
-            var width = Utf8Text.FirstCharacterLength(bytes);
-            encoded.AppendCopy([CaseQuoteEscape]);
-            encoded.AppendCopy(bytes[..width]);
-            bytes = bytes[width..];
+            var length = EncodeFullyQuotedChunk(ref bytes, buffer);
+            encoded.AppendCopy(buffer[..length]);
         }
+    }
+
+    private int EncodeFullyQuotedChunk(ref ReadOnlySpan<byte> input, scoped Span<byte> output)
+    {
+        // Leave room for one quote byte and the longest UTF-8 character.
+        var written = 0;
+        while (!input.IsEmpty && output.Length - written >= 5)
+        {
+            _cancellationToken.ThrowIfCancellationRequested();
+            var width = Utf8Text.FirstCharacterLength(input);
+            output[written++] = CaseQuoteEscape;
+            input[..width].CopyTo(output[written..]);
+            written += width;
+            input = input[width..];
+        }
+        return written;
     }
 
     internal bool AppendSeparatedFields(
@@ -1911,13 +1927,11 @@ internal sealed class ExpandedWordBuilder
 
                 void BufferFullyQuoted(ReadOnlySpan<byte> input)
                 {
+                    Span<byte> buffer = stackalloc byte[QuoteChunkSize];
                     while (!input.IsEmpty)
                     {
-                        _cancellationToken.ThrowIfCancellationRequested();
-                        var width = Utf8Text.FirstCharacterLength(input);
-                        pendingBytes.Append(CaseQuoteEscape);
-                        pendingBytes.Append(input[..width]);
-                        input = input[width..];
+                        var length = EncodeFullyQuotedChunk(ref input, buffer);
+                        pendingBytes.Append(buffer[..length]);
                     }
                 }
             }

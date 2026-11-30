@@ -276,6 +276,42 @@ public sealed class ByteHereDocumentTests
         }
     }
 
+    [Theory]
+    [InlineData(125)]
+    [InlineData(126)]
+    public async Task AggregateQuoteEncodingKeepsUtf8AndMalformedBytesAcrossChunkBoundaries(int prefixWidth)
+    {
+        var prefix = new string('x', prefixWidth);
+        byte[] value = [.. Utf8Text.Encode(prefix).Span, 0xf0, 0x9f, 0x99, 0x82, 0xff, 0xc3, 0x7f];
+        byte[] expected = [.. "<"u8, .. value, .. "24:"u8, .. value, .. ">\n<"u8, .. value, (byte)'>'];
+        var source = $$"""
+            value=$'{{prefix}}\360\237\231\202\377\303\177'
+            set -- "$value"
+            IFS=$'\177'
+            cat <<END
+            <$value$((24)):$@>
+            END
+            printf '<%s>' "${*@E}"
+            """;
+
+        foreach (var prepared in new[] { false, true })
+        {
+            var governor = new MemoryGovernor(1024 * 1024);
+            using var owner = governor.CreateScope();
+            await using var host = new TestHost { MemoryBudget = owner };
+            var result = prepared
+                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+                : await host.RunAsync(source, CancellationToken.None);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(expected, host.StandardOutput.Content.ToArray());
+            Assert.Empty(host.StandardError.Content.ToArray());
+            Assert.Equal(0, host.OpenFileCount);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+        }
+    }
+
     public static IEnumerable<object[]> MalformedSubstitutions()
     {
         foreach (var body in new[] { "${v", "$(printf sub", "`printf sub", "\\`printf sub`", "\\\\\\`printf sub`", "$((1+2)", "$(if)" })
