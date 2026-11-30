@@ -677,14 +677,9 @@ public static partial class PrintfFormatting
                     var (capacity, reserveCharacters) = timeScratch ??= CreateTimeScratch();
                     try
                     {
-                        // Strftime has ASCII directives and byte-valued literals. A reversible
-                        // byte/character projection lets both APIs share the existing renderer.
                         capacity.Grow(32L + 2L * configuredFormat.Bytes.Length);
                         cancellationToken.ThrowIfCancellationRequested();
-                        var timeFormat = configuredFormat.IsEmpty ? "%X"
-                            : Encoding.Latin1.GetString(configuredFormat.Bytes.Span);
-                        const int MaximumTimeBytes = 127; // GNU's 128-byte strftime buffer includes its terminator.
-                        if (!GnuDateFormatting.TryFormatUnixTime(seconds, timestamp.Offset, timeFormat, MaximumTimeBytes,
+                        if (!GnuDateFormatting.TryFormatUnixTime(seconds, timestamp.Offset, configuredFormat.Bytes.Span,
                                 out var text, reserveCharacters))
                         {
                             // A full strftime buffer produces an empty value before outer field formatting.
@@ -693,7 +688,9 @@ public static partial class PrintfFormatting
 
                         cancellationToken.ThrowIfCancellationRequested();
                         // Invariant directive results are ASCII; projected literals map back exactly.
-                        ApplyText(timeSpecification, Encoding.Latin1.GetBytes(text), ignorePrecision: false);
+                        Span<byte> rendered = stackalloc byte[GnuDateFormatting.MaximumShellTimeBytes];
+                        var length = Encoding.Latin1.GetBytes(text, rendered);
+                        ApplyText(timeSpecification, rendered[..length], ignorePrecision: false);
                     }
                     finally { ReleaseConversionScratch(capacity); }
 

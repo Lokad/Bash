@@ -231,6 +231,46 @@ public sealed class PrintfTimeFormatTests
         Assert.Equal(format, result);
     }
 
+    [Theory]
+    [BothExecutionModes(256)]
+    [BothExecutionModes(257)]
+    public Task PromptAndPrintfKeepByteFormatsAcrossTheProjectionCutoff(bool prepared, int formatLength)
+    {
+        var date = "\\377%" + new string('0', formatLength - 3) + "H";
+        var script = "p=$'\\\\D{" + date + "}'; printf $'%(" + date + ")T' 0; printf '%s' \"${p@P}\"\n";
+        return AssertTimeFormatAsync(prepared, nameof(PromptAndPrintfKeepByteFormatsAcrossTheProjectionCutoff),
+            script, "FF3030FF3030", redirected: false, EvaluationOptions.Default with { Timestamp = DateTimeOffset.UnixEpoch });
+    }
+
+    [Fact]
+    public void ShortTimeFormatsLimitAllocationAcrossInputWidths()
+    {
+        const int iterations = 64;
+        var shorter = ShellValue.FromText("%(%" + new string('0', 126) + "H)T");
+        var longer = ShellValue.FromText("%(%" + new string('0', 254) + "H)T");
+        var arguments = new[] { ShellValue.FromByte((byte)'0') };
+        var governor = new MemoryGovernor(64 * 1024);
+        for (var index = 0; index < 16; index++)
+        {
+            Format(shorter);
+            Format(longer);
+        }
+
+        var shortFormat = AllocationAssert.MeasureAllocatedBytes(() => Format(shorter), iterations);
+        var longFormat = AllocationAssert.MeasureAllocatedBytes(() => Format(longer), iterations);
+        Assert.True(longFormat.Median <= shortFormat.Median + 256,
+            $"The short format allocated {shortFormat.Median:N0} bytes and the long format allocated {longFormat.Median:N0} bytes.");
+        Assert.Equal(0, governor.ReservedBytes);
+
+        void Format(ShellValue format)
+        {
+            using var owner = governor.CreateScope();
+            var result = PrintfFormatting.EvaluateCommand(format, arguments, owner);
+            if (result.ExitCode != 0 || !result.Output.Span.SequenceEqual("00"u8))
+                throw new InvalidOperationException("The time format did not produce the expected hour.");
+        }
+    }
+
     [Fact]
     public void DateFlagsPreserveLeadingReplacementCaseAndFractionalWidth()
     {

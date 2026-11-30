@@ -3,7 +3,6 @@ using System.Buffers;
 using System.Buffers.Text;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-using System.Text;
 using System.Threading.Tasks;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
@@ -319,14 +318,12 @@ public sealed partial class Evaluation
         {
             using var scratch = new MemoryCapacity(Memory.Budget, 0);
             scratch.Grow(32L + 2L * format.Length);
-            var specifier = format.IsEmpty ? "%X" : Encoding.Latin1.GetString(format);
-            const int MaximumPromptTimeBytes = 127;
-            if (!GnuDateFormatting.TryFormat(Options.Timestamp, specifier, GnuDateFormatDialect.Strftime, MaximumPromptTimeBytes,
+            if (!GnuDateFormatting.TryFormatStrftime(Options.Timestamp, format,
                     out var text, count => scratch.Grow(GnuDateFormatting.EstimatedBytesPerCharacter * count)))
                 return;
 
             // A rendered byte may need one extra byte to quote it for expansion.
-            Span<byte> rendered = stackalloc byte[MaximumPromptTimeBytes * 2];
+            Span<byte> rendered = stackalloc byte[GnuDateFormatting.MaximumShellTimeBytes * 2];
             var written = 0;
             foreach (var character in text)
             {

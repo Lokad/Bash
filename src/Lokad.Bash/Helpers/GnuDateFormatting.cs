@@ -19,8 +19,11 @@ public static class GnuDateFormatting
 {
     // Covers padded directives, UTF-16 builder growth, and the completed text/UTF-8 output.
     public const long EstimatedBytesPerCharacter = 8;
+    // GNU shell time fields use a 128-byte strftime buffer including its terminator.
+    internal const int MaximumShellTimeBytes = 127;
     private const int MaximumInitialCapacity = 4096;
     private const int LiteralRunBatchThreshold = 16;
+    private const int MaximumStackFormatLength = 256;
 
     private static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
 
@@ -98,17 +101,36 @@ public static class GnuDateFormatting
         int maximumLength,
         out string result,
         Action<int> reserveCharacters) =>
-        TryFormat(new CalendarTime(value, 0, value.ToUnixTimeSeconds()), format, dialect,
+        TryFormat(new CalendarTime(value, 0, value.ToUnixTimeSeconds()), format.AsSpan(0, format.Length), dialect,
             maximumLength, out result, reserveCharacters);
 
+    internal static bool TryFormatStrftime(
+        DateTimeOffset value, ReadOnlySpan<byte> format, out string result, Action<int> reserveCharacters) =>
+        TryFormatStrftime(new CalendarTime(value, 0, value.ToUnixTimeSeconds()), format,
+            out result, reserveCharacters);
+
     internal static bool TryFormatUnixTime(
-        long seconds, TimeSpan offset, string format, int maximumLength, out string result, Action<int> reserveCharacters) =>
-        TryFormat(CalendarTime.FromUnixSeconds(seconds, offset), format, GnuDateFormatDialect.Strftime,
-            maximumLength, out result, reserveCharacters);
+        long seconds, TimeSpan offset, ReadOnlySpan<byte> format, out string result, Action<int> reserveCharacters) =>
+        TryFormatStrftime(CalendarTime.FromUnixSeconds(seconds, offset), format,
+            out result, reserveCharacters);
+
+    private static bool TryFormatStrftime(
+        CalendarTime value, ReadOnlySpan<byte> format, out string result, Action<int> reserveCharacters)
+    {
+        if (format.Length > MaximumStackFormatLength)
+            return TryFormat(value, Encoding.Latin1.GetString(format), GnuDateFormatDialect.Strftime,
+                MaximumShellTimeBytes, out result, reserveCharacters);
+
+        // Strftime interprets ASCII directives and preserves literal shell bytes through a Latin-1 projection.
+        Span<char> decoded = stackalloc char[format.Length];
+        Encoding.Latin1.GetChars(format, decoded);
+        return TryFormat(value, decoded.IsEmpty ? "%X".AsSpan() : decoded, GnuDateFormatDialect.Strftime,
+            MaximumShellTimeBytes, out result, reserveCharacters);
+    }
 
     private static bool TryFormat(
         CalendarTime value,
-        string format,
+        ReadOnlySpan<char> format,
         GnuDateFormatDialect dialect,
         int maximumLength,
         out string result,
@@ -135,7 +157,7 @@ public static class GnuDateFormatting
                 bool appended;
                 if (index == nextLiteralBatch)
                 {
-                    appended = TryAppendLiteralRun(format.AsSpan(index), out var copied);
+                    appended = TryAppendLiteralRun(format[index..], out var copied);
                     index += copied - 1;
                 }
                 else
@@ -239,7 +261,7 @@ public static class GnuDateFormatting
             if (strftime && (!complete || !IsStrftimeSpecifier(specifier, modifier)))
             {
                 var end = complete ? index + 1 : index;
-                var literal = format.AsSpan(directiveStart - 1, end - directiveStart + 1);
+                var literal = format[(directiveStart - 1)..end];
                 // The abbreviated month directives select uppercase before rejecting their E modifier.
                 var upperLiteral = uppercase || (changeCase && specifier is 'b' or 'h');
                 if (!TryAppendStrftimeLiteral(literal, noPadding ? ' ' : padding ?? ' ', width, upperLiteral))
@@ -252,7 +274,7 @@ public static class GnuDateFormatting
 
             if (!complete)
             {
-                if (!TryAppend('%') || !TryAppendText(format.AsSpan(directiveStart)))
+                if (!TryAppend('%') || !TryAppendText(format[directiveStart..]))
                 {
                     result = string.Empty;
                     return false;
@@ -260,7 +282,7 @@ public static class GnuDateFormatting
                 break;
             }
 
-            var directive = format.AsSpan(directiveStart, index - directiveStart + 1);
+            var directive = format[directiveStart..(index + 1)];
             if (colonCount > 0 && specifier != 'z')
                 throw new GnuDateFormatException(directive.ToString());
 
