@@ -50,7 +50,9 @@ public sealed class ConditionalExpansionTests
             IFS=$'{{separator}}'
             ref='@'
             expected=$'{{expected}}'
-            [[ {{operand}} == "$expected" && "$expected" == {{operand}} ]]
+            [[ {{operand}} == "$expected" ]]; left=$?
+            [[ "$expected" == {{operand}} ]]; right=$?
+            printf 'left=%s right=%s' "$left" "$right"
             """;
 
         foreach (var prepared in new[] { false, true })
@@ -61,7 +63,7 @@ public sealed class ConditionalExpansionTests
                 : await host.RunAsync(script, CancellationToken.None);
 
             Assert.Equal(0, result.ExitCode);
-            Assert.Empty(host.StandardOutput.Content.ToArray());
+            Assert.Equal("left=0 right=0", host.StandardOutput.TextContent);
             Assert.Empty(host.StandardError.Content.ToArray());
         }
     }
