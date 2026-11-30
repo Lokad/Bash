@@ -43,6 +43,16 @@ public static class ShellTimeFormatting
                     }
                     var literal = bytes[index..];
                     var next = literal[1..].IndexOf((byte)'%');
+                    if ((next < 0 || next == literal.Length - 2)
+                        && literal.Length < ByteMemoryBuilder.MaxMemoryBuilderBytes - builder.Length - 1)
+                    {
+                        // The final percent is literal too. Admit the complete tail including the newline.
+                        var tail = builder.AppendSpan(literal.Length + 1, exactCapacity: true);
+                        literal.CopyTo(tail);
+                        tail[^1] = (byte)'\n';
+                        output = builder.DetachSnapshot();
+                        return true;
+                    }
                     var count = next < 0 ? literal.Length : next + 1;
                     builder.Append(literal[..count]);
                     index += count - 1;

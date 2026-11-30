@@ -67,20 +67,23 @@ public sealed class ShellTimeFormattingTests
         Assert.Equal(0, memory.ReservedBytes);
     }
 
-    [Fact]
-    public void LongLiteralFitsWithoutIntermediateBacking()
+    [Theory]
+    [InlineData(4095, false)]
+    [InlineData(4096, false)]
+    [InlineData(4096, true)]
+    public void LongLiteralFitsWithoutIntermediateBacking(int length, bool trailingPercent)
     {
-        const int Capacity = 4096;
-        var format = ShellValue.FromText(new string('x', Capacity - 1));
-        var memory = new MemoryGovernor(Capacity);
+        var format = ShellValue.FromText(trailingPercent ? new string('x', length - 1) + '%' : new string('x', length));
+        var capacity = length + 1;
+        var memory = new MemoryGovernor(capacity);
         using var owner = memory.CreateScope();
 
         Assert.True(ShellTimeFormatting.TryFormat(format, default, out var result, out var error, owner));
         Assert.True(error.IsEmpty);
-        Assert.Equal(Capacity, result.Length);
+        Assert.Equal(capacity, result.Length);
         Assert.True(result.Span[..^1].SequenceEqual(format.Bytes.Span));
         Assert.Equal((byte)'\n', result.Span[^1]);
-        Assert.Equal(Capacity, memory.PeakBytes);
+        Assert.Equal(capacity, memory.PeakBytes);
         owner.Dispose();
         Assert.Equal(0, memory.ReservedBytes);
     }
