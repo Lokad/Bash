@@ -182,6 +182,41 @@ public sealed class ByteHereDocumentTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData("one '' two", "\\001", "P", "204C206F206E2065202020742077206F2052200A")]
+    [InlineData("one '' two", "\\177", "E", "4C6F6E6520202074776F520A")]
+    [InlineData("one '' two", ":", "E", "4C6F6E65202074776F520A")]
+    [InlineData("''", "\\177", "E", "4C520A")]
+    [InlineData("", "\\001", "P", "204C2052200A")]
+    [InlineData("$'a\\377b' $'c\\177d'", "\\001", "E", "204C206120FF20622020637F20642052200A")]
+    public async Task IndirectPositionalTransformsSelectFieldsInTheWholeHereDocument(
+        string positionals, string separator, string transform, string expectedHex)
+    {
+        var source = $$"""
+            shopt -u promptvars
+            set -- {{positionals}}
+            ref='@'
+            IFS=$'{{separator}}'
+            cat <<END
+            L${!ref@{{transform}}}R
+            END
+            """;
+
+        foreach (var prepared in new[] { false, true })
+        {
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await using var host = new TestHost();
+            var result = prepared
+                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, cancellation.Token)
+                : await host.RunAsync(source, cancellation.Token);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(Convert.FromHexString(expectedHex), host.StandardOutput.Content.ToArray());
+            Assert.Empty(host.StandardError.Content.ToArray());
+            Assert.Equal(0, host.OpenFileCount);
+        }
+    }
+
     public static IEnumerable<object[]> MalformedSubstitutions()
     {
         foreach (var body in new[] { "${v", "$(printf sub", "`printf sub", "\\`printf sub`", "\\\\\\`printf sub`", "$((1+2)", "$(if)" })

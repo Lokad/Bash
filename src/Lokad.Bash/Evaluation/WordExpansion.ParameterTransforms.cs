@@ -45,18 +45,23 @@ internal static partial class WordExpansion
         IEnumerable<ShellValue> fields, ExpandedWordBuilder output, ScopedEvaluation scope, bool allowWordSplitting,
         bool globQuoted, ExpansionQuoteContext quoteContext, bool indirectPositional)
     {
-        if (indirectPositional && quoteContext == ExpansionQuoteContext.DoubleQuoted)
+        if (indirectPositional)
         {
             if (parameter.Kind == VariableReferenceKind.At)
             {
                 var ifs = FieldSeparators.FromVariables(scope.Variables);
-                // A lone empty field keeps its marker when SOH is the only quote byte in a non-space IFS.
-                var markSingleEmpty = ifs.HasNonSpaceFirst && ifs.CaseQuoteDelimiters == CaseQuoteBytes.Escape;
-                if (output.TryAppendQuotedAtWithControlIfs(fields, quoteContext, ifs, join, markSingleEmpty))
+                if (TryAppendHereDocumentTransformedAt(fields, output, scope, quoteContext, ifs))
                     return true;
+                if (quoteContext == ExpansionQuoteContext.DoubleQuoted)
+                {
+                    // A lone empty field keeps its marker when SOH is the only quote byte in a non-space IFS.
+                    var markSingleEmpty = ifs.HasNonSpaceFirst && ifs.CaseQuoteDelimiters == CaseQuoteBytes.Escape;
+                    if (output.TryAppendQuotedAtWithControlIfs(fields, quoteContext, ifs, join, markSingleEmpty))
+                        return true;
+                }
             }
-            else if (parameter.Kind == VariableReferenceKind.Star && parameter.FieldCount > 1
-                && output.Purpose != ExpansionPurpose.Assignment)
+            else if (parameter.Kind == VariableReferenceKind.Star && quoteContext == ExpansionQuoteContext.DoubleQuoted
+                && parameter.FieldCount > 1 && output.Purpose != ExpansionPurpose.Assignment)
             {
                 // The positional count lets the projection keep each field admitted until consumption.
                 fields = MarkEmptyFields(fields);
@@ -69,6 +74,18 @@ internal static partial class WordExpansion
             foreach (var field in fields)
                 yield return MarkEmptyJoinedField(field);
         }
+    }
+
+    private static bool TryAppendHereDocumentTransformedAt(IEnumerable<ShellValue> fields, ExpandedWordBuilder output,
+        ScopedEvaluation scope, ExpansionQuoteContext quoteContext, FieldSeparators ifs)
+    {
+        if (quoteContext != ExpansionQuoteContext.HereDocument || scope.ExpansionOrigin != LegacySubstitutionOrigin.HereDocument
+            || output.IsParameterOperand || ifs.CaseQuoteDelimiters == CaseQuoteBytes.None)
+            return false;
+
+        // Here-document expansion selects fields from the complete quoted body.
+        output.AppendHereDocumentTransformedAt(fields);
+        return true;
     }
 
     private static ShellValue MarkEmptyJoinedField(ShellValue value) =>
@@ -120,7 +137,12 @@ internal static partial class WordExpansion
         if (transform is (byte)'K' or (byte)'k')
         {
             if (!parameter.IsSet)
-                Emit(parameter.Fields);
+            {
+                if (!indirectPositional || kind != VariableReferenceKind.At
+                    || !TryAppendHereDocumentTransformedAt(parameter.Fields, output, scope, quoteContext,
+                        FieldSeparators.FromVariables(scope.Variables)))
+                    Emit(parameter.Fields);
+            }
             else if (entireArray)
             {
                 if (transform == 'K')

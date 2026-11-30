@@ -1489,7 +1489,10 @@ internal static partial class WordExpansion
         {
             if (!parameter.IsSet)
             {
-                Emit(parameter.Fields);
+                if (!(transformsValue || transform == (byte)'P') || !indirectPositionalTransform || parameter.Kind != VariableReferenceKind.At
+                    || !TryAppendHereDocumentTransformedAt(parameter.Fields, output, scope, quoteContext,
+                        FieldSeparators.FromVariables(scope.Variables)))
+                    Emit(parameter.Fields);
                 return;
             }
 
