@@ -312,18 +312,24 @@ public sealed class EvaluationForTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
     }
 
-    [Fact]
-    public async Task Evaluation_ForCommand_EmptyListReturnsZero()
+    [Theory]
+    [BothExecutionModes("", "0")]
+    [BothExecutionModes("! ", "1")]
+    public async Task ExplicitEmptyForListPreservesBindingAndOpensTrailingRedirection(
+        bool prepared, string prefix, string loopStatus)
     {
-        // This test verifies that a "for" loop with an empty list runs zero iterations.
-        // The script "for i in; do echo $i; done" must emit no output, no STDERR, and exit 0.
-        // If the loop runs unexpectedly, STDOUT would contain a newline.
-        var script = @"for i in; do echo $i; done";
-        var result = await EvaluationTestHelper.RunAsync(script);
+        await using var host = new TestHost();
+        var script = "item=prior\n" + prefix + "for item in; do printf body; done >output\n"
+            + "printf '<%s:%s>' \"$?\" \"$item\"";
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-        Assert.Equal(string.Empty, result.StdOut);
-        Assert.Equal(string.Empty, result.StdErr);
-        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(0, status);
+        Assert.Equal($"<{loopStatus}:prior>", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Empty(host.ReadFile("/output"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]

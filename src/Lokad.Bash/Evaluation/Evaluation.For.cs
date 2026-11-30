@@ -27,6 +27,10 @@ public sealed partial class Evaluation
         if (!name.IsIdentifier)
             return await RejectIdentifierAsync(ReportInvalidIdentifierAsync(GetDiagnosticName(name), scope)).ConfigureAwait(false);
 
+        // An explicit empty list has no words to validate or expand.
+        if (forCommand.Items.Count == 0)
+            return await FinalizeResultAsync(EvaluationResult.FromExitCode(0), negated).ConfigureAwait(false);
+
         if (!await WordExpansion.CheckWordSyntaxAsync(forCommand.Items, scope).ConfigureAwait(false))
             return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
 
