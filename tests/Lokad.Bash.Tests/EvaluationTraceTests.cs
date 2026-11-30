@@ -378,8 +378,9 @@ public sealed class EvaluationTraceTests
             host.StandardError.TextContent);
     }
 
-    [Fact]
-    public async Task DirectAssignmentTracesBeforePublishingOrRejectingTheValue()
+    [Theory]
+    [BothExecutionModes]
+    public async Task DirectAssignmentTracesBeforePublishingOrRejectingTheValue(bool prepared)
     {
         const string script = """
             value=old
@@ -393,13 +394,14 @@ public sealed class EvaluationTraceTests
             """;
 
         await using var host = new TestHost();
-        Assert.Equal(0, await RunAsync(script, host, prepared: false));
+        Assert.Equal(0, await RunAsync(script, host, prepared));
         Assert.Equal("[old] value=new\n[new] fixed=discard\nline 6: fixed: readonly variable\n"
             + "[new] : reached\n[new] set +x\n", host.StandardError.TextContent);
     }
 
-    [Fact]
-    public async Task ReopeningAClosedTraceDescriptorLeavesTracingOnStderr()
+    [Theory]
+    [BothExecutionModes]
+    public async Task ReopeningAClosedTraceDescriptorLeavesTracingOnStderr(bool prepared)
     {
         const string script = """
             exec 9>first
@@ -412,7 +414,7 @@ public sealed class EvaluationTraceTests
             """;
 
         await using var host = new TestHost();
-        Assert.Equal(0, await RunAsync(script, host, prepared: true));
+        Assert.Equal(0, await RunAsync(script, host, prepared));
         Assert.Equal("+ exec\n", host.ReadFile("/first"));
         Assert.Empty(host.ReadFile("/next"));
         Assert.Equal("+ exec\n+ : reached\n+ set +x\n", host.StandardError.TextContent);
@@ -594,8 +596,9 @@ public sealed class EvaluationTraceTests
         Assert.Equal(0, memory.ReservedBytes);
     }
 
-    [Fact]
-    public async Task TracePromptTrimsDirectoriesAfterHomeAbbreviation()
+    [Theory]
+    [BothExecutionModes]
+    public async Task TracePromptTrimsDirectoriesAfterHomeAbbreviation(bool prepared)
     {
         const string script = """
             PWD=/grand/parent/a/b
@@ -611,7 +614,7 @@ public sealed class EvaluationTraceTests
             """;
 
         await using var host = new TestHost();
-        Assert.Equal(0, await RunAsync(script, host, prepared: false));
+        Assert.Equal(0, await RunAsync(script, host, prepared));
         Assert.Equal("[~/.../b:b] : abbreviated\n[~/.../b:b] HOME=/elsewhere\n"
             + "[.../b:b] : absolute\n[.../b:b] PROMPT_DIRTRIM=2\n[.../a/b:b] : two\n",
             host.StandardError.TextContent);
