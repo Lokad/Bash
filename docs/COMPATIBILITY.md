@@ -2362,6 +2362,8 @@ function brace recorded when its definition was read for a rejected nested
 definition. A subshell enters a reader at its closing line. `eval` counts these
 diagnostics from the last command word before trailing redirections, and modern
 captures use their rendered reader layout.
+A readonly function redefinition reports the function-definition coordinate
+and preserves the existing binding.
 
 An unhandled errexit status runs EXIT with the reached positional parameters and
 loop or return target. An ordinary failure restores function locals and temporary

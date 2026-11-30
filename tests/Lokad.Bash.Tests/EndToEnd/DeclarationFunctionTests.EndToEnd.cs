@@ -23,7 +23,7 @@ public sealed class DeclarationFunctionTestsEndToEnd
             + "declare -- plain\ndeclare -n ref\ndeclare -a vector=([2]=\"\" [10]=\"ten words\")\n", result.StdOut);
     }
 
-    // Git Bash 5.2.37 in an empty environment; omit only native script-path/line diagnostic prefixes.
+    // Git Bash 5.2.37 in an empty environment, omitting the synthetic root script name.
     [Theory]
     [InlineData("count=0; f(){ printf executed; ((count+=1)); }; declare -f f; type f; printf 'count=%s\\n' \"$count\"", "f () \n{ \n    printf executed;\n    ((count+=1))\n}\nf is a function\nf () \n{ \n    printf executed;\n    ((count+=1))\n}\ncount=0\n", "", 0)]
     [InlineData("f(){ :; }; export -f f; readonly -f f; declare -f f; declare -fp f; declare -f; export -f; readonly -f", "f () \n{ \n    :\n}\nf () \n{ \n    :\n}\ndeclare -frx f\nf () \n{ \n    :\n}\ndeclare -frx f\nf () \n{ \n    :\n}\ndeclare -frx f\nf () \n{ \n    :\n}\ndeclare -frx f\n", "", 0)]
@@ -52,7 +52,7 @@ public sealed class DeclarationFunctionTestsEndToEnd
     [InlineData("probe_z(){ :; }; f(){ local -Fx probe_z; }; f; declare -Fp probe_z", "declare -fx probe_z\n", "", 0)]
     [InlineData("probe_z(){ :; }; declare -Fa probe_z; printf 'status=%s\\n' \"$?\"; declare -FA probe_z; printf 'status=%s\\n' \"$?\"; declare -Fn probe_z; printf 'status=%s\\n' \"$?\"; declare -Fp probe_z", "status=1\nstatus=1\nstatus=1\ndeclare -f probe_z\n", "line 1: declare: -a: invalid option\nline 1: declare: -A: invalid option\nline 1: declare: -n: invalid option\n", 0)]
     [InlineData("probe_z(){ :; }; declare +af probe_z; printf 'status=%s\\n' \"$?\"; declare +nf probe_z; printf 'status=%s\\n' \"$?\"", "status=0\nstatus=0\n", "", 0)]
-    [InlineData("probe_z(){ printf old; }; readonly -f probe_z; probe_z(){ printf new; }; printf 'status=%s\\n' \"$?\"; probe_z", "status=1\nold", "probe_z: readonly function\n", 0)]
+    [InlineData("probe_z(){ printf old; }; readonly -f probe_z; probe_z(){ printf new; }; printf 'status=%s\\n' \"$?\"; probe_z", "status=1\nold", "line 1: probe_z: readonly function\n", 0)]
     [InlineData("probe_z(){ :; }; export -f probe_z; probe_z(){ printf new; }; declare -Fp probe_z; probe_z", "declare -fx probe_z\nnew", "", 0)]
     [InlineData("probe_z(){ :; }; (readonly -f probe_z; declare -Fp probe_z); declare -Fp probe_z", "declare -fr probe_z\ndeclare -f probe_z\n", "", 0)]
     [InlineData("probe_z(){ :; }; value=$(export -f probe_z; declare -Fp probe_z); printf '%s\\n' \"$value\"; declare -Fp probe_z", "declare -fx probe_z\ndeclare -f probe_z\n", "", 0)]
@@ -69,7 +69,7 @@ public sealed class DeclarationFunctionTestsEndToEnd
     [InlineData("probe_a(){ :; }; probe_b(){ :; }; probe_c(){ :; }; readonly -f probe_a; export -f probe_b; declare -Frx", "declare -fr probe_a\ndeclare -fx probe_b\n", "", 0)]
     [InlineData("probe_z(){ :; }; f(){ local probe_v=value; local -F; local -f; }; f", "declare -- probe_v\ndeclare -- probe_v=\"value\"\n", "", 0)]
     [InlineData("probe_a(){ :; }; probe_z(){ :; }; declare -Fx probe_a 'x=value' probe_z; printf 'status=%s\\n' \"$?\"; declare -F", "status=1\ndeclare -fx probe_a\ndeclare -f probe_z\n", "line 1: declare: cannot use `-f' to make functions\n", 0)]
-    [InlineData("probe_z(){ printf old; }; readonly -f probe_z; ! probe_z(){ printf new; }; printf 'status=%s\\n' \"$?\"; probe_z", "status=0\nold", "probe_z: readonly function\n", 0)]
+    [InlineData("probe_z(){ printf old; }; readonly -f probe_z; ! probe_z(){ printf new; }; printf 'status=%s\\n' \"$?\"; probe_z", "status=0\nold", "line 1: probe_z: readonly function\n", 0)]
     [InlineData("probe_f(){ :; }; declare -Fap probe_f; printf 'status=%s\\n' \"$?\"; declare -FAp probe_f; printf 'status=%s\\n' \"$?\"; declare -Fnp probe_f; printf 'status=%s\\n' \"$?\"", "declare -f probe_f\nstatus=0\ndeclare -f probe_f\nstatus=0\ndeclare -f probe_f\nstatus=0\n", "", 0)]
     [InlineData("probe_f(){ :; }; declare -F +a probe_f; printf 'status=%s\\n' \"$?\"; declare -F +n probe_f; printf 'status=%s\\n' \"$?\"", "status=0\nstatus=0\n", "", 0)]
     [InlineData("probe_f(){ :; }; declare -Fa +a probe_f; printf 'status=%s\\n' \"$?\"; declare -FnaA probe_f; printf 'status=%s\\n' \"$?\"", "status=1\nstatus=1\n", "line 1: declare: -a: invalid option\nline 1: declare: -n: invalid option\n", 0)]
@@ -121,5 +121,28 @@ public sealed class DeclarationFunctionTestsEndToEnd
         Assert.Equal(expectedStatus, result.ExitCode);
         Assert.Equal(expectedOutput, result.StdOut);
         Assert.Equal(expectedError, result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("f(){\nprintf new\n}\n", "line 5: f: readonly function\n")]
+    [InlineData("for item in a b; do\n  f(){ printf new; }\ndone\n", "line 3: f: readonly function\nline 3: f: readonly function\n")]
+    [InlineData("outer(){\n  f(){ printf new; }\n}\nouter\n", "line 4: f: readonly function\n")]
+    [InlineData("source ./fixture\n", "./fixture: line 3: f: readonly function\n")]
+    [InlineData("value=$(\n  f(){ printf new; }\n)\n", "line 8: f: readonly function\n")]
+    public async Task ReadonlyRedefinitionUsesTheReachedDefinitionLocation(string replacement, string diagnostic)
+    {
+        var script = "f(){ printf old; }\nreadonly -f f\n" + replacement + "printf 'status=%s\\n' \"$?\"\nf\n";
+        foreach (var prepared in new[] { false, true })
+        {
+            await using var host = new TestHost();
+            host.AddFile("/fixture", "f(){\n  printf new\n}\n");
+            var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+            Assert.Equal(0, exitCode);
+            Assert.Equal("status=1\nold", host.StandardOutput.TextContent);
+            Assert.Equal(diagnostic, host.StandardError.TextContent);
+            Assert.Equal(0, host.OpenFileCount);
+        }
     }
 }

@@ -230,7 +230,9 @@ public sealed partial class Evaluation
                     }
                     if (!_state.TryRegisterFunction(functionDefinition, scope.Context, Memory))
                     {
-                        await ReportExpansionDiagnosticAsync(functionDefinition.Name.Value, ShellValue.FromText("readonly function")).ConfigureAwait(false);
+                        await WriteDiagnosticAsync([functionDefinition.Name.Value], [ShellValue.FromText("readonly function")],
+                            _builtinDiagnostics, ClosedStderrHandling.AttemptWrite,
+                            GetCommandDiagnosticPrefix(scope.Context, coordinates.FunctionDefinitionDiagnosticLine)).ConfigureAwait(false);
                         return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
                     }
                     return await FinalizeResultAsync(EvaluationResult.FromExitCode(0), negated);
