@@ -1118,10 +1118,11 @@ in a child enables echo for its subsequent source and eval readers. A
 backtick child also echoes the subsequent units of its own command text.
 Modern substitutions in shell words echo their subsequent normalized command
 units. Those reached in an expanded here-document echo their authored input.
-Continuation lines of modern command substitutions are quiet except for
-here-document collection. A compact capture's pending-document warning
-precedes its body's echoed lines, and an EOF warning follows the available
-body. An unquoted here-document echoes its joined backslash-LF lines,
+The modern command substitution opener reads through leading backslash-LF pairs
+under the enclosing reader's verbose setting. Later lines of the substitution
+are quiet except during here-document collection. A compact capture's
+pending-document warning precedes its body's echoed lines, and an EOF warning
+follows the available body. An unquoted here-document echoes its joined backslash-LF lines,
 including a delimiter formed by a join. It preserves the leading tabs
 that `<<-` strips from delivered input. Quoted delimiters preserve their
 body's physical lines. The echo includes the string reader's synthetic

@@ -224,6 +224,28 @@ public sealed class ScriptCommandUnitTests
     }
 
     [Theory]
+    [BothExecutionModes("x=$(printf x; exit 7)$(\\\n\t)\n", "<7:x>", "x=$(printf x; exit 7)$(\\\n\t)\n")]
+    [BothExecutionModes("x=\"$(\\\n\\\nprintf first\nprintf second\n)\"\n", "<0:firstsecond>", "x=\"$(\\\n\\\nprintf first\n")]
+    [BothExecutionModes("x=$(\\\n\nprintf x)\n", "<0:x>", "x=$(\\\n\n")]
+    [BothExecutionModes("x=$(\\\n \\\nprintf x)\n", "<0:x>", "x=$(\\\n \\\n")]
+    [BothExecutionModes("x=$(\\\nprintf a)$(\\\nprintf b)\n", "<0:ab>", "x=$(\\\nprintf a)$(\\\nprintf b)\n")]
+    [BothExecutionModes("x=$( \\\nprintf x)\n", "<0:x>", "x=$( \\\n")]
+    [BothExecutionModes("x=$(printf '%s' 'a\\\nb')\n", "<0:a\\\nb>", "x=$(printf '%s' 'a\\\n")]
+    [BothExecutionModes("x=$\\\n(printf x)\n", "<0:x>", "x=$\\\n(printf x)\n")]
+    public async Task ModernCaptureVerboseEchoIncludesTheOpeningLookahead(bool prepared, string body, string output, string echo)
+    {
+        const string report = "printf '<%s:%s>' \"$?\" \"$x\"\n";
+        var script = "set -v\n" + body + report;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(echo + report, host.StandardError.TextContent);
+    }
+
+    [Theory]
     [BothExecutionModes]
     public async Task DocumentIntroducesRenderedReaderUnitAfterDescriptorReplacement(bool prepared)
     {

@@ -1108,12 +1108,14 @@ internal sealed class ShellScanContext
             || !ReaderInput.TryGetViewOffset(source, out var sourceOffset))
             return;
 
-        // The enclosing reader has already echoed the opener's line. The
-        // modern capture reader consumes the following physical lines quietly.
-        var newline = source.AsSpan(payloadStart, consumedEnd - payloadStart).IndexOf((byte)'\n');
+        // The opener's lookahead joins leading backslash-LF pairs while the
+        // enclosing reader still echoes input. Later lines are read quietly.
+        var payload = source.AsSpan(payloadStart, consumedEnd - payloadStart);
+        var firstByte = ShellSourceCursor.SkipLineContinuations(payload, 0);
+        var newline = payload[firstByte..].IndexOf((byte)'\n');
         if (newline < 0)
             return;
-        RecordQuietCaptureContinuation(sourceOffset + payloadStart + newline + 1, sourceOffset + consumedEnd);
+        RecordQuietCaptureContinuation(sourceOffset + payloadStart + firstByte + newline + 1, sourceOffset + consumedEnd);
     }
 
     /// <summary>Records a continuation already located in the reader's input.</summary>
