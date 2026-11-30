@@ -1,5 +1,6 @@
 using System.Text;
 using Lokad.Bash.Evaluation;
+using Lokad.Bash.Exceptions;
 using Lokad.Bash.Files;
 using Lokad.Bash.Memory;
 
@@ -108,6 +109,113 @@ public sealed class HostTextWriteTests
         Assert.Empty(host.Appends);
         Assert.Equal(DescriptorWriteResult.Closed, await host.WriteLineAsync(FileDescriptor.StdErr, text, CancellationToken.None));
         Assert.Equal("x�\r\n\n"u8.ToArray(), Assert.Single(host.Appends).Content);
+        Assert.Equal(0, memory.PeakBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DescriptorSpanWriteKeepsCopiedBytesChargedThroughSettlement(bool cancel)
+    {
+        using var cancellation = new CancellationTokenSource();
+        var payload = Enumerable.Range(0, 8192).Select(index => (byte)(index % 256)).ToArray();
+        var memory = new MemoryGovernor(payload.Length);
+        var host = new TestOperationVisitor([]);
+        var descriptor = new FileDescriptor(71);
+        using var stream = host.CreateDescriptorWriteStream(descriptor, cancellation.Token);
+        host.MemoryBudget = memory;
+        var started = new TaskCompletionSource<(FileDescriptor Descriptor, ReadOnlyMemory<byte> Bytes)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var settle = new TaskCompletionSource<DescriptorWriteResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.BeforeAppend = (selected, bytes) => started.SetResult((selected, bytes));
+        host.EnqueueAppendTask(settle.Task);
+        var failure = new OperationError("sample write failure\n");
+        var write = Task.Run(() => stream.Write(payload.AsSpan()));
+        try
+        {
+            var pending = await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(descriptor, pending.Descriptor);
+            Assert.True(pending.Bytes.Span.SequenceEqual(payload));
+            if (cancel)
+                cancellation.Cancel();
+            Assert.False(write.IsCompleted);
+            Assert.Equal(payload.Length, memory.ReservedBytes);
+        }
+        finally
+        {
+            if (cancel)
+            {
+                settle.SetCanceled(cancellation.Token);
+                var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => write);
+                Assert.Equal(cancellation.Token, error.CancellationToken);
+            }
+            else
+            {
+                settle.SetResult(DescriptorWriteResult.Failure(failure));
+                var error = await Assert.ThrowsAsync<ShellDescriptorWriteException>(() => write);
+                Assert.Equal(failure, error.Error);
+            }
+        }
+        Assert.Equal(0, memory.ReservedBytes);
+        Assert.Empty(host.ClosedDescriptors);
+    }
+
+    [Fact]
+    public void RefusedDescriptorSpanCopyLeavesTheWriteAvailableForRetry()
+    {
+        var payload = new byte[257];
+        payload[^1] = 0xff;
+        var memory = new MemoryGovernor(payload.Length);
+        var host = new TestOperationVisitor([]) { MemoryBudget = memory, RecordAppends = true };
+        using var stream = host.CreateDescriptorWriteStream(FileDescriptor.StdOut, CancellationToken.None);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        using (memory.Reserve(payload.Length))
+        {
+            Assert.Throws<MemoryBudgetExceededException>(() => stream.Write(payload.AsSpan()));
+            Assert.Empty(host.Appends);
+        }
+
+        stream.Write(payload.AsSpan());
+
+        Assert.Equal(payload, Assert.Single(host.Appends).Content);
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task DescriptorStreamUsesHeadroomAndBorrowsArrayAndMemoryInputs()
+    {
+        var memory = new MemoryGovernor(0);
+        var host = new TestOperationVisitor([]) { MemoryBudget = memory, RecordAppends = true };
+        var payload = Enumerable.Range(0, 1024).Select(index => (byte)(index % 256)).ToArray();
+        using var stream = host.CreateDescriptorWriteStream(FileDescriptor.StdOut, CancellationToken.None);
+        for (var index = 0; index < 3; index++)
+            host.EnqueueAppendResult(DescriptorWriteResult.Open);
+
+        stream.Write(payload.AsSpan(3, 256));
+        stream.Write(payload, 5, 600);
+        await stream.WriteAsync(payload.AsMemory(7, 700), CancellationToken.None);
+
+        Assert.Equal(3, host.Appends.Count);
+        Assert.Equal(payload.AsSpan(3, 256).ToArray(), host.Appends[0].Content);
+        Assert.Equal(payload.AsSpan(5, 600).ToArray(), host.Appends[1].Content);
+        Assert.Equal(payload.AsSpan(7, 700).ToArray(), host.Appends[2].Content);
+        Assert.Equal(0, memory.PeakBytes);
+    }
+
+    [Fact]
+    public void ClosedDescriptorStreamKeepsItsOutcomeWithNoAvailableAllowance()
+    {
+        var memory = new MemoryGovernor(0);
+        var host = new TestOperationVisitor([]) { MemoryBudget = memory, RecordAppends = true };
+        using var stream = host.CreateDescriptorWriteStream(FileDescriptor.StdOut, CancellationToken.None);
+        host.EnqueueAppendResult(DescriptorWriteResult.Closed);
+        var payload = new byte[1024];
+
+        Assert.Throws<ClosedPipeException>(() => stream.Write(payload.AsSpan(0, 1)));
+        Assert.Throws<ClosedPipeException>(() => stream.Write(payload.AsSpan()));
+        stream.Write(ReadOnlySpan<byte>.Empty);
+
+        Assert.Single(host.Appends);
         Assert.Equal(0, memory.PeakBytes);
     }
 }

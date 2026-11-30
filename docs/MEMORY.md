@@ -66,6 +66,9 @@ storage stays charged while children and overlapping work run.
 Await child calls, canceled reads, borrowed writes, deferred enumeration and cleanup
 before disposal. Cancellation does not end ownership. Write completion ends a
 borrow only when the API guarantees consumption or copying.
+Host-backed descriptor streams admit synchronous span copies above 256 bytes
+before allocation and hold them through write settlement. Array and memory
+writes borrow caller storage through completion.
 
 An array-reader callback holds its selected input batch through nested
 evaluation. Its generated command has a source owner that survives any

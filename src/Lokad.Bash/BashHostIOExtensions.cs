@@ -518,14 +518,16 @@ public static class BashHostIOExtensions
     /// <remarks>
     ///     Writes throw <see cref="ClosedPipeException"/> when the downstream reader closes,
     ///     or <see cref="IOException"/> when the descriptor rejects the write.
+    ///     Synchronous span writes charge copies above the short-buffer allowance to the host
+    ///     until the write settles. Refused admission throws <see cref="MemoryBudgetExceededException"/>.
     /// </remarks>
     public static Stream CreateDescriptorWriteStream(this IBashHost host, int descriptor, CancellationToken cancel) =>
-        CreateDescriptorWriteStream(descriptor, (content, token) => host.WriteAsync(descriptor, content, token), cancel);
+        new HostDescriptorWriteStream((content, token) => host.WriteAsync(descriptor, content, token), descriptor, cancel, host);
 
     public static Stream CreateDescriptorWriteStream(
         FileDescriptor descriptor,
         Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask<DescriptorWriteResult>> write,
-        CancellationToken cancel) => new HostDescriptorWriteStream(write, descriptor, cancel);
+        CancellationToken cancel) => new HostDescriptorWriteStream(write, descriptor, cancel, host: null);
 
     /// <summary>
     ///     Provides a write-only stream that forwards bytes into an <see cref="IBashHost"/>'s descriptor.
@@ -535,15 +537,17 @@ public static class BashHostIOExtensions
         private readonly Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask<DescriptorWriteResult>> _write;
         private readonly FileDescriptor _descriptor;
         private readonly CancellationToken _cancel;
+        private readonly IBashHost? _host;
         private DescriptorWriteResult _result = DescriptorWriteResult.Open;
 
         public HostDescriptorWriteStream(
             Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask<DescriptorWriteResult>> write,
-            FileDescriptor descriptor, CancellationToken cancel)
+            FileDescriptor descriptor, CancellationToken cancel, IBashHost? host)
         {
             _write = write;
             _descriptor = descriptor;
             _cancel = cancel;
+            _host = host;
         }
 
         public override bool CanRead => false;
@@ -573,7 +577,15 @@ public static class BashHostIOExtensions
 
         public override void Write(ReadOnlySpan<byte> buffer)
         {
-            Write(buffer.ToArray(), 0, buffer.Length);
+            if (buffer.IsEmpty)
+                return;
+
+            _cancel.ThrowIfCancellationRequested();
+            ThrowIfWriteStopped();
+            using var memory = buffer.Length > ByteMemoryBuilder.DefaultCapacity
+                ? _host?.MemoryBudget.Reserve(buffer.Length) : null;
+            var copy = buffer.ToArray();
+            Write(copy, 0, copy.Length);
         }
 
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken)
@@ -585,6 +597,11 @@ public static class BashHostIOExtensions
             cancellation.Token.ThrowIfCancellationRequested();
             if (_result.CanAcceptMore)
                 _result = await _write(buffer, cancellation.Token).ConfigureAwait(false);
+            ThrowIfWriteStopped();
+        }
+
+        private void ThrowIfWriteStopped()
+        {
             if (_result.Error is { } error)
                 throw new ShellDescriptorWriteException(_descriptor, error);
             if (!_result.CanAcceptMore)
