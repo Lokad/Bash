@@ -569,6 +569,36 @@ public sealed class ByteHereDocumentTests
     }
 
     [Theory]
+    [InlineData(false, 16, "left right", "left right", 18)]
+    [InlineData(true, 16, "left right", "left right", 16)]
+    [BothExecutionModes(3, "left '' right", "left                 right", 64)]
+    public async Task NestedHereDocumentDelOperandsPreserveSelectedFields(bool prepared, int depth,
+        string arguments, string expectedFields, int allowanceKiB)
+    {
+        var operand = string.Concat(Enumerable.Repeat("${missing:-word ", depth)) + "$@" + new string('}', depth);
+        var source = $$"""
+            set -- {{arguments}}; IFS=$'\177'
+            cat <<EOF
+            {{operand}}
+            EOF
+            """;
+        var expected = string.Concat(Enumerable.Repeat("word ", depth)) + expectedFields + '\n';
+        var governor = new MemoryGovernor(allowanceKiB * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task NestedHereDocumentOperandsRetainMatchingEncodedFields(bool prepared)

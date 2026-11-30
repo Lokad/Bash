@@ -1765,9 +1765,8 @@ internal sealed class ExpandedWordBuilder
             var cacheSeparator = completeBorrow && selectsSingleByteOperand ? singleQuoteSeparator : -1;
             var borrowsEncodedTail = hereDocumentOperand && !joinWords && !preserveAssociativeRuns && selectsSingleByteOperand
                 && singleQuoteSeparator is CaseQuoteEscape or CaseQuoteNull;
-            if (operandJoin != null && borrowsEncodedTail && singleQuoteSeparator == CaseQuoteEscape
-                && first == firstWord && inputIndex == _words.Count)
-                operandJoin.CanReuseEscapeSeparatedResult = true;
+            if (operandJoin != null && borrowsEncodedTail && first == firstWord && inputIndex == _words.Count)
+                operandJoin.StableSeparator = singleQuoteSeparator;
             var encoded = borrowed == null ? default : borrowed.Memory[borrowedOffset..];
             if (cacheSeparator >= 0 && borrowed?.IsStableHereDocumentSelection(cacheSeparator, borrowedOffset) == true)
             {
@@ -1844,9 +1843,9 @@ internal sealed class ExpandedWordBuilder
                             // The prefix ends at a complete character and quote boundary. These IFS bytes
                             // leave no whitespace state across the two spans, so the tail can be borrowed.
                             FlushExpansion();
-                            if (operandJoin is { CanReuseEscapeSeparatedResult: true } stableJoin
-                                && part.Segment.IsStableHereDocumentSelection(CaseQuoteEscape, 0))
-                                stableJoin.AppendStableEscapeSeparatedTail(part.Segment,
+                            if (operandJoin is { StableSeparator: >= 0 } stableJoin
+                                && part.Segment.IsStableHereDocumentSelection(stableJoin.StableSeparator, 0))
+                                stableJoin.AppendStableTail(part.Segment,
                                     partIndex > firstPart || firstPartOffset is null);
                             else
                                 pendingSlice = part.Segment.Memory;
@@ -1890,7 +1889,7 @@ internal sealed class ExpandedWordBuilder
                     FlushExpansion();
                     ApplyPendingBreak();
                     if (operandJoin != null)
-                        operandJoin.CanReuseEscapeSeparatedResult = false;
+                        operandJoin.StableSeparator = -1;
                     loneSliceEscapeInField = part.Segment;
                     return;
                 }
@@ -2651,7 +2650,7 @@ internal sealed class ExpandedWordBuilder
         private int _fieldStart;
         private int _length;
 
-        public bool CanReuseEscapeSeparatedResult { get; set; }
+        public int StableSeparator { get; set; } = -1;
         public bool HasFieldBytes => _length > _fieldStart;
         public bool KeepsInput => !_input.IsEmpty && _segment == null && _length == _input.Length;
 
@@ -2669,23 +2668,21 @@ internal sealed class ExpandedWordBuilder
             if (_length == 0)
                 return null;
             var segment = Materialize();
-            // With SOH as the sole separator, selected field bytes and quoted SOH/DEL
-            // pairs can be read back verbatim. A leading empty field has a separate marker.
-            if (CanReuseEscapeSeparatedResult)
-                segment.RememberStableHereDocumentSelection(CaseQuoteEscape, 0);
+            if (StableSeparator >= 0)
+                segment.RememberStableHereDocumentSelection(StableSeparator, 0);
             return segment;
         }
 
-        public void AppendStableEscapeSeparatedTail(SegmentBuilder tail, bool discardTail)
+        public void AppendStableTail(SegmentBuilder tail, bool discardTail)
         {
             var skip = 0;
-            if (tail.Bytes[0] == CaseQuoteNull)
+            if (StableSeparator == CaseQuoteEscape && tail.Bytes[0] == CaseQuoteNull)
             {
                 // The tail's first field merges with the open prefix field.
                 if (HasFieldBytes)
                     skip = 1;
                 else if (_hasField && _length == 0)
-                    CanReuseEscapeSeparatedResult = false;
+                    StableSeparator = -1;
             }
 
             if (!HasFieldBytes)
@@ -2721,12 +2718,15 @@ internal sealed class ExpandedWordBuilder
             {
                 if (!emitEmpty)
                     return;
+                // With DEL as the separator, the empty-field marker also delimits fields.
+                if (StableSeparator == CaseQuoteNull)
+                    StableSeparator = -1;
                 if (_hasField)
                 {
                     // Two initial empty fields produce a marker followed by an escaped marker.
                     // A later selection can consume that first marker.
                     if (_length == 0)
-                        CanReuseEscapeSeparatedResult = false;
+                        StableSeparator = -1;
                     BeginField();
                     Write([CaseQuoteNull]);
                 }
