@@ -531,6 +531,36 @@ public sealed class ByteHereDocumentTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NestedHereDocumentOperandsRetainMatchingEncodedFields(bool prepared)
+    {
+        const int depth = 24;
+        var value = new string('x', 160);
+        var operand = string.Concat(Enumerable.Repeat("${missing:-", depth)) + "$@" + new string('}', depth);
+        var source = $$"""
+            set -- {{value}} right
+            IFS=$'\177'
+            cat <<END
+            L{{operand}}R
+            END
+            """;
+        var governor = new MemoryGovernor(32 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("L" + value + " rightR\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     public static IEnumerable<object[]> MalformedSubstitutions()
     {
         foreach (var body in new[] { "${v", "$(printf sub", "`printf sub", "\\`printf sub`", "\\\\\\`printf sub`", "$((1+2)", "$(if)" })

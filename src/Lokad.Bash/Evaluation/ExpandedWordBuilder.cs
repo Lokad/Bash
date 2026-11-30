@@ -810,9 +810,12 @@ internal sealed class ExpandedWordBuilder
         var join = new HereDocumentFieldJoin(_memory, _storage, ifs.IsEmpty ? Space : ifs.First);
         AppendTo(null, ifs, CaseFieldSelection.None, operand.Start,
             FieldSelection.Word, preserveSliceQuotes: false, _storage, join);
+        if (join.KeepsInput)
+            return;
+        var encoded = join.Finish();
         Truncate(operand.Start);
         // Publish the completed segment without copying it into the retained prefix.
-        if (join.Segment is { } encoded)
+        if (encoded != null)
             _current.Parts.Add(new InputPart(PartOrigin.EncodedQuotedExpansion, CaseQuoteBytes.None,
                 UntrackedSourceSeparators, encoded));
 
@@ -1753,8 +1756,13 @@ internal sealed class ExpandedWordBuilder
             using var quoteScratch = new MemoryCapacity(_memory.Budget, 0);
             var quoteRuns = new List<QuoteRun>();
 
-            if (hereDocumentOperand && !joinWords && !preserveAssociativeRuns && TryBorrowEncodedOperand(out var encoded))
+            if (operandJoin != null && !joinWords && !preserveAssociativeRuns && TryBorrowEncodedOperand(out var encoded))
+            {
                 pendingSlice = encoded;
+                // Only a borrow covering the complete operand can keep its original parts.
+                if (first == firstWord && inputIndex == _words.Count)
+                    operandJoin.CompareWith(encoded);
+            }
             else
             {
                 for (var wordIndex = first; wordIndex < inputIndex; wordIndex++)
@@ -2568,47 +2576,71 @@ internal sealed class ExpandedWordBuilder
     /// <summary>Rejoins selected fields as the splitter emits their encoded bytes.</summary>
     private sealed class HereDocumentFieldJoin(EvaluationMemory memory, MemoryCapacity storage, ShellValue separator)
     {
+        private ReadOnlyMemory<byte> _input;
+        private SegmentBuilder? _segment;
         private bool _hasField;
         private int _fieldStart;
+        private int _length;
 
-        public SegmentBuilder? Segment { get; private set; }
-        public bool HasFieldBytes => Segment is { } segment && segment.Length > _fieldStart;
+        public bool HasFieldBytes => _length > _fieldStart;
+        public bool KeepsInput => !_input.IsEmpty && _segment == null && _length == _input.Length;
+
+        public void CompareWith(ReadOnlyMemory<byte> input) => _input = input;
+
+        // Finish any borrowed prefix before the caller truncates the input.
+        public SegmentBuilder? Finish() => _length == 0 ? null : Materialize();
 
         public void Append(ReadOnlySpan<byte> bytes)
         {
             if (bytes.IsEmpty)
                 return;
-            var segment = Segment is { } current && current.Length > _fieldStart ? current : BeginField();
-            segment.AppendCopy(bytes);
+            if (!HasFieldBytes)
+                BeginField();
+            Write(bytes);
         }
 
         public void CompleteField(bool emitEmpty)
         {
-            if (Segment is { } segment && segment.Length > _fieldStart)
-                _fieldStart = segment.Length;
-            else if (!emitEmpty)
-                return;
-            else if (_hasField)
+            if (!HasFieldBytes)
             {
-                var next = BeginField();
-                next.AppendCopy([CaseQuoteNull]);
-                _fieldStart = next.Length;
+                if (!emitEmpty)
+                    return;
+                if (_hasField)
+                {
+                    BeginField();
+                    Write([CaseQuoteNull]);
+                }
             }
             // Delay a first empty field. It contributes a marker only if a second field follows.
             _hasField = true;
+            _fieldStart = _length;
         }
 
-        private SegmentBuilder BeginField()
+        private void BeginField()
         {
-            var segment = Segment;
-            if (segment == null)
-            {
-                Segment = segment = new SegmentBuilder(isGlobQuoted: true, memory, storage);
-                if (_hasField)
-                    segment.AppendCopy([CaseQuoteNull]);
-            }
-            if (_hasField)
-                segment.AppendCopy(separator.Bytes.Span);
+            if (!_hasField)
+                return;
+            if (_length == 0)
+                Write([CaseQuoteNull]);
+            Write(separator.Bytes.Span);
+        }
+
+        private void Write(ReadOnlySpan<byte> bytes)
+        {
+            // Keep matching bytes in their original segment until selection changes the spelling.
+            if (_segment != null || bytes.Length > _input.Length - _length
+                || !_input.Span.Slice(_length, bytes.Length).SequenceEqual(bytes))
+                Materialize().AppendCopy(bytes);
+            _length += bytes.Length;
+        }
+
+        private SegmentBuilder Materialize()
+        {
+            if (_segment is { } existing)
+                return existing;
+            var segment = new SegmentBuilder(isGlobQuoted: true, memory, storage);
+            segment.AppendCopy(_input.Span[.._length]);
+            _segment = segment;
             return segment;
         }
     }
