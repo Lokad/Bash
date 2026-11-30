@@ -5,6 +5,8 @@ namespace Lokad.Bash.Tests;
 
 public sealed class NamedBracketAtomTests
 {
+    private const int UnclosedBracketCount = 32_768;
+
     // C membership is independently pinned by both GNU references; NUL is a direct matcher control.
     public static IEnumerable<object[]> FixedClassMembers()
     {
@@ -137,35 +139,40 @@ public sealed class NamedBracketAtomTests
     }
 
     [Fact]
-    public void RepeatedUnclosedBracketsRemainLiteralInBothCharacterProfiles()
+    public void RepeatedUnclosedBracketsRemainLiteralInUtf16()
     {
-        var pattern = new string('[', 32_768);
+        var pattern = new string('[', UnclosedBracketCount);
         Assert.True(TextGlobMatcher.IsMatch(pattern, pattern));
-        foreach (var prefix in new[] { new byte[] { 0xc3, 0xa9 }, new byte[] { 0xff } })
-        {
-            var bytes = prefix.Concat(Encoding.ASCII.GetBytes(pattern)).ToArray();
-            var mask = default(GlobMaskSpan);
-            Assert.Equal(GlobMatchResult.Match,
-                TextGlobMatcher.MatchUtf8(bytes, in mask, bytes, true, CancellationToken.None, out var length));
-            Assert.Equal(bytes.Length, length);
-        }
     }
 
-    [Fact]
-    public void AQuotedClosingBracketDoesNotEndTheLiteralFallbackScan()
+    [Theory]
+    [InlineData(new byte[] { 0xc3, 0xa9 })]
+    [InlineData(new byte[] { 0xff })]
+    public void RepeatedUnclosedBracketsRemainLiteralInUtf8Bytes(byte[] prefix)
+    {
+        var bytes = new byte[prefix.Length + UnclosedBracketCount];
+        prefix.CopyTo(bytes, 0);
+        bytes.AsSpan(prefix.Length).Fill((byte)'[');
+        var mask = default(GlobMaskSpan);
+        Assert.Equal(GlobMatchResult.Match,
+            TextGlobMatcher.MatchUtf8(bytes, in mask, bytes, true, CancellationToken.None, out var length));
+        Assert.Equal(bytes.Length, length);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ClosingBracketActivityControlsTheLiteralFallbackScan(bool activeClose)
     {
         var pattern = new string('[', 4096) + "]";
         var bytes = Encoding.ASCII.GetBytes(pattern);
-        foreach (var activeClose in new[] { false, true })
-        {
-            var activity = new byte[bytes.Length];
-            activity.AsSpan().Fill(GlobMask.Active);
-            activity[^1] = activeClose ? GlobMask.Active : (byte)0;
-            var mask = new GlobMaskSpan(activity);
-            Assert.Equal(!activeClose, TextGlobMatcher.IsMatch(pattern, in mask, pattern));
-            Assert.Equal(activeClose, TextGlobMatcher.IsMatch(pattern, in mask, "["));
-            Assert.Equal(activeClose ? GlobMatchResult.NoMatch : GlobMatchResult.Match,
-                TextGlobMatcher.MatchUtf8(bytes, in mask, bytes, true, CancellationToken.None, out _));
-        }
+        var activity = new byte[bytes.Length];
+        activity.AsSpan().Fill(GlobMask.Active);
+        activity[^1] = activeClose ? GlobMask.Active : (byte)0;
+        var mask = new GlobMaskSpan(activity);
+        Assert.Equal(!activeClose, TextGlobMatcher.IsMatch(pattern, in mask, pattern));
+        Assert.Equal(activeClose, TextGlobMatcher.IsMatch(pattern, in mask, "["));
+        Assert.Equal(activeClose ? GlobMatchResult.NoMatch : GlobMatchResult.Match,
+            TextGlobMatcher.MatchUtf8(bytes, in mask, bytes, true, CancellationToken.None, out _));
     }
 }

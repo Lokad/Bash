@@ -200,16 +200,29 @@ public sealed class PatternTraversalTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    public static IEnumerable<object[]> NamedBracketBoundaries()
+    {
+        (string Pattern, int[] Offsets)[] cases =
+        [
+            ("[[:digit:]]tail", [0, 11, 12, 13, 14]),
+            ("[[:digit:][:alpha:]]z", [0, 20]),
+            ("[[.a.]-[.c.]]x", [0, 13]),
+            ("[[=a=]-[=c=]]x", [0, 13]),
+            ("[[:unknown:]]", [0]),
+            ("[[.ch.]]", [0]),
+            ("[[.a]", [0, 1]),
+            ("[[:digit:]", [0, 1])
+        ];
+        foreach (var (pattern, offsets) in cases)
+        {
+            yield return [pattern, offsets, false];
+            yield return [pattern, offsets, true];
+        }
+    }
+
     [Theory]
-    [InlineData("[[:digit:]]tail", new[] { 0, 11, 12, 13, 14 })]
-    [InlineData("[[:digit:][:alpha:]]z", new[] { 0, 20 })]
-    [InlineData("[[.a.]-[.c.]]x", new[] { 0, 13 })]
-    [InlineData("[[=a=]-[=c=]]x", new[] { 0, 13 })]
-    [InlineData("[[:unknown:]]", new[] { 0 })]
-    [InlineData("[[.ch.]]", new[] { 0 })]
-    [InlineData("[[.a]", new[] { 0, 1 })]
-    [InlineData("[[:digit:]", new[] { 0, 1 })]
-    public void NamedBracketAtomsHaveIndependentPhysicalBoundaries(string pattern, int[] expected)
+    [MemberData(nameof(NamedBracketBoundaries))]
+    public void NamedBracketAtomsHaveIndependentPhysicalBoundaries(string pattern, int[] expected, bool byteCharacters)
     {
         var governor = new MemoryGovernor(64 * 1024);
         var memory = new EvaluationMemory(governor);
@@ -217,8 +230,7 @@ public sealed class PatternTraversalTests
         {
             var mask = default(GlobMaskSpan);
             var bytes = Encoding.UTF8.GetBytes(pattern);
-            foreach (var byteCharacters in new[] { false, true })
-                Assert.Equal(expected, TextGlobMatcher.PrepareUtf8Atoms(bytes, in mask, byteCharacters, memory, CancellationToken.None).ToArray());
+            Assert.Equal(expected, TextGlobMatcher.PrepareUtf8Atoms(bytes, in mask, byteCharacters, memory, CancellationToken.None).ToArray());
         }
         finally { memory.Finish(retainVariables: false); }
         Assert.Equal(0, governor.ReservedBytes);
@@ -709,35 +721,36 @@ public sealed class PatternTraversalTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
-    [Fact]
-    public void RefusalOrCancellationBeforeAtomAllocationRefundsTheOwner()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RefusalOrCancellationBeforeAtomAllocationRefundsTheOwner(bool cancel)
     {
-        foreach (var cancel in new[] { false, true })
+        using var cancellation = new CancellationTokenSource();
+        var governor = new MemoryGovernor(cancel ? 128 * 1024 : 8 * 1024);
+        var admission = new CountingMemoryBudget(governor);
+        var memory = new EvaluationMemory(admission);
+        try
         {
-            using var cancellation = new CancellationTokenSource();
-            var governor = new MemoryGovernor(cancel ? 128 * 1024 : 8 * 1024);
-            var admission = new CountingMemoryBudget(governor);
-            var memory = new EvaluationMemory(admission);
-            try
+            var pattern = ShellPattern.FromUnescaped(ShellValue.FromText("*[ab]" + new string('a', 4096) + "b"),
+                new GlobMask(ReadOnlyMemory<byte>.Empty), memory, cancellation.Token);
+            if (cancel)
             {
-                var pattern = ShellPattern.FromUnescaped(ShellValue.FromText("*[ab]" + new string('a', 4096) + "b"),
-                    new GlobMask(ReadOnlyMemory<byte>.Empty), memory, cancellation.Token);
-                if (cancel)
-                {
-                    admission.AdmissionSucceeded += cancellation.Cancel;
-                    var failure = Assert.ThrowsAny<OperationCanceledException>(() => pattern.TryMatchSuffix("ab"u8, false, cancellation.Token, out _));
-                    Assert.Equal(cancellation.Token, failure.CancellationToken);
-                }
-                else
-                    Assert.Throws<MemoryBudgetExceededException>(() => pattern.TryMatchSuffix("ab"u8, false, cancellation.Token, out _));
+                admission.AdmissionSucceeded += cancellation.Cancel;
+                var failure = Assert.ThrowsAny<OperationCanceledException>(() => pattern.TryMatchSuffix("ab"u8, false, cancellation.Token, out _));
+                Assert.Equal(cancellation.Token, failure.CancellationToken);
             }
-            finally { memory.Finish(retainVariables: false); }
-            Assert.Equal(0, governor.ReservedBytes);
+            else
+                Assert.Throws<MemoryBudgetExceededException>(() => pattern.TryMatchSuffix("ab"u8, false, cancellation.Token, out _));
         }
+        finally { memory.Finish(retainVariables: false); }
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
-    [Fact]
-    public void UnclosedBracketsKeepExplicitScalarAndByteAtomBoundariesInBothDirections()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnclosedBracketsKeepExplicitAtomBoundariesInBothDirections(bool byteCharacters)
     {
         var governor = new MemoryGovernor(128 * 1024);
         var memory = new EvaluationMemory(governor);
@@ -745,22 +758,19 @@ public sealed class PatternTraversalTests
         var mask = default(GlobMaskSpan);
         try
         {
-            foreach (var byteCharacters in new[] { false, true })
-            {
-                var expected = byteCharacters ? Enumerable.Range(0, bytes.Length)
-                    : Enumerable.Range(2, 512).Prepend(0);
-                var atoms = TextGlobMatcher.PrepareUtf8Atoms(bytes, in mask, byteCharacters, memory, CancellationToken.None);
-                Assert.Equal(expected, atoms.ToArray());
-                Assert.Equal(GlobMatchResult.Match,
-                    TextGlobMatcher.MatchUtf8Suffix(bytes, in mask, atoms.Span, bytes,
-                        shortest: false, byteCharacters, ignoreAsciiCase: false, memory.Workspace, CancellationToken.None, out var length));
-                Assert.Equal(bytes.Length, length);
-                Assert.Equal(GlobMatchResult.Match,
-                    TextGlobMatcher.FindUtf8(bytes, in mask, bytes, byteCharacters,
-                        ignoreAsciiCase: false, memory.Workspace, CancellationToken.None, out var start, out length));
-                Assert.Equal(0, start);
-                Assert.Equal(bytes.Length, length);
-            }
+            var expected = byteCharacters ? Enumerable.Range(0, bytes.Length)
+                : Enumerable.Range(2, 512).Prepend(0);
+            var atoms = TextGlobMatcher.PrepareUtf8Atoms(bytes, in mask, byteCharacters, memory, CancellationToken.None);
+            Assert.Equal(expected, atoms.ToArray());
+            Assert.Equal(GlobMatchResult.Match,
+                TextGlobMatcher.MatchUtf8Suffix(bytes, in mask, atoms.Span, bytes,
+                    shortest: false, byteCharacters, ignoreAsciiCase: false, memory.Workspace, CancellationToken.None, out var length));
+            Assert.Equal(bytes.Length, length);
+            Assert.Equal(GlobMatchResult.Match,
+                TextGlobMatcher.FindUtf8(bytes, in mask, bytes, byteCharacters,
+                    ignoreAsciiCase: false, memory.Workspace, CancellationToken.None, out var start, out length));
+            Assert.Equal(0, start);
+            Assert.Equal(bytes.Length, length);
         }
         finally { memory.Finish(retainVariables: false); }
         Assert.Equal(0, governor.ReservedBytes);
