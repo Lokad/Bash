@@ -21,6 +21,18 @@ internal static partial class WordExpansion
         && output.Purpose == ExpansionPurpose.Assignment && scope.InDeclarationAssignment
         && FieldSeparators.FromVariables(scope.Variables).IsEmpty;
 
+    private static ParameterFieldJoin SelectAssignmentAtJoin(ParameterValue parameter, ExpandedWordBuilder output,
+        ExpansionQuoteContext quoteContext, bool transformsFields)
+    {
+        var join = parameter.FieldJoin;
+        if (join is not (ParameterFieldJoin.Default or ParameterFieldJoin.IfsOrSpace)
+            || output.Purpose != ExpansionPurpose.Assignment || parameter.Kind != VariableReferenceKind.At
+            || quoteContext == ExpansionQuoteContext.HereDocument)
+            return join;
+        return transformsFields && parameter.RangeSource != null && quoteContext == ExpansionQuoteContext.DoubleQuoted
+            ? ParameterFieldJoin.QuotedAtAssignment : ParameterFieldJoin.IfsOrSpace;
+    }
+
     private static ShellValue QuoteParameterField(ShellValue field, MemoryCapacity memory)
     {
         using var rendered = new ByteMemoryBuilder(0, memory);
@@ -144,12 +156,8 @@ internal static partial class WordExpansion
 
         void EmitValues(IEnumerable<ShellValue> fields)
         {
-            var fieldJoin = parameter.FieldJoin;
-            if (transform == 'k' && UsesDeclarationStarJoin(kind, quoteContext, output, scope))
-                fieldJoin = ParameterFieldJoin.Space;
-            else if (fieldJoin == ParameterFieldJoin.Default && !hereDocument && output.Purpose == ExpansionPurpose.Assignment
-                && kind == VariableReferenceKind.At)
-                fieldJoin = ParameterFieldJoin.IfsOrSpace;
+            var fieldJoin = transform == 'k' && UsesDeclarationStarJoin(kind, quoteContext, output, scope)
+                ? ParameterFieldJoin.Space : SelectAssignmentAtJoin(parameter, output, quoteContext, transformsFields: true);
             if (output.TryAppendSelectedFields(fieldJoin, fields, allowWordSplitting, globQuoted, quoteContext))
                 return;
             if (kind == VariableReferenceKind.Star && parameter.RangeSource != null

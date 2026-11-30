@@ -27,7 +27,7 @@ internal enum HereDocumentJoin
     IfsBetweenProtectedValues,
 }
 
-internal enum ParameterFieldJoin { Default, IfsOrSpace, Space, AssignmentSpace, SpaceWithEmptyIfs }
+internal enum ParameterFieldJoin { Default, IfsOrSpace, Space, AssignmentSpace, SpaceWithEmptyIfs, QuotedAtAssignment }
 
 internal enum AtFieldSource { Other, Array, Positional, Projected }
 
@@ -1041,11 +1041,11 @@ internal sealed class ExpandedWordBuilder
     internal void AppendQuotedTransformedStarFields(IEnumerable<ShellValue> fields)
     {
         var separator = _variables.FirstFieldJoin(FieldSeparators.FromVariables(_variables));
-        if (!TryAppendQuotedStarFields(fields, separator))
+        if (!TryAppendQuotedJoinedFields(fields, separator, quoteEmptyFields: false))
             AppendSeparatedFields(fields, separator, allowWordSplitting: false, globQuoted: true);
     }
 
-    internal bool TryAppendQuotedStarFields(IEnumerable<ShellValue> fields, ShellValue separator)
+    internal bool TryAppendQuotedJoinedFields(IEnumerable<ShellValue> fields, ShellValue separator, bool quoteEmptyFields)
     {
         if (_doubleQuote == DoubleQuoteState.Outside || separator.Bytes.Span is not [CaseQuoteEscape or CaseQuoteNull])
             return false;
@@ -1067,6 +1067,8 @@ internal sealed class ExpandedWordBuilder
             }
             first = false;
             var bytes = field.Bytes.Span;
+            if (bytes.IsEmpty && quoteEmptyFields)
+                Append([CaseQuoteNull]);
             while (!bytes.IsEmpty)
             {
                 _cancellationToken.ThrowIfCancellationRequested();
@@ -1170,8 +1172,10 @@ internal sealed class ExpandedWordBuilder
         if (join == ParameterFieldJoin.SpaceWithEmptyIfs && !ifs.IsEmpty)
             return false;
         var separator = Space;
-        if (join == ParameterFieldJoin.IfsOrSpace && !ifs.IsEmpty)
+        if (join is ParameterFieldJoin.IfsOrSpace or ParameterFieldJoin.QuotedAtAssignment && !ifs.IsEmpty)
             separator = Purpose == ExpansionPurpose.Assignment ? _variables.FirstFieldJoin(ifs) : ifs.First;
+        if (join == ParameterFieldJoin.QuotedAtAssignment && TryAppendQuotedJoinedFields(fields, separator, quoteEmptyFields: true))
+            return true;
         if (quoteContext == ExpansionQuoteContext.HereDocument)
             AppendHereDocumentFields(fields, separator, PartOrigin.Protected, preserveEmptyFields: false);
         else

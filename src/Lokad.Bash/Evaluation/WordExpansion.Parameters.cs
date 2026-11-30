@@ -1350,11 +1350,9 @@ internal static partial class WordExpansion
                     ? ParameterFieldJoin.Space : ParameterFieldJoin.AssignmentSpace;
             else if (projected && transformsValue && UsesDeclarationStarJoin(parameter.Kind, quoteContext, output, scope))
                 fieldJoin = ParameterFieldJoin.Space;
-            else if (fieldJoin == ParameterFieldJoin.Default && output.Purpose == ExpansionPurpose.Assignment
-                && quoteContext != ExpansionQuoteContext.HereDocument
-                && parameter.Kind == VariableReferenceKind.At
-                && (projected || parameter.RangeSource is ParameterSource.Keys && quoteContext == ExpansionQuoteContext.DoubleQuoted))
-                fieldJoin = ParameterFieldJoin.IfsOrSpace;
+            else if (projected || parameter.RangeSource is ParameterSource.Keys && quoteContext == ExpansionQuoteContext.DoubleQuoted)
+                fieldJoin = SelectAssignmentAtJoin(parameter, output, quoteContext,
+                    transformsFields: projected && parsed.Kind == BracedParameterOperatorKind.Transform);
             if (!projected && parsed.Kind == BracedParameterOperatorKind.None && parameter.Kind == VariableReferenceKind.At
                 && fieldJoin != ParameterFieldJoin.Default && quoteContext == ExpansionQuoteContext.DoubleQuoted
                 && output.TryAppendQuotedAtWithControlIfs(fields, quoteContext,
@@ -2302,7 +2300,7 @@ internal static partial class WordExpansion
                             or ExpansionPurpose.IndexedCompoundOperand or ExpansionPurpose.AssociativeCompound))
                     {
                         var starSeparator = scope.Variables.FirstFieldJoin(FieldSeparators.FromVariables(scope.Variables));
-                        if (output.TryAppendQuotedStarFields(fields, starSeparator))
+                        if (output.TryAppendQuotedJoinedFields(fields, starSeparator, quoteEmptyFields: false))
                             return;
                     }
                 }

@@ -844,7 +844,36 @@ public sealed class ParameterOperatorTests
         fields=('' '' abc '')
         printf '<%s>' "${fields[*]@k}"
         """, "<0\u00011\u00012\u0001abc\u00013>")]
-    public async Task Evaluation_QuotedStarTransformsRemoveControlQuoteBytesAtTheConsumer(string script, string expected)
+    [InlineData("""
+        shopt -u promptvars
+        fields=('' '\[\]' '\000' end)
+        IFS=$'\001'
+        prompt="${fields[@]@P}"
+        ordinary="${fields[@]}"
+        printf '<%s>' "$prompt" "$ordinary"
+        """, "<\u007f\u007f\u0001end>< \\[\\] \\000 end>")]
+    [InlineData("""
+        set -- $'a\001b' $'\177' ''
+        IFS=$'\177'
+        escaped="${@@E}"
+        ordinary="$@"
+        printf '<%s>' "$escaped" "$ordinary"
+        """, "<a\u0001b\u007f><a\u0001b \u007f >")]
+    [InlineData("""
+        set -- '' ''
+        IFS=$'\001'
+        result="${@@U}"
+        printf '<%s>' "$result"
+        """, "<\u007f>")]
+    [InlineData("""
+        fields=([1]='' [5]='' [9]='')
+        IFS=$'\001'
+        control="${fields[@]@k}"
+        IFS=$':\001\177'
+        ordinary="${fields[@]@k}"
+        printf '<%s>' "$control" "$ordinary"
+        """, "<1\u007f\u00015\u007f\u00019\u007f><1::5::9:>")]
+    public async Task Evaluation_QuotedAggregateTransformsRemoveControlQuoteBytesAtTheConsumer(string script, string expected)
     {
         foreach (var prepared in new[] { false, true })
         {
