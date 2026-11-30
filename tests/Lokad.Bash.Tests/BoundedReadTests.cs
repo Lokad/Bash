@@ -60,6 +60,33 @@ public sealed class BoundedReadTests
         Assert.Equal(24, governor.PeakBytes);
     }
 
+    [Theory]
+    [InlineData(8, 9L)]
+    [InlineData(16, 24L)]
+    public void RightAlignsOnlyTheActiveRangeAfterRefusedGrowth(int capacity, long peak)
+    {
+        var governor = new MemoryGovernor(24);
+        using var budget = governor.CreateScope();
+        using var output = new ByteMemoryBuilder(8, budget);
+        output.Append("p:tail"u8);
+
+        using (budget.Reserve(1))
+        {
+            Assert.False(output.TryRightAlign(start: 2, minimumCapacity: 9));
+            Assert.Equal(8, output.Capacity);
+            Assert.Equal("p:tail"u8.ToArray(), output.ToMemory().ToArray());
+            Assert.Equal(9, governor.ReservedBytes);
+        }
+
+        Assert.True(output.TryRightAlign(start: 2, minimumCapacity: capacity));
+        Assert.Equal(capacity, output.Length);
+        Assert.Equal("tail"u8.ToArray(), output.ToCompactMemory(capacity - 4, memory: null).ToArray());
+        Assert.Equal(capacity, governor.ReservedBytes);
+        Assert.Equal(peak, governor.PeakBytes);
+        output.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Fact]
     public async Task AlreadyCanceledLineReadSkipsTheHostRequest()
     {

@@ -816,7 +816,7 @@ internal sealed class ExpandedWordBuilder
         var encoded = join.Finish();
         var reusable = GetDiscardedJoin(operand.Start);
         Truncate(operand.Start);
-        if (reusable != null)
+        if (reusable != null && reusable != encoded)
         {
             // The splitter has finished borrowing its input and the discarded part is no longer visible.
             reusable.Truncate(0);
@@ -1846,7 +1846,8 @@ internal sealed class ExpandedWordBuilder
                             FlushExpansion();
                             if (operandJoin is { CanReuseEscapeSeparatedResult: true } stableJoin
                                 && part.Segment.IsStableHereDocumentSelection(CaseQuoteEscape, 0))
-                                stableJoin.AppendStableEscapeSeparatedTail(part.Segment.Bytes);
+                                stableJoin.AppendStableEscapeSeparatedTail(part.Segment,
+                                    partIndex > firstPart || firstPartOffset is null);
                             else
                                 pendingSlice = part.Segment.Memory;
                         }
@@ -2659,17 +2660,34 @@ internal sealed class ExpandedWordBuilder
             return segment;
         }
 
-        public void AppendStableEscapeSeparatedTail(ReadOnlySpan<byte> bytes)
+        public void AppendStableEscapeSeparatedTail(SegmentBuilder tail, bool discardTail)
         {
-            if (bytes[0] == CaseQuoteNull)
+            var skip = 0;
+            if (tail.Bytes[0] == CaseQuoteNull)
             {
                 // The tail's first field merges with the open prefix field.
                 if (HasFieldBytes)
-                    bytes = bytes[1..];
+                    skip = 1;
                 else if (_hasField && _length == 0)
                     CanReuseEscapeSeparatedResult = false;
             }
-            Append(bytes);
+
+            if (!HasFieldBytes)
+                BeginField();
+            var prefix = _segment;
+            // Selection has finished reading both pieces. Only a wholly discarded join is mutable here.
+            if (!discardTail || !tail.TryPrependJoin(prefix == null ? default : prefix.Bytes, skip))
+            {
+                Write(tail.Bytes[skip..]);
+                return;
+            }
+            if (prefix != null)
+            {
+                prefix.Truncate(0);
+                owner._hereDocumentSpare = prefix;
+            }
+            _segment = tail;
+            _length = tail.Length;
         }
 
         public void Append(ReadOnlySpan<byte> bytes)
@@ -2754,6 +2772,7 @@ internal sealed class ExpandedWordBuilder
         private readonly MemoryCapacity _storage;
         private ShellValue _retained;
         private ByteMemoryBuilder? _bytes;
+        private int _byteStart;
         private List<HereDocumentRun>? _hereDocumentRuns;
         private int _hereDocumentOperandSourceEnd = -1;
         private int _hereDocumentOperandEnd = -1;
@@ -2770,10 +2789,10 @@ internal sealed class ExpandedWordBuilder
         public bool IsGlobQuoted { get; }
         public bool IsCasePatternIfsProtected { get; init; }
         public bool IsHereDocumentJoin { get; init; }
-        public int Length => _bytes?.Length ?? _retained.Bytes.Length;
+        public int Length => _bytes is { } bytes ? bytes.Length - _byteStart : _retained.Bytes.Length;
         public bool IsEmpty => Length == 0;
-        public ReadOnlySpan<byte> Bytes => _bytes == null ? _retained.Bytes.Span : _bytes.WrittenSpan;
-        public ReadOnlyMemory<byte> Memory => _bytes?.ToMemory() ?? _retained.Bytes;
+        public ReadOnlySpan<byte> Bytes => _bytes == null ? _retained.Bytes.Span : _bytes.WrittenSpan[_byteStart..];
+        public ReadOnlyMemory<byte> Memory => _bytes == null ? _retained.Bytes : _bytes.ToMemory()[_byteStart..];
         public IReadOnlyList<HereDocumentRun>? HereDocumentRuns => _hereDocumentRuns;
         public bool HasHereDocumentPunctuation => _hereDocumentRuns?.Exists(static run => run.SourceSeparators.HasValue) == true;
         public bool EndsWithHereDocumentOperandSource => _hereDocumentOperandSourceEnd == Length;
@@ -2815,7 +2834,11 @@ internal sealed class ExpandedWordBuilder
             _hereDocumentOperandEnd = -1;
             _stableHereDocumentSelection = null;
             if (_bytes != null)
-                _bytes.Truncate(length);
+            {
+                if (length == 0)
+                    _byteStart = 0;
+                _bytes.Truncate(_byteStart + length);
+            }
             else
                 _retained = ShellValue.FromBytes(_retained.Bytes[..length]);
             if (_hereDocumentRuns is { } runs)
@@ -2860,7 +2883,7 @@ internal sealed class ExpandedWordBuilder
             AppendCopy(NumberFormatting.FormatNumber(value, buffer));
         }
 
-        public ShellValue ToValue() => _bytes == null ? _retained : ShellValue.FromBytes(_bytes.ToCompactMemory(_storage));
+        public ShellValue ToValue() => _bytes == null ? _retained : ShellValue.FromBytes(_bytes.ToCompactMemory(_byteStart, _storage));
 
         public ExpandedSegment ToSegment() => new(ToValue(), IsGlobQuoted)
         {
@@ -2876,17 +2899,37 @@ internal sealed class ExpandedWordBuilder
                 AppendCopy(bytes.Span);
         }
 
+        public bool TryPrependJoin(ReadOnlySpan<byte> prefix, int skip)
+        {
+            if (!IsHereDocumentJoin || _bytes is not { } bytes)
+                return false;
+            var start = _byteStart + skip;
+            var length = bytes.Length - start;
+            if (start < prefix.Length)
+            {
+                var required = (long)length + prefix.Length;
+                if (required >= ByteMemoryBuilder.MaxMemoryBuilderBytes || !bytes.TryRightAlign(start, (int)required))
+                    return false;
+                start = bytes.Length - length;
+            }
+            _byteStart = start - prefix.Length;
+            prefix.CopyTo(bytes.WrittenSpan.Slice(_byteStart, prefix.Length));
+            _stableHereDocumentSelection = null;
+            return true;
+        }
+
         public void AppendCopy(ReadOnlySpan<byte> bytes)
         {
             if (bytes.IsEmpty)
                 return;
-            if (_bytes != null)
+            if (_bytes != null && (_byteStart == 0 || bytes.Length <= _bytes.Capacity - _bytes.Length))
             {
                 _bytes.Append(bytes);
                 return;
             }
 
-            var prefix = _retained.Bytes.Span;
+            // Use only the live range if an append needs new backing after a prepend.
+            var prefix = Bytes;
             if (bytes.Length > int.MaxValue - prefix.Length)
                 throw new ByteMemoryBuilder.LimitExceededException();
             var buffer = new ByteMemoryBuilder(0, _storage);
@@ -2894,6 +2937,7 @@ internal sealed class ExpandedWordBuilder
             prefix.CopyTo(destination);
             bytes.CopyTo(destination[prefix.Length..]);
             _bytes = buffer;
+            _byteStart = 0;
             _retained = ShellValue.Empty;
         }
     }

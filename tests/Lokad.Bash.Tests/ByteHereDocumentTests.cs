@@ -587,6 +587,31 @@ public sealed class ByteHereDocumentTests
     }
 
     [Theory]
+    [BothExecutionModes]
+    public async Task NestedHereDocumentKeepsTheSegmentThatSuppliesItsOutput(bool prepared)
+    {
+        const string source = """
+            set -- $'\177'; a=(left right); IFS=$'\001'
+            cat <<END
+            ${outer:-$*${inner:-${a[@]}}}
+            END
+            """;
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(" l e f t\u007f r i g h t \n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(false, "left right", @"\001", "$@", " L l e f t\u007f r i g h t l e f t\u007f r i g h t R \n|\u0001")]
     [InlineData(true, "left right", @"\001", "$@", " L l e f t\u007f r i g h t l e f t\u007f r i g h t R \n|\u0001")]
     [InlineData(false, @"$'\177'", @"\177", "$*", "L\u007fR\n|\u007f")]

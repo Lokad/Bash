@@ -201,12 +201,15 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
         : new ReadOnlyMemory<byte>(_buffer, 0, _length);
 
     /// <summary>Keeps short values independent of a much larger parser or command buffer.</summary>
-    internal ReadOnlyMemory<byte> ToCompactMemory(MemoryCapacity? memory)
+    internal ReadOnlyMemory<byte> ToCompactMemory(MemoryCapacity? memory) => ToCompactMemory(start: 0, memory);
+
+    internal ReadOnlyMemory<byte> ToCompactMemory(int start, MemoryCapacity? memory)
     {
-        if (_length == 0 || _buffer.Length <= 2L * _length)
-            return ToMemory();
-        memory?.Grow(checked(32L + _length));
-        return _buffer.AsSpan(0, _length).ToArray();
+        var written = ToMemory()[start..];
+        if (written.IsEmpty || _buffer.Length <= 2L * written.Length)
+            return written;
+        memory?.Grow(checked(32L + written.Length));
+        return written.ToArray();
     }
 
     /// <summary>
@@ -228,7 +231,29 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
             throw new LimitExceededException();
 
         var newSize = exactCapacity ? capacity : CapacityForLength(capacity);
+        return TryReplaceBuffer(newSize, WrittenSpan, destinationStart: 0);
+    }
 
+    /// <summary>Moves an exclusively owned range to the end of the backing buffer.</summary>
+    /// <remarks>On success, <see cref="Length"/> is the backing capacity. The caller tracks the active start.
+    /// On allowance refusal, the buffer and length stay intact.</remarks>
+    internal bool TryRightAlign(int start, int minimumCapacity)
+    {
+        var active = WrittenSpan[start..];
+        if (minimumCapacity > _buffer.Length)
+        {
+            var capacity = CapacityForLength(minimumCapacity);
+            if (!TryReplaceBuffer(capacity, active, capacity - active.Length))
+                return false;
+        }
+        else
+            active.CopyTo(_buffer.AsSpan(_buffer.Length - active.Length));
+        _length = _buffer.Length;
+        return true;
+    }
+
+    private bool TryReplaceBuffer(int newSize, ReadOnlySpan<byte> previous, int destinationStart)
+    {
         // Reserve the replacement before allocating: the old array still exists during growth.
         // Prepaid owners conservatively retain earlier arrays until their result batch ends.
         _reservation ??= _memoryBudget?.Reserve(0);
@@ -240,7 +265,7 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
         try
         {
             var replacement = new byte[newSize];
-            _buffer.AsSpan(0, _length).CopyTo(replacement);
+            previous.CopyTo(replacement.AsSpan(destinationStart));
             _buffer = replacement;
         }
         catch { _reservation?.Resize(previousBytes); throw; }
