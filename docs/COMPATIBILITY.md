@@ -1021,7 +1021,7 @@ physical source order across pipeline/list headers and completed through timing,
 negation and compound-command wrappers. Script EOF completes pending bodies
 and warns before the reached unit executes. An unterminated compound command
 still requires its closing syntax. Builtins implement their documented option subsets;
-`set` sets positional parameters and supports `-a`/`+a`, `-e`/`+e`, `-f`/`+f`,
+`set` sets positional parameters and supports `-a`/`+a`, `-e`/`+e`, `-f`/`+f`, `-k`/`+k`,
 `-n`/`+n`, `-t`/`+t`, `-u`/`+u`, `-v`/`+v`, `-x`/`+x`, and `-B`/`+B`,
 with named `-o`/`+o` forms for the same options. With no expanded operands, it lists visible variable
 assignments followed by function definitions. Each group uses byte-name
