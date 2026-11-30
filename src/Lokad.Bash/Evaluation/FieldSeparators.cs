@@ -205,17 +205,26 @@ internal sealed class FieldSeparators
         if (_byteMembership.HasValue || ReferenceEquals(this, Default) || IsEmpty)
             return this;
         cancellationToken.ThrowIfCancellationRequested();
+        var baseline = memory.Workspace.Bytes;
         memory.Charge(256);
-        cancellationToken.ThrowIfCancellationRequested();
-        Span<ulong> bits = stackalloc ulong[4];
-        bits.Clear();
-        foreach (var value in Bytes.Span)
+        try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            bits[value >> 6] |= 1UL << (value & 63);
+            Span<ulong> bits = stackalloc ulong[4];
+            bits.Clear();
+            foreach (var value in Bytes.Span)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                bits[value >> 6] |= 1UL << (value & 63);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            return Publish(variables, _characters, new ByteMembership(bits[0], bits[1], bits[2], bits[3]));
         }
-        cancellationToken.ThrowIfCancellationRequested();
-        return Publish(variables, _characters, new ByteMembership(bits[0], bits[1], bits[2], bits[3]));
+        catch
+        {
+            memory.Workspace.Resize(baseline);
+            throw;
+        }
     }
 
     private FieldSeparators Publish(Variables variables, HashSet<Rune>? characters, ByteMembership? byteMembership)

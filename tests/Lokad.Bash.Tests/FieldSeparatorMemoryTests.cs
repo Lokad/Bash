@@ -166,6 +166,48 @@ public sealed class FieldSeparatorMemoryTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ByteIndexCancellationRestoresWorkspaceBeforeRetry(bool hasScalarIndex)
+    {
+        var variables = Variables.CreateEmpty();
+        Assert.True(variables.TrySetScalar("IFS", ShellValue.FromText("é:")));
+        var original = FieldSeparators.FromVariables(variables);
+        var governor = new MemoryGovernor(4096);
+        var counted = new CountingMemoryBudget(governor);
+        var memory = new EvaluationMemory(counted);
+        using var cancellation = new CancellationTokenSource();
+        try
+        {
+            memory.Charge(32);
+            if (hasScalarIndex)
+                original = original.PrepareCharacters(variables, memory, CancellationToken.None);
+            var before = memory.Workspace.Bytes;
+            counted.AdmissionSucceeded += cancellation.Cancel;
+            try
+            {
+                var error = Assert.ThrowsAny<OperationCanceledException>(() =>
+                    original.PrepareBytes(variables, memory, cancellation.Token));
+                Assert.Equal(cancellation.Token, error.CancellationToken);
+            }
+            finally { counted.AdmissionSucceeded -= cancellation.Cancel; }
+
+            Assert.Equal(before, memory.Workspace.Bytes);
+            Assert.Same(original, variables.CachedFieldSeparators);
+            var prepared = original.PrepareBytes(variables, memory, CancellationToken.None);
+            Assert.Same(prepared, variables.CachedFieldSeparators);
+            Assert.Equal(before + 256, memory.Workspace.Bytes);
+            Assert.True(prepared.Contains((byte)':'));
+            Assert.True(prepared.Contains((byte)0xa9));
+            Assert.False(prepared.Contains((byte)'x'));
+            if (hasScalarIndex)
+                Assert.True(prepared.Contains(new Rune('é')));
+        }
+        finally { memory.Finish(retainVariables: false); }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(65_536)]
     [InlineData(262_144)]
     public void ByteMembershipUsesFixedStorageAndKeepsEveryInputByte(int length)
