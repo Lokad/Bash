@@ -778,6 +778,18 @@ public sealed class PrintfFormattingTests : IDisposable
     }
 
     [Fact]
+    public void EvaluateCommandRejectsCountConversion()
+    {
+        var result = PrintfFormatting.EvaluateCommand(ShellValue.FromText("before%nafter"),
+            [ShellValue.FromText("count")], _resultMemory);
+
+        Assert.Equal("before", Text(result.Output));
+        Assert.Empty(result.Assignments);
+        Assert.Equal("`n': invalid format character", Assert.Single(result.Diagnostics).ToUtf8String());
+        Assert.Equal(1, result.ExitCode);
+    }
+
+    [Fact]
     public void Evaluate_ReturnsPercentNAssignments()
     {
         var result = EvaluateText("%s%n%s", ["a", "count", "bc"], DateTimeOffset.UnixEpoch);

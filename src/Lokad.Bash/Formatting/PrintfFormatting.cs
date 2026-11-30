@@ -14,6 +14,7 @@ namespace Lokad.Bash.Formatting;
 /// </summary>
 public static partial class PrintfFormatting
 {
+    private static readonly Func<PrintfVariableAssignment, ValueTask<bool>> IgnoreCount = static _ => ValueTask.FromResult(true);
     private static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
     private static readonly Encoding Utf8 = new UTF8Encoding(
         encoderShouldEmitUTF8Identifier: false,
@@ -33,7 +34,7 @@ public static partial class PrintfFormatting
     /// </remarks>
     public static ReadOnlyMemory<byte> Format(ShellValue format, IReadOnlyList<ShellValue> arguments, IMemoryBudget memoryBudget) =>
         RunSynchronously(format, arguments, DateTimeOffset.UnixEpoch, allowAssignments: true, memoryBudget,
-            static _ => ValueTask.FromResult(true), reportDiagnostic: null).Output;
+            IgnoreCount, reportDiagnostic: null).Output;
 
     /// <summary>
     /// Formats arguments and returns output, deferred variable assignments, and conversion diagnostics.
@@ -75,17 +76,20 @@ public static partial class PrintfFormatting
     private static PrintfResult EvaluateSynchronously(
         ShellValue format, IReadOnlyList<ShellValue> arguments, DateTimeOffset timestamp, bool allowAssignments, IMemoryBudget memoryBudget)
     {
-        var assignments = new List<PrintfVariableAssignment>();
+        List<PrintfVariableAssignment>? assignments = null;
         var diagnostics = new List<ShellValue>();
         using var resultMemory = new MemoryCapacity(memoryBudget, 0);
-        var result = RunSynchronously(format, arguments, timestamp, allowAssignments, memoryBudget, CaptureCount, CaptureDiagnostic);
+        var result = RunSynchronously(format, arguments, timestamp, allowAssignments, memoryBudget,
+            allowAssignments ? CaptureCount : IgnoreCount, CaptureDiagnostic);
         resultMemory.DetachReservation();
-        return new PrintfResult(result.Output, assignments, diagnostics, result.ExitCode);
+        return new PrintfResult(result.Output, assignments is null ? Array.Empty<PrintfVariableAssignment>() : assignments,
+            diagnostics, result.ExitCode);
 
         ValueTask<bool> CaptureCount(PrintfVariableAssignment assignment)
         {
-            resultMemory.PrepareListCapacity(assignments, 1);
-            assignments.Add(assignment);
+            var records = assignments ??= [];
+            resultMemory.PrepareListCapacity(records, 1);
+            records.Add(assignment);
             return ValueTask.FromResult(true);
         }
 
