@@ -337,6 +337,29 @@ public sealed class HostedFunctionExportTests
         }
     }
 
+    [Theory]
+    [InlineData("for x in a; do\n  { :; } <missing\ndone", "environment: missing: No such file or directory\n")]
+    [InlineData(":\ncase a in a)\n  { :; } <missing ;;\nesac", "environment: line 1: missing: No such file or directory\n")]
+    [InlineData("case a in a)\n  for x in a; do\n    { :; } <missing\n  done ;;\nesac",
+        "environment: line 2: missing: No such file or directory\n")]
+    [InlineData("for ((i=0;i<1;i++)); do\n  :\ndone <missing", "environment: missing: No such file or directory\n")]
+    public async Task ImportedCompoundRedirectionUsesTheReachedExecutionLine(string body, string diagnostic)
+    {
+        var script = "outer() {\n" + body + "\n  g() { :; }\n}\nexport -f outer\n"
+            + "bash -c 'outer; printf \"status=%s\\n\" \"$?\"' label\n";
+        foreach (var prepared in new[] { false, true })
+        {
+            await using var host = new TestHost();
+            var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+            Assert.Equal(0, exitCode);
+            Assert.Equal("status=0\n", host.StandardOutput.TextContent);
+            Assert.Equal(diagnostic, host.StandardError.TextContent);
+            Assert.Equal(0, host.OpenFileCount);
+        }
+    }
+
     [Fact]
     public async Task ImportedLineZeroDistinguishesCommandLookupAndBuiltinUsage()
     {

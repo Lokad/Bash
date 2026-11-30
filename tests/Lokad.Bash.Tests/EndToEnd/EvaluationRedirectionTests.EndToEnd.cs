@@ -36,6 +36,8 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
     [InlineData("(\n :\n) <missing", "line 3: missing: No such file or directory\n")]
     [InlineData("{\n :\n} <<EOF <missing\nbody\nEOF\n", "line 5: missing: No such file or directory\n")]
     [InlineData("f()\n{\n :\n} <missing\nf", "line 2: missing: No such file or directory\n")]
+    [InlineData(":\nfor x in a; do\n { :; } <missing\ndone\n", "line 2: missing: No such file or directory\n")]
+    [InlineData(":\nfor \\\n((i=0;i<1;i++)); do\n :\ndone <missing\n", "line 3: missing: No such file or directory\n")]
     [InlineData("v=$(\n <missing\n)", "line 3: missing: No such file or directory\n")]
     [InlineData("eval '\n : <missing\n '", "line 4: missing: No such file or directory\n")]
     [InlineData("source ./part", "./part: line 2: missing: No such file or directory\n")]

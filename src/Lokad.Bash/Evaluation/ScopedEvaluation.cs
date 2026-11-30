@@ -61,8 +61,9 @@ internal readonly record struct CommandCoordinates(CommandLocations? Locations, 
         {
             FunctionDefinition => location.FunctionBraceLine == 0 ? FunctionBraceBeforeUnit.GetValueOrDefault() : Offset + location.FunctionBraceLine,
             RedirectedCommand { Body: GroupCommand or ForCommand or WhileCommand or UntilCommand or IfCommand or CaseCommand }
-                when CompoundOpenLine.HasValue => CompoundOpenLine,
+                when EnclosingExecutionLine.HasValue || CompoundOpenLine.HasValue => EnclosingExecutionLine ?? CompoundOpenLine,
             _ when location.RedirectionOpenLine != 0 => Offset + location.RedirectionOpenLine,
+            RedirectedCommand { Body: ArithmeticForCommand } => Offset + location.StartLine,
             RedirectedCommand when location.CompoundHereDocumentLine != 0 => Offset + location.CompoundHereDocumentLine,
             RedirectedCommand => Offset + location.EndLine,
             _ => null
