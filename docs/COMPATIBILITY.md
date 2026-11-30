@@ -1151,6 +1151,7 @@ expressions.
 `BASH_XTRACEFD` selects a logical descriptor instead. Invalid selections
 report a diagnostic and keep the previous selection. Unsetting the binding
 closes the selected descriptor and restores default routing.
+The descriptor number accepts leading whitespace and ends at its last digit.
 A command prefix selects its descriptor before writing its own trace
 record. Ordinary arguments expand first. The temporary descriptor is
 visible to later prefix values and the invocation. A capture in a later

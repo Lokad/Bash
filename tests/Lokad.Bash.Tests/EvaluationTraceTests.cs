@@ -326,6 +326,27 @@ public sealed class EvaluationTraceTests
     }
 
     [Theory]
+    [BothExecutionModes("8 ", false)]
+    [BothExecutionModes("8\t", false)]
+    [BothExecutionModes(" 8 ", false)]
+    [BothExecutionModes("8 ", true)]
+    [BothExecutionModes("8\t", true)]
+    [BothExecutionModes(" 8 ", true)]
+    public async Task TraceDescriptorSelectionRequiresTheDecimalToEndAtTheLastByte(bool prepared, string value, bool prefix)
+    {
+        var script = "exec 9>&1 8>&2\nBASH_XTRACEFD=9\nset -x\nBASH_XTRACEFD='" + value + "'"
+            + (prefix ? " " : "\n") + ": reached\n: after\nset +x\n";
+
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("+ BASH_XTRACEFD='" + value + "'\n+ : reached\n+ : after\n+ set +x\n", host.StandardOutput.TextContent);
+        Assert.Equal("line 4: BASH_XTRACEFD: " + value + ": invalid value for trace file descriptor\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [BothExecutionModes]
     public async Task TraceDescriptorPrefixRetiresInALaterCaptureAndAfterTheCall(bool prepared)
     {

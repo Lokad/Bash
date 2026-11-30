@@ -370,7 +370,9 @@ public sealed partial class Evaluation
             return;
         }
 
-        if (Integers.TryParseBuiltinNumber(value.Bytes.Span, _cancellationToken, out var number) && number is >= 0 and <= int.MaxValue)
+        var spelling = value.Bytes.Span;
+        if (Integers.IsDigit(spelling[^1]) && Integers.TryParseBuiltinNumber(spelling, _cancellationToken, out var number)
+            && number is >= 0 and <= int.MaxValue)
         {
             var selected = new LogicalDescriptor((int)number);
             var binding = CaptureDescriptorBindings().Bindings.ResolveBinding(selected);
