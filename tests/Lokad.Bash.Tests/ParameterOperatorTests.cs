@@ -873,7 +873,34 @@ public sealed class ParameterOperatorTests
         ordinary="${fields[@]@k}"
         printf '<%s>' "$control" "$ordinary"
         """, "<1\u007f\u00015\u007f\u00019\u007f><1::5::9:>")]
-    public async Task Evaluation_QuotedAggregateTransformsRemoveControlQuoteBytesAtTheConsumer(string script, string expected)
+    [InlineData("""
+        shopt -u promptvars
+        fields=('' '' '')
+        set -- '' '' ''
+        IFS=$'\001'
+        declare -A bracketed
+        bracketed=([id]="${fields[@]@P}")
+        declare -A alternating=(id "${@@E}")
+        unset IFS
+        printf '<%s>' "${bracketed[id]}" "${alternating[id]}"
+        """, "<\u007f\u007f><\u007f\u007f>")]
+    [InlineData("""
+        set -- 'red blue' '' 'green:gold'
+        IFS=$'\177'
+        declare -A result
+        result=(["L${@}R"]=item)
+        unset IFS
+        printf '<%s>' "${!result[@]}"
+        """, "<Lred blue     green:goldR>")]
+    [InlineData("""
+        shopt -u promptvars
+        fields=('' '' '')
+        IFS=$'\001'
+        declare -A result=([id]="${missing:-L${fields[@]@P}R}")
+        unset IFS
+        printf '<%s>' "${result[id]}"
+        """, "<  L\u007f\u007f  R>")]
+    public async Task Evaluation_QuotedAggregatesRemoveControlQuoteBytesAtTheConsumer(string script, string expected)
     {
         foreach (var prepared in new[] { false, true })
         {

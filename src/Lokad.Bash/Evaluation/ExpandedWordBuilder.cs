@@ -197,7 +197,10 @@ internal sealed class ExpandedWordBuilder
     internal AssignmentContext? AssociativeInitializer { get; init; }
     internal bool IsUnbracedQuotedAt { get; init; }
     private bool IsIndexedCompound => Purpose is ExpansionPurpose.IndexedCompound or ExpansionPurpose.IndexedCompoundOperand;
-    private bool UsesControlQuotedFields => Purpose == ExpansionPurpose.Normal && !IsUnbracedQuotedAt
+    // Associative initializers select quoted fields before joining them with spaces.
+    private bool SplitsControlQuotedFields => Purpose == ExpansionPurpose.Normal && !IsUnbracedQuotedAt
+        || AssociativeInitializer.HasValue;
+    private bool UsesControlQuotedFields => SplitsControlQuotedFields
         || IsIndexedCompound && !InheritsDoubleQuotes;
     private bool LeavesCasePatternUnsplit => _casePatternStartsWithEmptyIfs && CaseOperand == CasePatternOperand.None;
     internal bool PreservesCasePatternQuotedNulls => LeavesCasePatternUnsplit || CaseOperand == CasePatternOperand.PreserveQuotedNulls;
@@ -691,7 +694,7 @@ internal sealed class ExpandedWordBuilder
         }
         _hasUnquotedAggregateSlice |= quoteContext == ExpansionQuoteContext.Unquoted && operand?._hasUnquotedAggregateSlice == true;
 
-        var encodedQuotedOperand = Purpose == ExpansionPurpose.Normal && quoteContext == ExpansionQuoteContext.DoubleQuoted
+        var encodedQuotedOperand = SplitsControlQuotedFields && quoteContext == ExpansionQuoteContext.DoubleQuoted
             && operand is { InheritsDoubleQuotes: true, _hasControlQuotedAggregate: true };
         var encodedIndexedOperand = IsIndexedCompound && quoteContext == ExpansionQuoteContext.Unquoted
             && (operand?._indexedSelection == IndexedOperandSelection.Encoded || operand?._hasControlQuotedAggregate == true);
@@ -1293,7 +1296,7 @@ internal sealed class ExpandedWordBuilder
         var splitCasePattern = selection is CaseFieldSelection.All or CaseFieldSelection.First;
         var assembleCasePattern = selection != CaseFieldSelection.None;
         var maySplitQuotedAggregate = quotedGroup ? UsesControlQuotedFields && _doubleQuoteHasAggregate
-            : Purpose == ExpansionPurpose.Normal && !IsUnbracedQuotedAt && _hasNormalQuotedAggregate;
+            : SplitsControlQuotedFields && _hasNormalQuotedAggregate;
         var splitIndexedOperand = !quotedGroup && (_indexedSelection == IndexedOperandSelection.Encoded
             || IsIndexedCompound && IsParameterOperand && _hasControlQuotedAggregate);
         var quotedSliceWithAggregate = _hasUnquotedAggregate && _hasQuotedScalarSlice

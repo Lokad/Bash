@@ -882,6 +882,9 @@ Explicit array elements select their bounds from the stored bytes. The
 reached IFS controls encoding of the selected bytes, and quote removal acts
 on the assembled value. In declarations, eligible runs from quoted values
 and neighboring parameter expansions can then lose another quote pair.
+With SOH or DEL in IFS, direct quoted `@` in initializer keys and values uses the
+same field selection as a command argument. The initializer joins those fields
+with spaces under the GNU Bash 5.2.21 profile.
 
 Shell bracket expressions recognize `alnum`, `alpha`, `ascii`, `blank`, `cntrl`,
 `digit`, `graph`, `lower`, `print`, `punct`, `space`, `upper`, `word` and `xdigit`.
