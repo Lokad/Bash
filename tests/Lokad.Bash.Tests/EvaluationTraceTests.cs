@@ -403,6 +403,103 @@ public sealed class EvaluationTraceTests
     }
 
     [Theory]
+    [BothExecutionModes("unset BASH_XTRACEFD", 2, "6", "open")]
+    [BothExecutionModes("unset alias", 1, "6", "open")]
+    [BothExecutionModes("unset BASH_XTRACEFD BASH_XTRACEFD", 2, "unset", "closed")]
+    public async Task UnsetReportsTheExposedTraceBindingBeforeTheNextOperandOrCommand(
+        bool prepared, string unset, int diagnostics, string binding, string descriptor)
+    {
+        var script = """
+            exec 9>&1 8>&2
+            BASH_XTRACEFD=9
+            BASH_XTRACEFD=6
+            declare -n alias=BASH_XTRACEFD
+            g() {
+              unset token
+              action
+              : inside
+            }
+            f() { g; }
+            set -x
+            token=temporary BASH_XTRACEFD=8 f
+            : after
+            set +x
+            printf '<%s>' "${BASH_XTRACEFD-unset}"
+            if { : >&8; } 2>/dev/null; then printf open; else printf closed; fi
+            """.Replace("action", unset, StringComparison.Ordinal);
+
+        const string warning = "BASH_XTRACEFD: 6: invalid value for trace file descriptor\n";
+        var restoredWarning = "main: line 7: " + warning;
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("+ token=temporary\n<" + binding + ">" + descriptor, host.StandardOutput.TextContent);
+        Assert.Equal("line 3: " + warning + "+ BASH_XTRACEFD=8\n+ f\n+ g\n+ unset token\n+ " + unset + "\n"
+            + restoredWarning + (diagnostics == 2 ? restoredWarning : "") + "+ : inside\n+ : after\n+ set +x\n",
+            host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [BothExecutionModes]
+    public async Task UnsetWritesBothTraceSelectionDiagnosticsToTheNamedFunctionsRedirect(bool prepared)
+    {
+        const string script = """
+            exec 9>&1 8>&2
+            BASH_XTRACEFD=9
+            BASH_XTRACEFD=6
+            source ./body
+            set -x
+            BASH_XTRACEFD=8 f
+            : after
+            set +x
+            """;
+        const string body = "f() {\n  unset BASH_XTRACEFD 2>diagnostics\n  : inside\n}\n";
+        const string warning = "BASH_XTRACEFD: 6: invalid value for trace file descriptor\n";
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+        host.AddFile("/body", body);
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Empty(host.StandardOutput.Content.ToArray());
+        Assert.Equal("line 3: " + warning + "+ BASH_XTRACEFD=8\n+ f\n+ unset BASH_XTRACEFD\n+ : inside\n+ : after\n+ set +x\n",
+            host.StandardError.TextContent);
+        Assert.Equal("./body: line 2: " + warning + "./body: line 2: " + warning, host.ReadFile("/diagnostics"));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [BothExecutionModes(":", 0, "BASH_XTRACEFD: 6: invalid value for trace file descriptor")]
+    [BothExecutionModes("readonly BASH_XTRACEFD", 1, "unset: BASH_XTRACEFD: cannot unset: readonly variable")]
+    public async Task UnsetNamerefOnlyChecksTheScalarTraceBindingWithoutRemovingIt(
+        bool prepared, string setup, int status, string diagnostic)
+    {
+        var script = """
+            exec 9>&1
+            BASH_XTRACEFD=9
+            BASH_XTRACEFD=6
+            setup
+            set -x
+            unset -n BASH_XTRACEFD
+            status=$?
+            : after
+            set +x
+            printf '<%s:%s>' "$status" "$BASH_XTRACEFD"
+            """.Replace("setup", setup, StringComparison.Ordinal);
+
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal($"+ unset -n BASH_XTRACEFD\n+ status={status}\n+ : after\n+ set +x\n<{status}:6>",
+            host.StandardOutput.TextContent);
+        Assert.Equal("line 3: BASH_XTRACEFD: 6: invalid value for trace file descriptor\nline 6: " + diagnostic + "\n",
+            host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task TraceRecordsReachedStructuredOperandsInOrder(bool prepared)

@@ -1620,10 +1620,10 @@ public sealed partial class Evaluation : IFileTester
 
         var commandVars = scope.Variables;
         var commandAssignmentsSuccessful = true;
-        var prefixNames = assignments.Count == 0 ? null : new HashSet<BindingName>();
+        var prefixNames = assignments.Count == 0 ? null : new Variables.PreparedPrefixNames();
         using var prefixCollections = prefixNames == null ? null : new MemoryCapacity(Memory.Budget, 0);
         await using var tracePrefix = prefixNames == null ? default : new TraceDescriptorPrefix(
-            this, scope.Variables, prefixNames, GetCommandDiagnosticPrefix(scope));
+            this, scope.Variables, prefixNames, GetTraceDescriptorDiagnosticPrefix(scope));
         var mayDeferPrefixPromotion = prefixNames != null && scope.Context.FunctionContext == null
             && declaration is { Options.PromotesTemporaryBindings: true };
         List<BindingName>? declarationPrefixOrder = mayDeferPrefixPromotion && assignments.Count > 1 ? [] : null;
@@ -2486,7 +2486,7 @@ public sealed partial class Evaluation : IFileTester
                 commandVars.UpdateBindingAttributes(name, BindingAttributes.None, BindingAttributes.Integer | BindingAttributes.Case);
                 commandVars.SetExported(name, true);
                 if (name == global::Lokad.Bash.Evaluation.Variables.TraceDescriptorName)
-                    await RefreshTraceDescriptorAsync(commandVars, GetCommandDiagnosticPrefix(scope)).ConfigureAwait(false);
+                    await RefreshTraceDescriptorAsync(commandVars, GetTraceDescriptorDiagnosticPrefix(scope)).ConfigureAwait(false);
                 if (Tracing)
                 {
                     await TraceAssignmentAsync(assignment.Target.Bytes, assignment.Operator, traceValue, assignmentScope).ConfigureAwait(false);

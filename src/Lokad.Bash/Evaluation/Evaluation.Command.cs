@@ -82,7 +82,7 @@ public sealed partial class Evaluation
                 var refreshTrace = captureEnvironment.Names.Contains(global::Lokad.Bash.Evaluation.Variables.TraceDescriptorName);
                 captureEnvironment.Bindings.Dispose();
                 if (refreshTrace)
-                    await RefreshTraceDescriptorAsync(scope.Variables, GetCommandDiagnosticPrefix(scope)).ConfigureAwait(false);
+                    await RefreshTraceDescriptorAsync(scope.Variables, GetTraceDescriptorDiagnosticPrefix(scope)).ConfigureAwait(false);
             }
             await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
             if (!skipExecution && _state.PendingTraceDescriptor.HasValue)

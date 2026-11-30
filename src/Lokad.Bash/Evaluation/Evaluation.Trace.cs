@@ -11,6 +11,7 @@ public sealed partial class Evaluation
 {
     private static readonly BindingName TracePrefixName = "PS4";
     private static readonly ShellValue DefaultTracePrefix = ShellValue.FromText("+ ");
+    private static readonly ShellValue AnonymousTraceFunctionSource = ShellValue.FromText("main");
     private const uint NonEmptyTraceOperator = (uint)'-' | ((uint)'n' << 8);
 
     internal bool Tracing => _state.HasOption(ShellOption.Xtrace);
@@ -318,9 +319,10 @@ public sealed partial class Evaluation
     }
 
     private readonly struct TraceDescriptorPrefix(
-        Evaluation evaluator, Variables caller, IReadOnlySet<BindingName> names, SyntaxDiagnosticPrefix diagnostic)
+        Evaluation evaluator, Variables caller, Variables.PreparedPrefixNames names, SyntaxDiagnosticPrefix diagnostic)
     {
-        public ConfiguredValueTaskAwaitable DisposeAsync() => (names?.Contains(global::Lokad.Bash.Evaluation.Variables.TraceDescriptorName) == true
+        public ConfiguredValueTaskAwaitable DisposeAsync() => (names is { TraceDescriptorExposed: false }
+            && names.Contains(global::Lokad.Bash.Evaluation.Variables.TraceDescriptorName)
             && !evaluator._cancellationToken.IsCancellationRequested
                 ? new ValueTask(evaluator.RefreshTraceDescriptorAsync(caller, diagnostic))
                 : ValueTask.CompletedTask).ConfigureAwait(false);
@@ -331,7 +333,16 @@ public sealed partial class Evaluation
         if (_state.PendingTraceDescriptor is not { } value)
             return Task.CompletedTask;
         _state.PendingTraceDescriptor = null;
-        return SelectTraceDescriptorAsync(value, GetCommandDiagnosticPrefix(scope));
+        return SelectTraceDescriptorAsync(value, GetTraceDescriptorDiagnosticPrefix(scope));
+    }
+
+    private static SyntaxDiagnosticPrefix GetTraceDescriptorDiagnosticPrefix(ScopedEvaluation scope)
+    {
+        var context = scope.Context;
+        if (!context.DiagnosticName.HasValue && context.FunctionContext != null)
+            return new SyntaxDiagnosticPrefix(AnonymousTraceFunctionSource, SyntaxDiagnosticOrigin.ScriptLine,
+                context.Coordinates.Locations == null ? null : context.Coordinates.Line);
+        return GetCommandDiagnosticPrefix(scope);
     }
 
     private Task RefreshTraceDescriptorAsync(Variables variables, SyntaxDiagnosticPrefix diagnostic)

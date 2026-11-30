@@ -9,6 +9,12 @@ namespace Lokad.Bash.Evaluation;
 
 public sealed partial class Variables
 {
+    /// <summary>Shares early trace retirement with the command that staged the prefix.</summary>
+    internal sealed class PreparedPrefixNames : HashSet<BindingName>
+    {
+        internal bool TraceDescriptorExposed { get; set; }
+    }
+
     private CommandSource? _commandSource;
     private bool _isolatedRedirections;
     internal bool BorrowsBindings => _commandSource != null;

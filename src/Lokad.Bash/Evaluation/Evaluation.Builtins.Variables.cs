@@ -25,6 +25,7 @@ public sealed partial class Evaluation
         var functions = false;
         var variables = false;
         var namerefs = false;
+        var traceDescriptorName = global::Lokad.Bash.Evaluation.Variables.TraceDescriptorName;
         var options = new ShortOptionCursor(words);
         while (options.TryReadFlag(out var flag))
         {
@@ -107,6 +108,16 @@ public sealed partial class Evaluation
             if (namerefs && !commandVars.HasNamerefAttribute(name) && !commandVars.IsShellOptionBinding(name))
             {
                 commandVars.ReselectGetoptsIndex(name);
+                if (name == traceDescriptorName)
+                {
+                    if (commandVars.IsReadonlyBinding(name))
+                    {
+                        exitCode = 1;
+                        await ReportReadonlyUnsetAsync(nameValue, function: false, context).ConfigureAwait(false);
+                    }
+                    else
+                        await RefreshTraceDescriptorAsync(commandVars, GetTraceDescriptorDiagnosticPrefix(scope)).ConfigureAwait(false);
+                }
                 continue;
             }
             var unsetFlags = namerefs ? UnsetFlags.NamerefOnly : UnsetFlags.None;
@@ -173,10 +184,8 @@ public sealed partial class Evaluation
             if (unsetName != removedName)
                 commandVars.ReselectGetoptsIndex(unsetName);
 
-            if (!commandBinding)
+            if (!commandBinding && !ExposeUnsetPrefix(removedName))
             {
-                if (ExposeUnsetPrefix(removedName))
-                    continue;
                 if (keepLocalDeclaration)
                     commandVars.DeclareUnassigned(removedName);
                 // A declared prefix keeps its current export flag, including an earlier +x/export -n.
@@ -184,6 +193,12 @@ public sealed partial class Evaluation
                 context.FunctionContext?.Locals.RecordUnset(removedName);
                 HideSavedPrefixExport(removedName);
             }
+
+            // The target's unbind hook and the authored-name check run before the next operand.
+            if (removedName == traceDescriptorName)
+                await ApplyTraceDescriptorAsync(scope).ConfigureAwait(false);
+            if (nameValue == traceDescriptorName.ToValue())
+                await RefreshTraceDescriptorAsync(commandVars, GetTraceDescriptorDiagnosticPrefix(scope)).ConfigureAwait(false);
         }
 
         return await FinalizeResultAsync(EvaluationResult.FromExitCode(exitCode), negated);

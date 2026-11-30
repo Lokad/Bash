@@ -494,6 +494,7 @@ public sealed partial class Variables
         private static readonly HashSet<BindingName> EmptyPrefixes = [];
 
         private readonly Variables _owner;
+        private readonly PreparedPrefixNames? _preparedPrefixes;
         private HashSet<BindingName> _prefixes;
         private bool _ownsPrefixNames;
         private readonly Variables _saved;
@@ -522,6 +523,7 @@ public sealed partial class Variables
             cancellationToken.ThrowIfCancellationRequested();
 
             _owner = owner;
+            _preparedPrefixes = prefixes as PreparedPrefixNames;
             _prefixes = prefixes;
             _saved = new Variables();
             _retained = new Variables();
@@ -667,6 +669,8 @@ public sealed partial class Variables
                 _saved.ClearBinding(name);
             }
             _owner.RefreshShellBinding(name);
+            if (name == TraceDescriptorName && _preparedPrefixes is { } prepared)
+                prepared.TraceDescriptorExposed = true;
             if (_ownsPrefixNames)
                 _prefixes.Remove(name);
             else

@@ -1158,6 +1158,10 @@ prefix value inherits the setting through its first simple command.
 When a temporary binding ends, the trace route follows the restored
 binding. Restoring an empty or absent binding clears the selection and
 closes that logical descriptor, preserving other aliases.
+When `unset` exposes a caller's trace binding, descriptor diagnostics run
+before the next operand and use the active stderr redirection. Unsetting
+the trace name itself also checks the newly visible value. A nameref to
+that name removes the target and checks its exposed binding once.
 `PS4` defaults to `+ `. The default `promptvars` option enables parameter,
 arithmetic, and command expansion once per record, including when stderr is
 closed. `shopt -u promptvars` leaves decoded prompt bytes literal. Hosted
