@@ -468,7 +468,7 @@ public sealed class ArithmeticOperandTests
         var script = Parser.Parse($"for (({Init};{Condition};{Update})); do :; done");
         var loop = Assert.IsType<ArithmeticForCommand>(Assert.Single(script.Commands));
 
-        loop.Split(out var init, out var condition, out var update);
+        var (init, condition, update) = loop.GetClauseSpellings();
 
         Assert.Equal(Init, init.ToUtf8String());
         Assert.Equal(Condition, condition.ToUtf8String());

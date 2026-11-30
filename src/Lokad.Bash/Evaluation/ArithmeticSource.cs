@@ -80,26 +80,37 @@ internal sealed class ArithmeticSource
 /// <summary>Immutable loop clauses, split once with the same quote/substitution boundary rules.</summary>
 internal sealed class ArithmeticForSyntax
 {
+    private readonly int _firstSeparator;
+    private readonly int _secondSeparator;
+
     public ShellSource Source { get; }
     public ArithmeticSource Initialization { get; }
     public ArithmeticSource Condition { get; }
     public ArithmeticSource Update { get; }
 
     public ArithmeticForSyntax(ShellSource source)
-        : this(source, Split(source, ShellSourceCursor.FindArithmeticForSeparators(source), false), null)
+        : this(source, ShellSourceCursor.FindArithmeticForSeparators(source), null)
     {
     }
 
-    private ArithmeticForSyntax(ShellSource source,
-        (ShellSource Initialization, ShellSource Condition, ShellSource Update) clauses, ShellScanContext? context)
+    private ArithmeticForSyntax(ShellSource source, ArithmeticForSeparators separators, ShellScanContext? context)
     {
         Source = source;
-        Initialization = Prepare(clauses.Initialization);
-        Condition = Prepare(clauses.Condition);
-        Update = Prepare(clauses.Update);
+        _firstSeparator = separators.First ?? -1;
+        _secondSeparator = separators.Second ?? -1;
+        var (initialization, condition, update) = GetClauseSources();
+        Initialization = Prepare(initialization, preserveLineOnly: false);
+        // A parsed condition containing only blanks and LF evaluates as an explicit zero.
+        Condition = Prepare(condition, preserveLineOnly: context != null);
+        Update = Prepare(update, preserveLineOnly: false);
 
-        ArithmeticSource Prepare(ShellSource operand) => context == null ? new ArithmeticSource(operand)
-            : ArithmeticSource.FromScannedOperand(operand, context);
+        ArithmeticSource Prepare(ShellSource clause, bool preserveLineOnly)
+        {
+            var operand = TrimLeadingBlanks(clause);
+            if (operand.AsSpan().TrimEnd(" \t\n"u8).IsEmpty)
+                operand = preserveLineOnly && !operand.IsEmpty ? clause : ShellSource.Empty;
+            return context == null ? new ArithmeticSource(operand) : ArithmeticSource.FromScannedOperand(operand, context);
+        }
     }
 
     internal static bool TryParse(ShellSource source, ArithmeticForSeparators separators, ShellScanContext context,
@@ -112,31 +123,29 @@ internal sealed class ArithmeticForSyntax
             syntax = null;
             return false;
         }
-        syntax = new ArithmeticForSyntax(source, Split(source, separators, true), context);
+        syntax = new ArithmeticForSyntax(source, separators, context);
         return true;
     }
 
-    private static (ShellSource Initialization, ShellSource Condition, ShellSource Update) Split(
-        ShellSource expression, ArithmeticForSeparators separators, bool preserveLineOnlyCondition)
+    /// <summary>Retains emitted LF and trailing blanks, including in omitted clauses.</summary>
+    internal (ShellSource Initialization, ShellSource Condition, ShellSource Update) GetClauseSpellings()
     {
-        if (separators.First is not int firstSeparator)
-            return (PrepareClause(expression, preserveLineOnly: false), ShellSource.Empty, ShellSource.Empty);
-
-        var init = PrepareClause(expression.Slice(0, firstSeparator), preserveLineOnly: false);
-        var conditionEnd = separators.Second ?? expression.Length;
-        var conditionSource = expression.Slice(firstSeparator + 1, conditionEnd - firstSeparator - 1);
-        var condition = PrepareClause(conditionSource, preserveLineOnlyCondition);
-        var update = separators.Second is int secondSeparator
-            ? PrepareClause(expression.Slice(secondSeparator + 1), preserveLineOnly: false) : ShellSource.Empty;
-        return (init, condition, update);
-
-        static ShellSource PrepareClause(ShellSource clause, bool preserveLineOnly)
-        {
-            var text = clause.AsSpan().TrimStart(" \t"u8);
-            // A condition containing only blanks and LF still evaluates as an explicit zero.
-            if (text.TrimEnd(" \t\n"u8).IsEmpty)
-                return preserveLineOnly && !text.IsEmpty ? clause : ShellSource.Empty;
-            return clause.Slice(clause.Length - text.Length);
-        }
+        var (initialization, condition, update) = GetClauseSources();
+        return (TrimLeadingBlanks(initialization), TrimLeadingBlanks(condition), TrimLeadingBlanks(update));
     }
+
+    private (ShellSource Initialization, ShellSource Condition, ShellSource Update) GetClauseSources()
+    {
+        if (_firstSeparator < 0)
+            return (Source, ShellSource.Empty, ShellSource.Empty);
+
+        var initialization = Source.Slice(0, _firstSeparator);
+        var conditionEnd = _secondSeparator < 0 ? Source.Length : _secondSeparator;
+        var condition = Source.Slice(_firstSeparator + 1, conditionEnd - _firstSeparator - 1);
+        var update = _secondSeparator < 0 ? ShellSource.Empty : Source.Slice(_secondSeparator + 1);
+        return (initialization, condition, update);
+    }
+
+    private static ShellSource TrimLeadingBlanks(ShellSource clause) =>
+        clause.Slice(clause.Length - clause.AsSpan().TrimStart(" \t"u8).Length);
 }

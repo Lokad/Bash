@@ -2204,6 +2204,9 @@ lookahead. An initial assignment or redirection uses the line where that first
 element ends. Conditional commands use the root predicate's completion line
 for both operand evaluation and trailing redirections. Arithmetic commands use
 the line reached at their closing delimiter, including for trailing redirections.
+An arithmetic `for` uses the opening `((` line for its clauses and trailing
+redirections. Its rendered header keeps clause line feeds and trailing blanks,
+including line feeds in an omitted initialization or update.
 Rendered word-capture diagnostics and array-reader callbacks use
 the same command coordinate. Functions defined in a script retain their defining
 source coordinates. Sourced files and EXIT action source start at line 1, and

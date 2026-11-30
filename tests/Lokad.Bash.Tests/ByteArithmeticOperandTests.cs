@@ -72,11 +72,11 @@ public sealed class ByteArithmeticOperandTests
         var command = Assert.IsType<ArithmeticForCommand>(
             Assert.Single(Parser.Parse(BuildSource("for ((i=0; \r0; ", " )); do :; done")).Commands));
 
-        command.Split(out var init, out var condition, out var update);
+        var (init, condition, update) = command.GetClauseSpellings();
 
         Assert.Equal("i=0"u8.ToArray(), init.Bytes.ToArray());
         Assert.Equal("\r0"u8.ToArray(), condition.Bytes.ToArray());
-        Assert.Equal(new byte[] { 0xff }, update.Bytes.ToArray());
+        Assert.Equal(new byte[] { 0xff, (byte)' ' }, update.Bytes.ToArray());
     }
 
     private static ReadOnlyMemory<byte> BuildSource(string prefix, string suffix)

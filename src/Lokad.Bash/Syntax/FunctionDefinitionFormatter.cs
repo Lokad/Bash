@@ -725,7 +725,7 @@ internal static class FunctionDefinitionFormatter
                             if (!AppendForHeader(loop, emptyListSpace: true, ref hasDecodedNulCapture)) return false;
                             break;
                         case ArithmeticForCommand loop:
-                            loop.Split(out var init, out var loopCondition, out var update);
+                            var (init, loopCondition, update) = loop.GetClauseSpellings();
                             Push(new Step.Text("for (("), new Step.Source(init), new Step.Text("; "),
                                 new Step.Source(loopCondition), new Step.Text("; "), new Step.Source(update), new Step.Text("))"),
                                 new Step.Line(indent, Terminate: false), new Step.Text("do"), new Step.Layout(indent + 4),

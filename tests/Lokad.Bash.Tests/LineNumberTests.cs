@@ -33,6 +33,47 @@ public sealed class LineNumberTests
     public Task ConditionalLineFollowsDecodedAndCompactReaders(string script, string expected) =>
         CheckBothEntryPointsAsync(script, expected);
 
+    private const string ContinuedArithmeticLoop =
+        "for \\\n ((i=0,init=LINENO; test=LINENO,i<1; step=LINENO,i++)); do\n printf 'body=%s\\n' \"$LINENO\"\ndone";
+    private const string ObserveArithmeticLoop =
+        "printf 'status=%s after=%s target=%s clauses=%s:%s:%s\\n' \"$?\" \"$LINENO\" \"$file\" \"$init\" \"$test\" \"$step\"\n";
+
+    [Fact]
+    public Task ContinuedArithmeticLoopRunsItsClausesAtTheHeaderOpening() =>
+        CheckBothEntryPointsAsync(":\n" + ContinuedArithmeticLoop + "\n" + ObserveArithmeticLoop,
+            "body=4\nstatus=0 after=6 target= clauses=3:3:3\n");
+
+    [Fact]
+    public Task ContinuedArithmeticLoopExpandsItsRedirectionAtTheHeaderOpening() =>
+        CheckBothEntryPointsAsync(":\n" + ContinuedArithmeticLoop + " 2>\"${file:=$LINENO}\"\n" + ObserveArithmeticLoop,
+            "body=4\nstatus=0 after=6 target=3 clauses=3:3:3\n", check: host => Assert.Equal("", host.ReadFile("/3")));
+
+    [Fact]
+    public Task ContinuedArithmeticLoopInARetainedFunctionKeepsTheHeaderLine() =>
+        CheckBothEntryPointsAsync("fn(){\n" + ContinuedArithmeticLoop + "\n}\nfn\n" + ObserveArithmeticLoop,
+            "body=4\nstatus=0 after=8 target= clauses=3:3:3\n");
+
+    [Theory]
+    [InlineData("i=0; \n\ti<1;i++", "body=8\nafter=10\n")]
+    [InlineData("i=0; i<1;\n\t", "body=8\nafter=10\n")]
+    [InlineData("i=0; \n\t; i++", "after=10\n")]
+    [InlineData("\\\ni=0; i<1; i++", "body=7\nafter=9\n")]
+    public Task CapturedArithmeticLoopRendersClauseLineFeeds(string header, string expected) =>
+        CheckBothEntryPointsAsync("got=$(\nfor ((" + header + ")); do printf 'body=%s\\n' \"$LINENO\"; break; done\n"
+            + "printf 'after=%s\\n' \"$LINENO\"\n)\nprintf '%s\\n' \"$got\"\n", expected);
+
+    [Fact]
+    public Task ImportedArithmeticLoopKeepsItsRedirectionAndRenderedBodyLines() =>
+        CheckBothEntryPointsAsync("fn(){\nfor ((\ni=0,init=LINENO; test=LINENO,i<1; step=LINENO,i++)); do\n"
+            + "printf 'body=%s\\n' \"$LINENO\"\ndone 2>\"${file:=$LINENO}\"\n" + ObserveArithmeticLoop
+            + "}\nexport -f fn\nbash -c fn label\n", "body=3\nstatus=0 after=5 target=0 clauses=0:0:0\n",
+            check: host => Assert.Equal("", host.ReadFile("/0")));
+
+    [Fact]
+    public Task DisplayedArithmeticLoopKeepsTrailingBlanksAndLeadingLineFeeds() =>
+        CheckBothEntryPointsAsync("f(){\nfor (( \n\ti=0 \t; \ti<1 \t; \ti++ \t)); do :; done\n}\ndeclare -f f\n",
+            "f () \n{ \n    for ((\n\ti=0 \t; i<1 \t; i++ \t))\n    do\n        :;\n    done\n}\n");
+
     [Theory]
     [InlineData("export LINENO=27\n: |\n:\n", "LINENO=3\n")]
     [InlineData("export LINENO=27\n{\n:\n} |\n:\n", "LINENO=6\n")]

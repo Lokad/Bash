@@ -29,12 +29,6 @@ public sealed record ArithmeticForCommand : ICommand
         && Equals(Body, other.Body);
     public override int GetHashCode() => HashCode.Combine(Expression.Bytes, Body);
 
-    internal void Split(out ShellSource init, out ShellSource condition, out ShellSource update)
-    {
-        init = Initialization.Source.TrimBlanks();
-        condition = Condition.Source.TrimBlanks();
-        if (condition.IsEmpty)
-            condition = Condition.Source;
-        update = Update.Source.TrimBlanks();
-    }
+    internal (ShellSource Initialization, ShellSource Condition, ShellSource Update) GetClauseSpellings() =>
+        _syntax.GetClauseSpellings();
 }
