@@ -54,7 +54,7 @@ internal static class ManagedMemory
             runtime = RuntimeInformation.FrameworkDescription, os = RuntimeInformation.OSDescription,
             architecture = RuntimeInformation.ProcessArchitecture.ToString(),
             catalogSha256 = catalog.Sha256,
-            harnessSha256 = Blob.Hash(File.ReadAllBytes(typeof(ManagedMemory).Assembly.Location)),
+            harnessSha256 = Blob.HashFile(typeof(ManagedMemory).Assembly.Location),
             output, probe, failure,
             allocationScope = "GC.GetTotalAllocatedBytes(precise: true) across all child managed threads during awaited execution and evaluation cleanup. Source/input/host setup, prepared parsing/evaluator construction, result serialization and final host disposal are excluded. Public invocation includes its own parsing/evaluator construction. Cold single invocation; no steady-state claim.",
             memoryScope = "Estimated peak cooperative live admission includes child source/input/host/evaluation owners. Separate from allocation bytes and process RSS. Parent wrapper allocations are not observed."

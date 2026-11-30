@@ -103,12 +103,12 @@ internal sealed class ProbeInvocation
         using (var deps = JsonDocument.Parse(dependencies))
             if (deps.RootElement.GetProperty("libraries").EnumerateObject().Any(library => library.Name.StartsWith("BenchmarkDotNet", StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidDataException("The minimal process probe must not depend on BenchmarkDotNet.");
-        var interpreter = Blob.Hash(File.ReadAllBytes(Path.Combine(directory, "Lokad.Bash.dll")));
-        if (interpreter != Blob.Hash(File.ReadAllBytes(typeof(BashScript).Assembly.Location)))
+        var interpreter = Blob.HashFile(Path.Combine(directory, "Lokad.Bash.dll"));
+        if (interpreter != Blob.HashFile(typeof(BashScript).Assembly.Location))
             throw new InvalidDataException("Probe and driver load different interpreter assemblies.");
-        return new(Blob.Hash(File.ReadAllBytes(executable)),
-            Blob.Hash(File.ReadAllBytes(Path.Combine(directory, "Lokad.Bash.Probe.dll"))),
-            Blob.Hash(File.ReadAllBytes(Path.Combine(directory, "Lokad.Bash.Probe.runtimeconfig.json"))),
+        return new(Blob.HashFile(executable),
+            Blob.HashFile(Path.Combine(directory, "Lokad.Bash.Probe.dll")),
+            Blob.HashFile(Path.Combine(directory, "Lokad.Bash.Probe.runtimeconfig.json")),
             Blob.Hash(dependencies), interpreter);
     }
 }

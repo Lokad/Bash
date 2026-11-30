@@ -70,7 +70,7 @@ internal sealed record MeasurementContext(string CatalogDirectory, string Output
         if (Lane == MeasurementLane.NativeProcess)
         {
             if (NativeExecutable == null) throw new InvalidDataException("Missing native executable.");
-            var hash = Blob.Hash(File.ReadAllBytes(NativeExecutable));
+            var hash = Blob.HashFile(NativeExecutable);
             nativeReports.RemoveAll(report => report.Reference?.Sha256 != hash);
             if (nativeReports.Count == 0)
                 throw new InvalidDataException("Measured native executable differs from the pinned verified binary.");

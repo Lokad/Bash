@@ -59,7 +59,7 @@ internal static class BenchmarkToolchain
             {
                 var frozen = Path.Combine(paths.BuildArtifactsDirectoryPath, "qualified-binaries", asset.FileName);
                 var output = Path.Combine(paths.BinariesDirectoryPath, asset.FileName);
-                if (Blob.Hash(File.ReadAllBytes(frozen)) != asset.Sha256 || Blob.Hash(File.ReadAllBytes(output)) != asset.Sha256)
+                if (Blob.HashFile(frozen) != asset.Sha256 || Blob.HashFile(output) != asset.Sha256)
                     throw new InvalidDataException("Generated wrapper changed a qualified binary: " + asset.FileName);
             }
             return built;

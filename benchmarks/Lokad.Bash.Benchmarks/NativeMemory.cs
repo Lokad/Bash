@@ -80,7 +80,7 @@ internal static class NativeMemory
             transport, reference = pin, collector = identity, resourceFormat = "%M\\n%x", formatChecksPassed = true,
             workload.Id, workload.Locale, workload.Variant, workload.Rounds,
             catalogSha256 = catalog.Sha256,
-            harnessSha256 = Blob.Hash(File.ReadAllBytes(typeof(NativeMemory).Assembly.Location)),
+            harnessSha256 = Blob.HashFile(typeof(NativeMemory).Assembly.Location),
             output, files, raw, resource,
             scope = "Linux GNU time %M high-water RSS in KiB, including startup/script parsing. It is not summed simultaneous process-tree residency. This separate instrumented invocation verifies exact shell status/output/effects. No parent CLR or Windows/WSL launcher memory is observed. Compare neither this metric nor cooperative live admission with cumulative managed allocation bytes."
         });

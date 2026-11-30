@@ -94,8 +94,8 @@ internal static class VerificationGate
     {
         Require(report.SchemaVersion == 2 && report.Complete, "Verification is partial or uses an unsupported schema.");
         Require(report.CatalogSha256 == catalogSha256, "Catalog changed after verification.");
-        Require(report.HarnessSha256 == Blob.Hash(File.ReadAllBytes(Assembly.GetExecutingAssembly().Location))
-            && report.InterpreterSha256 == Blob.Hash(File.ReadAllBytes(typeof(BashScript).Assembly.Location)), "Verified binaries changed.");
+        Require(report.HarnessSha256 == Blob.HashFile(Assembly.GetExecutingAssembly().Location)
+            && report.InterpreterSha256 == Blob.HashFile(typeof(BashScript).Assembly.Location), "Verified binaries changed.");
         Require(report.RuntimeMajor == Environment.Version.Major && report.Runtime == RuntimeInformation.FrameworkDescription
             && report.OS == RuntimeInformation.OSDescription && report.Architecture == RuntimeInformation.ProcessArchitecture.ToString()
             && report.ServerGC == System.Runtime.GCSettings.IsServerGC && report.ProcessorCount == Environment.ProcessorCount,

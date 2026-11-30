@@ -126,8 +126,8 @@ internal static class MicroDispatch
                 recordedAt = DateTimeOffset.UtcNow, source, environment, vm, benchmarkCount = count,
                 runtimeRole = Environment.Version.Major == 11 ? "primary" : "compatibility-control",
                 catalogSha256 = Blob.Hash(catalogBytesForRun),
-                harnessSha256 = Blob.Hash(File.ReadAllBytes(typeof(MicroDispatch).Assembly.Location)),
-                interpreterSha256 = Blob.Hash(File.ReadAllBytes(typeof(BashScript).Assembly.Location)),
+                harnessSha256 = Blob.HashFile(typeof(MicroDispatch).Assembly.Location),
+                interpreterSha256 = Blob.HashFile(typeof(BashScript).Assembly.Location),
                 independentLaunches = 3, warmup = "BenchmarkDotNet automatic", iterations = "BenchmarkDotNet automatic",
                 allocationInstrumentation = "Caller-thread MemoryDiagnoser; kernels assert completed callbacks and cannot suspend. Fixture construction, exact verification and serialization excluded.",
                 selected, wrapper = "One kind dispatch, checksum consumption and declared loop/adapter work are included. Immutable fixtures and reusable state are prepared outside. No host effects or GNU parity ratio."

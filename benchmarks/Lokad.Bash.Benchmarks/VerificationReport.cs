@@ -18,8 +18,8 @@ internal sealed record VerificationReport(int SchemaVersion, string CatalogSha25
         Path.Combine(directory, $"{referenceId}-net{Environment.Version.Major}-verification.json");
 
     public static VerificationReport Begin(ReadOnlySpan<byte> catalog, VerificationTransport transport) => new(2, Blob.Hash(catalog),
-            Blob.Hash(File.ReadAllBytes(Assembly.GetExecutingAssembly().Location)),
-            Blob.Hash(File.ReadAllBytes(typeof(BashScript).Assembly.Location)),
+            Blob.HashFile(Assembly.GetExecutingAssembly().Location),
+            Blob.HashFile(typeof(BashScript).Assembly.Location),
             RuntimeInformation.FrameworkDescription, Environment.Version.Major, RuntimeInformation.OSDescription,
             RuntimeInformation.ProcessArchitecture.ToString(), Environment.ProcessorCount,
             System.Runtime.GCSettings.IsServerGC, DateTimeOffset.UtcNow, null, null, transport, false, false, []);

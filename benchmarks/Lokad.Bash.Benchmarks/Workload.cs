@@ -14,6 +14,14 @@ internal sealed record Blob(byte[] Bytes, string Sha256)
     public static Blob FromBytes(byte[] bytes) => new(bytes, Hash(bytes));
     public static Blob FromText(string text) => FromBytes(Encoding.UTF8.GetBytes(text));
     public static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+    public static string Hash(Stream stream) => Convert.ToHexStringLower(SHA256.HashData(stream));
+
+    public static string HashFile(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return Hash(stream);
+    }
+
     public void Validate()
     {
         if (Sha256 != Hash(Bytes)) throw new InvalidDataException("Workload blob hash mismatch.");

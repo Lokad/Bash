@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace Lokad.Bash.Benchmarks;
@@ -51,7 +50,7 @@ internal sealed class NativeInvocation
             file =>
             {
                 using var stream = File.OpenRead(file);
-                return new ContentDigest(stream.Length, Convert.ToHexStringLower(SHA256.HashData(stream)));
+                return new ContentDigest(stream.Length, Blob.Hash(stream));
             }, StringComparer.Ordinal);
 
     public static async Task<ReferencePin> VerifyReferenceAsync(string executable, string? distribution, string referenceCatalog, CancellationToken token)
@@ -71,16 +70,8 @@ internal sealed class NativeInvocation
     public static async Task<ExecutableIdentity> IdentifyExecutableAsync(string executable, string? distribution, CancellationToken token)
     {
         var version = (await ReadCommandAsync(executable, ["--version"], distribution, token).ConfigureAwait(false)).Split('\n')[0].TrimEnd('\r');
-        string hash;
-        if (distribution == null)
-        {
-            using var stream = File.OpenRead(executable);
-            hash = Convert.ToHexStringLower(SHA256.HashData(stream));
-        }
-        else
-        {
-            hash = (await ReadCommandAsync("/usr/bin/sha256sum", ["--", executable], distribution, token).ConfigureAwait(false)).Split(' ')[0];
-        }
+        var hash = distribution == null ? Blob.HashFile(executable)
+            : (await ReadCommandAsync("/usr/bin/sha256sum", ["--", executable], distribution, token).ConfigureAwait(false)).Split(' ')[0];
         return new(version, hash);
     }
     public static async Task<string> ReadCommandAsync(string executable, IReadOnlyList<string> arguments, string? distribution, CancellationToken token)

@@ -102,10 +102,10 @@ internal static class BuildCheck
                 framework = $"net{Environment.Version.Major}.0", wrapperTypes = infos.Select(info => info.BenchmarkCase.Descriptor.Type.FullName),
                 generated = generated?.IsGenerateSuccess == true, built = built?.IsBuildSuccess == true,
                 copiedAssetsVerified = complete, setupGuardsChecked, assets, error,
-                catalogSha256 = Blob.Hash(File.ReadAllBytes(catalogPath)),
-                microCatalogSha256 = Blob.Hash(File.ReadAllBytes(microCatalogPath)),
-                harnessSha256 = Blob.Hash(File.ReadAllBytes(typeof(BuildCheck).Assembly.Location)),
-                interpreterSha256 = Blob.Hash(File.ReadAllBytes(typeof(BashScript).Assembly.Location))
+                catalogSha256 = Blob.HashFile(catalogPath),
+                microCatalogSha256 = Blob.HashFile(microCatalogPath),
+                harnessSha256 = Blob.HashFile(typeof(BuildCheck).Assembly.Location),
+                interpreterSha256 = Blob.HashFile(typeof(BashScript).Assembly.Location)
             });
         }
         Console.WriteLine($"Compiled five wrapper types; {assets.Count} copied assemblies match their qualified hashes. Evidence: {Path.Combine(root, "manifest.json")}");
