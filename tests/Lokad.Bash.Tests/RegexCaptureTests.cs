@@ -293,6 +293,37 @@ public sealed class RegexCaptureTests
     }
 
     [Theory]
+    [BothExecutionModes(@"^[a\]$", @"\", @"<0:\>")]
+    [BothExecutionModes(@"^[a\]$", "a\n", "<1:unset>")]
+    [BothExecutionModes(@"^[]a\]$", "]", "<0:]>")]
+    [BothExecutionModes(@"^[a\][b\]$", @"\b", @"<0:\b>")]
+    [BothExecutionModes(@"^[a\]x\]$", "ax]", "<0:ax]>")]
+    [BothExecutionModes(@"^[A-\]$", "Z", "<0:Z>")]
+    [BothExecutionModes(@"^[a\]]$", "]", "<0:]>")]
+    [BothExecutionModes(@"^[a\d]$", "7", "<0:7>")]
+    [BothExecutionModes(@"^[a\x$", "a", "<2:seed>")]
+    public async Task ActiveRegexBackslashCanPrecedeTheOnlyBracketCloser(
+        bool prepared, string pattern, string subject, string expected)
+    {
+        var script = $$"""
+            [[ seed =~ ^seed$ ]]
+            pattern='{{pattern}}'
+            [[ '{{subject}}' =~ $pattern ]]
+            printf '<%s:%s>' "$?" "${BASH_REMATCH[0]-unset}"
+            """;
+
+        await using var host = new TestHost();
+        using var owner = host.MemoryBudget.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task QuotedBackslashesKeepTheirPosixAtomMembership(bool prepared)

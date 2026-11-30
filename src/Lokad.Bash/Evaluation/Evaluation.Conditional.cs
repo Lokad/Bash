@@ -360,6 +360,7 @@ public sealed partial class Evaluation
                 var copyStart = 0;
                 var firstMember = -1;
                 var backslash = 0;
+                int? lastUnescapedCloser = null;
                 var afterRangeSeparator = false;
                 var afterEquivalence = false;
                 for (var index = 0; index < source.Length; index++)
@@ -368,16 +369,28 @@ public sealed partial class Evaluation
                     var ch = source[index];
                     if (ch == (byte)'\\' && index + 1 < source.Length)
                     {
-                        if (firstMember >= 0 && bracketBackslashes != null)
+                        if (firstMember >= 0)
                         {
-                            while (backslash < bracketBackslashes.Count && bracketBackslashes[backslash] < index)
+                            var literal = false;
+                            if (bracketBackslashes != null)
                             {
-                                _cancellationToken.ThrowIfCancellationRequested();
-                                backslash++;
+                                while (backslash < bracketBackslashes.Count && bracketBackslashes[backslash] < index)
+                                {
+                                    _cancellationToken.ThrowIfCancellationRequested();
+                                    backslash++;
+                                }
+                                literal = backslash < bracketBackslashes.Count && bracketBackslashes[backslash] == index;
+                                if (literal)
+                                    backslash++;
                             }
-                            if (backslash < bracketBackslashes.Count && bracketBackslashes[backslash] == index)
+                            else if (quotedOperand == null && source[index + 1] == (byte)']')
                             {
-                                backslash++;
+                                // Bash can close an otherwise unterminated set after a literal backslash.
+                                lastUnescapedCloser ??= FindLastUnescapedCloser(source);
+                                literal = lastUnescapedCloser < index;
+                            }
+                            if (literal)
+                            {
                                 if (pass != RegexPatternPass.DetectExtensions)
                                 {
                                     (output ??= new ByteMemoryBuilder(0, Memory.Budget))
@@ -457,6 +470,26 @@ public sealed partial class Evaluation
                 static bool IsRangeSeparator(ReadOnlySpan<byte> bytes, int index, int firstMember) =>
                     bytes[index] == (byte)'-' && index != firstMember
                     && index + 1 < bytes.Length && bytes[index + 1] != (byte)']';
+
+                int FindLastUnescapedCloser(ReadOnlySpan<byte> bytes)
+                {
+                    while (true)
+                    {
+                        _cancellationToken.ThrowIfCancellationRequested();
+                        var closer = bytes.LastIndexOf((byte)']');
+                        if (closer < 0)
+                            return -1;
+                        var start = closer;
+                        while (start > 0 && bytes[start - 1] == (byte)'\\')
+                        {
+                            _cancellationToken.ThrowIfCancellationRequested();
+                            start--;
+                        }
+                        if (((closer - start) & 1) == 0)
+                            return closer;
+                        bytes = bytes[..start];
+                    }
+                }
             }
 
             bool TryAppendBracketAtom(ReadOnlySpan<byte> prefix, ReadOnlySpan<byte> content, byte marker,

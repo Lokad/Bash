@@ -1667,6 +1667,9 @@ as one byte in a collating symbol or equivalence element. A quoted `]` can close
 a bracket, even after a literal backslash member. Outside brackets, shell
 quoting protects ERE punctuation and the regex treats an active backslash
 before `]` as an escape.
+In an unquoted regex operand, an otherwise unterminated set can close at
+`\]` when the remaining pattern has no unescaped `]`. The backslash is a
+literal member of the set. A complete .NET set retains its escape syntax.
 Matching uses UTF-16 code units. A capture splitting a supplementary character
 returns status 2. Each match has a 250 ms backtracking
 timeout, also returning status 2. Caller cancellation is checked around compilation,
