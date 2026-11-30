@@ -72,6 +72,24 @@ public sealed class EvaluationHelpTestsEndToEnd
     }
 
     [Theory]
+    [BothExecutionModes("'t\\ru' 't\\rue'", "true: true\n")]
+    [BothExecutionModes("'\\[' '[t]rue'", "[: [ expression ]\ntrue: true\n")]
+    [BothExecutionModes("'appl\\y_patch' 't\\rue'", "true: true\n")]
+    public async Task HelpLooksUpEscapedLiteralNamesWithoutExpandingTheirPrefixes(
+        bool prepared, string topics, string expected)
+    {
+        var script = "help -s " + topics;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("help -m mapfile", 0)]
     [InlineData("readarray --help", 2)]
     public async Task ArrayInputHelpDescribesTheInputDescriptorAndSkippedRecords(string source, int status)

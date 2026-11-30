@@ -93,7 +93,7 @@ public sealed partial class Evaluation
                     {
                         if (!allActive.TryUnescape(topic, Memory, scratch, _cancellationToken, out var pattern, out var mask))
                             return false;
-                        if (AppendPatternTopics(pattern, mask, scratch))
+                        if (AppendUnescapedTopics(pattern, mask, scratch))
                             return true;
                     }
                     finally
@@ -105,7 +105,7 @@ public sealed partial class Evaluation
                         }
                     }
                 }
-                return AppendLiteralTopics(topic.Bytes.Span);
+                return AppendLiteralTopics(topic.Bytes.Span, allowPrefix: true);
             }
         }
 
@@ -121,11 +121,15 @@ public sealed partial class Evaluation
         var result = await WriteBuiltinOutputAsync(command, output.ToMemory(), sourcePrefix).ConfigureAwait(false);
         return await FinalizeResultAsync(EvaluationResult.FromExitCode(result.IsError ? 1 : 0), negated).ConfigureAwait(false);
 
-        bool AppendPatternTopics(ShellValue pattern, GlobMask mask, MemoryCapacity scratch)
+        bool AppendUnescapedTopics(ShellValue pattern, GlobMask mask, MemoryCapacity scratch)
         {
-            var found = false;
             var activity = mask.AsSpan();
             var bytes = pattern.Bytes.Span;
+            // Only the original topic can be used for the prefix fallback.
+            if (!mask.Memory.IsEmpty && activity.IsLiteral(bytes, _cancellationToken))
+                return AppendLiteralTopics(bytes, allowPrefix: false);
+
+            var found = false;
             var byteCharacters = !Utf8.IsValid(bytes);
             foreach (var registration in BuiltinClassification.Entries)
             {
@@ -138,7 +142,7 @@ public sealed partial class Evaluation
             return found;
         }
 
-        bool AppendLiteralTopics(ReadOnlySpan<byte> topic)
+        bool AppendLiteralTopics(ReadOnlySpan<byte> topic, bool allowPrefix)
         {
             // The registry is sorted ordinally and its names are ASCII.
             var entries = BuiltinClassification.Entries;
@@ -159,6 +163,9 @@ public sealed partial class Evaluation
                 else
                     end = middle;
             }
+
+            if (!allowPrefix)
+                return false;
 
             var index = first;
             for (; index < entries.Count; index++)
