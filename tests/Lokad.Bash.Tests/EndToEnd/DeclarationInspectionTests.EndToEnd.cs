@@ -87,6 +87,28 @@ public sealed class DeclarationInspectionTestsEndToEnd
     }
 
     [Theory]
+    [BothExecutionModes("=", "<0:0:missing>\ndeclare -A m=()\n")]
+    [BothExecutionModes("+=", "<0:1:before>\ndeclare -A m=([k]=\"before\" )\n")]
+    public async Task FieldlessAssociativeInitializerStillRunsItsCapture(bool prepared, string operation, string expected)
+    {
+        var source = $$"""
+            declare -A m=([k]=before)
+            declare m{{operation}}($(printf reached >visited))
+            printf '<%s:%s:%s>\n' "$?" "${#m[@]}" "${m[k]-missing}"
+            declare -p m
+            """;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(source, host)).ExitCode
+            : (await host.RunAsync(source, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal("reached", host.ReadFile("/visited"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [BothExecutionModes("declare \\\n-p absent", 1, "", "line 2: declare: absent: not found\n")]
     [BothExecutionModes("source ./child", 1, "", "./child: line 2: declare: absent: not found\n")]
     [BothExecutionModes("printf 'before\\n'\neval '\ndeclare -Z scratch\n'\nprintf 'after:%s\\n' \"$?\"",

@@ -16,8 +16,9 @@ public sealed partial class Evaluation
     {
         if (kind == ArrayKind.Associative)
             return await ApplyAssociativeInitializerAsync(target, operation, scope, publicationScope, sourceName,
-                initializeReadonly, retainArrayNameref: false, accept => VisitAssociativeInitializerAsync(target.Name, items, context, scope,
-                    itemMemory: null, accept)).ConfigureAwait(false);
+                initializeReadonly, retainArrayNameref: false, items.Count == 0 ? null
+                    : accept => VisitAssociativeInitializerAsync(target.Name, items, context, scope, itemMemory: null, accept))
+                .ConfigureAwait(false);
 
         using var itemMemory = items.Count == 0 ? null : new MemoryCapacity(Memory.Budget, 0);
         IReadOnlyList<ExpandedArrayItem>? expanded = itemMemory is null ? []
@@ -375,7 +376,8 @@ public sealed partial class Evaluation
         {
             var target = new VariableBinding(VariableReference.ForName(name), targetVariables);
             return await ApplyAssociativeInitializerAsync(target, operation, scope, publicationScope, sourceName,
-                initializeReadonly, retainArrayNameref, VisitPreparedItemsAsync).ConfigureAwait(false);
+                initializeReadonly, retainArrayNameref, expanded.Count == 0 ? null : VisitPreparedItemsAsync)
+                .ConfigureAwait(false);
         }
 
         // Word expansion sees the previous binding. Arithmetic selection and writes see
@@ -476,7 +478,7 @@ public sealed partial class Evaluation
     /// <summary>Applies each associative element to the live append target or to a private replacement.</summary>
     private async Task<bool> ApplyAssociativeInitializerAsync(
         VariableBinding target, AssignmentOperator operation, ScopedEvaluation scope, ScopedEvaluation publicationScope, BindingName sourceName,
-        bool initializeReadonly, bool retainArrayNameref, Func<Func<ExpandedArrayItem, ValueTask<bool>>, Task<bool>> visit)
+        bool initializeReadonly, bool retainArrayNameref, Func<Func<ExpandedArrayItem, ValueTask<bool>>, Task<bool>>? visit)
     {
         var name = target.Name;
         var owner = target.Owner;
@@ -491,7 +493,7 @@ public sealed partial class Evaluation
         else
             replacement = owner.CreateAssociativeReplacement(name, Memory);
 
-        return await visit(AcceptAsync).ConfigureAwait(false)
+        return (visit == null || await visit(AcceptAsync).ConfigureAwait(false))
             && (replacement == null || owner.TryAssignResolvedAssociativeArray(name, replacement, initializeReadonly, retainArrayNameref));
 
         async ValueTask<bool> AcceptAsync(ExpandedArrayItem item)
