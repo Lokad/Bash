@@ -1095,9 +1095,8 @@ internal sealed partial class EvaluationState
             Coordinates = coordinates with
             {
                 FunctionBodyLine = bodyLine,
-                CompoundOpenLine = context.SourceMemory?.Kind == SourceMemory.ReaderKind.ImportedFunction
-                    ? bodyLine : coordinates.RedirectionOpenLine,
-                EnclosingExecutionLine = 0,
+                CompoundOpenLine = coordinates.RedirectionOpenLine,
+                EnclosingExecutionLine = null,
                 UnitReadLine = 0
             }
         });

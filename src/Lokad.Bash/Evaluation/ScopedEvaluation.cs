@@ -21,10 +21,10 @@ internal readonly record struct CommandCoordinates(CommandLocations? Locations, 
     internal int? FunctionBraceBeforeUnit { get; init; }
     /// <summary>The entry line inherited by non-forking compound redirections.</summary>
     internal int? CompoundOpenLine { get; init; }
-    /// <summary>The line set by an enclosing for-in or case command between executions of its child commands.</summary>
-    internal int EnclosingExecutionLine { get; init; }
+    /// <summary>The line set by an enclosing for-in or case, which can be zero in an imported reader.</summary>
+    internal int? EnclosingExecutionLine { get; init; }
     /// <summary>The active compound or reader line used by execution diagnostics.</summary>
-    internal int ExecutionLine => EnclosingExecutionLine != 0 ? EnclosingExecutionLine : UnitReadLine;
+    internal int ExecutionLine => EnclosingExecutionLine ?? UnitReadLine;
 
     /// <summary>The execution coordinate restored after a simple command returns.</summary>
     internal int RestoredExecutionLine => ExecutionLine != 0 ? ExecutionLine : FunctionBodyLine != 0 ? FunctionBodyLine : Line;
@@ -33,13 +33,14 @@ internal readonly record struct CommandCoordinates(CommandLocations? Locations, 
     {
         get
         {
-            var executionLine = ExecutionLine;
-            if (executionLine != 0)
-                return executionLine;
-            if (FunctionBodyLine == 0)
-                return Line;
+            if (EnclosingExecutionLine is { } enclosingLine)
+                return enclosingLine;
+            if (UnitReadLine != 0)
+                return UnitReadLine;
             // A retained function enters with the last function brace read in its definition.
-            return CompoundOpenLine is > 0 ? CompoundOpenLine : null;
+            if (CompoundOpenLine is { } braceLine)
+                return braceLine > 0 ? braceLine : null;
+            return FunctionBodyLine == 0 ? Line : null;
         }
     }
 

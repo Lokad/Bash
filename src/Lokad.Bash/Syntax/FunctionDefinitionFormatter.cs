@@ -31,10 +31,15 @@ internal static class FunctionDefinitionFormatter
         TryAppend(new Step.Function(definition, 0, Nested: false), output, output.Budget, Format.ImportValidation, cancellationToken);
 
     /// <summary>Projects the compact environment spelling onto an admitted, unpublished import.</summary>
-    internal static void ProjectImportLocations(FunctionDefinition definition, CommandLocations locations,
-        IMemoryBudget budget, CancellationToken cancellationToken) =>
-        TryAppend(new Step.Function(definition, 0, Nested: false), new LineCounter(false, null), budget,
+    /// <summary>Projects imported locations and returns the latest brace in the one-based layout.</summary>
+    internal static int ProjectImportLocations(FunctionDefinition definition, CommandLocations locations,
+        IMemoryBudget budget, CancellationToken cancellationToken)
+    {
+        var lines = new LineCounter(false, null);
+        TryAppend(new Step.Function(definition, 0, Nested: false), lines, budget,
             Format.ImportCoordinates, cancellationToken, locations);
+        return lines.FunctionBraceLine;
+    }
 
     /// <summary>Renders the word's lexical structure, retaining its quotes and escapes.</summary>
     internal static bool TryAppendWordSource(Word word, IByteMemoryWriter output, IMemoryBudget budget,
@@ -270,10 +275,13 @@ internal static class FunctionDefinitionFormatter
                     break;
                 case Step.EnterFunction:
                     functionDepth++;
+                    if (importCoordinates && lines != null)
+                        lines.RecordFunctionBraceLine(lines.Line);
                     break;
                 case Step.LeaveFunction(var completedFunction, var resetHereDocuments):
                     functionDepth--;
-                    if (capture && lines != null && locations?.TryGet(completedFunction, out var definitionLocation) == true)
+                    if ((capture || importCoordinates) && lines != null
+                        && locations?.TryGet(completedFunction, out var definitionLocation) == true)
                         locations.Update(completedFunction, definitionLocation with { FunctionBraceLine = lines.FunctionBraceLine });
                     if (resetHereDocuments) flushedHereDocuments = false;
                     break;
@@ -549,7 +557,11 @@ internal static class FunctionDefinitionFormatter
                             new Step.Text(grouped ? "" : "\n}"));
                     }
                     else if (importCoordinates && !nested)
+                    {
+                        if (lines != null)
+                            lines.RecordFunctionBraceLine(lines.Line);
                         PushStep(new Step.Command(body, indent));
+                    }
                     else if (substitutionSource || display && nested)
                         Push(new Step.Layout(indent), new Step.EnterFunction(), new Step.Command(body, indent),
                             new Step.LeaveFunction(function, body is not RedirectedCommand { Body: GroupCommand }));

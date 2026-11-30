@@ -990,7 +990,7 @@ public sealed partial class Evaluation : IFileTester
             {
                 CompoundOpenLine = closingLine,
                 UnitReadLine = closingLine,
-                EnclosingExecutionLine = 0
+                EnclosingExecutionLine = null
             });
         }
         var exitBoundary = SubshellExitBoundary(scope);

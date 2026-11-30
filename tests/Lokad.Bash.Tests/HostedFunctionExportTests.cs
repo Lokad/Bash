@@ -302,6 +302,38 @@ public sealed class HostedFunctionExportTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData("outer() {\n  f() { printf new; }\n}", "environment: line 1: f: readonly function\n")]
+    [InlineData("outer() {\n  f() { printf new; }\n  f() { printf newer; }\n}",
+        "environment: line 5: f: readonly function\nenvironment: line 5: f: readonly function\n")]
+    [InlineData("outer() {\n  inner() {\n    :\n    f() { printf new; }\n  }\n  inner\n}",
+        "environment: line 4: f: readonly function\n")]
+    [InlineData("outer() {\n  for x in a b; do\n    f() { printf new; }\n  done\n}",
+        "environment: f: readonly function\nenvironment: f: readonly function\n")]
+    [InlineData("outer() {\n  case a in a)\n    f() { printf new; } ;;\n  esac\n}",
+        "environment: f: readonly function\n")]
+    [InlineData("outer() {\n  :\n  case a in a)\n    f() { printf new; } ;;\n  esac\n}",
+        "environment: line 1: f: readonly function\n")]
+    [InlineData("outer() {\n  g() { :; }\n  g\n} <missing", "environment: line 1: missing: No such file or directory\n")]
+    [InlineData("outer() {\n  inner() {\n    g() { :; }\n  } <missing\n  inner\n}",
+        "environment: line 3: missing: No such file or directory\n")]
+    public async Task ImportedFunctionDiagnosticsUseTheReachedDefinitionReader(string definition, string diagnostic)
+    {
+        var script = "f() { printf old; }\n" + definition + "\nexport -f f outer\n"
+            + "bash -c 'readonly -f f; outer; printf \"|status=%s|\" \"$?\"; f' label\n";
+        foreach (var prepared in new[] { false, true })
+        {
+            await using var host = new TestHost();
+            var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+                : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+            Assert.Equal(0, exitCode);
+            Assert.Equal("|status=1|old", host.StandardOutput.TextContent);
+            Assert.Equal(diagnostic, host.StandardError.TextContent);
+            Assert.Equal(0, host.OpenFileCount);
+        }
+    }
+
     [Fact]
     public async Task ImportedLineZeroDistinguishesCommandLookupAndBuiltinUsage()
     {

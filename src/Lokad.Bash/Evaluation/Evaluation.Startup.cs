@@ -240,12 +240,15 @@ public sealed partial class Evaluation
                         continue;
                     Memory.PrepareListCapacity(bindings, 1);
                     Memory.Charge(EvaluationState.FunctionPublicationBytes);
-                    if (parsed.Locations is { } locations)
-                        FunctionDefinitionFormatter.ProjectImportLocations(definition, locations, owner.Budget, _cancellationToken);
+                    // The compact import starts on line zero. Completing a definition
+                    // retains the most recent function brace read, including nested braces.
+                    const int importLineOffset = -1;
+                    var braceLine = parsed.Locations is { } locations
+                        ? importLineOffset + FunctionDefinitionFormatter.ProjectImportLocations(definition, locations,
+                            owner.Budget, _cancellationToken) : 0;
                     var binding = new FunctionBinding(definition, FunctionAttributes.Exported, owner, Memory)
                     {
-                        // The serialized function opens on the import reader's line zero.
-                        Coordinates = new CommandCoordinates(parsed.Locations, -1, 0, 0) { CompoundOpenLine = 0 }
+                        Coordinates = new CommandCoordinates(parsed.Locations, importLineOffset, 0, 0) { CompoundOpenLine = braceLine }
                     };
                     bindings.Add(new EvaluationState.FunctionImport(binding, entry.Index, 0));
                     binding.Retain();
