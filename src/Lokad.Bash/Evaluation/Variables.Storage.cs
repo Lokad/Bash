@@ -108,26 +108,38 @@ public sealed partial class Variables
     private sealed class LineNumberSlot(int line) : ScalarSlot(ShellValue.Empty)
     {
         private (int Line, ShellValue Value) _cached;
+        private long? _exportRevision;
         public int Line { get; set; } = line;
         public override ShellValue? StoredListingValue => _cached.Value.IsEmpty ? null : _cached.Value;
 
         public override ShellValue Value
         {
-            get
-            {
-                if (_cached.Value.IsEmpty || _cached.Line != Line)
-                    _cached = (Line, ShellValue.FromInteger(Line));
-                return _cached.Value;
-            }
+            get => RememberLine(Line);
             set
             {
                 Line = Integers.TryParseNumber(Integers.TrimWhitespace(value.Bytes.Span), out var number)
                     ? unchecked((int)number) : 0;
-                _cached = (Line, ShellValue.FromInteger(Line));
+                RememberLine(Line);
             }
         }
 
-        protected override VariableSlot CloneValue() => new LineNumberSlot(Line) { _cached = _cached };
+        public void RefreshExport(long revision, int line)
+        {
+            if (_exportRevision == revision)
+                return;
+            RememberLine(line);
+            _exportRevision = revision;
+        }
+
+        private ShellValue RememberLine(int line)
+        {
+            if (_cached.Value.IsEmpty || _cached.Line != line)
+                _cached = (line, ShellValue.FromInteger(line));
+            return _cached.Value;
+        }
+
+        protected override VariableSlot CloneValue() => new LineNumberSlot(Line)
+            { _cached = _cached, _exportRevision = _exportRevision };
     }
 
     /// <summary>Projects shell state through a visible or saved binding.</summary>

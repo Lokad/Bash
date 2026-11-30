@@ -8,6 +8,42 @@ namespace Lokad.Bash.Tests;
 
 public sealed class LineNumberTests
 {
+    private const string SelectStoredLine =
+        "pick(){ while IFS= read -r row; do case $row in LINENO=*) printf '%s\\n' \"$row\";; esac; done; }\n";
+    private const string ReadParentListing = "set > stored; pick < stored; : > stored\n";
+
+    [Theory]
+    [InlineData("export LINENO=27\n: |\n:\n", "LINENO=3\n")]
+    [InlineData("export LINENO=27\n{\n:\n} |\n:\n", "LINENO=6\n")]
+    [InlineData("export LINENO=27\n{\n:\n} | {\n:\n}\n", "LINENO=27\n")]
+    [InlineData("shopt -s lastpipe\nexport LINENO=27\n{\n:\n} |\n:\n", "LINENO=27\n")]
+    public Task ExportRefreshFollowsTheFirstForkedSimpleStage(string script, string expected) =>
+        CheckBothEntryPointsAsync(SelectStoredLine + script + ReadParentListing, expected);
+
+    [Fact]
+    public Task ExportRefreshInTheParentFollowsExportedWrites()
+    {
+        const string script = """
+            export LINENO=27
+            set | pick
+            other=1
+            set | pick
+            export other=2
+            set | pick
+
+            """;
+        return CheckBothEntryPointsAsync(SelectStoredLine + script + ReadParentListing,
+            "LINENO=3\nLINENO=3\nLINENO=7\nLINENO=7\n");
+    }
+
+    [Theory]
+    [InlineData("$(:)", "LINENO=3\n")]
+    [InlineData("$()", "LINENO=27\n")]
+    [InlineData("$(< input)", "LINENO=27\n")]
+    public Task ExportRefreshFollowsCommandSubstitutionWithAnEvaluator(string substitution, string expected) =>
+        CheckBothEntryPointsAsync(SelectStoredLine + "export LINENO=27\nvalue=" + substitution + "\n" + ReadParentListing,
+            expected, host => host.AddFile("/input", "a\n"));
+
     [Theory]
     [InlineData("LINENO=42 after=$LINENO\nprintf '<%s>' \"$after\"\nprintf '<%s>' \"$LINENO\"", "<42><3>")]
     [InlineData("unset LINENO\nLINENO=42\nprintf '<%s>' \"$LINENO\"", "<42>")]

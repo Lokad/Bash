@@ -1209,6 +1209,13 @@ public sealed partial class Evaluation : IFileTester
                     stages.Add(new PipelineEvaluationStage(relay, []));
                     continue;
                 }
+                if (sourceCommand is SimpleCommand)
+                {
+                    var coordinates = scope.Context.Coordinates;
+                    var line = coordinates.Locations?.TryGet(sourceCommand, out var location) == true
+                        ? coordinates.Offset + location.CommandLine : coordinates.Line;
+                    scope.Variables.RefreshExportedLineNumber(line);
+                }
                 var script = new ParsedScript([command]);
                 var forkKind = command is SimpleCommand ? ShellForkKind.PipelineSimpleCommand : ShellForkKind.Subshell;
                 if (forkKind == ShellForkKind.Subshell && !subshellExitBoundary.KeepsReachedBindings && !capturedInheritedExitBindings)

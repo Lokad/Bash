@@ -237,6 +237,15 @@ public sealed partial class Variables
         return default;
     }
 
+    /// <summary>Regenerates the stored exported line before a child inherits the active shell environment.</summary>
+    internal void RefreshExportedLineNumber(int line)
+    {
+        if (VisibleShellState is { } state
+            && TryGetBinding(LineNumberName, detachBorrowed: false, out var binding)
+            && binding is LineNumberSlot slot && (slot.Attributes & BindingAttributes.Exported) != 0)
+            slot.RefreshExport(state.ExportEnvironmentRevision, line == 0 ? slot.Line : line);
+    }
+
     internal readonly struct LineNumberScope(Variables? owner, int previous) : IDisposable
     {
         public void Dispose()

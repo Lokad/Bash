@@ -2219,6 +2219,12 @@ Backtick captures use the decoded body. Local and temporary bindings can shadow
 `LINENO`. Unsetting the dynamic binding allows later assignments to create an
 ordinary variable.
 
+An isolated simple pipeline stage refreshes a stale exported `LINENO` in its caller
+before taking the stage snapshot. A command substitution that starts a child
+refreshes it at the calling command's line. Empty captures and the direct
+`$(< file)` read do not refresh it. The stored line is visible in operand-free
+listings.
+
 `BASH_ARGV0` initially exposes `$0`. A write to its dynamic scalar binding
 sets the active shell name. A direct `BASH_ARGV0+=value` uses the
 right-hand value. Appending through a declaration or a nameref combines this
