@@ -9,6 +9,8 @@ namespace Lokad.Bash.Helpers;
 /// <summary>Parses ASCII integer operands and formats invariant decimal values.</summary>
 public static class Integers
 {
+    private const int MinimumSpanScanBytes = 32;
+
     /// <summary>Parses a nonnegative Int32 from ASCII chars or bytes, without a leading plus.</summary>
     public static bool TryParseExitStatus<T>(ReadOnlySpan<T> input, out int value) where T : IBinaryInteger<T>
     {
@@ -136,13 +138,27 @@ public static class Integers
         var end = span.Length;
         while (start < end && AsciiByte.IsPosixWhitespace(span[start]))
         {
+            if (end - start >= MinimumSpanScanBytes)
+            {
+                start = end - AsciiByte.TrimLeadingPosixWhitespace(span[start..end], cancellationToken).Length;
+                break;
+            }
             cancellationToken.ThrowIfCancellationRequested();
             start++;
         }
         while (end > start && span[end - 1] is (byte)' ' or (byte)'\t')
         {
             cancellationToken.ThrowIfCancellationRequested();
-            end--;
+            if (end - start < MinimumSpanScanBytes)
+            {
+                end--;
+                continue;
+            }
+            var blockStart = Math.Max(start, end - AsciiByte.WhitespaceScanBlockBytes);
+            var last = span[blockStart..end].LastIndexOfAnyExcept((byte)' ', (byte)'\t');
+            end = blockStart + last + 1;
+            if (last >= 0)
+                break;
         }
         return TryParseNumber(span[start..end], out value);
     }

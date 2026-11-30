@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Text;
 using System.Threading;
 
@@ -7,6 +8,9 @@ namespace Lokad.Bash.Helpers;
 public static class AsciiByte
 {
     internal const int CaseBlockBytes = 4096;
+    internal const int WhitespaceScanBlockBytes = 4096;
+
+    private static readonly SearchValues<byte> PosixWhitespace = SearchValues.Create(" \t\r\n\v\f"u8);
 
     /// <summary>Compares borrowed source bytes with fixed ASCII grammar without decoding a word.</summary>
     internal static bool EqualsAscii(ReadOnlySpan<byte> bytes, ReadOnlySpan<char> text)
@@ -51,7 +55,22 @@ public static class AsciiByte
         IsWhitespace(value) || value is (byte)'\v' or (byte)'\f';
 
     internal static ReadOnlySpan<byte> TrimLeadingPosixWhitespace(ReadOnlySpan<byte> value) =>
-        value.TrimStart(" \t\r\n\v\f"u8);
+        TrimLeadingPosixWhitespace(value, CancellationToken.None);
+
+    internal static ReadOnlySpan<byte> TrimLeadingPosixWhitespace(
+        ReadOnlySpan<byte> value, CancellationToken cancellationToken)
+    {
+        while (!value.IsEmpty && IsPosixWhitespace(value[0]))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var length = Math.Min(WhitespaceScanBlockBytes, value.Length);
+            var first = value[..length].IndexOfAnyExcept(PosixWhitespace);
+            if (first >= 0)
+                return value[first..];
+            value = value[length..];
+        }
+        return value;
+    }
 
     /// <summary>GNU sort recognizes LF as a blank even in NUL-terminated records.</summary>
     public static bool IsSortBlank(byte value) =>

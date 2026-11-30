@@ -108,6 +108,43 @@ public sealed class IntegersTests
     }
 
     [Theory]
+    [InlineData(14, "+2", true, 2L)]
+    [InlineData(15, "+2", true, 2L)]
+    [InlineData(16, "+2", true, 2L)]
+    [InlineData(4095, "+42", true, 42L)]
+    [InlineData(4096, "-9223372036854775808", true, long.MinValue)]
+    [InlineData(4097, "9223372036854775807", true, long.MaxValue)]
+    [InlineData(8193, "1\r", false, 0L)]
+    [InlineData(8193, "1\v", false, 0L)]
+    [InlineData(8193, "1\u00A0", false, 0L)]
+    [InlineData(8193, "", false, 0L)]
+    public void TryParseBuiltinNumber_PreservesWhitespaceRolesAcrossScanBlocks(
+        int width, string number, bool expectedSuccess, long expectedValue)
+    {
+        var bytes = new byte[width * 2 + number.Length];
+        for (var index = 0; index < width; index++)
+        {
+            bytes[index] = " \t\r\n\v\f"u8[index % 6];
+            bytes[bytes.Length - index - 1] = " \t"u8[index % 2];
+        }
+        System.Text.Encoding.Latin1.GetBytes(number, bytes.AsSpan(width));
+
+        Assert.Equal(expectedSuccess, Integers.TryParseBuiltinNumber(bytes, out var value));
+        Assert.Equal(expectedValue, value);
+    }
+
+    [Theory]
+    [InlineData("\v1")]
+    [InlineData("1\t")]
+    public void TryParseBuiltinNumber_ObservesCancellationWhenTrimming(string input)
+    {
+        var bytes = System.Text.Encoding.ASCII.GetBytes(input);
+        var canceled = new CancellationToken(canceled: true);
+        var error = Assert.Throws<OperationCanceledException>(() => Integers.TryParseBuiltinNumber(bytes, canceled, out _));
+        Assert.Equal(canceled, error.CancellationToken);
+    }
+
+    [Theory]
     [InlineData("9007199254740991K", true, 9223372036854774784L)]
     [InlineData("-9007199254740992K", true, long.MinValue)]
     [InlineData("9007199254740992K", false, 0L)]
