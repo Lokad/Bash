@@ -464,6 +464,43 @@ public sealed class ByteHereDocumentTests
         }
     }
 
+    [Theory]
+    [InlineData("''", @"\177", "${missing:-$@}", "LR\n")]
+    [InlineData("''", @"\177", "${missing:-\"$@\"}", "LR\n")]
+    [InlineData("''", @"\001\177", "${outer:-${missing:-$@}}", " L R \n")]
+    [InlineData("''", @" \177", "${present:+$@}", "LR\n")]
+    [InlineData("''", @"\177", "$@", "L R\n")]
+    [InlineData("'' ''", @"\177", "${missing:-$@}", "L     R\n")]
+    [InlineData(@"$'\177'", @"\177", "${missing:-$@}", "L\u007fR\n")]
+    public async Task SelectedHereDocumentOperandsOmitOneEmptyAtField(
+        string positionals, string separator, string body, string expected)
+    {
+        var source = $$"""
+            set -- {{positionals}}
+            present=yes
+            IFS=$'{{separator}}'
+            cat <<END
+            L{{body}}R
+            END
+            """;
+        foreach (var prepared in new[] { false, true })
+        {
+            var governor = new MemoryGovernor(1024 * 1024);
+            using var owner = governor.CreateScope();
+            await using var host = new TestHost { MemoryBudget = owner };
+            var result = prepared
+                ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+                : await host.RunAsync(source, CancellationToken.None);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(expected, host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.Content.ToArray());
+            Assert.Equal(0, host.OpenFileCount);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+        }
+    }
+
     public static IEnumerable<object[]> MalformedSubstitutions()
     {
         foreach (var body in new[] { "${v", "$(printf sub", "`printf sub", "\\`printf sub`", "\\\\\\`printf sub`", "$((1+2)", "$(if)" })

@@ -800,7 +800,9 @@ Parameter default and alternate operands remove embedded double quotes before sc
 expansions. Authored nested expansions retain their internal spelling, and
 the resulting bytes can form a new expansion. In ordinary IFS selection, a
 final exposed separator in an operand that reaches an at expansion is consumed
-before the enclosing text is appended. Assignment defaults use the
+before the enclosing text is appended. With DEL in IFS, an operand selecting
+only one empty at field contributes no bytes to the enclosing body.
+Assignment defaults use the
 same rules and form their stored value before the enclosing body is split.
 An at expansion reached while computing that stored value still enables
 field selection in the enclosing body.

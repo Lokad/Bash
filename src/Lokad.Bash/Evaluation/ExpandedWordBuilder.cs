@@ -812,7 +812,8 @@ internal sealed class ExpandedWordBuilder
         AppendTo(fields, ifs, CaseFieldSelection.None, operand.Start,
             FieldSelection.HereDocumentOperand, preserveSliceQuotes: false, temporary);
         Truncate(operand.Start);
-        if (fields.Count == 0)
+        // A lone quoted null disappears at the selected operand boundary.
+        if (fields.Count == 0 || (fields.Count == 1 && fields[0].Segments.Count == 0))
             return;
 
         // The selected operand rejoins its encoded fields before the outer body is split.
