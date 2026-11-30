@@ -83,6 +83,62 @@ public partial class EvaluationTests
     }
 
     [Theory]
+    [BothExecutionModes("mapfile", "f; printf \"[%s]\" \"$label\"; : ", "<temporary>[temporary]<temporary>[temporary]", "prior")]
+    [BothExecutionModes("builtin mapfile", "f; printf \"[%s]\" \"$label\"; : ", "<temporary>[prior]<prior>[prior]", "prior")]
+    [BothExecutionModes("builtin command mapfile", "f; printf \"[%s]\" \"$label\"; : ", "<temporary>[temporary]<temporary>[temporary]", "prior")]
+    [BothExecutionModes("command builtin readarray", "printf \"<%s>\" \"$label\"; : ", "<temporary><prior>", "prior")]
+    [BothExecutionModes("builtin mapfile", "label=assigned; printf \"<%s>\" \"$label\"; : ", "<assigned><assigned>", "assigned")]
+    public async Task ArrayReaderRetiresBuiltinWrapperPrefixesAtTheCallbackCommand(
+        bool prepared, string reader, string action, string callbackOutput, string finalLabel)
+    {
+        var script = $$"""
+            label=prior
+            f() { printf '<%s>' "$label"; }
+            label=temporary {{reader}} -t -c1 -C '{{action}}' values <records
+            printf '[after:%s:%s:%s:%s]' "$?" "$label" "${values[0]}" "${values[1]}"
+            """;
+        await using var host = new TestHost();
+        host.AddFile("/records", "first\nsecond\n");
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal(callbackOutput + $"[after:0:{finalLabel}:first:second]", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [BothExecutionModes("mapfile", "f", "", "temporary", 3)]
+    [BothExecutionModes("builtin readarray", "f", "", "prior", 3)]
+    [BothExecutionModes("builtin mapfile", "f", "; set -e", "temporary", 3)]
+    [BothExecutionModes("builtin mapfile", ": \"${missing:?required}\"", "", "temporary", 4)]
+    public async Task ArrayReaderCallbackFailureSelectsTheReachedPrefixForExit(
+        bool prepared, string reader, string action, string options, string exitLabel, int diagnosticLine)
+    {
+        var script = $$"""
+            label=prior{{options}}
+            trap 'printf "[exit:%s:%s]" "$?" "$label"' EXIT
+            f() { : "${missing:?required}"; }
+            label=temporary {{reader}} -t -c1 -C '{{action}}' values <records 2>errors
+            printf unreachable
+            """;
+        await using var host = new TestHost();
+        host.AddFile("/records", "first\n");
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(1, status);
+        Assert.Equal($"[exit:1:{exitLabel}]", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal($"line {diagnosticLine}: missing: required\n", host.ReadFile("/errors"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+
+    [Theory]
     [InlineData("break", "<first>[callback]<tail:0:three><values:one two>")]
     [InlineData("continue", "<first>[callback]<second>[callback]<tail:1:><values:three four>")]
     public async Task ArrayReaderSettlesTheRequestedRecordsBeforeApplyingCallbackLoopControl(string action, string output)

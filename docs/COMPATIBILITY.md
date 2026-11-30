@@ -61,6 +61,10 @@ decimal values. Destination indices continue from zero after index 4294967295.
 after trimming the delimiter requested by `-t`. It appends the index and
 record as arguments. The callback sees the earlier assignments before the
 current record is stored and can consume input from the same descriptor.
+When `builtin` directly invokes the array reader, its temporary assignment
+prefix lasts through the first reached callback command. Expansion that
+terminates before that command is invoked can still expose the prefix to
+EXIT. Direct and `command` invocations retain their prefixes across callbacks.
 If a callback issues loop control, the reader stores the current record and
 finishes the requested input without invoking more callbacks. The requested
 `break` or `continue` takes effect after the reader settles.

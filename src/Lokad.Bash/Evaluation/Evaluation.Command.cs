@@ -77,7 +77,8 @@ public sealed partial class Evaluation
                 if (captureEnvironment != null)
                     captureEnvironment.CommandActive = false;
             }
-            if (captureEnvironment != null)
+            if (captureEnvironment != null && (!captureEnvironment.RetiresAfterInvocation
+                || captureEnvironment.InvocationReached || result.Flow != FlowControlKind.Exit))
             {
                 var refreshTrace = captureEnvironment.Names.Contains(global::Lokad.Bash.Evaluation.Variables.TraceDescriptorName);
                 captureEnvironment.Bindings.Dispose();

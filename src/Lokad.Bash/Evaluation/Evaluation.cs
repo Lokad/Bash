@@ -1961,6 +1961,8 @@ public sealed partial class Evaluation : IFileTester
             }
 
             var executable = (PreparedCommand.Executable)preparation;
+            if (scope.Context.CaptureEnvironment is { CommandActive: true, RetiresAfterInvocation: true } pendingPrefixes)
+                pendingPrefixes.InvocationReached = true;
             commandName = executable.CommandName;
             // A failed redirection must not change exports or $0.
             ShellValue? argumentZero = executable.ExecutionOptions is { } executionOptions
@@ -2104,7 +2106,8 @@ public sealed partial class Evaluation : IFileTester
                     BuiltinKind.Read => await AwaitWordExpansionAsync(EvaluateBuiltinReadAsync(
                         byteOperands, new ScopedEvaluation(this, commandVars, builtinScope.Context), bindings, false)).ConfigureAwait(false),
                     BuiltinKind.Mapfile => await AwaitWordExpansionAsync(EvaluateBuiltinMapfileAsync(
-                        byteOperands, builtinScope with { Variables = commandVars }, false))
+                        byteOperands, builtinScope with { Variables = commandVars },
+                        executable.InvokedByBuiltinWrapper ? bindings : null, false))
                         .ConfigureAwait(false),
                     BuiltinKind.Export or BuiltinKind.Readonly or BuiltinKind.Declare or BuiltinKind.Local =>
                         await AwaitWordExpansionAsync(declaration is { } prepared
@@ -8167,7 +8170,10 @@ public sealed partial class Evaluation : IFileTester
             ExecOptions? ExecutionOptions,
             CommandCompletion Completion,
             RedirectionLifetime RedirectionLifetime)
-            : PreparedCommand(Completion, RedirectionLifetime);
+            : PreparedCommand(Completion, RedirectionLifetime)
+        {
+            internal bool InvokedByBuiltinWrapper { get; init; }
+        }
     }
 
     private sealed record ExecOptions(ShellValue? ArgumentZero, bool Login, bool ClearEnvironment);
@@ -8442,7 +8448,7 @@ public sealed partial class Evaluation : IFileTester
 
     }
 
-    /// <summary>Bindings hidden by eval/source prefixes, independently of function-local declaration rules.</summary>
+    /// <summary>Bindings hidden by a reader or first-command prefix, independently of function locals.</summary>
     internal sealed record GlobalPrefixBindings(
         Variables.CommandBindings Bindings, int FunctionDepth, GlobalPrefixBindings? Enclosing, bool RetiresAfterCommand)
     {
@@ -8450,6 +8456,9 @@ public sealed partial class Evaluation : IFileTester
         public Variables Saved => Bindings.SavedVariables;
         public IReadOnlySet<BindingName> Names => Bindings.PrefixNames;
         internal bool CommandActive { get; set; }
+        // A builtin-wrapped array reader keeps its prefix if callback expansion exits before dispatch.
+        internal bool RetiresAfterInvocation { get; init; }
+        internal bool InvocationReached { get; set; }
         internal GlobalPrefixBindings? CaptureEnvironment => RetiresAfterCommand && Names.Count != 0
             ? this : _enclosingCapture?.CaptureEnvironment;
     }
@@ -8556,7 +8565,10 @@ public sealed partial class Evaluation : IFileTester
                     var prefix = scriptPrefixes[--index];
                     var holdsInvocation = prefix.CommandActive && (insideLoadedReader || functionDepth > prefix.FunctionDepth);
                     prefixes = new GlobalPrefixBindings(prefix.Bindings.Fork(variables), depth, prefixes,
-                        prefix.RetiresAfterCommand && !holdsInvocation);
+                        prefix.RetiresAfterCommand && !holdsInvocation)
+                    {
+                        RetiresAfterInvocation = prefix.RetiresAfterInvocation
+                    };
                 }
                 if (depth != 0)
                     function = frames[depth - 1].ForkFrame(variables, function,

@@ -280,7 +280,10 @@ public sealed partial class Evaluation
             completion,
             completion == CommandCompletion.ExitEvaluation && allowsPersistentRedirections
                 && selected is CommandResolution.Host && ReturnsFromFailedExec
-                ? RedirectionLifetime.Evaluation : RedirectionLifetime.Command);
+                ? RedirectionLifetime.Evaluation : RedirectionLifetime.Command)
+        {
+            InvokedByBuiltinWrapper = lookupMode == CommandLookupMode.BuiltinOnly
+        };
 
         PreparedCommand.Terminal InvalidOption(BuiltinKind kind, byte option) =>
             OptionFailure(kind, ShellValue.FromBytes(new[] { (byte)'-', option }), "invalid option");

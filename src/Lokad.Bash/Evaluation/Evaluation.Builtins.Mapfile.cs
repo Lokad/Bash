@@ -15,7 +15,7 @@ public sealed partial class Evaluation
 {
     /// <summary>Collects bounded byte records and evaluates reached mapfile/readarray callbacks.</summary>
     private async Task<EvaluationResult> EvaluateBuiltinMapfileAsync(
-        IReadOnlyList<ShellValue> arguments, ScopedEvaluation scope, bool negated)
+        IReadOnlyList<ShellValue> arguments, ScopedEvaluation scope, Variables.CommandBindings? callbackPrefixes, bool negated)
     {
         const int ReadBatchRecords = 128;
         using var diagnostics = new BuiltinDiagnosticScope(this);
@@ -326,7 +326,7 @@ public sealed partial class Evaluation
             if (pendingLoopControl == null && --toCallback == 0)
             {
                 toCallback = quantum;
-                var result = await RunMapfileCallbackAsync(action, unchecked((int)position), value, scope)
+                var result = await RunMapfileCallbackAsync(action, unchecked((int)position), value, scope, callbackPrefixes)
                     .ConfigureAwait(false);
                 // The reader completes the requested input before applying loop control.
                 if (result.Flow is FlowControlKind.Break or FlowControlKind.Continue)
@@ -407,7 +407,7 @@ public sealed partial class Evaluation
     }
 
     private async Task<EvaluationResult> RunMapfileCallbackAsync(
-        ShellValue action, int index, ShellValue record, ScopedEvaluation scope)
+        ShellValue action, int index, ShellValue record, ScopedEvaluation scope, Variables.CommandBindings? callbackPrefixes)
     {
         Span<byte> indexText = stackalloc byte[11];
         if (!Utf8Formatter.TryFormat(index, indexText, out var digits))
@@ -427,6 +427,13 @@ public sealed partial class Evaluation
                 throw new ByteMemoryBuilder.LimitExceededException();
             // Bash evaluates the callback with errexit active even if the mapfile status is tested.
             var context = scope.Context with { SourceMemory = sourceMemory, ErrexitIgnored = false };
+            // The builtin wrapper leaves its environment for the first reached callback command.
+            if (callbackPrefixes is { PrefixNames.Count: > 0 })
+                context = context with
+                {
+                    GlobalPrefixes = new GlobalPrefixBindings(callbackPrefixes, context.FunctionContext?.Depth ?? 0,
+                        context.GlobalPrefixes, RetiresAfterCommand: true) { RetiresAfterInvocation = true }
+                };
             return await EvaluateCommandUnitsAsync(ShellSource.FromBytes(builder.DetachSnapshot()),
                 scope with { Context = context, InArrayReaderCallback = true }, ScriptExecutionKind.ArrayReaderCallback)
                 .ConfigureAwait(false);

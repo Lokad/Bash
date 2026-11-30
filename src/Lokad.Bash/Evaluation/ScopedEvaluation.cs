@@ -177,7 +177,8 @@ internal readonly record struct ScopedEvaluation(
     internal bool ExposeCaptureAssignment(BindingName name)
     {
         if (Context.CaptureEnvironment is not { } environment || !environment.Names.Contains(name)
-            || InNestedCommandUnits || (Context.FunctionContext?.Depth ?? 0) > environment.FunctionDepth)
+            || InNestedCommandUnits && (!environment.RetiresAfterInvocation || environment.InvocationReached)
+            || (Context.FunctionContext?.Depth ?? 0) > environment.FunctionDepth)
             return false;
         environment.Bindings.ExposeBinding(name, environment.Saved);
         return true;
