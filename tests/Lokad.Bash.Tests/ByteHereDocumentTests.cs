@@ -560,6 +560,33 @@ public sealed class ByteHereDocumentTests
     }
 
     [Theory]
+    [BothExecutionModes("", "7F207F20722069206720682074200A")]
+    [BothExecutionModes("${cells[IFS=2]}", "7F0172696768740A")]
+    public async Task NestedHereDocumentOperandsReselectLeadingEmptyFields(bool prepared, string suffix, string outputHex)
+    {
+        const string operand = "${outer:-$escape${selected:-${selected:-$@}}}";
+        var source = $$"""
+            set -- '' right; escape=$'\001'; cells=([0]=zero); IFS=$'\001'
+            cat <<EOT
+            {{operand}}{{suffix}}
+            EOT
+            """;
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, CancellationToken.None)
+            : await host.RunAsync(source, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(Convert.FromHexString(outputHex), host.StandardOutput.Content.ToArray());
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(false, "left right", @"\001", "$@", " L l e f t\u007f r i g h t l e f t\u007f r i g h t R \n|\u0001")]
     [InlineData(true, "left right", @"\001", "$@", " L l e f t\u007f r i g h t l e f t\u007f r i g h t R \n|\u0001")]
     [InlineData(false, @"$'\177'", @"\177", "$*", "L\u007fR\n|\u007f")]

@@ -1765,6 +1765,9 @@ internal sealed class ExpandedWordBuilder
             var cacheSeparator = completeBorrow && selectsSingleByteOperand ? singleQuoteSeparator : -1;
             var borrowsEncodedTail = hereDocumentOperand && !joinWords && !preserveAssociativeRuns && selectsSingleByteOperand
                 && singleQuoteSeparator is CaseQuoteEscape or CaseQuoteNull;
+            if (operandJoin != null && borrowsEncodedTail && singleQuoteSeparator == CaseQuoteEscape
+                && first == firstWord && inputIndex == _words.Count)
+                operandJoin.CanReuseEscapeSeparatedResult = true;
             var encoded = borrowed == null ? default : borrowed.Memory[borrowedOffset..];
             if (cacheSeparator >= 0 && borrowed?.IsStableHereDocumentSelection(cacheSeparator, borrowedOffset) == true)
             {
@@ -1841,7 +1844,11 @@ internal sealed class ExpandedWordBuilder
                             // The prefix ends at a complete character and quote boundary. These IFS bytes
                             // leave no whitespace state across the two spans, so the tail can be borrowed.
                             FlushExpansion();
-                            pendingSlice = part.Segment.Memory;
+                            if (operandJoin is { CanReuseEscapeSeparatedResult: true } stableJoin
+                                && part.Segment.IsStableHereDocumentSelection(CaseQuoteEscape, 0))
+                                stableJoin.AppendStableEscapeSeparatedTail(part.Segment.Bytes);
+                            else
+                                pendingSlice = part.Segment.Memory;
                         }
                         else
                             AppendPart(part);
@@ -1881,6 +1888,8 @@ internal sealed class ExpandedWordBuilder
                 {
                     FlushExpansion();
                     ApplyPendingBreak();
+                    if (operandJoin != null)
+                        operandJoin.CanReuseEscapeSeparatedResult = false;
                     loneSliceEscapeInField = part.Segment;
                     return;
                 }
@@ -2625,6 +2634,7 @@ internal sealed class ExpandedWordBuilder
         private int _fieldStart;
         private int _length;
 
+        public bool CanReuseEscapeSeparatedResult { get; set; }
         public bool HasFieldBytes => _length > _fieldStart;
         public bool KeepsInput => !_input.IsEmpty && _segment == null && _length == _input.Length;
 
@@ -2637,7 +2647,30 @@ internal sealed class ExpandedWordBuilder
         }
 
         // Finish any borrowed prefix before the caller truncates the input.
-        public SegmentBuilder? Finish() => _length == 0 ? null : Materialize();
+        public SegmentBuilder? Finish()
+        {
+            if (_length == 0)
+                return null;
+            var segment = Materialize();
+            // With SOH as the sole separator, selected field bytes and quoted SOH/DEL
+            // pairs can be read back verbatim. A leading empty field has a separate marker.
+            if (CanReuseEscapeSeparatedResult)
+                segment.RememberStableHereDocumentSelection(CaseQuoteEscape, 0);
+            return segment;
+        }
+
+        public void AppendStableEscapeSeparatedTail(ReadOnlySpan<byte> bytes)
+        {
+            if (bytes[0] == CaseQuoteNull)
+            {
+                // The tail's first field merges with the open prefix field.
+                if (HasFieldBytes)
+                    bytes = bytes[1..];
+                else if (_hasField && _length == 0)
+                    CanReuseEscapeSeparatedResult = false;
+            }
+            Append(bytes);
+        }
 
         public void Append(ReadOnlySpan<byte> bytes)
         {
@@ -2656,6 +2689,10 @@ internal sealed class ExpandedWordBuilder
                     return;
                 if (_hasField)
                 {
+                    // Two initial empty fields produce a marker followed by an escaped marker.
+                    // A later selection can consume that first marker.
+                    if (_length == 0)
+                        CanReuseEscapeSeparatedResult = false;
                     BeginField();
                     Write([CaseQuoteNull]);
                 }
