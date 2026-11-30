@@ -1151,6 +1151,13 @@ expressions.
 `BASH_XTRACEFD` selects a logical descriptor instead. Invalid selections
 report a diagnostic and keep the previous selection. Unsetting the binding
 closes the selected descriptor and restores default routing.
+A command prefix selects its descriptor before writing its own trace
+record. Ordinary arguments expand first. The temporary descriptor is
+visible to later prefix values and the invocation. A capture in a later
+prefix value inherits the setting through its first simple command.
+When a temporary binding ends, the trace route follows the restored
+binding. Restoring an empty or absent binding clears the selection and
+closes that logical descriptor, preserving other aliases.
 `PS4` defaults to `+ `. The default `promptvars` option enables parameter,
 arithmetic, and command expansion once per record, including when stderr is
 closed. `shopt -u promptvars` leaves decoded prompt bytes literal. Hosted

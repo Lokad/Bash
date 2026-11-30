@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Syntax;
@@ -316,11 +317,32 @@ public sealed partial class Evaluation
         SetFatalExpansionError(new ExpansionFailure(ExpansionFailureKind.TracePrefix, 1));
     }
 
-    private async Task ApplyTraceDescriptorAsync(ScopedEvaluation scope)
+    private readonly struct TraceDescriptorPrefix(
+        Evaluation evaluator, Variables caller, IReadOnlySet<BindingName> names, SyntaxDiagnosticPrefix diagnostic)
+    {
+        public ConfiguredValueTaskAwaitable DisposeAsync() => (names?.Contains(global::Lokad.Bash.Evaluation.Variables.TraceDescriptorName) == true
+            && !evaluator._cancellationToken.IsCancellationRequested
+                ? new ValueTask(evaluator.RefreshTraceDescriptorAsync(caller, diagnostic))
+                : ValueTask.CompletedTask).ConfigureAwait(false);
+    }
+
+    private Task ApplyTraceDescriptorAsync(ScopedEvaluation scope)
     {
         if (_state.PendingTraceDescriptor is not { } value)
-            return;
+            return Task.CompletedTask;
         _state.PendingTraceDescriptor = null;
+        return SelectTraceDescriptorAsync(value, GetCommandDiagnosticPrefix(scope));
+    }
+
+    private Task RefreshTraceDescriptorAsync(Variables variables, SyntaxDiagnosticPrefix diagnostic)
+    {
+        _state.PendingTraceDescriptor = null;
+        return SelectTraceDescriptorAsync(variables.TryGetExpansionValue(global::Lokad.Bash.Evaluation.Variables.TraceDescriptorName, out var value)
+            ? value : ShellValue.Empty, diagnostic);
+    }
+
+    private async Task SelectTraceDescriptorAsync(ShellValue value, SyntaxDiagnosticPrefix diagnostic)
+    {
         if (value.IsEmpty)
         {
             if (_state.TraceDescriptor is { } old)
@@ -351,8 +373,8 @@ public sealed partial class Evaluation
         await ReportDescriptorAsync(": invalid value for trace file descriptor").ConfigureAwait(false);
 
         Task ReportDescriptorAsync(string reason) =>
-            ReportCommandDiagnosticAsync([global::Lokad.Bash.Evaluation.Variables.TraceDescriptorName.ToValue()],
-                [value, ShellValue.FromText(reason)], scope);
+            WriteDiagnosticAsync([global::Lokad.Bash.Evaluation.Variables.TraceDescriptorName.ToValue()], [value, ShellValue.FromText(reason)],
+                _builtinDiagnostics, ClosedStderrHandling.AttemptWrite, diagnostic);
     }
 
 }

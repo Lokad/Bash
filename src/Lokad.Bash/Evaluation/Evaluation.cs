@@ -1622,6 +1622,8 @@ public sealed partial class Evaluation : IFileTester
         var commandAssignmentsSuccessful = true;
         var prefixNames = assignments.Count == 0 ? null : new HashSet<BindingName>();
         using var prefixCollections = prefixNames == null ? null : new MemoryCapacity(Memory.Budget, 0);
+        await using var tracePrefix = prefixNames == null ? default : new TraceDescriptorPrefix(
+            this, scope.Variables, prefixNames, GetCommandDiagnosticPrefix(scope));
         var mayDeferPrefixPromotion = prefixNames != null && scope.Context.FunctionContext == null
             && declaration is { Options.PromotesTemporaryBindings: true };
         List<BindingName>? declarationPrefixOrder = mayDeferPrefixPromotion && assignments.Count > 1 ? [] : null;
@@ -2483,6 +2485,8 @@ public sealed partial class Evaluation : IFileTester
                 // Append preparation can use the previous binding's attributes. The temporary value drops them.
                 commandVars.UpdateBindingAttributes(name, BindingAttributes.None, BindingAttributes.Integer | BindingAttributes.Case);
                 commandVars.SetExported(name, true);
+                if (name == global::Lokad.Bash.Evaluation.Variables.TraceDescriptorName)
+                    await RefreshTraceDescriptorAsync(commandVars, GetCommandDiagnosticPrefix(scope)).ConfigureAwait(false);
                 if (Tracing)
                 {
                     await TraceAssignmentAsync(assignment.Target.Bytes, assignment.Operator, traceValue, assignmentScope).ConfigureAwait(false);

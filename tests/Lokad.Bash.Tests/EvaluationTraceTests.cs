@@ -326,6 +326,83 @@ public sealed class EvaluationTraceTests
     }
 
     [Theory]
+    [BothExecutionModes]
+    public async Task TraceDescriptorPrefixRetiresInALaterCaptureAndAfterTheCall(bool prepared)
+    {
+        const string script = """
+            exec 9>&1 8>&2
+            BASH_XTRACEFD=9
+            PS4='+[${BASH_XTRACEFD-unset}] '
+            f() { : inside; }
+            set -x
+            BASH_XTRACEFD=8 value=$(: first; : second; printf argument) f
+            : after
+            set +x
+            """;
+
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("++[9] : second\n++[9] printf argument\n+[9] : after\n+[9] set +x\n",
+            host.StandardOutput.TextContent);
+        Assert.Equal("+[8] BASH_XTRACEFD=8\n++[8] : first\n+[8] value=argument\n+[9] f\n+[8] : inside\n",
+            host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [BothExecutionModes]
+    public async Task EmptyCallerTraceBindingClosesThePrefixMappingButKeepsItsAlias(bool prepared)
+    {
+        const string script = """
+            exec 8>trace 7>&8
+            BASH_XTRACEFD=
+            f() { : inside; return 3; }
+            set -x
+            BASH_XTRACEFD=8 f
+            status=$?
+            set +x
+            if { : >&8; } 2>/dev/null; then printf open; else printf closed; fi
+            printf alias >&7
+            printf '<%s>' "$status"
+            """;
+
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("closed<3>", host.StandardOutput.TextContent);
+        Assert.Equal("+ status=3\n+ set +x\n", host.StandardError.TextContent);
+        Assert.Equal("+ BASH_XTRACEFD=8\n+ f\n+ : inside\n+ return 3\nalias", host.ReadFile("/trace"));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [BothExecutionModes]
+    public async Task FailedRedirectionRestoresTheCallerTraceDestination(bool prepared)
+    {
+        const string script = """
+            exec 9>&1 8>&2
+            BASH_XTRACEFD=9
+            f() { : forbidden; }
+            set -x
+            BASH_XTRACEFD=8 f 8>&6
+            status=$?
+            set +x
+            printf '<%s>' "$status"
+            """;
+
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("+ status=1\n+ set +x\n<1>", host.StandardOutput.TextContent);
+        Assert.Equal("+ BASH_XTRACEFD=8\n+ f\nline 5: 6: Bad file descriptor\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task TraceRecordsReachedStructuredOperandsInOrder(bool prepared)

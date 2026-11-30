@@ -77,7 +77,13 @@ public sealed partial class Evaluation
                 if (captureEnvironment != null)
                     captureEnvironment.CommandActive = false;
             }
-            captureEnvironment?.Bindings.Dispose();
+            if (captureEnvironment != null)
+            {
+                var refreshTrace = captureEnvironment.Names.Contains(global::Lokad.Bash.Evaluation.Variables.TraceDescriptorName);
+                captureEnvironment.Bindings.Dispose();
+                if (refreshTrace)
+                    await RefreshTraceDescriptorAsync(scope.Variables, GetCommandDiagnosticPrefix(scope)).ConfigureAwait(false);
+            }
             await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
             if (!skipExecution && _state.PendingTraceDescriptor.HasValue)
                 await ApplyTraceDescriptorAsync(scope).ConfigureAwait(false);
