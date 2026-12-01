@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
 using System.Text;
 using Lokad.Bash.Commands;
 using Lokad.Bash.Evaluation;
@@ -15,6 +16,98 @@ public sealed class SourceMemoryLifetimeTests
 {
     private const int PaddingBytes = 32768;
     private const string SelectorCapture = "$(read -r item <<I\n1\nI\nprintf '%s' \"$item\")";
+
+    [Theory]
+    [InlineData("${item:-text}", "item:-text", true)]
+    [InlineData("${item:-$'text'}", "item:-text", false)]
+    [InlineData("${item:-$'te\\0suffix'}", "item:-te", false)]
+    public void ParameterPayloadRetainsOnlyPublishedBacking(string text, string expected, bool borrowed)
+    {
+        var source = ShellSource.FromText(text);
+        var governor = new MemoryGovernor(64 * 1024);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        var scan = new ShellScanContext { SyntaxMemory = syntax };
+
+        var status = BracedParameterScanner.ScanWithPayload(scan, source, 0, out _, out _, out var spelling,
+            out _, out var error, out _, trackRenderedLines: false, BracedParameterScanner.LexicalQuotes.DoubleQuoted,
+            resolveLateSubscripts: true, projectNameArithmetic: false, out _, out _);
+
+        Assert.Equal(BracedParameterScanStatus.Found, status);
+        Assert.Null(error);
+        Assert.Equal(expected, spelling.Source.ToUtf8String());
+        AssertSpellingCharge(source, spelling.Source, syntax, governor, borrowed, before: 0);
+    }
+
+    [Theory]
+    [InlineData("printf 'word'", "printf 'word'", true)]
+    [InlineData("printf $'word'", "printf 'word'", false)]
+    [InlineData("printf $(( $'3' ))", "printf $(( '3' ))", false)]
+    public void AdjacentCaptureSpellingRetainsOnlyPublishedBacking(string text, string expected, bool borrowed)
+    {
+        var source = ShellSource.FromText(text);
+        var governor = new MemoryGovernor(64 * 1024);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        var scan = new ShellScanContext { SyntaxMemory = syntax };
+
+        SourceSpelling spelling;
+        ShellSource replay;
+        using (var workspace = new MemoryCapacity(owner, 0))
+            spelling = ShellSourceCursor.ReadAdjacentCaptureSpelling(scan, source, 0, source.Length,
+                workspace, prepareReplay: true, out replay, out _, out _);
+
+        Assert.Equal(expected, spelling.Source.ToUtf8String());
+        if (borrowed)
+            Assert.True(replay.IsEmpty);
+        else
+        {
+            Assert.Equal(expected + ")", replay.ToUtf8String());
+            Assert.Equal(replay[..^1].Bytes, spelling.Source.Bytes);
+        }
+        AssertSpellingCharge(source, spelling.Source, syntax, governor, borrowed, before: 0);
+    }
+
+    [Theory]
+    [InlineData("3", true)]
+    [InlineData("3", false)]
+    [InlineData("\"3\"", false)]
+    public void ArithmeticFallbackRetainsOnlyPublishedBacking(string word, bool authored)
+    {
+        var steps = string.Concat(Enumerable.Repeat(":; ", 8));
+        var source = ShellSource.FromText("$(( $(case x in x) " + steps + "printf " + word + ";; esac) + 1 ))");
+        var governor = new MemoryGovernor(64 * 1024);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        var scan = new ShellScanContext { SyntaxMemory = syntax };
+        var status = ArithmeticExpansionScanner.ScanShape(scan, source, 0, out var end,
+            out var containsCapture, out _, out _, out var error);
+        Assert.Equal(ShellScanStatus.Complete, status);
+        Assert.True(containsCapture);
+        Assert.Null(error);
+        var before = syntax.Bytes;
+
+        var result = ArithmeticExpansionScanner.ReadReachedArithmeticParentheses(scan, source, 0, end,
+            containsCapture, authored);
+
+        Assert.False(result.Missing);
+        var subshell = Assert.IsType<CommandSubstitutionSyntax.AdjacentSubshell>(result.Subshell);
+        Assert.Contains("printf " + word, subshell.Source.ToUtf8String(), StringComparison.Ordinal);
+        AssertSpellingCharge(source, subshell.Source, syntax, governor, authored, before);
+    }
+
+    private static void AssertSpellingCharge(ShellSource input, ShellSource result, MemoryCapacity syntax,
+        MemoryGovernor governor, bool borrowed, long before)
+    {
+        Assert.Equal(borrowed, input.TryGetViewOffset(result, out _));
+        Assert.True(MemoryMarshal.TryGetArray(result.Bytes, out var backing));
+        var expected = borrowed ? 0 : MemoryCapacity.ArrayBackingBytes<byte>(backing.Array!.Length);
+        Assert.Equal(expected, syntax.Bytes - before);
+        syntax.ReleaseUnusedCapacity();
+        Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+        syntax.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
 
     [Theory]
     [InlineData(true)]

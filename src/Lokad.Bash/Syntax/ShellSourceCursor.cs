@@ -371,15 +371,15 @@ internal sealed class ShellSourceCursor
     internal static SourceSpelling ReadAdjacentCaptureSpelling(ShellScanContext context, ShellSource input,
         int start, int end, MemoryCapacity? workspace, bool prepareReplay, out ShellSource projectedInput,
         out IReadOnlyList<SourceLineAdjustment>? lineAdjustments, out int renderedLines) =>
-        ReadMatchedPairSpelling(context, input, start, end, workspace, prepareReplay, ShellQuoteKind.None,
+        ReadMatchedPairSpelling(context, input, start, end, workspace, context.SyntaxMemory, prepareReplay, ShellQuoteKind.None,
             out projectedInput, out lineAdjustments, out renderedLines);
 
     internal static SourceSpelling ReadNameWordSpelling(ShellScanContext context, ShellSource source, bool doubleQuoted) =>
-        ReadMatchedPairSpelling(context, source, 0, source.Length, context.SyntaxMemory, prepareReplay: false,
+        ReadMatchedPairSpelling(context, source, 0, source.Length, context.SyntaxMemory, context.SyntaxMemory, prepareReplay: false,
             doubleQuoted ? ShellQuoteKind.Double : ShellQuoteKind.None, out _, out _, out _);
 
     private static SourceSpelling ReadMatchedPairSpelling(ShellScanContext context, ShellSource input,
-        int start, int end, MemoryCapacity? workspace, bool prepareReplay, ShellQuoteKind initialQuote,
+        int start, int end, MemoryCapacity? workspace, MemoryCapacity? resultMemory, bool prepareReplay, ShellQuoteKind initialQuote,
         out ShellSource projectedInput, out IReadOnlyList<SourceLineAdjustment>? lineAdjustments, out int renderedLines)
     {
         var source = input.Slice(start, end - start);
@@ -502,7 +502,7 @@ internal sealed class ShellSourceCursor
             var length = output.Length;
             if (prepareReplay && !endsAtDecodedNul)
                 output.Append((byte)')');
-            var normalized = ShellSource.FromBytes(output.ToCompactMemory(context.SyntaxMemory));
+            var normalized = ShellSource.FromBytes(output.ToCompactMemory(resultMemory));
             var spelling = new SourceSpelling(normalized.Slice(0, length), captures) { EndsAtDecodedNul = endsAtDecodedNul };
             if (endsAtDecodedNul)
                 renderedLines = CountLines(spelling);
@@ -591,8 +591,8 @@ internal sealed class ShellSourceCursor
         if (containsCommandSubstitution || bytes.IndexOf("\\\n"u8) >= 0
             || bytes.IndexOf("$'"u8) >= 0 || bytes.IndexOf("$\""u8) >= 0)
         {
-            var spelling = ReadAdjacentCaptureSpelling(context, source, operandStart, operandEnd, workspace,
-                prepareReplay: false, out _, out _, out var lines);
+            var spelling = ReadMatchedPairSpelling(context, source, operandStart, operandEnd, workspace, workspace,
+                prepareReplay: false, ShellQuoteKind.None, out _, out _, out var lines);
             return new ArithmeticSpelling(operandStart, operandEnd, bracketed, spelling, lines);
         }
         return new ArithmeticSpelling(operandStart, operandEnd, bracketed, new SourceSpelling(body, null), bytes.Count((byte)'\n'));

@@ -200,15 +200,21 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
         ? ReadOnlyMemory<byte>.Empty
         : new ReadOnlyMemory<byte>(_buffer, 0, _length);
 
-    /// <summary>Keeps short values independent of a much larger parser or command buffer.</summary>
+    /// <summary>Retains the written bytes under the destination allowance, compacting oversized backing.</summary>
     internal ReadOnlyMemory<byte> ToCompactMemory(MemoryCapacity? memory) => ToCompactMemory(start: 0, memory);
 
     internal ReadOnlyMemory<byte> ToCompactMemory(int start, MemoryCapacity? memory)
     {
         var written = ToMemory()[start..];
-        if (written.IsEmpty || _buffer.Length <= 2L * written.Length)
+        if (written.IsEmpty)
             return written;
-        memory?.Grow(checked(32L + written.Length));
+        if (_buffer.Length <= 2L * written.Length)
+        {
+            if (!ReferenceEquals(_prepaidMemory, memory))
+                memory?.Grow(MemoryCapacity.ArrayBackingBytes<byte>(_buffer.Length));
+            return written;
+        }
+        memory?.Grow(MemoryCapacity.ArrayBackingBytes<byte>(written.Length));
         return written.ToArray();
     }
 
