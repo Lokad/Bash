@@ -683,12 +683,12 @@ internal static class BracedParameterScanner
             bool containsCommandSubstitution)
         {
             var workspace = _scratch;
-            context.GetWorkspace(ref workspace);
             var before = workspace?.Bytes ?? 0;
             var projectionCharge = 0L;
             try
             {
-                var spelling = ShellSourceCursor.ReadArithmeticSpelling(context, source, start, end, workspace, containsCommandSubstitution);
+                var spelling = ShellSourceCursor.ReadArithmeticSpelling(context, source, start, end, ref workspace,
+                    context.SyntaxMemory?.Budget, containsCommandSubstitution);
                 projectionCharge = (workspace?.Bytes ?? 0) - before;
                 if (spelling.Operand is { Captures: null, EndsAtDecodedNul: false }
                     && spelling.OperandStart == start + spelling.Opening.Length && end == spelling.OperandEnd + spelling.Closing.Length
@@ -697,8 +697,8 @@ internal static class BracedParameterScanner
 
                 _scratch = workspace;
                 var edits = PrepareEdit(context);
-                using var output = ByteMemoryBuilder.CreateForPublication(0, workspace);
-                if (!FunctionDefinitionFormatter.TryAppendNameArithmetic(spelling, output, workspace?.Budget))
+                using var output = ByteMemoryBuilder.CreateForPublication(0, _scratch);
+                if (!FunctionDefinitionFormatter.TryAppendNameArithmetic(spelling, output, _scratch?.Budget))
                     throw new ByteMemoryBuilder.LimitExceededException();
                 var value = ShellValue.FromBytes(output.TakeCompactMemory());
                 edits.Add(new Edit(start, end, value, Protect: false, null, spelling.Operand.EndsAtDecodedNul));

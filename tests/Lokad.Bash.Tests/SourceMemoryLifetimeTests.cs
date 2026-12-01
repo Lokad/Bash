@@ -733,8 +733,11 @@ public sealed class SourceMemoryLifetimeTests
 
         SourceSpelling spelling;
         using (var workspace = new MemoryCapacity(owner, 0))
+        {
             spelling = ShellSourceCursor.ReadAdjacentCaptureSpelling(scan, source, 0, source.Length,
                 workspace, prepareReplay: true, out _, out _, out _);
+            Assert.Equal(0, workspace.Bytes);
+        }
 
         Assert.Equal(source.Bytes, spelling.Source.Bytes);
         var offsets = Assert.IsType<List<SpellingCapture>>(spelling.Captures);
@@ -750,6 +753,50 @@ public sealed class SourceMemoryLifetimeTests
         Assert.Equal(32 + MemoryCapacity.ArrayBackingBytes<SpellingCapture>(offsets.Capacity), syntax.Bytes - before);
         syntax.ReleaseUnusedCapacity();
         Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData("$(( ", " ))", false)]
+    [InlineData("$(( ", " ))", true)]
+    [InlineData("$[ ", " ]", false)]
+    [InlineData("$[ ", " ]", true)]
+    public void MatchedPairReleasesArithmeticOperandsAfterProjection(string opening, string closing, bool adjacent)
+    {
+        const int count = 4;
+        var field = new string('p', 512);
+        var authored = opening + field + "\\\n + $'3'" + closing;
+        var normalized = opening + field + " + '3'" + closing;
+        var source = ShellSource.FromText(string.Join(' ', Enumerable.Repeat(authored, count)));
+        var governor = new MemoryGovernor(512 * 1024);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        var scan = new ShellScanContext { SyntaxMemory = syntax };
+
+        SourceSpelling spelling;
+        if (adjacent)
+        {
+            using var workspace = new MemoryCapacity(owner, 0);
+            spelling = ShellSourceCursor.ReadAdjacentCaptureSpelling(scan, source, 0, source.Length,
+                workspace, prepareReplay: true, out var replay, out var changes, out var renderedLines);
+            Assert.Equal(spelling.Source.Bytes, replay[..^1].Bytes);
+            Assert.Equal((byte)')', replay[^1]);
+            Assert.Equal(0, renderedLines);
+            var adjustments = Assert.IsType<List<SourceLineAdjustment>>(changes);
+            Assert.Equal(count, adjustments.Count);
+            for (var index = 0; index < count; index++)
+                Assert.Equal(new SourceLineAdjustment((index + 1) * (authored.Length + 1) - 1, -index - 1), adjustments[index]);
+            Assert.Equal(32 + MemoryCapacity.ArrayBackingBytes<SourceLineAdjustment>(adjustments.Capacity), workspace.Bytes);
+        }
+        else
+            spelling = ShellSourceCursor.ReadNameWordSpelling(scan, source, doubleQuoted: false);
+
+        Assert.Equal(string.Join(' ', Enumerable.Repeat(normalized, count)), spelling.Source.ToUtf8String());
+        Assert.Null(spelling.Captures);
+        Assert.Equal(SpellingBackingBytes(spelling.Source), syntax.Bytes);
+        syntax.ReleaseUnusedCapacity();
+        Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+        syntax.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]

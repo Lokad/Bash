@@ -502,6 +502,7 @@ internal sealed class ShellSourceCursor
         var source = input.Slice(start, end - start);
         var cursor = new ShellSourceCursor(source, 0, context) { _quote = initialQuote };
         ByteMemoryBuilder? output = null;
+        MemoryCapacity? arithmeticWorkspace = null;
         List<SpellingCapture>? captures = null;
         List<SourceLineAdjustment>? changes = null;
         var written = 0;
@@ -593,10 +594,16 @@ internal sealed class ShellSourceCursor
                         }
                         else if (expansion.Kind == ShellNestedExpansionKind.Arithmetic)
                         {
-                            var arithmetic = ReadArithmeticSpelling(context, source, first, cursor.Position, workspace,
+                            var arithmetic = ReadArithmeticSpelling(context, source, first, cursor.Position, ref arithmeticWorkspace, workspace?.Budget,
                                 expansion.ContainsCommandSubstitution);
                             ProjectNested(first, arithmetic.OperandStart, arithmetic.OperandEnd, cursor.Position,
                                 arithmetic.Opening, arithmetic.Closing, arithmetic.Operand, arithmetic.Lines);
+                            if (arithmeticWorkspace is { Bytes: > 0 })
+                            {
+                                // The surrounding spelling owns its own bytes and capture offsets.
+                                arithmeticWorkspace.Resize(0);
+                                arithmeticWorkspace.TrimExcess();
+                            }
                             if (arithmetic.Operand.EndsAtDecodedNul)
                             {
                                 endsAtDecodedNul = true;
@@ -619,6 +626,7 @@ internal sealed class ShellSourceCursor
             var length = output.Length;
             if (prepareReplay && !endsAtDecodedNul)
                 output.Append((byte)')');
+            arithmeticWorkspace?.ReleaseUnusedCapacityOnPublication();
             var bytes = ReferenceEquals(workspace, resultMemory)
                 ? output.TakeCompactMemory() : output.ToCompactMemory(resultMemory);
             var normalized = ShellSource.FromBytes(bytes);
@@ -631,6 +639,7 @@ internal sealed class ShellSourceCursor
         }
         finally
         {
+            arithmeticWorkspace?.Dispose();
             output?.Dispose();
             context.SubstitutionFailure = previousFailure;
         }
@@ -692,7 +701,7 @@ internal sealed class ShellSourceCursor
 
     /// <summary>Projects the operand of an arithmetic expansion whose delimiters have been matched.</summary>
     internal static ArithmeticSpelling ReadArithmeticSpelling(ShellScanContext context, ShellSource source,
-        int start, int after, MemoryCapacity? workspace, bool containsCommandSubstitution)
+        int start, int after, ref MemoryCapacity? workspace, IMemoryBudget? budget, bool containsCommandSubstitution)
     {
         var bracketed = TryMatchLogicalText(source.AsSpan(), start, "$[", out var operandStart);
         var operandEnd = after - 1;
@@ -710,6 +719,8 @@ internal sealed class ShellSourceCursor
         if (containsCommandSubstitution || bytes.IndexOf("\\\n"u8) >= 0
             || bytes.IndexOf("$'"u8) >= 0 || bytes.IndexOf("$\""u8) >= 0)
         {
+            if (workspace == null && budget != null)
+                workspace = new MemoryCapacity(budget, 0);
             var spelling = ReadMatchedPairSpelling(context, source, operandStart, operandEnd, workspace, workspace,
                 prepareReplay: false, ShellQuoteKind.None, out _, out _, out var lines);
             return new ArithmeticSpelling(operandStart, operandEnd, bracketed, spelling, lines);
