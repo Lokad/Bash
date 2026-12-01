@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text.Unicode;
 using System.Threading.Tasks;
+using Lokad.Bash.Files;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
 
@@ -40,15 +41,19 @@ public sealed partial class Evaluation
                 .ConfigureAwait(false);
 
         var firstPattern = options.ArgumentIndex;
+        var catalog = firstPattern == words.Count;
         var format = descriptions ? BuiltinHelpFormat.Description : manual ? BuiltinHelpFormat.Manual
             : synopses ? BuiltinHelpFormat.Synopsis : BuiltinHelpFormat.Detailed;
-        using var output = new ByteMemoryBuilder(0, Memory.Budget);
+        using var output = GetStdOutDescriptor().IsClosed ? null : new ByteMemoryBuilder(0, Memory.Budget);
         var matched = false;
-        if (firstPattern == words.Count)
+        if (catalog)
         {
-            output.Append("Supported shell builtins (use help name for details):\n"u8);
-            foreach (var (name, kind) in BuiltinClassification.Entries)
-                AppendTopic(name, kind, BuiltinHelpFormat.Catalog);
+            if (output != null)
+            {
+                output.Append("Supported shell builtins (use help name for details):\n"u8);
+                foreach (var (name, kind) in BuiltinClassification.Entries)
+                    AppendTopic(name, kind, BuiltinHelpFormat.Catalog);
+            }
             matched = true;
         }
         else
@@ -66,7 +71,7 @@ public sealed partial class Evaluation
                     var topic = words[index];
                     if (index != firstPattern && topic.Bytes.Span.SequenceEqual(previousTopic.Span))
                     {
-                        if (previousLength != 0)
+                        if (output != null && previousLength != 0)
                         {
                             // Read the source range after the builder admits any required growth.
                             var destination = output.AppendSpan(previousLength);
@@ -76,9 +81,11 @@ public sealed partial class Evaluation
                     }
 
                     previousTopic = topic.Bytes;
-                    previousStart = output.Length;
+                    previousStart = output?.Length ?? 0;
                     matched |= AppendTopics(topic);
-                    previousLength = output.Length - previousStart;
+                    if (output == null && matched)
+                        break;
+                    previousLength = (output?.Length ?? 0) - previousStart;
                 }
             }
             finally { patternMemory?.Dispose(); }
@@ -118,8 +125,30 @@ public sealed partial class Evaluation
                 .ConfigureAwait(false);
             return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
         }
-        var result = await WriteBuiltinOutputAsync(command, output.ToMemory(), sourcePrefix).ConfigureAwait(false);
-        return await FinalizeResultAsync(EvaluationResult.FromExitCode(result.IsError ? 1 : 0), negated).ConfigureAwait(false);
+        var status = 0;
+        if (output == null)
+        {
+            CheckCancellation();
+            await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
+            CheckCancellation();
+            if (!catalog)
+            {
+                await ReportBuiltinWriteFailureAsync(command, DescriptorWriteResult.WriteFailure, sourcePrefix)
+                    .ConfigureAwait(false);
+                status = 1;
+            }
+        }
+        else if (catalog)
+        {
+            // Bash's topicless catalog keeps its status even if the output is rejected.
+            await ExecuteWriteAsync(GetStdOutDescriptor(), output.ToMemory()).ConfigureAwait(false);
+        }
+        else
+        {
+            var result = await WriteBuiltinOutputAsync(command, output.ToMemory(), sourcePrefix).ConfigureAwait(false);
+            status = result.IsError ? 1 : 0;
+        }
+        return await FinalizeResultAsync(EvaluationResult.FromExitCode(status), negated).ConfigureAwait(false);
 
         bool AppendUnescapedTopics(ShellValue pattern, GlobMask mask, MemoryCapacity scratch)
         {
@@ -136,6 +165,8 @@ public sealed partial class Evaluation
                 if (TextGlobMatcher.MatchUtf8(bytes, in activity, registration.NameBytes.Span,
                         requireEnd: true, byteCharacters, ignoreAsciiCase: false, scratch, _cancellationToken, out _) != GlobMatchResult.Match)
                     continue;
+                if (output == null)
+                    return true;
                 AppendTopic(registration.Name, registration.Kind, format);
                 found = true;
             }
@@ -166,6 +197,8 @@ public sealed partial class Evaluation
 
             if (!allowPrefix)
                 return false;
+            if (output == null)
+                return first < entries.Count && entries[first].NameBytes.Span.StartsWith(topic);
 
             var index = first;
             for (; index < entries.Count; index++)
@@ -180,12 +213,15 @@ public sealed partial class Evaluation
 
         void AppendTopic(string name, BuiltinKind kind, BuiltinHelpFormat topicFormat)
         {
+            if (output == null)
+                return;
+
             var documentation = BuiltinDocumentation.For(kind);
             var topic = name.AsMemory();
             var newline = "\n".AsMemory();
             if (topicFormat == BuiltinHelpFormat.Description)
             {
-                AppendRecord([topic, " - ".AsMemory(), documentation.Summary, newline]);
+                AppendRecord(output, [topic, " - ".AsMemory(), documentation.Summary, newline]);
                 return;
             }
 
@@ -194,24 +230,24 @@ public sealed partial class Evaluation
             switch (topicFormat)
             {
                 case BuiltinHelpFormat.Catalog:
-                    AppendRecord([topic, separator, arguments, newline]);
+                    AppendRecord(output, [topic, separator, arguments, newline]);
                     break;
                 case BuiltinHelpFormat.Synopsis:
-                    AppendRecord([topic, ": ".AsMemory(), topic, separator, arguments, newline]);
+                    AppendRecord(output, [topic, ": ".AsMemory(), topic, separator, arguments, newline]);
                     break;
                 case BuiltinHelpFormat.Manual:
-                    AppendRecord(["NAME\n    ".AsMemory(), topic, " - ".AsMemory(), documentation.Summary,
+                    AppendRecord(output, ["NAME\n    ".AsMemory(), topic, " - ".AsMemory(), documentation.Summary,
                         "\n\nSYNOPSIS\n    ".AsMemory(), topic, separator, arguments,
                         "\n\nDESCRIPTION\n    ".AsMemory(), documentation.Description.AsMemory(), "\n\n".AsMemory()]);
                     break;
                 default:
-                    AppendRecord([topic, ": ".AsMemory(), topic, separator, arguments, "\n    ".AsMemory(),
+                    AppendRecord(output, [topic, ": ".AsMemory(), topic, separator, arguments, "\n    ".AsMemory(),
                         documentation.Description.AsMemory(), newline]);
                     break;
             }
         }
 
-        void AppendRecord(ReadOnlySpan<ReadOnlyMemory<char>> fragments)
+        static void AppendRecord(ByteMemoryBuilder output, ReadOnlySpan<ReadOnlyMemory<char>> fragments)
         {
             var encoding = Utf8Text.StrictUtf8;
             // Admit each complete record as one append before encoding its borrowed fragments.

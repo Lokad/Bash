@@ -183,11 +183,13 @@ public sealed class EvaluationHelpTestsEndToEnd
         Assert.Equal(expected, host.StandardError.Content.ToArray());
     }
 
-    [Fact]
-    public async Task SourcedHelpMissKeepsTopicBytesAndIncludesTheSourceLine()
+    [Theory]
+    [InlineData("")]
+    [InlineData(" 1>&-")]
+    public async Task SourcedHelpMissKeepsTopicBytesAndIncludesTheSourceLine(string redirection)
     {
         await using var host = new TestHost();
-        host.AddFile("/body", "# Leading line\nhelp first_missing $'\\377'\n");
+        host.AddFile("/body", $"# Leading line\nhelp first_missing $'\\377'{redirection}\n");
         var result = await host.RunAsync("source ./body", CancellationToken.None);
         byte[] expected = [.. "./body: line 2: help: no help topics match `"u8, 0xff,
             .. "'.  Try `help help' or `man -k "u8, 0xff, .. "' or `info "u8, 0xff, .. "'.\n"u8];
@@ -196,6 +198,50 @@ public sealed class EvaluationHelpTestsEndToEnd
         Assert.True(host.StandardOutput.Content.IsEmpty);
         Assert.Equal(expected, host.StandardError.Content.ToArray());
         Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("help", false)]
+    [InlineData("help >&-", true)]
+    public async Task HelpCatalogKeepsItsStatusWhenStdoutCannotAcceptIt(string source, bool closed)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var evaluation = new Eval(Parser.Parse(source));
+
+        var step = await evaluation.GetNextStep(deadline.Token);
+        if (closed)
+            Assert.Null(step);
+        else
+        {
+            var write = Assert.IsType<WriteOperation>(step);
+            try
+            {
+                Assert.Equal(FileDescriptor.StdOut, write.FileDescriptor);
+                Assert.True(write.Content.Span.StartsWith("Supported shell builtins"u8));
+            }
+            finally { write.SetResult(DescriptorWriteResult.WriteFailure); }
+            Assert.Null(await evaluation.GetNextStep(deadline.Token));
+        }
+
+        Assert.Equal(0, evaluation.LastExitCode);
+    }
+
+    [Fact]
+    public async Task MatchedHelpWithClosedStdoutPublishesOnlyTheDiagnostic()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var evaluation = new Eval(Parser.Parse("help -m missing '*' 1>&-"));
+
+        var write = Assert.IsType<WriteOperation>(await evaluation.GetNextStep(deadline.Token));
+        try
+        {
+            Assert.Equal(FileDescriptor.StdErr, write.FileDescriptor);
+            Assert.Equal("line 1: help: write error: Bad file descriptor\n"u8.ToArray(), write.Content.ToArray());
+        }
+        finally { write.SetResult(DescriptorWriteResult.Open); }
+
+        Assert.Null(await evaluation.GetNextStep(deadline.Token));
+        Assert.Equal(1, evaluation.LastExitCode);
     }
 
     [Theory]
