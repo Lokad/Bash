@@ -101,9 +101,18 @@ internal sealed class HereDocumentReadAhead(ShellSource source)
         if (first == _bodies.Count || _bodies[first].Start.Value >= end)
             return view;
 
-        using var buffer = context.CreateByteBuilder(0);
+        var length = view.Length;
+        for (var index = first; index < _bodies.Count && _bodies[index].Start.Value < end; index++)
+        {
+            var body = _bodies[index];
+            length -= Math.Min(end, body.End.Value) - Math.Max(offset, body.Start.Value);
+        }
+        if (length == 0)
+            return ShellSource.Empty;
+
+        using var buffer = context.CreateByteBuilder(length);
         AppendWithoutBodies(buffer, offset, end, first);
-        return ShellSource.FromBytes(buffer.ToCompactMemory(context.SyntaxMemory));
+        return ShellSource.FromBytes(buffer.ToMemory());
     }
 
     internal void AppendWithoutBodies(ByteMemoryBuilder buffer, ShellSource view)
