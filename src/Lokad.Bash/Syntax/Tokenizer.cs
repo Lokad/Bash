@@ -669,9 +669,17 @@ internal sealed class Tokenizer
     internal bool AreAdjacent(Token left, Token right) =>
         ShellSourceCursor.SkipLineContinuations(_input.AsSpan(), left.Source.End.Value) == right.Source.Start.Value;
 
-    /// <summary>Reads a descriptor variable from its source spelling, including quoted selector bytes.</summary>
+    /// <summary>Reads the descriptor variable preceding a redirection operator.</summary>
     internal bool TryReadDescriptorTarget(Token token, out ShellSource name, out ShellSource? subscript)
     {
+        name = default;
+        subscript = null;
+        var source = _input.AsSpan();
+        if (token.Source.Start.Value == token.Source.End.Value || source[token.Source.Start.Value] != (byte)'{')
+            return false;
+        var operation = ShellSourceCursor.SkipLineContinuations(source, token.Source.End.Value);
+        if (operation == source.Length || source[operation] is not ((byte)'<' or (byte)'>'))
+            return false;
         if (!VariableReference.TrySplitDescriptorTarget(_scanContext, _input[token.Source], out name, out subscript))
             return false;
         if (subscript is { } selector)

@@ -19,18 +19,19 @@ public sealed class Redirection
     /// <param name="variableName">The optional variable name for descriptor allocation.</param>
     /// <param name="hereDocumentDelimiter">The delimiter of a completed here-document; null otherwise.</param>
     public Redirection(RedirectionKind kind, int? fileDescriptor, Word target, string variableName, Word? hereDocumentDelimiter)
-        : this(kind, fileDescriptor, target, variableName, hereDocumentDelimiter, null)
+        : this(kind, fileDescriptor, target, variableName, hereDocumentDelimiter, descriptorSubscript: null, memory: null)
     {
     }
 
     internal Redirection(RedirectionKind kind, int? fileDescriptor, Word target, string variableName,
-        Word? hereDocumentDelimiter, MemoryCapacity? memory)
+        Word? hereDocumentDelimiter, ShellSource? descriptorSubscript, MemoryCapacity? memory)
     {
         Kind = kind;
         FileDescriptor = fileDescriptor;
         Target = target;
         VariableName = variableName;
         HereDocumentDelimiter = hereDocumentDelimiter;
+        DescriptorSubscript = descriptorSubscript;
         DescriptorOperand = target;
         if (kind is RedirectionKind.DuplicateInput or RedirectionKind.DuplicateOutput)
         {
@@ -94,7 +95,7 @@ public sealed class Redirection
     internal HereDocumentDelimiterSyntax? DelimiterSyntax { get; init; }
 
     /// <summary>Retains the selector bytes until the receiving array kind is available.</summary>
-    internal ShellSource? DescriptorSubscript { get; init; }
+    internal ShellSource? DescriptorSubscript { get; }
 
     internal VariableReference DescriptorVariable => DescriptorSubscript is { } subscript
         ? VariableReference.ForElement(VariableName, subscript)

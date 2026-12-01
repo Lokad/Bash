@@ -1616,7 +1616,7 @@ public static class Parser
                     sawAny = true;
                     if (trackRedirectionLine)
                         RecordInitialRedirection(token, token.Source.Start.Value);
-                    ReadRedirection(tokenizer, token, null, string.Empty, ref redirections);
+                    ReadRedirection(tokenizer, token, null, string.Empty, subscript: null, ref redirections);
                     if (trackRedirectionLine)
                         redirectionDiagnosticLine = tokenizer.GetLine(tokenizer.ConsumedPosition);
                     continue;
@@ -1634,7 +1634,7 @@ public static class Parser
                     {
                         if (trackRedirectionLine)
                             RecordInitialRedirection(redirectionToken, token.Source.End.Value);
-                        ReadRedirection(tokenizer, redirectionToken, fileDescriptor, string.Empty, ref redirections);
+                        ReadRedirection(tokenizer, redirectionToken, fileDescriptor, string.Empty, subscript: null, ref redirections);
                         continue;
                     }
 
@@ -1642,7 +1642,7 @@ public static class Parser
                     {
                         if (trackRedirectionLine)
                             RecordInitialRedirection(allocationToken, token.Source.End.Value);
-                        var operandOffset = ReadRedirection(tokenizer, allocationToken, null, variableName, ref redirections, subscript);
+                        var operandOffset = ReadRedirection(tokenizer, allocationToken, null, variableName, subscript, ref redirections);
                         if (trackRedirectionLine && operandOffset is { } offset
                             && allocationToken.RedirectionKind is RedirectionKind.Input or RedirectionKind.Output)
                             redirectionDiagnosticLine = tokenizer.GetLine(offset);
@@ -1862,8 +1862,8 @@ public static class Parser
         Token token,
         int? fileDescriptor,
         string variableName,
-        ref List<Redirection>? redirections,
-        ShellSource? subscript = null)
+        ShellSource? subscript,
+        ref List<Redirection>? redirections)
     {
         if (token.RedirectionKind == null)
         {
@@ -1888,10 +1888,10 @@ public static class Parser
         redirections ??= [];
         if (hereDocument)
         {
-            var redirection = new Redirection(kind, fileDescriptor, targetWord.Word, variableName, hereDocumentDelimiter: null)
+            var redirection = new Redirection(kind, fileDescriptor, targetWord.Word, variableName,
+                hereDocumentDelimiter: null, subscript, tokenizer.ScanContext.SyntaxMemory)
             {
-                DelimiterSyntax = delimiter,
-                DescriptorSubscript = subscript
+                DelimiterSyntax = delimiter
             };
             redirections.Add(redirection);
             (tokenizer.HereDocuments ??= new HereDocumentReader()).Enqueue(redirection);
@@ -1923,18 +1923,13 @@ public static class Parser
                 ? RedirectionKind.CloseOutput
                 : RedirectionKind.CloseInput;
             redirections.Add(new Redirection(kind, fileDescriptor,
-                new Word([WordPart.FromText(WordPartKind.Unquoted, "-")]), variableName, hereDocumentDelimiter: null)
-            {
-                DescriptorSubscript = subscript
-            });
+                new Word([WordPart.FromText(WordPartKind.Unquoted, "-")]), variableName,
+                hereDocumentDelimiter: null, subscript, tokenizer.ScanContext.SyntaxMemory));
             return target.Source.Start.Value;
         }
 
         redirections.Add(new Redirection(kind, fileDescriptor, targetWord.Word, variableName,
-            hereDocumentDelimiter: null, tokenizer.ScanContext.SyntaxMemory)
-        {
-            DescriptorSubscript = subscript
-        });
+            hereDocumentDelimiter: null, subscript, tokenizer.ScanContext.SyntaxMemory));
         return target.Source.Start.Value;
     }
 
@@ -1949,7 +1944,7 @@ public static class Parser
             {
                 case TokenKind.Redirection:
                     tokenizer.NextTokenCore();
-                    ReadRedirection(tokenizer, peek, null, string.Empty, ref redirections);
+                    ReadRedirection(tokenizer, peek, null, string.Empty, subscript: null, ref redirections);
                     continue;
                 case TokenKind.Word:
                     var token = tokenizer.NextTokenCore();
@@ -1961,13 +1956,13 @@ public static class Parser
 
                     if (TryGetFileDescriptor(tokenizer, wordToken, out var fileDescriptor, out var redirectionToken))
                     {
-                        ReadRedirection(tokenizer, redirectionToken, fileDescriptor, string.Empty, ref redirections);
+                        ReadRedirection(tokenizer, redirectionToken, fileDescriptor, string.Empty, subscript: null, ref redirections);
                         continue;
                     }
 
                     if (TryGetAllocationVariable(tokenizer, wordToken.Token, out var variableName, out var subscript, out var allocationToken))
                     {
-                        ReadRedirection(tokenizer, allocationToken, null, variableName, ref redirections, subscript);
+                        ReadRedirection(tokenizer, allocationToken, null, variableName, subscript, ref redirections);
                         continue;
                     }
 

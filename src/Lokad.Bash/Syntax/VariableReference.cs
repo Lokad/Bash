@@ -33,21 +33,25 @@ internal readonly record struct VariableReference
         var bytes = word.AsSpan();
         if (bytes.Length < 3 || bytes[0] != (byte)'{')
             return false;
+        var closingBrace = bytes.Length - 1;
+        while (closingBrace >= 2 && bytes[closingBrace] == (byte)'\n' && bytes[closingBrace - 1] == (byte)'\\')
+            closingBrace -= 2;
+        if (closingBrace < 2 || bytes[closingBrace] != (byte)'}')
+            return false;
         var start = ShellSourceCursor.SkipLineContinuations(bytes, 1);
         var end = ShellSourceCursor.ReadIdentifierEnd(bytes, start);
-        if (end == start || end == bytes.Length)
+        if (end == start)
             return false;
         name = word.Slice(start, end - start);
-        if (bytes[end] == (byte)'[')
-        {
-            if (!ArraySubscriptScanner.TryScan(context, word, end, out var close)
-                || ShellSourceCursor.SkipLineContinuations(bytes, end + 1) == close)
-                return false;
-            subscript = word.Slice(end + 1, close - end - 1);
-            end = ShellSourceCursor.SkipLineContinuations(bytes, close + 1);
-        }
-        return end < bytes.Length && bytes[end] == (byte)'}'
-            && ShellSourceCursor.SkipLineContinuations(bytes, end + 1) == bytes.Length;
+        if (end == closingBrace)
+            return true;
+        if (bytes[end] != (byte)'['
+            || !ArraySubscriptScanner.TryScanWord(context, word, end, closingBrace, out var close)
+            || ShellSourceCursor.SkipLineContinuations(bytes, end + 1) == close
+            || ShellSourceCursor.SkipLineContinuations(bytes, close + 1) != closingBrace)
+            return false;
+        subscript = word.Slice(end + 1, close - end - 1);
+        return true;
     }
 
     /// <summary>Creates a reference to an already selected binding, including literal local names.</summary>
