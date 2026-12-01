@@ -608,6 +608,36 @@ public sealed class GlobPatternTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Fact]
+    public void GlobIgnoreReturnsDecodedBackingForAnIncompleteEntry()
+    {
+        var basename = "fixture" + new string('x', 320);
+        var terminalOnly = Observe(@"abc\", basename + "abc", excluded: false);
+        var discarded = Observe(@"\bc\", basename + "bc", excluded: false);
+        var complete = Observe(@"\bcd", basename + "bcd", excluded: true);
+
+        Assert.Equal(terminalOnly, discarded);
+        Assert.True(complete > discarded);
+
+        long Observe(string suffix, string correspondingPath, bool excluded)
+        {
+            var governor = new MemoryGovernor(128 * 1024);
+            using var scope = governor.CreateScope();
+            var memory = new EvaluationMemory(scope);
+            long retained;
+            try
+            {
+                using var ignore = new GlobIgnorePatterns(ShellValue.FromText(@"\drop:" + basename + suffix), false, memory);
+                Assert.True(ignore.Excludes("drop", CancellationToken.None));
+                retained = governor.ReservedBytes;
+                Assert.Equal(excluded, ignore.Excludes(correspondingPath, CancellationToken.None));
+            }
+            finally { memory.Finish(retainVariables: false); }
+            Assert.Equal(0, governor.ReservedBytes);
+            return retained;
+        }
+    }
+
     [Theory]
     [InlineData("a", 256, false)]
     [InlineData("a", 257, true)]

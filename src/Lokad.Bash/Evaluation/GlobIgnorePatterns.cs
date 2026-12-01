@@ -87,12 +87,20 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
         void AddPattern(Range range)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (GlobMask.AllActive.TryUnescape(ShellValue.FromBytes(value.Bytes[range]), memory, owner,
+            var beforeDecoding = owner.Bytes;
+            if (!GlobMask.AllActive.TryUnescape(ShellValue.FromBytes(value.Bytes[range]), memory, owner,
                     cancellationToken, out var pattern, out var mask))
             {
-                memory.PrepareListCapacity(owner, patterns, 1);
-                patterns.Add(new TextGlobMatcher.Utf8PathMatcher(pattern.Bytes, mask, owner, ignoreAsciiCase, cancellationToken));
+                if (owner.Bytes != beforeDecoding)
+                {
+                    owner.Resize(beforeDecoding);
+                    owner.ReleaseUnusedCapacityOnPublication();
+                }
+                return;
             }
+
+            memory.PrepareListCapacity(owner, patterns, 1);
+            patterns.Add(new TextGlobMatcher.Utf8PathMatcher(pattern.Bytes, mask, owner, ignoreAsciiCase, cancellationToken));
         }
     }
 
