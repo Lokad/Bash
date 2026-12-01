@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using Lokad.Bash.Evaluation;
@@ -12,6 +13,7 @@ namespace Lokad.Bash.Syntax;
 internal sealed class ConditionalParser : IDisposable
 {
     private static readonly Word EmptyRegexOperand = new([]);
+    private static readonly SearchValues<byte> WordScanBoundaries = CreateWordScanBoundaries();
     private readonly ShellSource _source;
     private readonly ShellScanContext _context;
     private readonly bool _command;
@@ -484,7 +486,19 @@ internal sealed class ConditionalParser : IDisposable
                 return new(punctuation, _source.Slice(start, 1), start);
             }
         }
-        var cursor = new ShellSourceCursor(_source, start, _context);
+        var cursorStart = start;
+        if (_context.HereDocumentReadAhead == null)
+        {
+            var relative = span[start..].IndexOfAny(WordScanBoundaries);
+            if (relative < 0)
+                return FinishWord(span.Length, span.Length);
+            cursorStart += relative;
+            var boundary = span[cursorStart];
+            if (relative != 0 && Tokenizer.IsWordDelimiter(boundary)
+                && (!regex || boundary is not ((byte)'(' or (byte)'|')))
+                return FinishWord(cursorStart, cursorStart);
+        }
+        var cursor = new ShellSourceCursor(_source, cursorStart, _context);
         var parentheses = 0;
         var regexGroupStart = start;
         var quoteStart = 0;
@@ -600,11 +614,16 @@ internal sealed class ConditionalParser : IDisposable
 
         // Regex-word reading can yield an empty operand before a shell metacharacter.
         // The next read uses conditional token rules and handles that character.
-        var wordEnd = trimFinalBackslash ? _position - 1 : _position;
-        var word = _source.Slice(start, wordEnd - start);
-        var boundary = _position < span.Length && span[_position] is (byte)'<' or (byte)'>'
-            && IsDescriptorNumber(word.AsSpan());
-        return new(boundary ? TokenKind.DescriptorNumber : TokenKind.Word, word, start);
+        return FinishWord(_position, trimFinalBackslash ? _position - 1 : _position);
+
+        Token FinishWord(int end, int wordEnd)
+        {
+            _position = end;
+            var word = _source.Slice(start, wordEnd - start);
+            var descriptor = end < _source.Length && _source[end] is (byte)'<' or (byte)'>'
+                && IsDescriptorNumber(word.AsSpan());
+            return new(descriptor ? TokenKind.DescriptorNumber : TokenKind.Word, word, start);
+        }
 
         static bool IsDescriptorNumber(ReadOnlySpan<byte> source)
         {
@@ -625,6 +644,19 @@ internal sealed class ConditionalParser : IDisposable
             }
             return true;
         }
+    }
+
+    private static SearchValues<byte> CreateWordScanBoundaries()
+    {
+        Span<byte> markers = stackalloc byte[byte.MaxValue + 1];
+        var count = 0;
+        for (var index = 0; index <= byte.MaxValue; index++)
+        {
+            var value = (byte)index;
+            if (Tokenizer.IsWordDelimiter(value) || value is (byte)'$' or (byte)'`' or (byte)'\\' or (byte)'"' or (byte)'\'')
+                markers[count++] = value;
+        }
+        return SearchValues.Create(markers[..count]);
     }
 
     private void Fail(string message) => Fail(message, _position);

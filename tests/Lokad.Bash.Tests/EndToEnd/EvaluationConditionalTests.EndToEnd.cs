@@ -11,6 +11,26 @@ namespace Lokad.Bash.Tests.EndToEnd;
 public sealed class EvaluationConditionalTestsEndToEnd
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConditionalLiteralPrefixKeepsTheReachedQuoteAndRegexBoundaries(bool prepared)
+    {
+        var prefix = new string('a', 8192);
+        var script = $"value=$'{prefix}\\r-tail'\n"
+            + $"[[ $value == {prefix}\\\n$'\\r'\"-tail\" ]] && printf equal\n"
+            + $"[[ tail =~ {prefix}|tail ]] && printf regex\n";
+        await using var host = new TestHost();
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("equalregex", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [BothExecutionModes("one '' two", "\\001", "\"${!ref@P}\"", @"\177 \177 o \177 n \177 e     \177 t \177 w \177 o")]
     [BothExecutionModes("one '' two", "\\177", "\"${!ref@E}\"", "one   two")]
     [BothExecutionModes("''", "\\001", "\"${!ref@P}\"", "")]
