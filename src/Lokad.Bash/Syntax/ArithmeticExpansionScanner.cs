@@ -586,7 +586,8 @@ internal static class ArithmeticExpansionScanner
                         try
                         {
                             FunctionDefinitionFormatter.AddDiagnosticCaptureEdits(source, 0, source.Length, context, ref edits);
-                            var normalized = edits.BuildPayload(context, source, 0, source.Length, ref renderedLineAdjustment);
+                            var normalized = edits.BuildPayload(context, source, 0, source.Length, ref renderedLineAdjustment,
+                                retainCaptures: true);
                             expression = new SourceSpelling(normalized, edits.Captures);
                         }
                         finally { edits.Dispose(); }

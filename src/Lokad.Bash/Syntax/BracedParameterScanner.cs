@@ -700,7 +700,7 @@ internal static class BracedParameterScanner
         }
 
         internal ShellSource BuildPayload(ShellScanContext context, ShellSource source, int start, int end,
-            ref int adjustment, bool retainCaptures = true)
+            ref int adjustment, bool retainCaptures)
         {
             var payload = source.Slice(start, end - start);
             if (_edits == null)
