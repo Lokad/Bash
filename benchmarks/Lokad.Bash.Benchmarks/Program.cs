@@ -28,7 +28,7 @@ if (args.Length > 0 && args[0] == "memory-native")
     return;
 }
 if (args.Length < 2 || args[0] is not ("prepare" or "verify-managed" or "verify-native" or "verify-process" or "verify-gates" or "smoke"))
-    throw new ArgumentException("Usage: prepare|verify-managed|verify-process OUTPUT_DIRECTORY; verify-native OUTPUT_DIRECTORY BASH_PATH [WSL_DISTRIBUTION]; smoke OUTPUT_DIRECTORY CASE_ID parse|prepared|public");
+    throw new ArgumentException("Usage: prepare|verify-managed|verify-process|verify-gates OUTPUT_DIRECTORY; verify-native OUTPUT_DIRECTORY BASH_PATH [WSL_DISTRIBUTION]; smoke OUTPUT_DIRECTORY CASE_ID parse|prepared|public");
 var directory = Path.GetFullPath(args[1]);
 var catalogPath = Path.Combine(directory, "catalog.json");
 if (args[0] == "verify-gates")
