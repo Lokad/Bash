@@ -557,6 +557,47 @@ public sealed class GlobPatternTests
     }
 
     [Fact]
+    public async Task TerminalGlobResultReservationTracksReturnedPathWidth()
+    {
+        const int count = 16;
+        const int extraChars = 48;
+        var governor = new MemoryGovernor(64 * 1024);
+        using var owner = governor.CreateScope();
+        var memory = new EvaluationMemory(owner);
+        var word = new ExpandedWord([new ExpandedSegment(ShellValue.FromText("item-*"), false)]);
+        Assert.True(GlobPattern.TryFromExpandedWord(word, memory, out var pattern));
+        var baseline = governor.ReservedBytes;
+        var narrow = await ObserveResultAsync(ShellPath.Root, 0);
+        var wide = await ObserveResultAsync(ShellPath.Root, extraChars);
+        var deep = new ShellPath("/" + string.Join('/', Enumerable.Repeat(new string('d', 64), 8)));
+        var longerLookup = await ObserveResultAsync(deep, 0);
+
+        Assert.Equal(narrow, longerLookup);
+        Assert.Equal((long)count * extraChars * sizeof(char), wide - narrow);
+        Assert.Equal(baseline, governor.ReservedBytes);
+        memory.Finish(retainVariables: false);
+        Assert.Equal(0, governor.ReservedBytes);
+
+        async Task<long> ObserveResultAsync(ShellPath directory, int padding)
+        {
+            var suffix = new string('x', padding);
+            var expected = Enumerable.Range(0, count).Select(index => $"item-{index:D2}" + suffix).ToArray();
+            var entries = expected.Reverse().Select(name => new DirectoryEntry(name, FilePathKind.File)).ToArray();
+            var listing = new GlobListing(path =>
+            {
+                Assert.Equal(directory.Path, path);
+                return entries;
+            });
+            using var resultMemory = new MemoryCapacity(owner, 64);
+            var glob = new GlobEvaluation(pattern, directory, resultMemory, CancellationToken.None);
+            var before = resultMemory.Bytes;
+            Assert.Equal(expected, await glob.EvaluateAsync(listing));
+            Assert.Equal(resultMemory.Bytes, governor.ReservedBytes - baseline);
+            return resultMemory.Bytes - before;
+        }
+    }
+
+    [Fact]
     public async Task LiteralPrefixAdmissionRefusalPrecedesListing()
     {
         var governor = new MemoryGovernor(32 * 1024);
