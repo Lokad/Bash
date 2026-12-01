@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using Lokad.Bash.Evaluation;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
 
@@ -19,19 +18,19 @@ public sealed class Redirection
     /// <param name="variableName">The optional variable name for descriptor allocation.</param>
     /// <param name="hereDocumentDelimiter">The delimiter of a completed here-document; null otherwise.</param>
     public Redirection(RedirectionKind kind, int? fileDescriptor, Word target, string variableName, Word? hereDocumentDelimiter)
-        : this(kind, fileDescriptor, target, variableName, hereDocumentDelimiter, descriptorSubscript: null, memory: null)
+        : this(kind, fileDescriptor, target, variableName, hereDocumentDelimiter, descriptorElement: null, memory: null)
     {
     }
 
     internal Redirection(RedirectionKind kind, int? fileDescriptor, Word target, string variableName,
-        Word? hereDocumentDelimiter, ShellSource? descriptorSubscript, MemoryCapacity? memory)
+        Word? hereDocumentDelimiter, ShellSource? descriptorElement, MemoryCapacity? memory)
     {
         Kind = kind;
         FileDescriptor = fileDescriptor;
         Target = target;
         VariableName = variableName;
         HereDocumentDelimiter = hereDocumentDelimiter;
-        DescriptorSubscript = descriptorSubscript;
+        DescriptorElement = descriptorElement;
         DescriptorOperand = target;
         if (kind is RedirectionKind.DuplicateInput or RedirectionKind.DuplicateOutput)
         {
@@ -94,16 +93,14 @@ public sealed class Redirection
 
     internal HereDocumentDelimiterSyntax? DelimiterSyntax { get; init; }
 
-    /// <summary>Retains the selector bytes until the receiving array kind is available.</summary>
-    internal ShellSource? DescriptorSubscript { get; }
+    /// <summary>Retains the normalized name and bracketed selector as one byte range.</summary>
+    internal ShellSource? DescriptorElement { get; }
 
-    internal VariableReference DescriptorVariable => DescriptorSubscript is { } subscript
-        ? VariableReference.ForElement(VariableName, subscript)
+    internal VariableReference DescriptorVariable => DescriptorElement is { } element
+        ? VariableReference.ForElement(VariableName, element.Slice(VariableName.Length + 1, element.Length - VariableName.Length - 2))
         : VariableReference.ForName(VariableName);
 
-    internal ShellValue GetDescriptorVariableSpelling(EvaluationMemory memory) => DescriptorSubscript.HasValue
-        ? DescriptorVariable.ToValue(memory)
-        : ShellValue.FromText(VariableName);
+    internal ShellValue DescriptorVariableSpelling => DescriptorElement?.ToValue() ?? ShellValue.FromText(VariableName);
 
     /// <summary>Source-final move syntax is prepared once; expanded digits followed by '-' remain ordinary words.</summary>
     internal bool MovesDescriptor { get; }

@@ -482,14 +482,14 @@ internal static class FunctionDefinitionFormatter
                         && redirection.TryGetLiteralDescriptor(out literalDescriptor);
                     if (redirection.VariableName.Length != 0)
                     {
-                        if (!Append("{") || !Append(redirection.VariableName)) return false;
-                        if (redirection.DescriptorSubscript is { } subscript)
+                        if (!Append("{")) return false;
+                        if (redirection.DescriptorElement is { } element)
                         {
                             if (lines != null)
-                                lines.Adjust(subscript.AsSpan().Count((byte)'\n'));
-                            else if (!output.TryAppend((byte)'[') || !output.TryAppend(subscript.AsSpan())
-                                || !output.TryAppend((byte)']')) return false;
+                                lines.Adjust(element.AsSpan().Count((byte)'\n'));
+                            else if (!output.TryAppend(element.AsSpan())) return false;
                         }
+                        else if (!Append(redirection.VariableName)) return false;
                         if (!Append("}")) return false;
                     }
                     else

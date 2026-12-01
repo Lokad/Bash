@@ -84,7 +84,7 @@ internal sealed class HereDocumentReader
             var kind = allowExpansion ? WordPartKind.HereDocument : WordPartKind.SingleQuoted;
             _completed.Add(redirection, new Redirection(redirection.Kind, redirection.FileDescriptor,
                 new Word([WordPart.FromSource(kind, content, tokenizer.ScanContext.SyntaxMemory)]), redirection.VariableName,
-                redirection.Target, redirection.DescriptorSubscript, tokenizer.ScanContext.SyntaxMemory)
+                redirection.Target, redirection.DescriptorElement, tokenizer.ScanContext.SyntaxMemory)
             {
                 DelimiterSyntax = redirection.DelimiterSyntax
             });

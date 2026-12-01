@@ -25,11 +25,11 @@ internal readonly record struct VariableReference
     public bool IsAggregate => Kind is VariableReferenceKind.At or VariableReferenceKind.Star;
 
     /// <summary>Recognizes the unquoted name and optional selector inside a descriptor prefix.</summary>
-    internal static bool TrySplitDescriptorTarget(ShellScanContext context, ShellSource word,
-        out ShellSource name, out ShellSource? subscript)
+    internal static bool TryReadDescriptorTarget(ShellScanContext context, ShellSource word,
+        out ShellSource spelling, out bool hasSelector)
     {
-        name = default;
-        subscript = null;
+        spelling = default;
+        hasSelector = false;
         var bytes = word.AsSpan();
         if (bytes.Length < 3 || bytes[0] != (byte)'{')
             return false;
@@ -42,15 +42,18 @@ internal readonly record struct VariableReference
         var end = ShellSourceCursor.ReadIdentifierEnd(bytes, start);
         if (end == start)
             return false;
-        name = word.Slice(start, end - start);
         if (end == closingBrace)
+        {
+            spelling = word.Slice(start, end - start);
             return true;
+        }
         if (bytes[end] != (byte)'['
             || !ArraySubscriptScanner.TryScanWord(context, word, end, closingBrace, out var close)
             || ShellSourceCursor.SkipLineContinuations(bytes, end + 1) == close
             || ShellSourceCursor.SkipLineContinuations(bytes, close + 1) != closingBrace)
             return false;
-        subscript = word.Slice(end + 1, close - end - 1);
+        spelling = word.Slice(start, close + 1 - start);
+        hasSelector = true;
         return true;
     }
 

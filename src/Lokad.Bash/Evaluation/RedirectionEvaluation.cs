@@ -390,7 +390,7 @@ internal sealed class RedirectionEvaluation
         bool persistAllocations)
     {
         var value = ShellValue.FromInteger(number.Number);
-        var name = redirection.GetDescriptorVariableSpelling(scope.Effects.Memory);
+        var name = redirection.DescriptorVariableSpelling;
         var assignment = await scope.Effects.AssignBuiltinAsync(redirection.DescriptorVariable, value,
             scope, scope.SelectorBindings,
             Evaluation.BuiltinAssignmentKind.Descriptor, name,
@@ -423,7 +423,7 @@ internal sealed class RedirectionEvaluation
         var variable = redirection.DescriptorVariable;
         if (variable.IsAggregate)
         {
-            var name = redirection.GetDescriptorVariableSpelling(scope.Effects.Memory);
+            var name = redirection.DescriptorVariableSpelling;
             await scope.Effects.ReportBuiltinDiagnosticAsync([name], [ShellValue.FromText("bad array subscript")], scope.Context)
                 .ConfigureAwait(false);
             return await RejectVariableAsync(name).ConfigureAwait(false);
@@ -431,13 +431,13 @@ internal sealed class RedirectionEvaluation
         var reference = await WordExpansion.ResolveReadReferenceAsync(variable, scope).ConfigureAwait(false);
         if (scope.Effects.HasPendingExpansionError) return RedirectionOutcome.Failure;
         if (reference == null || !reference.TryRead(scope.Variables, out var value) || value.IsEmpty)
-            return await RejectVariableAsync(redirection.GetDescriptorVariableSpelling(scope.Effects.Memory)).ConfigureAwait(false);
+            return await RejectVariableAsync(redirection.DescriptorVariableSpelling).ConfigureAwait(false);
         // Bash converts a stored, nonempty value to signed decimal and then Int32.
         // A failed numeric conversion supplies zero; a negative Int32 is rejected.
         _ = Integers.TryParseNumber(value.Bytes.Span.Trim(" \t\r\n\v\f"u8), out var parsed);
         var number = unchecked((int)parsed);
         if (number < 0)
-            return await RejectVariableAsync(redirection.GetDescriptorVariableSpelling(scope.Effects.Memory)).ConfigureAwait(false);
+            return await RejectVariableAsync(redirection.DescriptorVariableSpelling).ConfigureAwait(false);
         SetDescriptor(scope, new LogicalDescriptor(number), DescriptorBinding.Closed);
         return RedirectionOutcome.Success;
 

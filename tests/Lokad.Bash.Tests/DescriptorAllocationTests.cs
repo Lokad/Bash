@@ -6,6 +6,25 @@ namespace Lokad.Bash.Tests;
 
 public sealed class DescriptorAllocationTests
 {
+    [Theory]
+    [InlineData(">out")]
+    [InlineData("<<EOF\nbody\nEOF\n")]
+    public void DescriptorElementSpellingAndSelectorShareTheirAuthoredBytes(string redirection)
+    {
+        const string prefix = ": {";
+        const string selector = "'marker'";
+        const string spelling = "fd[" + selector + "]";
+        var source = ShellSource.FromText(prefix + spelling + "}" + redirection).Bytes.ToArray();
+        source[prefix.Length + "fd['".Length] = 0xff;
+
+        var command = Assert.IsType<SimpleCommand>(Assert.Single(Parser.Parse(source).Commands));
+        var target = Assert.Single(command.Redirections);
+
+        Assert.Equal("fd", target.VariableName);
+        Assert.True(target.DescriptorVariableSpelling.Bytes.Equals(source.AsMemory(prefix.Length, spelling.Length)));
+        Assert.True(target.DescriptorVariable.Subscript.Bytes.Equals(source.AsMemory(prefix.Length + "fd[".Length, selector.Length)));
+    }
+
     // Both Bash 5.2 pins retain the leading assignment and discard the redirection's writes.
     [Theory]
     [InlineData("fd=seed {fd}>out", "seed")]

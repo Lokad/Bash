@@ -1616,7 +1616,7 @@ public static class Parser
                     sawAny = true;
                     if (trackRedirectionLine)
                         RecordInitialRedirection(token, token.Source.Start.Value);
-                    ReadRedirection(tokenizer, token, null, string.Empty, subscript: null, ref redirections);
+                    ReadRedirection(tokenizer, token, null, string.Empty, descriptorElement: null, ref redirections);
                     if (trackRedirectionLine)
                         redirectionDiagnosticLine = tokenizer.GetLine(tokenizer.ConsumedPosition);
                     continue;
@@ -1634,15 +1634,16 @@ public static class Parser
                     {
                         if (trackRedirectionLine)
                             RecordInitialRedirection(redirectionToken, token.Source.End.Value);
-                        ReadRedirection(tokenizer, redirectionToken, fileDescriptor, string.Empty, subscript: null, ref redirections);
+                        ReadRedirection(tokenizer, redirectionToken, fileDescriptor, string.Empty, descriptorElement: null, ref redirections);
                         continue;
                     }
 
-                    if (TryGetAllocationVariable(tokenizer, wordToken.Token, out var variableName, out var subscript, out var allocationToken))
+                    if (TryGetAllocationVariable(tokenizer, wordToken.Token, out var variableName,
+                        out var descriptorElement, out var allocationToken))
                     {
                         if (trackRedirectionLine)
                             RecordInitialRedirection(allocationToken, token.Source.End.Value);
-                        var operandOffset = ReadRedirection(tokenizer, allocationToken, null, variableName, subscript, ref redirections);
+                        var operandOffset = ReadRedirection(tokenizer, allocationToken, null, variableName, descriptorElement, ref redirections);
                         if (trackRedirectionLine && operandOffset is { } offset
                             && allocationToken.RedirectionKind is RedirectionKind.Input or RedirectionKind.Output)
                             redirectionDiagnosticLine = tokenizer.GetLine(offset);
@@ -1831,13 +1832,13 @@ public static class Parser
         Tokenizer tokenizer,
         Token token,
         out string variableName,
-        out ShellSource? subscript,
+        out ShellSource? descriptorElement,
         out Token redirectionToken)
     {
         variableName = string.Empty;
         redirectionToken = Token.None();
 
-        if (!tokenizer.TryReadDescriptorTarget(token, out var name, out subscript))
+        if (!tokenizer.TryReadDescriptorTarget(token, out var name, out descriptorElement))
             return false;
 
         var peek = tokenizer.PeekTokenCore();
@@ -1862,7 +1863,7 @@ public static class Parser
         Token token,
         int? fileDescriptor,
         string variableName,
-        ShellSource? subscript,
+        ShellSource? descriptorElement,
         ref List<Redirection>? redirections)
     {
         if (token.RedirectionKind == null)
@@ -1889,7 +1890,7 @@ public static class Parser
         if (hereDocument)
         {
             var redirection = new Redirection(kind, fileDescriptor, targetWord.Word, variableName,
-                hereDocumentDelimiter: null, subscript, tokenizer.ScanContext.SyntaxMemory)
+                hereDocumentDelimiter: null, descriptorElement, tokenizer.ScanContext.SyntaxMemory)
             {
                 DelimiterSyntax = delimiter
             };
@@ -1924,12 +1925,12 @@ public static class Parser
                 : RedirectionKind.CloseInput;
             redirections.Add(new Redirection(kind, fileDescriptor,
                 new Word([WordPart.FromText(WordPartKind.Unquoted, "-")]), variableName,
-                hereDocumentDelimiter: null, subscript, tokenizer.ScanContext.SyntaxMemory));
+                hereDocumentDelimiter: null, descriptorElement, tokenizer.ScanContext.SyntaxMemory));
             return target.Source.Start.Value;
         }
 
         redirections.Add(new Redirection(kind, fileDescriptor, targetWord.Word, variableName,
-            hereDocumentDelimiter: null, subscript, tokenizer.ScanContext.SyntaxMemory));
+            hereDocumentDelimiter: null, descriptorElement, tokenizer.ScanContext.SyntaxMemory));
         return target.Source.Start.Value;
     }
 
@@ -1944,7 +1945,7 @@ public static class Parser
             {
                 case TokenKind.Redirection:
                     tokenizer.NextTokenCore();
-                    ReadRedirection(tokenizer, peek, null, string.Empty, subscript: null, ref redirections);
+                    ReadRedirection(tokenizer, peek, null, string.Empty, descriptorElement: null, ref redirections);
                     continue;
                 case TokenKind.Word:
                     var token = tokenizer.NextTokenCore();
@@ -1956,13 +1957,14 @@ public static class Parser
 
                     if (TryGetFileDescriptor(tokenizer, wordToken, out var fileDescriptor, out var redirectionToken))
                     {
-                        ReadRedirection(tokenizer, redirectionToken, fileDescriptor, string.Empty, subscript: null, ref redirections);
+                        ReadRedirection(tokenizer, redirectionToken, fileDescriptor, string.Empty, descriptorElement: null, ref redirections);
                         continue;
                     }
 
-                    if (TryGetAllocationVariable(tokenizer, wordToken.Token, out var variableName, out var subscript, out var allocationToken))
+                    if (TryGetAllocationVariable(tokenizer, wordToken.Token, out var variableName,
+                        out var descriptorElement, out var allocationToken))
                     {
-                        ReadRedirection(tokenizer, allocationToken, null, variableName, subscript, ref redirections);
+                        ReadRedirection(tokenizer, allocationToken, null, variableName, descriptorElement, ref redirections);
                         continue;
                     }
 

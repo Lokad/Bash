@@ -670,22 +670,27 @@ internal sealed class Tokenizer
         ShellSourceCursor.SkipLineContinuations(_input.AsSpan(), left.Source.End.Value) == right.Source.Start.Value;
 
     /// <summary>Reads the descriptor variable preceding a redirection operator.</summary>
-    internal bool TryReadDescriptorTarget(Token token, out ShellSource name, out ShellSource? subscript)
+    internal bool TryReadDescriptorTarget(Token token, out ShellSource name, out ShellSource? element)
     {
         name = default;
-        subscript = null;
+        element = null;
         var source = _input.AsSpan();
         if (token.Source.Start.Value == token.Source.End.Value || source[token.Source.Start.Value] != (byte)'{')
             return false;
         var operation = ShellSourceCursor.SkipLineContinuations(source, token.Source.End.Value);
         if (operation == source.Length || source[operation] is not ((byte)'<' or (byte)'>'))
             return false;
-        if (!VariableReference.TrySplitDescriptorTarget(_scanContext, _input[token.Source], out name, out subscript))
+        if (!VariableReference.TryReadDescriptorTarget(_scanContext, _input[token.Source], out var spelling, out var hasSelector))
             return false;
-        if (subscript is { } selector)
-            subscript = ShellSourceCursor.RemoveLineContinuations(_scanContext,
-                FunctionDefinitionFormatter.RenderReadAheadCaptures(selector, _scanContext));
-        name = ShellSourceCursor.RemoveLineContinuations(_scanContext, name);
+        if (hasSelector)
+            spelling = FunctionDefinitionFormatter.RenderReadAheadCaptures(spelling, _scanContext);
+        spelling = ShellSourceCursor.RemoveLineContinuations(_scanContext, spelling);
+        name = spelling;
+        if (hasSelector)
+        {
+            name = spelling.Slice(0, spelling.AsSpan().IndexOf((byte)'['));
+            element = spelling;
+        }
         return true;
     }
 

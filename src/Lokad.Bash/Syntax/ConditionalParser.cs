@@ -625,7 +625,7 @@ internal sealed class ConditionalParser : IDisposable
             {
                 if (IsDescriptorNumber(word.AsSpan()))
                     kind = TokenKind.DescriptorNumber;
-                else if (VariableReference.TrySplitDescriptorTarget(_context, word, out _, out _))
+                else if (VariableReference.TryReadDescriptorTarget(_context, word, out _, out _))
                     kind = TokenKind.DescriptorVariable;
             }
             return new(kind, word, start);
