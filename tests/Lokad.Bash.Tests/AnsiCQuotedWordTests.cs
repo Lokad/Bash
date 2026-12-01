@@ -486,7 +486,8 @@ public sealed class AnsiCQuotedWordTests
             if (adjacentCapture)
                 return ShellSourceCursor.ReadAdjacentCaptureSpelling(context, source, 0, source.Length,
                     workspace: null, prepareReplay: true, out _, out _, out _).Source;
-            var status = BracedParameterScanner.ScanWithPayload(context, source, 0, out _, out _, out var spelling,
+            var status = BracedParameterScanner.ScanWithPayload(context, source, 0, editedPayloadMemory: null,
+                out _, out _, out var spelling,
                 out _, out _, out _, trackRenderedLines: true, BracedParameterScanner.LexicalQuotes.Unquoted,
                 resolveLateSubscripts: false, projectNameArithmetic: false, out _, out _);
             if (status != BracedParameterScanStatus.Found)

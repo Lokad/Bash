@@ -109,6 +109,7 @@ internal static class BracedParameterScanner
         ShellScanContext context,
         ShellSource text,
         int startIndex,
+        MemoryCapacity? editedPayloadMemory,
         out int endIndex,
         out int errorIndex,
         out SourceSpelling spelling,
@@ -123,7 +124,7 @@ internal static class BracedParameterScanner
         out bool expandedQuoteSyntax)
     {
         // Shape-only lookahead leaves these edits disabled, including inside arithmetic operands.
-        var edits = new ParameterSpellingEdits { ProjectNameArithmetic = projectNameArithmetic };
+        var edits = new ParameterSpellingEdits { EditedPayloadMemory = editedPayloadMemory, ProjectNameArithmetic = projectNameArithmetic };
         try
         {
             var status = ScanCore(context, text, startIndex, out endIndex, out errorIndex, out var payload, out _, out _,
@@ -157,7 +158,7 @@ internal static class BracedParameterScanner
         out SelectorDocumentSpelling? selectorDocuments,
         out ExpansionDelimiterFailure? identityFailure)
     {
-        var edits = new ParameterSpellingEdits { RetainSelectorDocuments = retainSelectorDocuments };
+        var edits = new ParameterSpellingEdits { EditedPayloadMemory = context.SyntaxMemory, RetainSelectorDocuments = retainSelectorDocuments };
         try
         {
             var status = ScanCore(context, text, startIndex, out endIndex, out _, out payload, out _, out _, out _, out error,
@@ -621,6 +622,7 @@ internal static class BracedParameterScanner
         private bool _endsAtCapture;
 
         internal readonly bool HasEdits => _edits != null;
+        internal MemoryCapacity? EditedPayloadMemory { get; init; }
         internal RejectedSelectorCapture RejectedSelector { get; set; }
         internal bool RetainSelectorDocuments { get; init; }
         internal bool ProjectNameArithmetic { get; init; }
@@ -738,12 +740,13 @@ internal static class BracedParameterScanner
                 if (edit.EndsAtDecodedNul)
                 {
                     EndsAtDecodedNul = true;
-                    return ShellSource.FromBytes(output.ToCompactMemory(context.SyntaxMemory));
+                    break;
                 }
                 start = edit.End;
             }
-            AppendSource(output, context, source.Slice(start, end - start), ref adjustment);
-            return ShellSource.FromBytes(output.ToCompactMemory(context.SyntaxMemory));
+            if (!EndsAtDecodedNul)
+                AppendSource(output, context, source.Slice(start, end - start), ref adjustment);
+            return ShellSource.FromBytes(output.ToCompactMemory(EditedPayloadMemory));
 
             static void AppendSource(ByteMemoryBuilder output, ShellScanContext context, ShellSource source, ref int adjustment)
             {

@@ -433,7 +433,7 @@ internal sealed class ShellSourceCursor
                 if (!cursor.IsQuoted || cursor.IsDoubleQuoted)
                 {
                     if (TryMatchLogicalText(source.AsSpan(), first, "${", out var payloadStart)
-                        && BracedParameterScanner.ScanWithPayload(context, source, first, out var close, out _,
+                        && BracedParameterScanner.ScanWithPayload(context, source, first, workspace, out var close, out _,
                             out var payload, out _, out _, out _, trackRenderedLines: false,
                             cursor.IsDoubleQuoted ? BracedParameterScanner.LexicalQuotes.DoubleQuoted
                                 : BracedParameterScanner.LexicalQuotes.Unquoted,

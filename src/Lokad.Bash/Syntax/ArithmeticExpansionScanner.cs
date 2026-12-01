@@ -587,7 +587,7 @@ internal static class ArithmeticExpansionScanner
                         SubstitutionSyntaxFailure.HereDocumentSeparator or SubstitutionSyntaxFailure.NestedHereDocumentSeparator
                         or SubstitutionSyntaxFailure.MissingPipelinePrefixCommand or SubstitutionSyntaxFailure.NestedPipelinePrefixCommand)
                     {
-                        var edits = new BracedParameterScanner.ParameterSpellingEdits();
+                        var edits = new BracedParameterScanner.ParameterSpellingEdits { EditedPayloadMemory = context.SyntaxMemory };
                         try
                         {
                             FunctionDefinitionFormatter.AddDiagnosticCaptureEdits(source, 0, source.Length, context, ref edits);

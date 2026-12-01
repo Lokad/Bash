@@ -2063,6 +2063,7 @@ internal sealed class Tokenizer
             _scanContext,
             _input,
             start,
+            _scanContext.SyntaxMemory,
             out var endIndex,
             out var errorIndex,
             out var payload,
@@ -2084,7 +2085,7 @@ internal sealed class Tokenizer
                 {
                     var source = _input.Slice(quoteBounds.Start, quoteBounds.End - quoteBounds.Start);
                     var failure = _scanContext.SubstitutionFailure;
-                    if (BracedParameterScanner.ScanWithPayload(_scanContext, source, start - quoteBounds.Start,
+                    if (BracedParameterScanner.ScanWithPayload(_scanContext, source, start - quoteBounds.Start, _scanContext.SyntaxMemory,
                             out var relativeEnd, out _, out var complete, out var completeAdjustment, out _, out var completeness,
                             trackRenderedLines: true, quotes, resolveLateSubscripts: true, projectNameArithmetic: false,
                             out var completeEdits, out var completeQuotes) == BracedParameterScanStatus.Found

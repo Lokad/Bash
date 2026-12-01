@@ -29,7 +29,7 @@ public sealed class SourceMemoryLifetimeTests
         using var syntax = new MemoryCapacity(owner, 0);
         var scan = new ShellScanContext { SyntaxMemory = syntax };
 
-        var status = BracedParameterScanner.ScanWithPayload(scan, source, 0, out _, out _, out var spelling,
+        var status = BracedParameterScanner.ScanWithPayload(scan, source, 0, syntax, out _, out _, out var spelling,
             out _, out var error, out _, trackRenderedLines: false, BracedParameterScanner.LexicalQuotes.DoubleQuoted,
             resolveLateSubscripts: true, projectNameArithmetic: false, out _, out _);
 
@@ -43,6 +43,8 @@ public sealed class SourceMemoryLifetimeTests
     [InlineData("printf 'word'", "printf 'word'", true)]
     [InlineData("printf $'word'", "printf 'word'", false)]
     [InlineData("printf $(( $'3' ))", "printf $(( '3' ))", false)]
+    [InlineData("printf ${item:-$'text'}", "printf ${item:-'text'}", false)]
+    [InlineData("printf ${item:-$'one'} ${item:-$'two'}", "printf ${item:-'one'} ${item:-'two'}", false)]
     public void AdjacentCaptureSpellingRetainsOnlyPublishedBacking(string text, string expected, bool borrowed)
     {
         var source = ShellSource.FromText(text);
