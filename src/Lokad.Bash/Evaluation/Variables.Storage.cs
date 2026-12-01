@@ -506,6 +506,16 @@ public sealed partial class Variables
         return false;
     }
 
+    // Assignment readback uses the live value without refreshing the listing snapshot.
+    internal bool TryReadDirectoryStackValue(BindingName name, IndexedArrayIndex index, out ShellValue value)
+    {
+        if (name == DirectoryStackName && TryGetBinding(name, detachBorrowed: false, out var slot)
+            && slot is IndexedSlot { Value.DirectoryStack: not null } indexed)
+            return indexed.Value.TryGet(index, out value);
+        value = ShellValue.Empty;
+        return false;
+    }
+
     internal void RefreshDirectoryStackListing(BindingName name)
     {
         if (name != DirectoryStackName)

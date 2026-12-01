@@ -359,7 +359,8 @@ internal static partial class WordExpansion
                                 target.ExportArrayAssignment(scope, destination, source.Kind);
                             if (elementNameref && assigned.HasValue)
                             {
-                                destination.TryGetExpansionValue(target.Name, out var arrayScalar);
+                                if (!destination.TryReadDirectoryStackValue(target.Name, default, out var arrayScalar))
+                                    destination.TryGetExpansionValue(target.Name, out arrayScalar);
                                 assigned = arrayScalar;
                             }
                             else if (assigned.HasValue && destination.IsDirectoryStackBinding(target.Name))

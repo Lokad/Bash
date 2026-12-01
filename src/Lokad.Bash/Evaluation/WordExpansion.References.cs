@@ -152,7 +152,12 @@ internal static partial class WordExpansion
                 return null;
             if (retained != null)
                 scope.SelectorBindings?.CompleteOutput(Name, retained);
-            return (attributes & Variables.BindingAttributes.Case) != 0 && target.TryRead(destination, out var assigned)
+            if ((attributes & Variables.BindingAttributes.Case) == 0)
+                return value;
+            if (target is Indexed indexed
+                && (target.ReadOwner ?? destination).TryReadDirectoryStackValue(Name, indexed.Index, out var directory))
+                return directory;
+            return target.TryRead(destination, out var assigned)
                 ? assigned : value;
         }
 

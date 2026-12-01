@@ -196,6 +196,38 @@ public sealed class EvaluationDirectoryStackTestsEndToEnd
             """);
     }
 
+    [Theory]
+    [BothExecutionModes("declare -n ref='DIRSTACK[1]'; printf '<value:%s>\n' \"${ref:=gamma}\"",
+        "<value:/beta>\n", "gamma")]
+    [BothExecutionModes("declare -u DIRSTACK; declare -n ref='DIRSTACK[1]'; printf '<value:%s>\n' \"${ref:=gamma}\"",
+        "<value:/beta>\n", "GAMMA")]
+    [BothExecutionModes("declare -u DIRSTACK; printf '<value:%s>\n' \"${DIRSTACK[1]:=gamma}\"", "<value:>\n", "GAMMA")]
+    [BothExecutionModes("declare -u DIRSTACK; declare -n ref='DIRSTACK[1]'; ref+=gamma", "", "GAMMA")]
+    public async Task DirectoryStackAssignmentReadbackKeepsThePreWriteListing(
+        bool prepared, string command, string output, string stored)
+    {
+        var script = $$"""
+            rows() {
+                while IFS= read -r line; do
+                    case "$line" in DIRSTACK=*) printf '%s\n' "$line";; esac
+                done <<< "$1"
+            }
+            pushd /alpha >/dev/null
+            pushd /beta >/dev/null
+            PWD=/shadow
+            DIRSTACK[1]=
+            {{command}}
+            printf '<pwd:%s>\n' "$PWD"
+            rows "$(set)"
+            printf '<live:%s>\n' "${DIRSTACK[1]}"
+            rows "$(set)"
+            """;
+
+        await AssertDirectoryStackAsync(script, prepared, output + "<pwd:/shadow>\n"
+            + "DIRSTACK=([0]=\"/beta\" [1]=\"\" [2]=\"/\")\n"
+            + $"<live:{stored}>\nDIRSTACK=([0]=\"/beta\" [1]=\"{stored}\" [2]=\"/\")\n");
+    }
+
     private static async Task AssertDirectoryStackAsync(string script, bool prepared, string expected)
     {
         var governor = new MemoryGovernor(TestMemoryBudget.DefaultBytes);
