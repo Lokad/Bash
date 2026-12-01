@@ -311,6 +311,12 @@ through restoration. Directory output encodes directly into
 one admitted byte array that survives the host's write. Descriptor snapshots
 use the map writer's admitted capture headroom.
 
+A fork carries the directory listing's version marker without retaining its
+backing through the marker. When the child's saved listing has that version,
+the first live read reuses its immutable nodes and admits the retained estimate.
+Stack writes invalidate the marker. Each shell can then update its own listing
+and settle the prior one through the existing binding ownership.
+
 Borrowed descriptor collection can use both an ordered list and a membership
 index during preparation. Pipelines, captures and hosted invocations retain
 the list across dispatch. Inline subshells retain the index through cleanup.

@@ -497,6 +497,60 @@ public sealed class CollectionOwnershipTests
     }
 
     [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, true)]
+    public void DirectoryListingForkUsesTheObservedVersionUntilAStackWrite(
+        bool inlineSubshell, bool parentWrites, bool childWrites)
+    {
+        var script = Parser.Parse(":");
+        var budget = new MemoryGovernor(1024 * 1024);
+        using var owner = budget.CreateScope();
+        var parentMemory = new EvaluationMemory(owner);
+        var parent = new EvaluationState(script, ShellPath.Root, inheritedDescriptorTable: null);
+        parent.SetShellMemory(parentMemory);
+        var initial = ShellValue.FromText("/old");
+        var replacement = ShellValue.FromText("/new");
+        var slot = IndexedArrayIndex.FromUnsigned(1);
+        try
+        {
+            parent.PushDeferredDirectory(initial, parentMemory);
+            var observed = parent.ReadDirectoryStackListing(previousRead: null);
+            if (parentWrites)
+                parent.SetSavedDirectory(slot, replacement, parentMemory);
+
+            var parentBytes = budget.ReservedBytes;
+            using var childOwner = owner.CreateScope();
+            var childMemory = new EvaluationMemory(childOwner);
+            try
+            {
+                var child = inlineSubshell ? parent.CloneForSubshell(childMemory, inheritedExitBindings: null)
+                    : parent.CloneForNestedEvaluation(script, EvaluationDescriptorSetup.Standard, ShellForkKind.CommandSubstitution,
+                        childMemory, inheritedExitBindings: null);
+                child.SetShellMemory(childMemory);
+                if (childWrites)
+                    child.SetSavedDirectory(slot, replacement, childMemory);
+
+                var listing = child.ReadDirectoryStackListing(observed);
+                if (parentWrites || childWrites)
+                    Assert.NotSame(observed.Values, listing.Values);
+                else
+                    Assert.Same(observed.Values, listing.Values);
+                Assert.Equal(parentWrites || childWrites ? replacement : initial, listing.Values[1]);
+                Assert.Equal(initial, observed.Values[1]);
+                Assert.Same(listing, child.ReadDirectoryStackListing(listing));
+            }
+            finally { childMemory.Finish(retainVariables: false); }
+            Assert.Equal(parentBytes, budget.ReservedBytes);
+        }
+        finally { parentMemory.Finish(retainVariables: false); }
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(0u, 1, 3, "1", "2", "3")]
     [InlineData(1u, 0, 3, "0", "1", "2")]
     [InlineData(3u, 0, 1, "old", "old", "0")]

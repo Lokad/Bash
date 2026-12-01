@@ -293,13 +293,15 @@ internal sealed partial class EvaluationState
     private const int ResolvedPathValueOverheadBytes = 64;
     private EvaluationMemory? _shellMemory;
     private DirectoryStackListing? _directoryListing;
+    // Forks can carry an identity without retaining a parent's listing backing.
+    private object? _directoryListingVersion;
     private int _directoryListingChangedFrom = int.MaxValue;
     private HashSet<int>? _directoryListingChangedSlots;
 
     private sealed record ResolvedDirectoryPath(ShellPath Path, ShellValue Value);
 
     /// <summary>Retained listing order with immutable path bytes and shared versioned nodes.</summary>
-    internal sealed record DirectoryStackListing(ImmutableList<ShellValue> Values, long PathBytes)
+    internal sealed record DirectoryStackListing(ImmutableList<ShellValue> Values, long PathBytes, object Version)
     {
         internal long EstimatedMemoryBytes => EstimateNodes(Values.Count) + PathBytes;
         internal static long EstimateNodes(int count) => 64L + 64L * count;
@@ -588,14 +590,22 @@ internal sealed partial class EvaluationState
             && _directoryListingChangedSlots is not { Count: > 0 })
         {
             Admit(previous, stateIncrease: 0);
+            _directoryListingVersion = previous.Version;
             return previous;
         }
 
         var count = _directoryStack.Count;
         var shared = _directoryListing == null ? 0
             : Math.Min(_directoryListingChangedFrom, Math.Min(count, _directoryListing.Values.Count));
+        var inherited = _directoryListing == null && previousRead is { } saved
+            && ReferenceEquals(saved.Version, _directoryListingVersion) ? saved : null;
         ImmutableList<ShellValue> values;
-        if (shared == 0 || _directoryListing == null)
+        if (inherited != null)
+        {
+            _shellMemory?.CancellationToken.ThrowIfCancellationRequested();
+            values = inherited.Values;
+        }
+        else if (shared == 0 || _directoryListing == null)
         {
             _shellMemory?.Charge(128L + 96L * count);
             values = ImmutableList.CreateRange(ValuesFromTop(0));
@@ -625,9 +635,10 @@ internal sealed partial class EvaluationState
             }
             values = builder.ToImmutable();
         }
-        var listing = new DirectoryStackListing(values, _ownedDirectoryPathBytes);
+        var listing = new DirectoryStackListing(values, _ownedDirectoryPathBytes, inherited?.Version ?? new object());
         Admit(listing, listing.EstimatedMemoryBytes - (_directoryListing?.EstimatedMemoryBytes ?? 0));
         _directoryListing = listing;
+        _directoryListingVersion = listing.Version;
         _directoryListingChangedFrom = int.MaxValue;
         if (_directoryListingChangedSlots is { } changed && changed.EnsureCapacity(0) <= 4L * count)
             changed.Clear();
@@ -656,18 +667,21 @@ internal sealed partial class EvaluationState
     internal void ClearDirectoryListingTracking()
     {
         _directoryListing = null;
+        _directoryListingVersion = null;
         _directoryListingChangedFrom = int.MaxValue;
         _directoryListingChangedSlots = null;
     }
 
     private void MarkDirectoryListingRange(int slot)
     {
+        _directoryListingVersion = null;
         if (_directoryListing != null)
             _directoryListingChangedFrom = Math.Min(_directoryListingChangedFrom, slot);
     }
 
     private void MarkDirectoryListingSlot(int slot)
     {
+        _directoryListingVersion = null;
         if (_directoryListing == null || slot >= _directoryListingChangedFrom)
             return;
         _directoryListingChangedSlots ??= [];
@@ -979,6 +993,7 @@ internal sealed partial class EvaluationState
             // The enclosing evaluation retains the immutable value through this fork.
             _bashOptionProjection = _bashOptionProjection with { OwnedBytes = 0 },
             _publishedBashOptions = _publishedBashOptions,
+            _directoryListingVersion = _directoryListingVersion,
             _globIgnore = GlobIgnore,
             _globIgnoreRanges = SelectedGlobIgnoreRanges,
             // The inherited filter can enable dotglob without updating the BASHOPTS binding.
