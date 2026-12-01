@@ -25,7 +25,7 @@ public static class ShellEscapeDecoder
     /// <summary>Decodes an ANSI-C value to bytes, preserving unknown escapes and truncating at decoded NUL.</summary>
     public static ShellValue DecodeAnsiCValue(ReadOnlySpan<byte> source) => DecodeAnsiCValue(source, memory: null);
 
-    /// <summary>Retains decoded backing capacities in the supplied parser or expansion owner.</summary>
+    /// <summary>Charges the published decoded bytes to the supplied parser or expansion owner.</summary>
     internal static ShellValue DecodeAnsiCValue(ReadOnlySpan<byte> source, MemoryCapacity? memory) =>
         DecodeAnsiCEscapes(source, memory, QuoteEscapeRemoval.None, out _) ?? CopyLiteral(source, memory);
 
@@ -134,8 +134,7 @@ public static class ShellEscapeDecoder
             Span<byte> encoded, MemoryCapacity? memory, QuoteEscapeRemoval quoteRemoval, out bool decodedNul)
         {
             var capacity = Math.Min(source.Length, ByteMemoryBuilder.DefaultCapacity);
-            using var output = memory is null ? ByteMemoryBuilder.CreateUnaccounted(capacity)
-                : new ByteMemoryBuilder(capacity, memory);
+            using var output = ByteMemoryBuilder.CreateForPublication(capacity, memory);
             output.Append(source[..start]);
             var index = start;
             decodedNul = false;
@@ -173,7 +172,7 @@ public static class ShellEscapeDecoder
             }
             if (quoteRemoval != QuoteEscapeRemoval.None)
                 output.Truncate(RemoveQuoteEscapes(output.WrittenSpan, quoteRemoval, CancellationToken.None));
-            return ShellValue.FromBytes(output.ToCompactMemory(memory));
+            return ShellValue.FromBytes(output.TakeCompactMemory());
         }
 
         static ShellEscapeResult DecodeValueEscape(ReadOnlySpan<byte> source, Span<byte> encoded,

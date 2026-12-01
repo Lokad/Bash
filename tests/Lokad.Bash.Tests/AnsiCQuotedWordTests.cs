@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Lokad.Bash.Commands;
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Helpers;
@@ -462,6 +463,73 @@ public sealed class AnsiCQuotedWordTests
         Assert.Equal(expected, decoded);
         Assert.Equal(expected.Bytes.Length, memory.Bytes);
         Assert.Equal(expected.Bytes.Length, governor.PeakBytes);
+    }
+
+    [Theory]
+    [InlineData("grow", false)]
+    [InlineData("grow", true)]
+    [InlineData("compact", false)]
+    [InlineData("compact", true)]
+    [InlineData("remove-quote-markers", true)]
+    public void ChangedEscapeValueKeepsOnlyItsPublishedBacking(string role, bool transform)
+    {
+        var prefix = new string('p', 4096);
+        var (authored, expected) = role switch
+        {
+            "grow" => (prefix + "\\x41", prefix + "A"),
+            "compact" => ("\\x41\\0" + prefix, "A"),
+            "remove-quote-markers" => (prefix + "\u0001\u007f", prefix + "\u007f"),
+            _ => throw new ArgumentOutOfRangeException(nameof(role))
+        };
+        var source = ShellValue.FromText(authored);
+        var governor = new MemoryGovernor(512 * 1024);
+        using var owner = governor.CreateScope();
+        using var memory = new MemoryCapacity(owner, 0);
+        var nul = false;
+
+        var value = transform ? ShellEscapeDecoder.DecodeParameterEscapes(source, emptyIfs: false, memory)
+            : ShellEscapeDecoder.DecodeAnsiCValue(source, memory, out nul);
+
+        Assert.Equal(expected, value.ToUtf8String());
+        Assert.Equal(!transform && role == "compact", nul);
+        Assert.False(source.Bytes.Equals(value.Bytes));
+        Assert.True(MemoryMarshal.TryGetArray(value.Bytes, out var array));
+        var capacity = Assert.IsType<byte[]>(array.Array).Length;
+        if (role == "compact")
+            Assert.Equal(1, capacity);
+        Assert.Equal(MemoryCapacity.ArrayBackingBytes<byte>(capacity), memory.Bytes);
+        memory.ReleaseUnusedCapacity();
+        Assert.Equal(memory.Bytes, governor.ReservedBytes);
+        memory.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void EscapeDecoderRefundsUnpublishedBackingAfterGrowthRefusal()
+    {
+        const long existing = 128;
+        var prefix = new string('p', 4096);
+        var source = ShellValue.FromText(prefix + "\\x41");
+        var governor = new MemoryGovernor(512 * 1024);
+        using var owner = governor.CreateScope();
+        using var memory = new MemoryCapacity(owner, existing);
+
+        using (governor.Reserve(governor.LimitBytes - existing - 1024))
+        {
+            var before = governor.ReservedBytes;
+            Assert.Throws<MemoryBudgetExceededException>(() => ShellEscapeDecoder.DecodeAnsiCValue(source, memory));
+            Assert.True(governor.PeakBytes > before);
+            Assert.Equal(existing, memory.Bytes);
+            memory.ReleaseUnusedCapacity();
+            Assert.Equal(before, governor.ReservedBytes);
+        }
+
+        var value = ShellEscapeDecoder.DecodeAnsiCValue(source, memory);
+        Assert.Equal(prefix + "A", value.ToUtf8String());
+        Assert.True(MemoryMarshal.TryGetArray(value.Bytes, out var array));
+        Assert.Equal(existing + MemoryCapacity.ArrayBackingBytes<byte>(Assert.IsType<byte[]>(array.Array).Length), memory.Bytes);
+        memory.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
