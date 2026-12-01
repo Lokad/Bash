@@ -156,7 +156,9 @@ internal sealed class ExpandedWord(IReadOnlyList<ExpandedSegment> segments, bool
     {
         var value = JoinValuesWithSpaces(words, memory);
         var mask = CreateGlobActivity(words, value.Bytes.Length, memory, out var onlyQuoted);
-        return (value, onlyQuoted ? null : new GlobMask(mask));
+        if (onlyQuoted)
+            return (value, null);
+        return (value, mask == null ? GlobMask.AllActive : new GlobMask(mask));
     }
 
     /// <summary>Builds owned activity bytes for an already joined operand.</summary>

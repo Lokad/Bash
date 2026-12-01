@@ -123,7 +123,7 @@ internal sealed class GlobPattern
     {
         if (word.Segments.Count == 0)
         {
-            result = new GlobPattern(string.Empty, new GlobMask(ReadOnlyMemory<byte>.Empty), ShellValue.Empty);
+            result = new GlobPattern(string.Empty, GlobMask.AllActive, ShellValue.Empty);
             return true;
         }
 
@@ -143,7 +143,7 @@ internal sealed class GlobPattern
             }
         if (!hasQuotedContent)
         {
-            result = new GlobPattern(pattern, new GlobMask(ReadOnlyMemory<byte>.Empty), value);
+            result = new GlobPattern(pattern, GlobMask.AllActive, value);
             return true;
         }
 

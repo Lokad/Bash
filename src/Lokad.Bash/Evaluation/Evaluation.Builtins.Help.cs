@@ -57,7 +57,6 @@ public sealed partial class Evaluation
         }
         else
         {
-            GlobMask? allActive = null;
             MemoryCapacity? patternMemory = null;
             try
             {
@@ -93,11 +92,10 @@ public sealed partial class Evaluation
             {
                 if (topic.Bytes.Span.IndexOfAny("*?[\\"u8) >= 0)
                 {
-                    allActive ??= new GlobMask(ReadOnlyMemory<byte>.Empty);
                     var scratch = patternMemory ??= new MemoryCapacity(Memory.Budget, 0);
                     try
                     {
-                        if (!allActive.TryUnescape(topic, Memory, scratch, _cancellationToken, out var pattern, out var mask))
+                        if (!GlobMask.AllActive.TryUnescape(topic, Memory, scratch, _cancellationToken, out var pattern, out var mask))
                             return false;
                         if (AppendUnescapedTopics(pattern, mask, scratch))
                             return true;

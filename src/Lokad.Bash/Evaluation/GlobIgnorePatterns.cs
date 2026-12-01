@@ -11,7 +11,6 @@ namespace Lokad.Bash.Evaluation;
 /// <summary>Prepares the active ignore list once for the candidate paths in an expansion.</summary>
 internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase, EvaluationMemory memory) : IDisposable
 {
-    private static readonly GlobMask AllActive = new(ReadOnlyMemory<byte>.Empty);
     private MemoryCapacity? _owner;
     private List<TextGlobMatcher.Utf8PathMatcher>? _patterns;
     private ByteMemoryBuilder? _longPath;
@@ -88,7 +87,7 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
         void AddPattern(Range range)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (AllActive.TryUnescape(ShellValue.FromBytes(value.Bytes[range]), memory, owner,
+            if (GlobMask.AllActive.TryUnescape(ShellValue.FromBytes(value.Bytes[range]), memory, owner,
                     cancellationToken, out var pattern, out var mask))
             {
                 memory.PrepareListCapacity(owner, patterns, 1);

@@ -157,6 +157,30 @@ public sealed class PatternTraversalTests
     }
 
     [Fact]
+    public void AllActiveProjectionsShareAnEmptyMaskThroughEscaping()
+    {
+        ExpandedWord[] escaped = [new([new(ShellValue.FromText(@"\*"), isGlobQuoted: false)])];
+        ExpandedWord[] wildcard = [new([new(ShellValue.FromText("?"), isGlobQuoted: false)])];
+        var governor = new MemoryGovernor(64 * 1024);
+        var memory = new EvaluationMemory(governor);
+        try
+        {
+            var (escapedValue, escapedMask) = ExpandedWord.JoinPatternWithSpaces(escaped, memory);
+            var source = Assert.IsType<GlobMask>(escapedMask);
+            Assert.True(source.TryUnescape(escapedValue, memory, CancellationToken.None, out var value, out var mask));
+            Assert.Equal(ShellValue.FromText("*"), value);
+            Assert.Equal<byte>([0], mask.Memory.ToArray());
+
+            var (_, wildcardMask) = ExpandedWord.JoinPatternWithSpaces(wildcard, memory);
+            Assert.Same(source, wildcardMask);
+            Assert.True(source.Memory.IsEmpty);
+            Assert.True(ShellPattern.MatchesWords(wildcard, "a"u8, memory, CancellationToken.None));
+        }
+        finally { memory.Finish(retainVariables: false); }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
     public void PatternJoinMarksSeparatorsActiveAroundAnEmptyField()
     {
         ExpandedWord[] fields = [

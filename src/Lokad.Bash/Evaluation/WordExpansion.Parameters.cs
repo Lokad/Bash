@@ -1576,7 +1576,7 @@ internal static partial class WordExpansion
                 {
                     mode = pattern.Value.Bytes.Span[0] == (byte)'#' ? ParameterReplacementMode.Prefix : ParameterReplacementMode.Suffix;
                     pattern = new ParameterOperand(ShellValue.FromBytes(pattern.Value.Bytes[1..]),
-                        new GlobMask(patternMask.Memory.IsEmpty ? ReadOnlyMemory<byte>.Empty : patternMask.Memory[1..]));
+                        patternMask.Memory.IsEmpty ? patternMask : new GlobMask(patternMask.Memory[1..]));
                 }
                 var canMatch = TryUnescapePattern(pattern, out pattern);
                 var matchReplacement = scope.Effects.PatternReplacementExpandsMatch;

@@ -12,6 +12,8 @@ namespace Lokad.Bash.Helpers;
 /// </summary>
 public sealed class GlobMask(ReadOnlyMemory<byte> mask)
 {
+    internal static readonly GlobMask AllActive = new(ReadOnlyMemory<byte>.Empty);
+
     /// <summary> Byte value meaning glob metacharacters are active at this position. </summary>
     public const byte Active = 1;
 
