@@ -6180,6 +6180,7 @@ public sealed partial class Evaluation : IFileTester
             if (!GlobPattern.TryFromExpandedWord(expandedWord, Memory, patternMemory, out var pattern))
             {
                 patternMemory.Dispose();
+                ignorePatterns?.Dispose();
                 ReleaseJoinedPathname(Memory.Workspace.Bytes - beforeJoining);
                 await ReportFatalExpansionAsync(ShellValue.FromText("shell"),
                     ShellValue.FromText("pathname pattern must be valid UTF-8"), ExpansionFailureKind.Parameter)
@@ -6209,6 +6210,7 @@ public sealed partial class Evaluation : IFileTester
             }
             if (rejectUnmatched)
             {
+                ignorePatterns?.Dispose();
                 await ReportUnitExpansionFailureAsync([ShellValue.FromText("no match")], [original], scope,
                     ExpansionFailureKind.PathnameNoMatch, GetBuiltinDiagnosticPrefix(scope.Context)).ConfigureAwait(false);
                 ReleaseJoinedPathname(joinedBytes);

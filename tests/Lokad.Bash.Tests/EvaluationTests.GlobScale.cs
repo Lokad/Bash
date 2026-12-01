@@ -77,6 +77,48 @@ public partial class EvaluationTests
         Assert.True(atLookup - atDiagnostic >= joinedBytes);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GlobIgnoreCacheRetiresBeforeTerminalExpansionDiagnostic(bool invalidPattern)
+    {
+        var basename = "item" + new string('x', 320);
+        var assignment = $"GLOBIGNORE='{basename}\\*'\n";
+        var script = assignment + (invalidPattern
+            ? "set -- 'item*' $'\\377*'\ncmd $@"
+            : "shopt -s failglob\ncmd item*");
+        var expected = invalidPattern
+            ? "shell: pathname pattern must be valid UTF-8\n"
+            : "line 3: no match: item*\n";
+
+        var emptyLookup = await ObserveDiagnosticAsync([]);
+        var ignoredEntry = await ObserveDiagnosticAsync([new DirectoryEntry(basename + "*", FilePathKind.File)]);
+
+        Assert.Equal(emptyLookup, ignoredEntry);
+
+        async Task<long> ObserveDiagnosticAsync(DirectoryEntry[] entries)
+        {
+            var state = new Eval(Parser.Parse(script));
+            var budget = new MemoryGovernor(128 * 1024);
+            using var owner = budget.CreateScope();
+            state.Memory.Budget = owner;
+
+            var listing = Assert.IsType<ListDirectoryOperation>(await NextStepAsync(state));
+            listing.SetResult(DirectoryListingResult.Success(entries));
+            var diagnostic = Assert.IsType<WriteOperation>(await NextStepAsync(state));
+            Assert.Equal(FileDescriptor.StdErr, diagnostic.FileDescriptor);
+            Assert.Equal(expected, ShellValue.FromBytes(diagnostic.Content).ToUtf8String());
+            var reserved = budget.ReservedBytes;
+            diagnostic.SetResult(DescriptorWriteResult.Open);
+
+            Assert.Null(await NextStepAsync(state));
+            Assert.Equal(1, state.LastExitCode);
+            owner.Dispose();
+            Assert.Equal(0, budget.ReservedBytes);
+            return reserved;
+        }
+    }
+
     [Fact]
     public async Task UnmatchedLiteralNullglobRedirectListsTheDirectoryOnce()
     {

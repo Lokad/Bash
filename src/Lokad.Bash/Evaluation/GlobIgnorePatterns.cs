@@ -271,6 +271,7 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
 
     public void Dispose()
     {
+        _patterns = null;
         _longPath?.Dispose();
         _owner?.Dispose();
     }
