@@ -491,6 +491,32 @@ internal sealed class Tokenizer
         return new UnexpectedSyntax(_input.Slice(start, end - start), _input.GetPhysicalLine(end, out _), end);
     }
 
+    /// <summary>Reports a rejected allocation word using the physical line at its angle lookahead.</summary>
+    internal bool TryRecordUnexpectedDescriptorPrefix(string message, Token token)
+    {
+        if (!TrackUnexpectedTokens || Error != null || token.Kind != TokenKind.Word)
+            return false;
+        var angle = GetDescriptorOperatorPosition(token);
+        if (angle < 0)
+            return false;
+
+        var source = _input.AsSpan();
+        var next = ShellSourceCursor.SkipLineContinuations(source, angle + 1);
+        // A process-substitution opener belongs to the surrounding word.
+        if (next < source.Length && source[next] == (byte)'('
+            || !VariableReference.TryReadDescriptorTarget(_scanContext, _input[token.Source], out _, out _))
+            return false;
+
+        var readPosition = next == angle + 1 ? angle : next;
+        var line = _input.GetPhysicalLine(readPosition, out var lineStart);
+        var tokenEnd = Math.Min(line.Length, readPosition - lineStart + 1);
+        RecordFailure(new ParserFailure(new SyntaxError(message, Position), ParserFailureKind.Grammar)
+        {
+            UnexpectedToken = new UnexpectedSyntax(line.GetNearToken(tokenEnd), line, readPosition) { UseNearPrefix = true }
+        });
+        return true;
+    }
+
     private UnexpectedSyntax GetSyntheticNewlineSyntax() =>
         new(UnexpectedSyntax.NewlineToken, _input.GetPhysicalLine(Position, out _), Position);
 
@@ -674,13 +700,8 @@ internal sealed class Tokenizer
     {
         name = default;
         element = null;
-        var source = _input.AsSpan();
-        if (token.Source.Start.Value == token.Source.End.Value || source[token.Source.Start.Value] != (byte)'{')
-            return false;
-        var operation = ShellSourceCursor.SkipLineContinuations(source, token.Source.End.Value);
-        if (operation == source.Length || source[operation] is not ((byte)'<' or (byte)'>'))
-            return false;
-        if (!VariableReference.TryReadDescriptorTarget(_scanContext, _input[token.Source], out var spelling, out var hasSelector))
+        if (GetDescriptorOperatorPosition(token) < 0
+            || !VariableReference.TryReadDescriptorTarget(_scanContext, _input[token.Source], out var spelling, out var hasSelector))
             return false;
         if (hasSelector)
             spelling = FunctionDefinitionFormatter.RenderReadAheadCaptures(spelling, _scanContext);
@@ -692,6 +713,17 @@ internal sealed class Tokenizer
             element = spelling;
         }
         return true;
+    }
+
+    private int GetDescriptorOperatorPosition(Token token)
+    {
+        var source = _input.AsSpan();
+        var (start, end) = (token.Source.Start.Value, token.Source.End.Value);
+        if (start == end || source[start] != (byte)'{')
+            return -1;
+
+        var operation = ShellSourceCursor.SkipLineContinuations(source, end);
+        return operation < source.Length && source[operation] is (byte)'<' or (byte)'>' ? operation : -1;
     }
 
     /// <summary>Tests the logical boundary immediately after a consumed token.</summary>

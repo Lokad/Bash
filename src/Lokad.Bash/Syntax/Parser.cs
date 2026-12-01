@@ -1425,7 +1425,9 @@ public static class Parser
         if (body != null)
             return body;
 
-        tokenizer.RecordUnexpectedToken("Expected compound command as function body.", opening, tokenizer.Position);
+        const string message = "Expected compound command as function body.";
+        if (!tokenizer.TryRecordUnexpectedDescriptorPrefix(message, opening))
+            tokenizer.RecordUnexpectedToken(message, opening, tokenizer.Position);
         return null;
     }
 

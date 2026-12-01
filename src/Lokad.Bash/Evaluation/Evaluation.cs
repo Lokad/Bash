@@ -7086,7 +7086,7 @@ public sealed partial class Evaluation : IFileTester
             _ => ReadOnlySpan<byte>.Empty
         };
         // Operator lookahead can reach EOF between physical lines, leaving no text to quote.
-        var hasNearToken = conditional == null || !syntax.Token.IsEmpty;
+        var hasNearToken = !syntax.Token.IsEmpty || conditional == null && !syntax.UseNearPrefix;
         var primaryOnly = detail == SyntaxDiagnosticDetail.PrimaryOnly;
         var includeLine = hasNearToken && detail == SyntaxDiagnosticDetail.Complete;
         var groups = conditional?.UnclosedGroupLines;

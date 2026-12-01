@@ -98,6 +98,39 @@ public sealed class EvaluationFunctionTestsEndToEnd
     }
 
     [Theory]
+    [InlineData("{fd}>>out", "{fd}>", "f() {fd}>>out (printf wrong)")]
+    [InlineData("{fd['key space']}>out", "space']}>", "f() {fd['key space']}>out (printf wrong)")]
+    [InlineData("{fd}>\\\nout", "o", "out (printf wrong)")]
+    public async Task RejectedFunctionDescriptorUsesItsPhysicalLookahead(string prefix, string token, string line)
+    {
+        var script = $"printf before >before\nf() {prefix} (printf wrong)\nprintf later";
+        Assert.Throws<SyntaxException>(() => Parser.Parse(script));
+
+        await using var host = new TestHost();
+        var result = await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Empty(host.StandardOutput.Content.ToArray());
+        Assert.Equal($"syntax error near `{token}'\n`{line}'\n", host.StandardError.TextContent);
+        Assert.Equal("before", host.ReadFile("/before"));
+        Assert.False(host.FileExists("/out"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task RejectedFunctionDescriptorAtContinuedEofHasNoTokenText()
+    {
+        await using var host = new TestHost();
+        var result = await host.RunAsync(": >before\nf() {fd}>\\\n", CancellationToken.None);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Empty(host.StandardOutput.Content.ToArray());
+        Assert.Equal("syntax error\n", host.StandardError.TextContent);
+        Assert.True(host.FileExists("/before"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("function f (x=inner; printf '%s' \"$x\"); x=outer; f; printf ':%s' \"$x\"", "inner:outer")]
     [InlineData("function f (x=inner; printf '%s' \"$x\") >out; x=outer; [ -e out ] && printf unwanted; f; printf '%s:' \"$x\"; cat out", "outer:inner")]
     [InlineData("printf '<%s>' \"$(function f (printf yes); f)\"", "<yes>")]
