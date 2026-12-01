@@ -232,6 +232,7 @@ internal static class BracedParameterScanner
         if (!context.TryEnter())
             return BracedParameterScanStatus.InvalidNestedSyntax;
 
+        var selectorDelimiters = default(SubscriptDelimiterSpans);
         try
         {
             _ = ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), startIndex, "${", out var payloadStart);
@@ -247,7 +248,7 @@ internal static class BracedParameterScanner
             var selectorDepth = 0;
             var selectorEnd = -1;
             var selectorDocuments = SubscriptDocumentReads.None;
-            var selectorDelimiters = new SubscriptDelimiterSpans(capturePayload
+            selectorDelimiters = new SubscriptDelimiterSpans(context.SyntaxMemory, capturePayload
                 && (phase == ScanPhase.Expansion ? edits.RetainSelectorDocuments : quotes != LexicalQuotes.Preserve),
                 includeBareCaptures: phase != ScanPhase.Expansion && lengthForm);
             var ignoredDelimiters = default(SubscriptDelimiterSpans);
@@ -441,10 +442,6 @@ internal static class BracedParameterScanner
                     }
 
                     endIndex = cursor.Position;
-                    if (phase == ScanPhase.Expansion && selectorDelimiters.Enabled
-                        && selectorDocuments != SubscriptDocumentReads.None && selectorDepth == 0 && lateSelectorEnd < 0)
-                        edits.SelectorDocuments = new SelectorDocumentSpelling((openingBracket + 1)..(selectorEnd - 1),
-                            selectorDelimiters.Ranges);
                     if (selectorDepth != 0)
                         subscriptFailure = lengthForm ? ParameterSubscriptFailure.Length : ParameterSubscriptFailure.Direct;
                     if (reusableDepth != 0 && reads != null)
@@ -457,6 +454,13 @@ internal static class BracedParameterScanner
                     }
                     else if (capturePayload)
                         payload = edits.BuildPayload(context, text, payloadStart, endIndex, ref renderedLineAdjustment);
+                    if (phase == ScanPhase.Expansion && selectorDelimiters.Enabled
+                        && selectorDocuments != SubscriptDocumentReads.None && selectorDepth == 0 && lateSelectorEnd < 0)
+                    {
+                        edits.SelectorDocuments = new SelectorDocumentSpelling((openingBracket + 1)..(selectorEnd - 1), selectorDelimiters);
+                        // Expansion owns the ranges after the completed payload has been handed off.
+                        selectorDelimiters = default;
+                    }
                     return BracedParameterScanStatus.Found;
                 }
 
@@ -476,11 +480,14 @@ internal static class BracedParameterScanner
                         if (selectorDepth == 0)
                         {
                             selectorEnd = cursor.Position + 1;
-                            if (phase != ScanPhase.Expansion && selectorDelimiters.Enabled
-                                && selectorDocuments != SubscriptDocumentReads.None && lateSelectorEnd < 0
-                                && context.SubstitutionFailure == SubstitutionSyntaxFailure.None)
-                                KeepSelectorDocuments(text[(openingBracket + 1)..cursor.Position], openingBracket + 1,
-                                    context, selectorDelimiters.Ranges, ref edits);
+                            if (phase != ScanPhase.Expansion)
+                            {
+                                if (selectorDelimiters.Enabled && selectorDocuments != SubscriptDocumentReads.None && lateSelectorEnd < 0
+                                    && context.SubstitutionFailure == SubstitutionSyntaxFailure.None)
+                                    KeepSelectorDocuments(text[(openingBracket + 1)..cursor.Position], openingBracket + 1,
+                                        context, selectorDelimiters.Ranges, ref edits);
+                                selectorDelimiters.Release();
+                            }
                             if (doubleQuoted)
                                 quotePattern = IsPatternOperator(text, selectorEnd);
                         }
@@ -530,6 +537,7 @@ internal static class BracedParameterScanner
         }
         finally
         {
+            selectorDelimiters.Release();
             context.Exit();
         }
     }

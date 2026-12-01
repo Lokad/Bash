@@ -904,7 +904,7 @@ internal sealed class ShellSourceCursor
             {
                 Position = endIndex + 1;
                 if (!transparent && documentReads != SubscriptDocumentReads.None)
-                    selector.Add(start..Position, _context.SyntaxMemory);
+                    selector.Add(start..Position);
                 return new ShellNestedExpansionScan.Complete(
                     ShellNestedExpansionKind.Arithmetic,
                     containsCommandSubstitution,
@@ -949,7 +949,7 @@ internal sealed class ShellSourceCursor
 
             Position = endIndex + 1;
             if ((documentReads & SubscriptDocumentReads.Delimiter) != 0)
-                selector.Add(start..Position, _context.SyntaxMemory);
+                selector.Add(start..Position);
             return new ShellNestedExpansionScan.Complete(
                 ShellNestedExpansionKind.Parameter,
                 containsCommandSubstitution,
@@ -977,7 +977,7 @@ internal sealed class ShellSourceCursor
             Position = endIndex + 1;
             var hasHereDocuments = substitution is CommandSubstitutionSyntax.Parsed { Script.HasHereDocuments: true };
             if (hasHereDocuments && (IsDoubleQuoted || selector.IncludeBareCaptures))
-                selector.Add(start..Position, _context.SyntaxMemory);
+                selector.Add(start..Position);
             var renderedLineAdjustment = trackRenderedLines ? substitution switch
             {
                 CommandSubstitutionSyntax.Parsed { Script.RenderedLineBreaks: { } breaks } =>
@@ -1564,7 +1564,7 @@ internal enum ShellNestedExpansionKind
 internal enum SubscriptDocumentReads : byte { None = 0, Expansion = 1, Delimiter = 2 }
 
 /// <summary>Records disjoint spans read by selector delimiters in source order.</summary>
-internal struct SubscriptDelimiterSpans(bool enabled, bool includeBareCaptures)
+internal struct SubscriptDelimiterSpans(MemoryCapacity? owner, bool enabled, bool includeBareCaptures)
 {
     private List<Range>? _ranges;
 
@@ -1572,7 +1572,7 @@ internal struct SubscriptDelimiterSpans(bool enabled, bool includeBareCaptures)
     internal readonly bool IncludeBareCaptures => includeBareCaptures;
     internal readonly IReadOnlyList<Range>? Ranges => _ranges;
 
-    internal void Add(Range range, MemoryCapacity? owner)
+    internal void Add(Range range)
     {
         if (!Enabled)
             return;
@@ -1583,6 +1583,14 @@ internal struct SubscriptDelimiterSpans(bool enabled, bool includeBareCaptures)
         }
         owner?.PrepareListCapacity(_ranges, 1);
         _ranges.Add(range);
+    }
+
+    internal void Release()
+    {
+        if (_ranges is not { } ranges)
+            return;
+        _ranges = null;
+        owner?.Resize(owner.Bytes - 32 - MemoryCapacity.ArrayBackingBytes<Range>(ranges.Capacity));
     }
 }
 

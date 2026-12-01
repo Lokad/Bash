@@ -132,4 +132,10 @@ internal readonly record struct SpellingCapture(int Offset, int Length, CommandS
 
 internal enum CaptureDocumentRead : byte { Ordinary, Selector, QuotedSelector }
 
-internal readonly record struct SelectorDocumentSpelling(Range Selector, IReadOnlyList<Range>? Delimiters);
+internal readonly struct SelectorDocumentSpelling(Range selector, SubscriptDelimiterSpans spans) : IDisposable
+{
+    internal Range Selector => selector;
+    internal IReadOnlyList<Range>? Delimiters => spans.Ranges;
+
+    public void Dispose() => spans.Release();
+}

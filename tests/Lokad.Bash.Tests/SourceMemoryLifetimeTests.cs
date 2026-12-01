@@ -19,12 +19,11 @@ public sealed class SourceMemoryLifetimeTests
     [Theory]
     [InlineData(1)]
     [InlineData(4)]
-    public async Task SelectorCaptureAllowanceReturnsToWorkspaceBeforeOutput(int width)
+    public async Task SelectorEchoAllowanceReturnsToWorkspaceBeforeOutput(int width)
     {
         var (bareBytes, bareEcho) = await ObserveAllowanceAsync(SelectorCapture);
         var (wrappedBytes, wrappedEcho) = await ObserveAllowanceAsync("\"" + SelectorCapture + "\"");
-        var delimiterRanges = 32 + MemoryCapacity.ArrayBackingBytes<Range>(4);
-        Assert.Equal(width * delimiterRanges, wrappedBytes - bareBytes);
+        Assert.Equal(bareBytes, wrappedBytes);
         Assert.Equal(string.Concat(Enumerable.Repeat("1\nI\n", width)), bareEcho);
         Assert.Equal(string.Concat(Enumerable.Repeat("1\nI\n", 5 * width)), wrappedEcho);
 

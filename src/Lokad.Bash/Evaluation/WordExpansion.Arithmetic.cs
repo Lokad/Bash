@@ -139,29 +139,33 @@ internal static partial class WordExpansion
 
     private static async Task EchoArithmeticDelimiterDocumentsAsync(ShellSource source, ShellScanContext scan, ScopedEvaluation scope)
     {
-        var delimiters = new SubscriptDelimiterSpans(enabled: true, includeBareCaptures: false);
-        var edits = new BracedParameterScanner.ParameterSpellingEdits();
-        var cursor = new ShellSourceCursor(source, 0, scan);
-        while (!cursor.IsAtEnd)
+        var delimiters = new SubscriptDelimiterSpans(scan.SyntaxMemory, enabled: true, includeBareCaptures: false);
+        try
         {
-            scope.Effects.CancellationToken.ThrowIfCancellationRequested();
-            if (cursor.TrySkipReadAheadBodies() || cursor.TryConsumeQuoteOrEscape())
-                continue;
-            // The bracket reader locates quotes without parsing an unquoted substitution.
-            if (cursor.IsDoubleQuoted)
+            var edits = new BracedParameterScanner.ParameterSpellingEdits();
+            var cursor = new ShellSourceCursor(source, 0, scan);
+            while (!cursor.IsAtEnd)
             {
-                var result = cursor.SkipNestedExpansion(BracedParameterRecognition.All, trackRenderedLines: false,
-                    resolveLateSubscripts: false, BracedParameterScanner.LexicalQuotes.Preserve, ref edits, ref delimiters);
-                if (result is ShellNestedExpansionScan.Complete)
+                scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+                if (cursor.TrySkipReadAheadBodies() || cursor.TryConsumeQuoteOrEscape())
                     continue;
+                // The bracket reader locates quotes without parsing an unquoted substitution.
+                if (cursor.IsDoubleQuoted)
+                {
+                    var result = cursor.SkipNestedExpansion(BracedParameterRecognition.All, trackRenderedLines: false,
+                        resolveLateSubscripts: false, BracedParameterScanner.LexicalQuotes.Preserve, ref edits, ref delimiters);
+                    if (result is ShellNestedExpansionScan.Complete)
+                        continue;
+                }
+                else if (cursor.TrySkipCommandSubstitutionLookahead())
+                    continue;
+                cursor.Advance();
             }
-            else if (cursor.TrySkipCommandSubstitutionLookahead())
-                continue;
-            cursor.Advance();
+            if (delimiters.Ranges is { } ranges)
+                foreach (var range in ranges)
+                    await EchoScannedCaptureDocumentsAsync(source[range], scan, scope).ConfigureAwait(false);
         }
-        if (delimiters.Ranges is { } ranges)
-            foreach (var range in ranges)
-                await EchoScannedCaptureDocumentsAsync(source[range], scan, scope).ConfigureAwait(false);
+        finally { delimiters.Release(); }
     }
 
     private static ShellValue QuoteExpandedArithmeticIndex(ShellValue value, ScopedEvaluation scope)

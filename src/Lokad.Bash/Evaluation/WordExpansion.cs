@@ -1445,7 +1445,8 @@ internal static partial class WordExpansion
                     quoteContext == ExpansionQuoteContext.DoubleQuoted, capturePayload: true,
                     retainSelectorDocuments: echoParameter && reader != SegmentReader.TracePrefix,
                     out var closingIndex, out var payload, out var parameterError, out var subscriptFailure,
-                    out var rejectedSelector, out var selectorSpelling, out var identityFailure);
+                    out var rejectedSelector, out var scannedSelector, out var identityFailure);
+                using var selectorSpelling = scannedSelector;
                 parameterScan.ReadArithmeticExpansionComments = false;
                 if (parameterStatus != BracedParameterScanStatus.Found && identityFailure is { } rejectedIdentity)
                 {
