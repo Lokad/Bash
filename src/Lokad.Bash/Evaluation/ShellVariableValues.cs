@@ -264,13 +264,15 @@ internal sealed class IndexedArray
 
     private IEnumerable<ShellValue> RangeValuesFrom(IndexedArrayIndex first, int count)
     {
+        int position;
+        int end;
         if (DenseCount is { } total)
         {
             if (first.Value < total)
             {
-                var start = (int)first.Value;
-                var end = start + Math.Min(count, total - start);
-                for (var position = start; position < end; position++)
+                position = (int)first.Value;
+                end = position + Math.Min(count, total - position);
+                for (; position < end; position++)
                     yield return ReadDense(position);
             }
             yield break;
@@ -278,9 +280,19 @@ internal sealed class IndexedArray
         if (SparseRangeFrom(first) is not { } range)
             yield break;
 
-        foreach (var position in PositionsInRange(range))
+        // Non-negative positions with a maximum of count - 1 cannot have holes.
+        if (_positionOffset == 0 && range.End == _elements.Count - 1L)
         {
-            yield return _elements[position].GetValueOrDefault();
+            position = (int)range.Start;
+            end = position + Math.Min(count, _elements.Count - position);
+            for (; position < end; position++)
+                yield return _elements[position].GetValueOrDefault();
+            yield break;
+        }
+
+        foreach (var occupied in PositionsInRange(range))
+        {
+            yield return _elements[occupied].GetValueOrDefault();
             if (--count == 0)
                 yield break;
         }

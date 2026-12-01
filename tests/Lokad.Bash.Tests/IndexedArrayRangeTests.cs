@@ -270,6 +270,39 @@ public sealed class IndexedArrayRangeTests
         }
     }
 
+    [Fact]
+    public void ValuesFrom_ContiguousWindowUsesTheExistingEntries()
+    {
+        var array = new IndexedArray(isInitialized: false);
+        var first = IndexedArrayIndex.FromUnsigned(1);
+        var selected = array.ValuesFrom(first, 3);
+        var last = ShellValue.FromText("last");
+        var malformed = ShellValue.FromByte(0xff);
+        array.Set(IndexedArrayIndex.FromUnsigned(3), last);
+        array.Set(IndexedArrayIndex.FromUnsigned(2), null);
+        array.Set(first, malformed);
+        array.Set(default, ShellValue.FromText("before"));
+
+        ShellValue[] expected = [malformed, ShellValue.Empty, last];
+        Assert.Equal(expected, selected);
+        var actual = new ShellValue[expected.Length];
+        var returned = 0;
+        const int iterations = 256;
+        AllocationAssert.SustainedReuse(ReadWindow, iterations, maximumBytes: 192L * iterations);
+        Assert.Equal(expected.Length, returned);
+        Assert.Equal(expected, actual);
+
+        array.Remove(first);
+        Assert.Equal(new[] { ShellValue.Empty, last }, selected);
+
+        void ReadWindow()
+        {
+            returned = 0;
+            foreach (var value in array.ValuesFrom(first, 3))
+                actual[returned++] = value;
+        }
+    }
+
     [Theory]
     [InlineData(0, -1, "")]
     [InlineData(0, 0, "")]
