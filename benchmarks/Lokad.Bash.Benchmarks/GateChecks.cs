@@ -62,28 +62,43 @@ internal static class GateChecks
             var rows = report.Results.ToArray();
             var index = Array.FindIndex(rows, row => row.Status == VerificationStatus.Passed);
             if (index < 0) throw new InvalidDataException("Gate controls require a verified workload.");
-            var row = rows[index];
-            var observed = row.Observation is JsonElement encoded
-                ? encoded.Deserialize<ObservedResult>(WorkloadCatalog.Json) : null;
-            if (observed == null) throw new InvalidDataException("Missing verified outcome for gate controls.");
+            var observed = ReadOutcome(rows[index]);
 
-            RejectOutcome("exit status", observed with { ExitCode = observed.ExitCode ^ 1 });
-            RejectOutcome("stdout byte count", observed with { Stdout = observed.Stdout with { Bytes = observed.Stdout.Bytes + 1 } });
-            RejectOutcome("stdout digest", observed with { Stdout = ChangeDigest(observed.Stdout) });
-            RejectOutcome("stderr byte count", observed with { Stderr = observed.Stderr with { Bytes = observed.Stderr.Bytes + 1 } });
-            RejectOutcome("stderr digest", observed with { Stderr = ChangeDigest(observed.Stderr) });
+            RejectOutcome(index, "exit status", observed with { ExitCode = observed.ExitCode ^ 1 });
+            RejectOutcome(index, "stdout byte count", observed with { Stdout = observed.Stdout with { Bytes = observed.Stdout.Bytes + 1 } });
+            RejectOutcome(index, "stdout digest", observed with { Stdout = ChangeDigest(observed.Stdout) });
+            RejectOutcome(index, "stderr byte count", observed with { Stderr = observed.Stderr with { Bytes = observed.Stderr.Bytes + 1 } });
+            RejectOutcome(index, "stderr digest", observed with { Stderr = ChangeDigest(observed.Stderr) });
             // An empty pathname cannot name a fixture or file effect in a validated workload.
             var files = new Dictionary<string, ContentDigest>(observed.Files) { [""] = observed.Stdout };
-            RejectOutcome("file set", observed with { Files = files });
+            RejectOutcome(index, "file set", observed with { Files = files });
 
-            void RejectOutcome(string field, ObservedResult changed)
+            var fileWorkload = catalog.Cases.FirstOrDefault(workload => workload.Expected is { Files.Count: > 0 });
+            if (fileWorkload == null) return;
+            var fileIndex = Array.FindIndex(rows, row => row.Id == fileWorkload.Id && row.Status == VerificationStatus.Passed);
+            if (fileIndex < 0) throw new InvalidDataException("Gate controls require a verified file effect.");
+            var fileOutcome = ReadOutcome(rows[fileIndex]);
+            var path = fileWorkload.RequiredExpected.Files.Keys.First();
+            var digest = fileOutcome.Files[path];
+            var changedFiles = new Dictionary<string, ContentDigest>(fileOutcome.Files) { [path] = digest with { Bytes = digest.Bytes + 1 } };
+            RejectOutcome(fileIndex, "file byte count", fileOutcome with { Files = changedFiles });
+            changedFiles[path] = ChangeDigest(digest);
+            RejectOutcome(fileIndex, "file digest", fileOutcome with { Files = changedFiles });
+
+            void RejectOutcome(int rowIndex, string field, ObservedResult changed)
             {
-                rows[index] = row with { Observation = JsonSerializer.SerializeToElement(changed, WorkloadCatalog.Json) };
+                var row = rows[rowIndex];
+                rows[rowIndex] = row with { Observation = JsonSerializer.SerializeToElement(changed, WorkloadCatalog.Json) };
                 try { VerificationGate.Validate(report with { Results = rows }, catalog, VerificationTransport.InProcess,
                     probeExecutable: null, referenceCatalog: null); }
                 catch (InvalidDataException error) when (error.Message.StartsWith(row.Id + ": ", StringComparison.Ordinal)) { return; }
+                finally { rows[rowIndex] = row; }
                 throw new InvalidOperationException($"Verification accepted a changed {field}.");
             }
+
+            static ObservedResult ReadOutcome(VerificationRow row) =>
+                (row.Observation is JsonElement encoded ? encoded.Deserialize<ObservedResult>(WorkloadCatalog.Json) : null)
+                ?? throw new InvalidDataException("Missing verified outcome for gate controls.");
 
             static ContentDigest ChangeDigest(ContentDigest digest) =>
                 digest with { Sha256 = (digest.Sha256[0] == '0' ? '1' : '0') + digest.Sha256[1..] };

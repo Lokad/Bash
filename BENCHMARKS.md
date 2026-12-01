@@ -117,8 +117,10 @@ Failed or partial evidence is unusable for measurement. The reusable gate checks
 exact row/lane coverage, recorded outcomes, environment, catalog and loaded binary
 hashes. Its negative controls reject partial reports, duplicate/missing rows
 and false skips. The outcome controls vary the exit status, stdout and stderr
-byte counts and digests, and file set independently. Output is digested as it
-is consumed; transcripts do not grow in memory. `smoke` executes one selected
+byte counts and digests, and file set independently. When the packet has an
+expected file effect, the gate also varies that file's byte count and digest
+independently. The driver digests output as it consumes it, keeping transcript
+memory bounded. `smoke` executes one selected
 parse/public/prepared invocation and exports correctness and optional memory
 observations, without collecting timings.
 
