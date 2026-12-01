@@ -132,12 +132,10 @@ public sealed class ShellSourceScannerTests
         var reader = new HereDocumentReadAhead(source);
         reader.Add(0, 0, 2, 0, memory: null);
         reader.Add(0, 5, 7, 0, memory: null);
-        var context = new ShellScanContext();
-
-        Assert.Equal(new byte[] { 0xff, 0, 0x0d }, reader.CopyWithoutBodies(source.Slice(1, 5), context).Bytes.ToArray());
+        Assert.Equal(new byte[] { 0xff, 0, 0x0d }, reader.CopyWithoutBodies(source.Slice(1, 5), resultMemory: null).Bytes.ToArray());
         var visible = source.Slice(2, 3);
-        Assert.Equal(visible.Bytes, reader.CopyWithoutBodies(visible, context).Bytes);
-        Assert.True(reader.CopyWithoutBodies(source.Slice(5, 2), context).IsEmpty);
+        Assert.Equal(visible.Bytes, reader.CopyWithoutBodies(visible, resultMemory: null).Bytes);
+        Assert.True(reader.CopyWithoutBodies(source.Slice(5, 2), resultMemory: null).IsEmpty);
     }
 
     [Fact]
@@ -153,14 +151,12 @@ public sealed class ShellSourceScannerTests
         var governor = new MemoryGovernor(visibleLength);
         using var owner = governor.CreateScope();
         using var capacity = new MemoryCapacity(owner, 0);
-        var context = new ShellScanContext { SyntaxMemory = capacity };
-
         using (governor.Reserve(1))
-            Assert.Throws<MemoryBudgetExceededException>(() => reader.CopyWithoutBodies(source, context));
+            Assert.Throws<MemoryBudgetExceededException>(() => reader.CopyWithoutBodies(source, capacity));
         Assert.Equal(0, capacity.Bytes);
         Assert.Equal(0, governor.ReservedBytes);
 
-        var view = reader.CopyWithoutBodies(source, context);
+        var view = reader.CopyWithoutBodies(source, capacity);
         Assert.Equal(left + right, view.ToUtf8String());
         Assert.Equal(visibleLength, governor.ReservedBytes);
         capacity.Dispose();

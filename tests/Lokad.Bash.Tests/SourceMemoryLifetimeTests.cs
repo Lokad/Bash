@@ -18,6 +18,74 @@ public sealed class SourceMemoryLifetimeTests
     private const string SelectorCapture = "$(read -r item <<I\n1\nI\nprintf '%s' \"$item\")";
 
     [Theory]
+    [InlineData("matched-name", "tail", "tail")]
+    [InlineData("matched-name", "\\x41", "A")]
+    [InlineData("ansi-token", "\\x41", "A")]
+    [InlineData("ordinary-token", "\\q", "\\q")]
+    [InlineData("braced", "tail", "tail")]
+    [InlineData("braced", "\\x41", "A")]
+    [InlineData("literal-braced", "\\x41", "A")]
+    public void BufferedQuotedLiteralProjectionSettlesWithItsConsumer(string role, string tail, string decodedTail)
+    {
+        const string body = "body\n";
+        var prefix = new string('p', 4096);
+        var braced = role is "braced" or "literal-braced";
+        var opening = (braced ? "${item:-" : "") + (role == "ordinary-token" ? "'" : "$'") + prefix;
+        var closing = tail + "'" + (braced ? "}" : "");
+        var decoded = prefix + decodedTail;
+
+        Assert.Equal(Read(intersects: false), Read(intersects: true));
+
+        long Read(bool intersects)
+        {
+            var physical = intersects ? opening + body + closing : opening + closing + "\n" + body;
+            var bodyStart = physical.IndexOf(body, StringComparison.Ordinal);
+            var source = ShellSource.FromText(physical);
+            var view = source[..(intersects ? source.Length : opening.Length + closing.Length)];
+            var governor = new MemoryGovernor(512 * 1024);
+            using var owner = governor.CreateScope();
+            using var syntax = new MemoryCapacity(owner, 0);
+            var scan = new ShellScanContext { SyntaxMemory = syntax, ScriptInput = source, ExtendedQuotesDisabled = role == "literal-braced" };
+            scan.BeginHereDocumentReadAhead().Add(0, bodyStart, bodyStart + body.Length, 1, syntax);
+            var admitted = syntax.Bytes;
+            if (braced)
+            {
+                var quotes = role == "literal-braced" ? BracedParameterScanner.LexicalQuotes.DoubleQuoted
+                    : BracedParameterScanner.LexicalQuotes.Unquoted;
+                var status = BracedParameterScanner.ScanWithPayload(scan, view, 0, editedPayloadMemory: null,
+                    out var end, out _, out var spelling, out _, out var error, out _, trackRenderedLines: true,
+                    quotes, resolveLateSubscripts: false, projectNameArithmetic: false, out _, out _, out var workspace);
+                using (workspace)
+                {
+                    Assert.Equal(BracedParameterScanStatus.Found, status);
+                    Assert.Null(error);
+                    Assert.Equal(view.Length - 1, end);
+                    var operand = role == "literal-braced" ? "$'" + prefix + tail + "'" : "'" + decoded + "'";
+                    Assert.Equal("item:-" + operand, spelling.Source.ToUtf8String());
+                    if (intersects || role == "braced")
+                        Assert.Equal(SpellingBackingBytes(spelling.Source), workspace.RetainedBytes);
+                }
+            }
+            else if (role == "matched-name")
+            {
+                var spelling = ShellSourceCursor.ReadNameWordSpelling(scan, view, doubleQuoted: false);
+                Assert.Equal("'" + decoded + "'", spelling.Source.ToUtf8String());
+            }
+            else
+            {
+                var cursor = new ShellSourceCursor(view, 0, scan);
+                Assert.True(cursor.TryReadQuotedLiteral(out var value, allowUnterminated: false));
+                Assert.Equal(decoded, value.ToUtf8String());
+                Assert.Equal(view.Length, cursor.Position);
+                Assert.False(view.TryGetViewOffset(ShellSource.FromBytes(value.Bytes), out _));
+            }
+            syntax.ReleaseUnusedCapacity();
+            Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+            return syntax.Bytes - admitted;
+        }
+    }
+
+    [Theory]
     [InlineData("tail", "tail", true)]
     [InlineData("tail", "tail", false)]
     [InlineData("\\x41", "A", true)]

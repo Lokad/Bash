@@ -97,7 +97,7 @@ internal sealed record HereDocumentDelimiterSyntax(ShellSource Spelling, ShellSo
                         if (!cursor.TryReadQuotedLiteralSource(out var literal, out _))
                             builder.Append(bytes[position..Math.Min(cursor.Position, end)]);
                         else
-                            ShellSourceCursor.AppendAnsiCLiteralSpelling(builder, literal, context.SyntaxMemory, countLines: false);
+                            cursor.AppendAnsiCLiteralSpelling(builder, literal, context.SyntaxMemory, countLines: false);
                         continue;
                     }
                     if (ShellSourceCursor.TryMatchLogicalText(bytes, position, "$\"", out var afterQuote))

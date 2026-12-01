@@ -656,9 +656,14 @@ internal static class BracedParameterScanner
 
         internal void AddQuote(ShellScanContext context, int start, int end, ShellSource literal, bool protect)
         {
-            // The edit is consumed while the physical backing still belongs to this scan.
             var edits = PrepareEdit(context);
-            var value = ShellEscapeDecoder.DecodeAnsiCValue(literal.ToValue(), _scratch, out var decodedNul);
+            var before = _scratch?.Bytes ?? 0;
+            var visible = context.HereDocumentReadAhead?.CopyWithoutBodies(literal, _scratch) ?? literal;
+            var projectionCharge = (_scratch?.Bytes ?? 0) - before;
+            var value = ShellEscapeDecoder.DecodeAnsiCValue(visible.ToValue(), _scratch, out var decodedNul);
+            // An unchanged value still borrows its visible spelling through final assembly.
+            if (projectionCharge != 0 && _scratch != null && !value.Bytes.Equals(visible.Bytes))
+                _scratch.Resize(_scratch.Bytes - projectionCharge);
             edits.Add(new Edit(start, end, value, protect, null, EndsAtDecodedNul: !protect && decodedNul));
             _hasQuoteEdits = true;
             HasUnprotectedEdits |= !protect;

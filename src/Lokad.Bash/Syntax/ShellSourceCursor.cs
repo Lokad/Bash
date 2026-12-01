@@ -256,29 +256,42 @@ internal sealed class ShellSourceCursor
         value = default;
         if (!TryReadQuotedLiteralSource(out var payload, out var kind, allowUnterminated))
             return false;
-        // Literal arguments may survive source execution (for example, set -- 'value').
-        // Keep their storage independent of the complete input buffer.
-        if (kind == ShellQuoteKind.AnsiC)
-            value = ShellEscapeDecoder.DecodeAnsiCValue(payload.AsSpan(), _context.SyntaxMemory);
-        else
+        var memory = _context.SyntaxMemory;
+        var before = memory?.Bytes ?? 0;
+        payload = _context.HereDocumentReadAhead?.CopyWithoutBodies(payload, memory) ?? payload;
+        var projectionCharge = (memory?.Bytes ?? 0) - before;
+        try
         {
-            _context.SyntaxMemory?.Grow(checked(64L + payload.Length));
-            value = ShellValue.FromBytes(payload.Bytes.ToArray());
+            // Literal arguments may survive source execution (for example, set -- 'value').
+            // Keep their storage independent of the complete input buffer.
+            if (kind == ShellQuoteKind.AnsiC)
+                value = ShellEscapeDecoder.DecodeAnsiCValue(payload.AsSpan(), memory);
+            else
+            {
+                memory?.Grow(checked(64L + payload.Length));
+                value = ShellValue.FromBytes(payload.Bytes.ToArray());
+            }
+            return true;
         }
-        return true;
+        finally
+        {
+            if (projectionCharge != 0 && memory != null)
+                memory.Resize(memory.Bytes - projectionCharge);
+        }
     }
 
-    /// <summary>Advances over one literal without decoding again when the token already owns its value.</summary>
+    /// <summary>Advances over one literal and returns the physical source range of its payload.</summary>
     internal bool TryReadQuotedLiteralSource(out ShellSource payload, out ShellQuoteKind kind) =>
         TryReadQuotedLiteralSource(out payload, out kind, allowUnterminated: false);
 
     /// <summary>Copies the decoded literal into spelling and returns its temporary allowance.</summary>
-    internal static int AppendAnsiCLiteralSpelling(ByteMemoryBuilder output, ShellSource payload, MemoryCapacity? memory, bool countLines)
+    internal int AppendAnsiCLiteralSpelling(ByteMemoryBuilder output, ShellSource payload, MemoryCapacity? memory, bool countLines)
     {
         var before = memory?.Bytes ?? 0;
         long? decodeCharge = null;
         try
         {
+            payload = _context.HereDocumentReadAhead?.CopyWithoutBodies(payload, memory) ?? payload;
             var decoded = ShellEscapeDecoder.DecodeAnsiCValue(payload.ToValue(), memory);
             decodeCharge = (memory?.Bytes ?? 0) - before;
             if (!ShellArgumentEscaping.TryAppendLiteralSingleQuoted(output, decoded.Bytes.Span))
@@ -289,7 +302,7 @@ internal sealed class ShellSourceCursor
         {
             if (memory != null)
             {
-                // Output may grow against this same allowance after decoding completes.
+                // Output may grow against this same allowance after projection and decoding.
                 var retained = decodeCharge is { } charge ? memory.Bytes - charge : before;
                 if (retained != memory.Bytes)
                     memory.Resize(retained);
@@ -310,7 +323,6 @@ internal sealed class ShellSourceCursor
             return false;
 
         payload = _text.Slice(start, Position - start - (IsQuoted ? 0 : 1));
-        payload = _context.HereDocumentReadAhead?.CopyWithoutBodies(payload, _context) ?? payload;
         return true;
     }
 
@@ -493,7 +505,7 @@ internal sealed class ShellSourceCursor
                     {
                         if (!cursor.TryReadQuotedLiteralSource(out var value, out _))
                             break;
-                        var lines = AppendAnsiCLiteralSpelling(AppendBefore(first), value, workspace, countLines: true);
+                        var lines = cursor.AppendAnsiCLiteralSpelling(AppendBefore(first), value, workspace, countLines: true);
                         RecordLineChange(first, cursor.Position, lines);
                         written = cursor.Position;
                         continue;

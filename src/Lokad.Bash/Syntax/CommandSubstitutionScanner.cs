@@ -284,7 +284,7 @@ internal static class CommandSubstitutionScanner
                 {
                     var payload = builder == null ? default : ShellSource.FromBytes(builder.Append(input[runStart..position]).ToMemory());
                     var spelling = source.Slice(substitutionStart, position - substitutionStart + 1);
-                    spelling = readAhead?.CopyWithoutBodies(spelling, context) ?? spelling;
+                    spelling = readAhead?.CopyWithoutBodies(spelling, context.SyntaxMemory) ?? spelling;
                     if (builder == null)
                         payload = spelling.Slice(openingWidth, spelling.Length - openingWidth - 1);
                     legacyPayload = new CommandSubstitutionSyntax.Legacy(payload, spelling, context.LegacyOrigin)
