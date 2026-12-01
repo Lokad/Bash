@@ -154,6 +154,44 @@ public sealed class CollectionOwnershipTests
     }
 
     [Fact]
+    public void AssociativeWriteAdmitsNewKeyBytesWithoutRechargingAnExistingKey()
+    {
+        const int spareAllowance = 64 * 1024;
+        var prefix = new string('k', 128 * 1024);
+        Assert.True(AssociativeArrayKey.TryCreate(ShellValue.FromText(prefix + "a"), out var existingKey));
+        Assert.True(AssociativeArrayKey.TryCreate(ShellValue.FromText(prefix + "b"), out var newKey));
+        var variables = Variables.CreateEmpty();
+        Assert.True(variables.TrySetArrayElement("items", existingKey, ShellValue.FromText("before")));
+        var existing = new WordExpansion.ResolvedVariableReference.Associative("items", existingKey);
+        var added = new WordExpansion.ResolvedVariableReference.Associative("items", newKey);
+        var value = ShellValue.FromText("update");
+        var budget = new MemoryGovernor(1024 * 1024);
+        var evaluation = new Eval(Parser.Parse(":"));
+        evaluation.Memory.Budget = budget;
+        var scope = new ScopedEvaluation(evaluation, variables, default);
+        try
+        {
+            using var command = evaluation.Memory.BeginCommand(scope);
+            evaluation.Memory.ReleaseUnusedCapacity();
+            using (budget.Reserve(budget.LimitBytes - budget.ReservedBytes - spareAllowance))
+            {
+                Assert.True(existing.TryPublishValue(scope, "items", value));
+                var failure = Record.Exception(() => added.TryPublishValue(scope, "items", value));
+                Assert.True(existing.TryRead(variables, out var updated));
+                Assert.Equal(value, updated);
+                Assert.False(added.TryRead(variables, out _));
+                Assert.IsType<MemoryBudgetExceededException>(failure);
+            }
+
+            Assert.True(added.TryPublishValue(scope, "items", value));
+            Assert.True(added.TryRead(variables, out var inserted));
+            Assert.Equal(value, inserted);
+        }
+        finally { evaluation.Memory.Finish(retainVariables: false); }
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    [Fact]
     public void RefusedArrayPromotionKeepsAnEarlierRetainedOutput()
     {
         var variables = Variables.CreateEmpty();
