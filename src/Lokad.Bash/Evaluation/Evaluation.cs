@@ -5951,7 +5951,11 @@ public sealed partial class Evaluation : IFileTester
                 return true;
             }
 
-            var expanded = await WordExpansion.ExpandToWordsAsync(word, scope).ConfigureAwait(false);
+            var expanded = word.LiteralFields;
+            if (expanded == null)
+                expanded = await WordExpansion.ExpandToWordsAsync(word, scope).ConfigureAwait(false);
+            else
+                CheckCancellation();
             return await AppendExpandedWordsAsync(expanded, operands, backingOwner, scope, static value => value)
                 .ConfigureAwait(false);
         }

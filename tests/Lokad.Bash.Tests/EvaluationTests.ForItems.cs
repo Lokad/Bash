@@ -7,6 +7,37 @@ namespace Lokad.Bash.Tests;
 
 public partial class EvaluationTests
 {
+    [Fact]
+    public void ForItems_FrozenWordsAvoidExpansionTasks()
+    {
+        const int Count = 2048;
+        var items = string.Join(' ', Enumerable.Repeat("'value'", Count));
+        var script = Parser.Parse($"for item in {items}; do break; done");
+        _ = Measure();
+        Span<long> samples = [Measure(), Measure(), Measure()];
+        samples.Sort();
+        Assert.True(samples[1] <= 980_000,
+            $"Frozen loop words allocated {samples[1]:N0} bytes.");
+
+        long Measure()
+        {
+            var state = new Eval(script);
+            var governor = new MemoryGovernor(8 * 1024 * 1024);
+            using var owner = governor.CreateScope();
+            state.Memory.Budget = owner;
+
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var next = state.GetNextStep();
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.True(next.IsCompletedSuccessfully);
+            Assert.Null(next.Result);
+            Assert.Equal(0, state.LastExitCode);
+            Assert.Equal("value", GetVariable(state, "item"));
+            return allocated;
+        }
+    }
+
     [Theory]
     [InlineData(8, false)]
     [InlineData(2048, true)]
