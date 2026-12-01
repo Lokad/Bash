@@ -334,12 +334,16 @@ internal static partial class WordExpansion
 
         var source = ShellSource.FromBytes(spelling.ToMemory());
         using var normalized = source.AsSpan().IndexOf("\\\n"u8) < 0 ? null : new ByteMemoryBuilder(0, budget);
+        if (normalized != null)
+        {
+            // The projected bytes have their own builder. The diagnostic scan uses fresh lookahead.
+            using var spellingScratch = new MemoryCapacity(budget, 0);
+            source = BraceExpansion.RemoveLegacyContinuations(source, spellingScratch, normalized, cancellation);
+        }
         int diagnosticStart;
         var closingBracket = -1;
         using (var scratch = new MemoryCapacity(budget, 0))
         {
-            if (normalized != null)
-                source = BraceExpansion.RemoveLegacyContinuations(source, scratch, normalized, cancellation);
             if (!BraceExpansion.TryFindUnclosedParenthesis(source, scratch, cancellation, out diagnosticStart))
                 return true;
             if (protectSubscript && diagnosticStart == 0 && ArraySubscriptScanner.TryScan(

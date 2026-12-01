@@ -603,6 +603,24 @@ public sealed class EvaluationBraceExpansionTests
     }
 
     [Fact]
+    public async Task BraceDiagnosticReleasesSpellingLookaheadBeforeCheckingArithmetic()
+    {
+        var field = new string('p', 4096);
+        var capture = "$(printf '%s' \"$(printf '%s' '" + field + " # literal')\")";
+        var source = "{left,right}prefix\\\n" + string.Concat(Enumerable.Repeat(capture, 16)) + "$((1))";
+        var word = new Word([WordPart.FromText(WordPartKind.Unquoted, source)]);
+        Assert.True(word.HasBraceDelimiterCandidate);
+        var governor = new MemoryGovernor(300 * 1024);
+        using var owner = governor.CreateScope();
+        var evaluation = new global::Lokad.Bash.Evaluation.Evaluation(Parser.Parse(string.Empty));
+        evaluation.Memory.Budget = owner;
+        var scope = new ScopedEvaluation(evaluation, Variables.CreateEmpty(), default);
+
+        Assert.True(await WordExpansion.CheckWordSyntaxAsync(word, scope));
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
     public void QuotedChoicesReuseAdjacentCaptureParts()
     {
         var script = Parser.Parse("""printf '<%s>' "$(printf pre)${x:-"{a,b}"}$(printf post)" """);
