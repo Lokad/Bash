@@ -50,14 +50,24 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
                     parsed = new ParsedScript([new ScriptCommand(adjacent.Source) { SourceReader = ScriptCommand.Reader.AdjacentCapture }]);
                 else if (script is CommandSubstitutionSyntax.Legacy legacy)
                 {
-                    var temporary = legacy.Origin == LegacySubstitutionOrigin.Temporary;
+                    // A projected operand can be reread on every execution of an authored document.
+                    // Only the document's own spelling has the lifetime required by the source cache.
+                    var temporary = legacy.Origin switch
+                    {
+                        LegacySubstitutionOrigin.Temporary => true,
+                        LegacySubstitutionOrigin.HereDocument => scope.HereDocumentReads?.ContainsSource(legacy.Spelling) != true,
+                        _ => false
+                    };
                     var owner = temporary ? (parsedMemory = CreateParseOwner())
                         : scope.Context.SourceMemory ?? outer.GetPreparedSubstitutionMemory();
                     ParsedScript? prepared;
                     ParserFailure? failure;
                     if (temporary)
+                    {
+                        outer.CancellationToken.ThrowIfCancellationRequested();
                         Parser.TryParseLegacyCapture(legacy.Source.Bytes, owner.SyntaxMemory, outer.ExtendedQuotesDisabled,
                             out prepared, out failure);
+                    }
                     else
                         owner.TryPrepareLegacy(legacy, outer.ExtendedQuotesDisabled, outer.CancellationToken, out prepared, out failure);
 

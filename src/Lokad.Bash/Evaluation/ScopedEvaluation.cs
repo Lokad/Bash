@@ -121,6 +121,9 @@ internal readonly record struct ScopedEvaluation(
     /// <summary>Source role of words read during expansion, including nested operands.</summary>
     internal LegacySubstitutionOrigin ExpansionOrigin { get; init; }
 
+    /// <summary>Identifies authored here-document slices for the active expansion.</summary>
+    internal HereDocumentParameterReads? HereDocumentReads { get; init; }
+
     /// <summary>Enables the operand preparatory reads performed during selector expansion.</summary>
     internal bool EchoSelectorOperands { get; init; }
 

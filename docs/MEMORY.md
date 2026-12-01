@@ -122,6 +122,10 @@ conservative retention and a focused TODO over a new ownership framework.
 Command substitution normalizes output while its read buffer owner is live.
 The enclosing command admits the surviving bytes before the read owner ends.
 The final read descriptor can then close while the command owns the result.
+Reached backticks can reuse a parse under the owner of their authored spelling.
+A here-document operand projected into expansion storage uses a capture-local
+parse scope. The capture awaits execution and cleanup before releasing that
+scope. The enclosing command covers the projected input through the capture.
 
 ## Refusal
 

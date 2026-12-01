@@ -760,7 +760,7 @@ internal static partial class WordExpansion
                 await ExpandSegmentAsync(
                         document.Source,
                         document,
-                        scope with { ExpansionOrigin = LegacySubstitutionOrigin.HereDocument },
+                        scope with { ExpansionOrigin = LegacySubstitutionOrigin.HereDocument, HereDocumentReads = parameters },
                         builder,
                         allowWordSplitting: false,
                         globQuoted: true,

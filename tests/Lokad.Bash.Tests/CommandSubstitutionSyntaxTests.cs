@@ -9,6 +9,31 @@ namespace Lokad.Bash.Tests;
 public sealed class CommandSubstitutionSyntaxTests
 {
     [Theory]
+    [BothExecutionModes(false)]
+    [BothExecutionModes(true)]
+    public async Task RepeatedHereDocumentBackticksKeepOnlyLiveSyntax(bool prepared, bool projected)
+    {
+        const string operand = "$prefix`printf item`";
+        var document = projected ? "${missing:-\"" + operand + "\"}" : "${missing:-" + operand + "}";
+        var script = "prefix=prefix:\nfor ((i=0;i<96;i++)); do\n" +
+            "  IFS= read -r line <<EOF\n" + document + "\nEOF\n" +
+            "  if [[ $? != 0 ]]; then printf failed; exit 1; fi\n" +
+            "done\nprintf '%s:%s' \"$i\" \"$line\"\n";
+        var governor = new MemoryGovernor(80 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal("96:prefix:item", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData("value=$(time)")]
     [InlineData("value=\"$(false; time)\"")]
     [InlineData("value=$(! !)")]

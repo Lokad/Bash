@@ -766,7 +766,7 @@ internal static class BracedParameterScanner
     }
 }
 
-/// <summary>Owns reusable, projection-free parameter extents for one expanded here-document.</summary>
+/// <summary>Tracks authored source and reusable parameter extents for one expanded here-document.</summary>
 internal sealed class HereDocumentParameterReads(ShellSource source, IMemoryBudget budget) : IDisposable
 {
     private readonly MemoryCapacity _memory = new(budget, 0);
@@ -778,6 +778,8 @@ internal sealed class HereDocumentParameterReads(ShellSource source, IMemoryBudg
     internal readonly record struct Extent(int Length, int Depth);
     private readonly record struct Entry(Extent Extent, int PreviousOffset);
 
+    internal bool ContainsSource(ShellSource view) => source.TryGetViewOffset(view, out _);
+
     internal void RetireExtents()
     {
         // Remove just the previous parameter's entries and reuse the dictionary's existing capacity.
@@ -788,7 +790,7 @@ internal sealed class HereDocumentParameterReads(ShellSource source, IMemoryBudg
 
     internal bool HasPossibleArithmeticComment(ShellSource view)
     {
-        if (_sourceHasNoPossibleComment && source.TryGetViewOffset(view, out _))
+        if (_sourceHasNoPossibleComment && ContainsSource(view))
             return false;
         var result = ArithmeticExpansionScanner.HasPossibleExpansionComment(view.AsSpan());
         if (!result && source.Bytes.Equals(view.Bytes))
@@ -798,7 +800,7 @@ internal sealed class HereDocumentParameterReads(ShellSource source, IMemoryBudg
 
     internal bool ContainsDoubleQuote(ShellSource view)
     {
-        if (!source.TryGetViewOffset(view, out _))
+        if (!ContainsSource(view))
             return view.AsSpan().Contains((byte)'"');
         var sourceHasQuote = _sourceHasDoubleQuote ??= source.AsSpan().Contains((byte)'"');
         return sourceHasQuote && (view.Length == source.Length || view.AsSpan().Contains((byte)'"'));
