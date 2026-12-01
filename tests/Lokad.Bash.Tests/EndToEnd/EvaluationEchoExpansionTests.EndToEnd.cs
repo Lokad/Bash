@@ -58,15 +58,20 @@ public sealed class EvaluationEchoExpansionTestsEndToEnd
         Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task EchoOptionsFromExpandedArgumentsAffectCapturedOutput()
+    [Theory]
+    [BothExecutionModes("-n -n")]
+    [BothExecutionModes("-nn")]
+    [BothExecutionModes("-nn -n")]
+    public async Task EchoNewlineOptionsFromExpandedArgumentsSuppressTheCapturedLf(bool prepared, string options)
     {
         await using var host = new TestHost();
-        var result = await host.RunAsync(
-            "set -- -nn -n value; [[ $(echo \"$@\") == value ]] && printf selected >effect; printf tail",
-            CancellationToken.None);
+        // A trailing LF is stripped from command substitution. Keep it inside the capture.
+        var script = "set -- " + options + " value; [[ $(echo \"$@\"; printf '|') == 'value|' ]]"
+            + " && printf selected >effect; printf tail";
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(0, status);
         Assert.Equal("tail", host.StandardOutput.TextContent);
         Assert.Empty(host.StandardError.Content.ToArray());
         Assert.Equal("selected", host.ReadFile("/effect"));
