@@ -320,9 +320,23 @@ public partial class EvaluationTests
         Assert.Equal([digit, "127", digit, "255"], first.Select(value => value.ToUtf8String()));
         Assert.True(first[0].Bytes.Equals(first[2].Bytes));
 
-        variables.SetPipelineStatuses([status], default, CancellationToken.None);
+        variables.SetPipelineStatus(status, default, CancellationToken.None);
         var next = Assert.Single(variables.IndexedArrays["PIPESTATUS"].PresentValues);
         Assert.True(first[0].Bytes.Equals(next.Bytes));
+    }
+
+    [Fact]
+    public void SinglePipelineStatusNeedsNoInputAllocationWhenTheBindingIsScalar()
+    {
+        var variables = Variables.CreateEmpty();
+        var original = ShellValue.FromText("manual");
+        variables.SetScalarIgnoringReadonly(Variables.PipelineStatusName, original);
+        var status = 0;
+
+        AllocationAssert.SustainedReuse(() => variables.SetPipelineStatus(status++, default, CancellationToken.None),
+            iterations: 64, maximumBytes: 0);
+
+        Assert.Equal(original, variables.Scalars[Variables.PipelineStatusName]);
     }
 
     [Fact]
@@ -332,7 +346,7 @@ public partial class EvaluationTests
         foreach (var position in new uint[] { 2, 5, 9 })
             previous.Set(IndexedArrayIndex.FromUnsigned(position), ShellValue.FromText("old"));
 
-        var result = IndexedArray.FromForegroundStatuses([2, 3, 5, 7, 11, 13, 17, 19], previous, CancellationToken.None);
+        var result = IndexedArray.FromForegroundStatuses(new([2, 3, 5, 7, 11, 13, 17, 19]), previous, CancellationToken.None);
 
         Assert.Equal([2L, 3L, 4L, 5L, 6L, 7L, 9L], result.EntriesByPosition.Select(entry => entry.Key));
         Assert.Equal(["2", "7", "11", "13", "17", "19", "5"], result.PresentValues.Select(value => value.ToUtf8String()));
@@ -377,7 +391,7 @@ public partial class EvaluationTests
         var before = memory.Workspace.Bytes;
         Assert.True(command.IsBorrowedBinding(name));
 
-        command.SetPipelineStatuses([7], default, CancellationToken.None);
+        command.SetPipelineStatus(7, default, CancellationToken.None);
 
         Assert.Equal(before, memory.Workspace.Bytes);
         Assert.False(command.IsBorrowedBinding(name));

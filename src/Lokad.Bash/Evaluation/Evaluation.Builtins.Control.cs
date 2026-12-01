@@ -79,7 +79,7 @@ public sealed partial class Evaluation
                 await ReportBuiltinDiagnosticAsync([name], [words[first], ShellValue.FromText(": numeric argument required")], scope.Context)
                     .ConfigureAwait(false);
                 // Use the reached binding and the simple command's admitted status storage.
-                scope.Variables.SetPipelineStatuses([status], scope.Context, _cancellationToken);
+                scope.Variables.SetPipelineStatus(status, scope.Context, _cancellationToken);
                 return EvaluationResult.InvalidLoopCount(status);
             }
             if (words.Count - first > 1)

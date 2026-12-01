@@ -18,8 +18,15 @@ public sealed partial class Variables
         return true;
     }
 
+    /// <summary>Publishes one completed command status without allocating an input list.</summary>
+    internal void SetPipelineStatus(int status, Evaluation.EvaluationContext context, CancellationToken cancellationToken) =>
+        SetPipelineStatuses(new ForegroundStatuses(status), context, cancellationToken);
+
     /// <summary>Publishes completed foreground statuses from the caller's admitted storage.</summary>
-    internal void SetPipelineStatuses(IReadOnlyList<int> statuses, Evaluation.EvaluationContext context, CancellationToken cancellationToken)
+    internal void SetPipelineStatuses(IReadOnlyList<int> statuses, Evaluation.EvaluationContext context, CancellationToken cancellationToken) =>
+        SetPipelineStatuses(new ForegroundStatuses(statuses), context, cancellationToken);
+
+    private void SetPipelineStatuses(ForegroundStatuses statuses, Evaluation.EvaluationContext context, CancellationToken cancellationToken)
     {
         var name = PipelineStatusName;
         var owner = this;
@@ -53,5 +60,19 @@ public sealed partial class Variables
         var array = IndexedArray.FromForegroundStatuses(statuses, previous, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         owner.StoreBinding(name, new IndexedSlot(array) { Attributes = slot?.Attributes ?? BindingAttributes.None });
+    }
+
+    internal readonly struct ForegroundStatuses
+    {
+        private readonly IReadOnlyList<int>? _pipeline;
+        private readonly int _status;
+
+        internal ForegroundStatuses(int status) => _status = status;
+
+        internal ForegroundStatuses(IReadOnlyList<int> pipeline) => _pipeline = pipeline;
+
+        internal int Count => _pipeline?.Count ?? 1;
+
+        internal int this[int index] => _pipeline is { } pipeline ? pipeline[index] : _status;
     }
 }

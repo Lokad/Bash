@@ -857,7 +857,7 @@ public sealed partial class Evaluation : IFileTester
         result = ApplyNegation(result, negated && !redirectionFailed);
         if (result.PendingExpressionStatus)
         {
-            scope.Variables.SetPipelineStatuses([result.ExitCode], scope.Context, _cancellationToken);
+            scope.Variables.SetPipelineStatus(result.ExitCode, scope.Context, _cancellationToken);
             result = result with { PendingExpressionStatus = false };
         }
         return result;
@@ -1102,7 +1102,7 @@ public sealed partial class Evaluation : IFileTester
 
         // A child with a failed redirection inverts its wait status before the parent inverts it again.
         var waitStatus = negated && failedOpening ? 0 : result.ExitCode;
-        scope.Variables.SetPipelineStatuses([waitStatus], scope.Context, _cancellationToken);
+        scope.Variables.SetPipelineStatus(waitStatus, scope.Context, _cancellationToken);
         return ApplyNegation(result, negated && !failedOpening);
     }
 
@@ -1876,7 +1876,7 @@ public sealed partial class Evaluation : IFileTester
         {
             // A return unwinds to its caller before publishing the invocation status.
             if (publishStatus && result.Flow is not (FlowControlKind.Exit or FlowControlKind.Return))
-                scope.Variables.SetPipelineStatuses([result.ExitCode], scope.Context, _cancellationToken);
+                scope.Variables.SetPipelineStatus(result.ExitCode, scope.Context, _cancellationToken);
             return result;
         }
 
@@ -6575,7 +6575,7 @@ public sealed partial class Evaluation : IFileTester
         if (canResume && (_state.ForkKind != null || !scope.InNestedCommandUnits && _state.Traps?.ExitTrapStatus == null))
         {
             _state.LastExitCode = status;
-            scope.Variables.SetPipelineStatuses([status], scope.Context, _cancellationToken);
+            scope.Variables.SetPipelineStatus(status, scope.Context, _cancellationToken);
         }
     }
 
@@ -6620,7 +6620,7 @@ public sealed partial class Evaluation : IFileTester
         PreparePipelineStatusStorage(1);
         // A failed prefix RHS publishes to the caller before its temporary bindings go away.
         var variables = scope.ExpansionWriteTarget is { PreparingPrefixes: true } prefix ? prefix.Variables : scope.Variables;
-        variables.SetPipelineStatuses([exitCode], scope.Context, _cancellationToken);
+        variables.SetPipelineStatus(exitCode, scope.Context, _cancellationToken);
     }
 
     private bool PipelineInheritsLoadedUnitStatus => _state.ForkKind == ShellForkKind.PipelineSimpleCommand

@@ -559,7 +559,7 @@ public sealed partial class Evaluation
                     {
                         var publishedStatus = publishesLoadedParserStatus ? loadedParserStatus : parserStatus;
                         PreparePipelineStatusStorage(1);
-                        scope.Variables.SetPipelineStatuses([publishedStatus], scope.Context, _cancellationToken);
+                        scope.Variables.SetPipelineStatus(publishedStatus, scope.Context, _cancellationToken);
                         _state.LastExitCode = publishedStatus;
                     }
                     if (failedUnit.ResumesAfterArrayToken)

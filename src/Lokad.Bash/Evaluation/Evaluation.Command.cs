@@ -98,7 +98,7 @@ public sealed partial class Evaluation
                 if (deferExpressionStatus)
                     result = result with { PendingExpressionStatus = true };
                 else
-                    scope.Variables.SetPipelineStatuses([result.ExitCode], scope.Context, _cancellationToken);
+                    scope.Variables.SetPipelineStatus(result.ExitCode, scope.Context, _cancellationToken);
             }
         }
         catch (MemoryBudgetExceededException)

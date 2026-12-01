@@ -447,7 +447,7 @@ internal sealed class IndexedArray
 
     /// <summary>Replaces foreground status values using the caller's admitted result backing.</summary>
     internal static IndexedArray FromForegroundStatuses(
-        IReadOnlyList<int> statuses, IndexedArray? previous, CancellationToken cancellationToken)
+        Variables.ForegroundStatuses statuses, IndexedArray? previous, CancellationToken cancellationToken)
     {
         var count = statuses.Count;
         // When the old array fits, Bash updates its existing elements in index order before
