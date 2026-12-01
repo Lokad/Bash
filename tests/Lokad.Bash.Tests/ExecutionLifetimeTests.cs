@@ -72,6 +72,39 @@ public sealed class ExecutionLifetimeTests
         return VerifyPendingWriteAsync("{ : \"" + subject + "\"; } 2>out; after=1", "line 1: " + subject + ": bad substitution\n");
     }
 
+    [Fact]
+    public async Task RewrittenBraceDiagnosticKeepsOnlyTheSpellingItUses()
+    {
+        var field = new string('p', 8192);
+        const string prefix = "\"${present:-`printf '%s' '";
+        const string suffix = "'; : '$((1 # note))'` }\"";
+        var authored = await ObserveAsync("", line: 1);
+        var rewritten = await ObserveAsync("\\\n", line: 2);
+
+        Assert.Equal(authored, rewritten);
+
+        async Task<long> ObserveAsync(string continuation, int line)
+        {
+            var state = new Eval(Parser.Parse(": " + prefix + "part" + continuation + field + suffix));
+            var governor = new MemoryGovernor(512 * 1024);
+            using var owner = governor.CreateScope();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            state.Memory.Budget = owner;
+            var write = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
+            var content = Utf8Text.Decode(write.Content);
+            var reserved = governor.ReservedBytes;
+            write.SetResult(DescriptorWriteResult.Open);
+            Assert.Null(await state.GetNextStep(deadline.Token));
+            Assert.Equal(1, state.LastExitCode);
+            Assert.Equal($"line {line}: bad substitution: no closing `)' in " + prefix + "part" + field + suffix + "\n", content);
+            var settled = governor.ReservedBytes;
+            Assert.True(settled < reserved);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return reserved - settled;
+        }
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(9)]

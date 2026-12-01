@@ -338,8 +338,10 @@ internal static partial class WordExpansion
         if (normalized != null)
         {
             // The projected bytes have their own builder. The diagnostic scan uses fresh lookahead.
-            using var spellingScratch = new MemoryCapacity(budget, 0);
-            source = BraceExpansion.RemoveLegacyContinuations(source, spellingScratch, normalized, cancellation);
+            using (var spellingScratch = new MemoryCapacity(budget, 0))
+                source = BraceExpansion.RemoveLegacyContinuations(source, spellingScratch, normalized, cancellation);
+            if (normalized.Length != 0)
+                spelling.Dispose();
         }
         int diagnosticStart;
         var closingBracket = -1;
