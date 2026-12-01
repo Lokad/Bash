@@ -11,6 +11,64 @@ namespace Lokad.Bash.Tests;
 
 public sealed class PrintfTimeFormatTests
 {
+    [Theory]
+    [BothExecutionModes("printf '%(%(a)X,%(%Y)T)Z:%s' 0 word; printf '[%s]' \"$?\"",
+        "%(%(a)X,1970)Z:word[0]", "ZX")]
+    [BothExecutionModes("printf '%h(a)X)Y:%s|' left right; printf '[%s]' \"$?\"",
+        "%((a)X)Y:left|%((a)X)Y:right|[0]", "XY")]
+    [BothExecutionModes("printf 'a%n%(a)Xb%n' first last; printf '[%s:%s:%s]' \"$?\" \"$first\" \"$last\"",
+        "a%(a)Xb[0:1:7]", "X")]
+    public async Task MalformedTimeFormatRecoversInConversionOrder(bool prepared, string script, string expected, string labels)
+    {
+        var governor = new MemoryGovernor(64 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Equal(string.Concat(labels.Select(label => $"line 1: printf: warning: `{label}': invalid time format specification\n")),
+            host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData("%(", "%(", '\0')]
+    [InlineData("%(left)%s", "%(left)right", '%')]
+    public void MalformedTimeFormatWarningUsesTheExactSuffixByte(string format, string expected, char label)
+    {
+        var governor = new MemoryGovernor(64 * 1024);
+        using var owner = governor.CreateScope();
+        var result = PrintfFormatting.EvaluateCommand(ShellValue.FromText(format), [ShellValue.FromText("right")], owner);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(ShellValue.FromText(expected).Bytes.ToArray(), result.Output.ToArray());
+        Assert.Equal($"warning: `{label}': invalid time format specification", Assert.Single(result.Diagnostics).ToUtf8String());
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void MalformedTimeFormatAdmitsTheModifierEditBeforeCopying()
+    {
+        var format = "%h(" + new string('a', 16 * 1024) + ")X";
+        var operand = ShellValue.FromText(format);
+        var governor = new MemoryGovernor(4 * 1024);
+        using var owner = governor.CreateScope();
+        var result = PrintfFormatting.EvaluateCommand(operand, [], owner);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Empty(result.Output.ToArray());
+        Assert.Equal(new[] { "warning: `X': invalid time format specification", "shared memory budget exhausted" },
+            result.Diagnostics.Select(static diagnostic => diagnostic.ToUtf8String()));
+        Assert.Equal(format, operand.ToUtf8String());
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     public static IEnumerable<object[]> Cases()
     {
         // Linux strftime preserves unknown directive bytes; MSYS spelling differences remain qualified.

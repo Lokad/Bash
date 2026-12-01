@@ -2820,6 +2820,12 @@ values unpadded.
 Padding for nonempty values is subject to the ordinary output representation
 and budget limits.
 
+A malformed `printf` time directive warns and resumes ordinary formatting
+after the opening percent. Reached dynamic width and precision operands stay
+consumed. The warning includes the byte after the matching `)`, or a NUL
+when that byte is absent. Nested conversions reached after recovery retain
+their ordinary effects.
+
 Printf time-format literals preserve bytes, including malformed UTF-8. Directives
 and widths use ASCII grammar with invariant date text. The pinned Linux C
 locale governs which directives accept the `E` and `O` modifiers and how

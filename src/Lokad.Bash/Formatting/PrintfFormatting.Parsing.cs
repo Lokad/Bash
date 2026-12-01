@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Buffers.Text;
+using System.Collections.Generic;
 using System.Text;
 using System.Threading.Tasks;
 using Lokad.Bash.Helpers;
@@ -15,10 +16,17 @@ public static partial class PrintfFormatting
         public async ValueTask<(ReadOnlyMemory<byte> Output, int ExitCode, bool DiscardedSuffix)> RunAsync(
             Func<PrintfVariableAssignment, ValueTask<bool>> assignCount)
         {
+            var format = _format;
             var diagnosticOutputClosed = false;
             (MemoryCapacity Capacity, Action<int> ReserveCharacters)? timeScratch = null;
             MemoryCapacity? numericMemory = null;
             Action<long>? reserveNumericBytes = null;
+            MemoryCapacity? editedFormatMemory = null;
+            MemoryCapacity? timeIndexMemory = null;
+            byte[]? editedFormat = null;
+            Dictionary<int, int>? timeClosers = null;
+            var indexedTimeStart = 0;
+            var indexedTimeEnd = 0;
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -52,6 +60,8 @@ public static partial class PrintfFormatting
             finally
             {
                 timeScratch?.Capacity.Dispose();
+                editedFormatMemory?.Dispose();
+                ReleaseTimeIndex();
                 numericMemory?.Dispose();
                 _pendingDiagnostics?.Clear();
                 _diagnosticMemory?.Dispose();
@@ -76,11 +86,15 @@ public static partial class PrintfFormatting
 
             async ValueTask FormatCycleAsync()
             {
+                // Recovery can edit an earlier opening in a later format cycle.
+                ReleaseTimeIndex();
                 var index = 0;
                 var nextLiteralScan = 0;
                 while (index < format.Length && !_stop && !_failed
                     && TryReadNextSpecification(ref index, ref nextLiteralScan, out var specification))
                 {
+                    if (timeClosers != null && index >= indexedTimeEnd)
+                        ReleaseTimeIndex();
                     await ApplySpecificationAsync(specification, index - 1).ConfigureAwait(false);
                     await ReportPendingDiagnosticsAsync().ConfigureAwait(false);
                 }
@@ -230,6 +244,7 @@ public static partial class PrintfFormatting
                     }
                 }
 
+                var modifierStart = index;
                 while (index < source.Length && (char)source[index] is 'h' or 'j' or 'l' or 'L' or 't' or 'z')
                     index++;
 
@@ -245,29 +260,33 @@ public static partial class PrintfFormatting
                 ShellValue? timeFormat = null;
                 if (conversion == '(')
                 {
-                    var timeStart = index;
-                    var depth = 1;
-                    while (index < source.Length && depth > 0)
+                    var opening = index - 1;
+                    var close = FindTimeCloser(source, opening, out var crossedNestedGroup);
+                    var suffix = close < source.Length - 1 ? source[close + 1] : (byte)0;
+                    if (suffix != (byte)'T')
                     {
-                        var current = (char)source[index];
-                        if (current == '(')
-                            depth++;
-                        else if (current == ')')
-                            depth--;
-
-                        if (depth > 0)
-                            index++;
+                        AddDiagnostic(new Diagnostic("warning: `", ShellValue.FromByte(suffix), "': invalid time format specification"));
+                        if (crossedNestedGroup)
+                            IndexTimeClosers(source, opening + 1, close);
+                        if (modifierStart < opening)
+                        {
+                            // Recovery resumes over a format with its first length modifier changed to '('.
+                            if (editedFormat == null)
+                            {
+                                (editedFormatMemory ??= new MemoryCapacity(memoryBudget, 0))
+                                    .Grow(MemoryCapacity.ArrayBackingBytes<byte>(source.Length));
+                                editedFormat = source.ToArray();
+                                format = editedFormat;
+                            }
+                            editedFormat[modifierStart] = (byte)'(';
+                        }
+                        index = specificationStart + 1;
+                        specification = new FormatSpecification { Conversion = '(' };
+                        return true;
                     }
 
-                    if (depth != 0 || index + 1 >= source.Length || source[index + 1] != (byte)'T')
-                    {
-                        AddFatalDiagnostic("invalid time format specification");
-                        specification = default;
-                        return false;
-                    }
-
-                    timeFormat = ShellValue.FromBytes(format[timeStart..index]);
-                    index += 2;
+                    timeFormat = ShellValue.FromBytes(format[index..close]);
+                    index = close + 2;
                     conversion = 'T';
                 }
 
@@ -331,11 +350,69 @@ public static partial class PrintfFormatting
                 }
             }
 
+            int FindTimeCloser(ReadOnlySpan<byte> source, int opening, out bool crossedNestedGroup)
+            {
+                crossedNestedGroup = false;
+                if (timeClosers != null && opening >= indexedTimeStart && opening < indexedTimeEnd)
+                    return timeClosers.TryGetValue(opening, out var close) ? close : source.Length;
+
+                var depth = 1;
+                for (var index = opening + 1; index < source.Length; index++)
+                {
+                    if ((index & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
+                    if (source[index] == (byte)'(')
+                    {
+                        depth++;
+                        crossedNestedGroup = true;
+                    }
+                    else if (source[index] == (byte)')' && --depth == 0)
+                        return index;
+                }
+                return source.Length;
+            }
+
+            // Index the speculative read once when recovery will replay a nested region.
+            void IndexTimeClosers(ReadOnlySpan<byte> source, int start, int end)
+            {
+                ReleaseTimeIndex();
+                var indices = timeClosers = [];
+                indexedTimeStart = start;
+                indexedTimeEnd = end;
+                using var scratch = new MemoryCapacity(memoryBudget, 0);
+                var closes = new List<int>();
+                var owner = timeIndexMemory = new MemoryCapacity(memoryBudget, 0);
+                for (var index = end - 1; index >= start; index--)
+                {
+                    if ((index & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
+                    if (source[index] == (byte)')')
+                    {
+                        scratch.PrepareListCapacity(closes, 1);
+                        closes.Add(index);
+                    }
+                    else if (source[index] == (byte)'(' && closes.Count > 0)
+                    {
+                        owner.PrepareDictionaryCapacity(indices, bytesPerEntry: 32);
+                        indices.Add(index, closes[^1]);
+                        closes.RemoveAt(closes.Count - 1);
+                    }
+                }
+            }
+
+            void ReleaseTimeIndex()
+            {
+                timeClosers = null;
+                timeIndexMemory?.Dispose();
+                timeIndexMemory = null;
+            }
+
             async ValueTask ApplySpecificationAsync(FormatSpecification specification, int conversionOffset)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 switch (specification.Conversion)
                 {
+                    case '(':
+                        AppendByte((byte)'%');
+                        return;
                     case 'c':
                         {
                             var argument = GetValueArgument().Bytes.Span;

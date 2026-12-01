@@ -247,7 +247,7 @@ public static partial class PrintfFormatting
         bool allowAssignments, bool assignOutput, IMemoryBudget memoryBudget, Func<Diagnostic, ValueTask<bool>>? reportDiagnostic,
         CancellationToken cancellationToken)
     {
-        private readonly ReadOnlyMemory<byte> format = formatValue.Bytes;
+        private readonly ReadOnlyMemory<byte> _format = formatValue.Bytes;
 
         private const int MaximumOutputBytes = ByteMemoryBuilder.MaxMemoryBuilderBytes - 1;
 
