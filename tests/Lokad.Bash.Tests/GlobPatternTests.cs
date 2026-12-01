@@ -809,6 +809,74 @@ public sealed class GlobPatternTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GlobRetiresEachCompletedRootBeforeTheNextLookup(bool recursive)
+    {
+        const int AdditionalWidth = 192;
+        var shortRoot = await ObserveAsync("branch");
+        var longRoot = await ObserveAsync("branch" + new string('x', AdditionalWidth));
+
+        // The live root owns both the lookup path and the output spelling.
+        const long PathDelta = 4L * AdditionalWidth;
+        Assert.Equal((PathDelta, recursive ? PathDelta : 0L, 0L),
+            (longRoot.AtRoot - shortRoot.AtRoot, longRoot.AtChild - shortRoot.AtChild,
+                longRoot.AtSibling - shortRoot.AtSibling));
+        Assert.True(longRoot.ReservedAtSibling - shortRoot.ReservedAtSibling < PathDelta);
+
+        async Task<(long AtRoot, long AtChild, long AtSibling, long ReservedAtSibling)> ObserveAsync(string branch)
+        {
+            var governor = new MemoryGovernor(128 * 1024);
+            using var scope = governor.CreateScope();
+            var memory = new EvaluationMemory(scope);
+            using var paths = new MemoryCapacity(scope, 0);
+            var patternText = recursive ? "fixed/*/**/leaf" : "*/leaf";
+            var patternWord = new ExpandedWord([new ExpandedSegment(ShellValue.FromText(patternText), false)]);
+            Assert.True(GlobPattern.TryFromExpandedWord(patternWord, memory, out var pattern));
+            var glob = new GlobEvaluation(pattern, new ShellPath("/work"), paths, CancellationToken.None,
+                ShellOptions.Default | ShellOption.Globstar);
+            var firstLookup = recursive ? "/work/fixed" : "/work";
+            var rootLookup = firstLookup + "/" + branch;
+            var childLookup = rootLookup + "/child";
+            var siblingLookup = firstLookup + "/sibling";
+            var observed = new List<string>();
+            long atRoot = 0, atChild = 0, atSibling = 0, reservedAtSibling = 0;
+            var listing = new GlobListing(path =>
+            {
+                observed.Add(path);
+                if (path == firstLookup)
+                    return [new DirectoryEntry(branch, FilePathKind.Directory), new DirectoryEntry("sibling", FilePathKind.Directory)];
+                if (path == rootLookup)
+                {
+                    atRoot = paths.Bytes;
+                    return recursive ? [new DirectoryEntry("child", FilePathKind.Directory)] : [];
+                }
+                if (recursive && path == childLookup)
+                {
+                    atChild = paths.Bytes;
+                    return [];
+                }
+                Assert.Equal(siblingLookup, path);
+                atSibling = paths.Bytes;
+                reservedAtSibling = governor.ReservedBytes;
+                return [new DirectoryEntry("leaf", FilePathKind.File)];
+            });
+
+            var result = await glob.EvaluateAsync(listing);
+
+            Assert.Equal(recursive ? "fixed/sibling/leaf" : "sibling/leaf", Assert.Single(result));
+            string[] expectedLookups = recursive
+                ? [firstLookup, rootLookup, childLookup, siblingLookup]
+                : [firstLookup, rootLookup, siblingLookup];
+            Assert.Equal(expectedLookups, observed);
+            paths.Dispose();
+            memory.Finish(retainVariables: false);
+            Assert.Equal(0, governor.ReservedBytes);
+            return (atRoot, atChild, atSibling, reservedAtSibling);
+        }
+    }
+
     private sealed class CompletedListing(DirectoryEntry[] entries, Action onCompleted) : IReadOnlyList<DirectoryEntry>
     {
         public int Count => entries.Length;

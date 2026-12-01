@@ -176,19 +176,22 @@ internal sealed class GlobEvaluation
                     var matchParent = matchSpecialEntries && matcher.Matches("..", _cancellationToken);
                     using var traversalMemory = recursive ? new MemoryCapacity(_memory.Budget, 0) : null;
                     var pending = recursive ? new List<PendingDirectory>() : null;
-                    foreach (var root in candidates)
+                    for (var index = 0; index < candidates.Count; index++)
                     {
-                        var parent = root;
-                        long parentOwnedBytes = 0;
+                        var parent = candidates[index];
+                        candidates[index] = default;
+                        // The singleton initial prefix can borrow the working directory.
+                        var parentOwnedBytes = candidates.Count == 1 ? candidatePathBytes : parent.PathBytes;
                         var startsAtRoot = true;
                         var canDescend = recursive;
-                        if (adjacentRecursion && terminalRecursion && !markDirectory && root.OutputPath.Length > 1
-                            && root.OutputPath.EndsWith('/'))
+                        if (adjacentRecursion && terminalRecursion && !markDirectory && parent.OutputPath.Length > 1
+                            && parent.OutputPath.EndsWith('/'))
                         {
-                            var length = root.OutputPath.Length - 1;
-                            parentOwnedBytes = TextBytes(length);
-                            _memory.Grow(parentOwnedBytes);
-                            parent = parent with { OutputPath = root.OutputPath[..length] };
+                            var length = parent.OutputPath.Length - 1;
+                            var replacementBytes = TextBytes(length);
+                            _memory.Grow(replacementBytes);
+                            parentOwnedBytes = checked(parentOwnedBytes + replacementBytes);
+                            parent = parent with { OutputPath = parent.OutputPath[..length] };
                             sortPrefixLength = Math.Min(sortPrefixLength, length);
                         }
                         while (true)
@@ -281,8 +284,11 @@ internal sealed class GlobEvaluation
                             if (parentOwnedBytes != 0)
                             {
                                 _memory.Resize(_memory.Bytes - parentOwnedBytes);
-                                // Let later directory lookups reuse the allowance from retired paths.
-                                _memory.TrimExcess();
+                                // Return spare credit when handing off a root or finishing its frontier.
+                                if (startsAtRoot || pending is not { Count: > 0 })
+                                    _memory.TrimExcessAtHandoff();
+                                else
+                                    _memory.TrimExcess();
                             }
                             if (pending is not { Count: > 0 })
                                 break;
@@ -300,7 +306,6 @@ internal sealed class GlobEvaluation
                     return NoMatches();
                 (candidates, matches) = (matches, candidates);
                 matches.Clear();
-                _memory.Resize(_memory.Bytes - candidatePathBytes);
                 candidatePathBytes = matchPathBytes;
                 _memory.TrimExcess();
             }

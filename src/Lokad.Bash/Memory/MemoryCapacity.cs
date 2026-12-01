@@ -215,17 +215,27 @@ public sealed class MemoryCapacity : IDisposable
     /// <summary>Returns large amounts of unused credit after a batch has relinquished its storage.</summary>
     public void TrimExcess()
     {
+        if (!TryTrimExcess(CapacityIncrementBytes))
+            throw new MemoryBudgetExceededException();
+    }
+
+    /// <summary>Returns surplus before an external operation, with a small allowance for reuse.</summary>
+    internal void TrimExcessAtHandoff() => _ = TryTrimExcess(MinimumGrowthBytes);
+
+    private bool TryTrimExcess(long retainedCredit)
+    {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         var prepaid = _reservation?.Bytes ?? 0;
         if (prepaid == 0)
         {
             CheckEmptyCapacityLifetime();
-            return;
+            return true;
         }
-        // Keep one capacity increment of slack after trimming, and another before the next trim.
+        // Keep one increment of slack after trimming, and another before the next trim.
         // Otherwise a descending record loop would resize the reservation on every release.
-        if (prepaid - Bytes > 2 * CapacityIncrementBytes && _reservation is { } reservation)
-            reservation.Resize(checked(Bytes + CapacityIncrementBytes));
+        if (prepaid - Bytes > 2 * retainedCredit && _reservation is { } reservation)
+            return reservation.TryResize(checked(Bytes + retainedCredit));
+        return true;
     }
 
     /// <summary>Returns spare credit so a refused operation does not starve later work.</summary>
