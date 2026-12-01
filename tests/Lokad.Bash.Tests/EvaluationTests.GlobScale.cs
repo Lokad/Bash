@@ -11,6 +11,75 @@ namespace Lokad.Bash.Tests;
 public partial class EvaluationTests
 {
     [Theory]
+    [InlineData(": \"$value\"")]
+    [InlineData(": $value")]
+    public void ExpandedLiteralOperandsSkipIgnoreFilterAllocation(string command)
+    {
+        const int Count = 128;
+        var script = "\nvalue=sample-file\n" + string.Concat(Enumerable.Repeat(command + "\n", Count));
+        var inactive = Parser.Parse("OTHER_NAME=drop" + script);
+        var active = Parser.Parse("GLOBIGNORE=drop" + script);
+        Run(inactive);
+        Run(active);
+
+        var withoutFilter = AllocationAssert.MeasureAllocatedBytes(() => Run(inactive), iterations: 1).Median;
+        var withFilter = AllocationAssert.MeasureAllocatedBytes(() => Run(active), iterations: 1).Median;
+        Assert.True(withFilter - withoutFilter <= 1024,
+            $"Activating GLOBIGNORE added {withFilter - withoutFilter:N0} bytes for {Count} literal operands.");
+
+        static void Run(ParsedScript syntax)
+        {
+            var budget = new MemoryGovernor(4 * 1024 * 1024);
+            using var owner = budget.CreateScope();
+            var state = new Eval(syntax);
+            state.Memory.Budget = owner;
+            Assert.True(state.EnsureRunning(CancellationToken.None).IsCompletedSuccessfully);
+            Assert.Equal(0, state.LastExitCode);
+            owner.Dispose();
+            Assert.Equal(0, budget.ReservedBytes);
+        }
+    }
+
+    [Fact]
+    public async Task GlobIgnoreSharesItsPreparedRulesBetweenFieldsInOneExpansion()
+    {
+        var basename = "item" + new string('x', 320);
+        var emptyLookup = await ObserveNextLookupAsync([]);
+        var ignoredEntry = await ObserveNextLookupAsync([new DirectoryEntry(basename + "*", FilePathKind.File)]);
+
+        Assert.True(ignoredEntry.BetweenFields > emptyLookup.BetweenFields);
+        Assert.Equal(ignoredEntry.AtCommand, emptyLookup.AtCommand);
+
+        async Task<(long BetweenFields, long AtCommand)> ObserveNextLookupAsync(DirectoryEntry[] entries)
+        {
+            var script = $"GLOBIGNORE='{basename}\\*'\n"
+                + "shopt -s nullglob\nset -- plain 'item*' 'keep*'\ncmd $@";
+            var state = new Eval(Parser.Parse(script));
+            var budget = new MemoryGovernor(128 * 1024);
+            using var owner = budget.CreateScope();
+            state.Memory.Budget = owner;
+
+            var first = Assert.IsType<ListDirectoryOperation>(await NextStepAsync(state));
+            Assert.Equal("/", first.Path.Path);
+            first.SetResult(DirectoryListingResult.Success(entries));
+            var second = Assert.IsType<ListDirectoryOperation>(await NextStepAsync(state));
+            Assert.Equal("/", second.Path.Path);
+            var betweenFields = budget.ReservedBytes;
+            second.SetResult(DirectoryListingResult.Success([new DirectoryEntry("keep-item", FilePathKind.File)]));
+
+            var command = await NextCommandAsync(state, "cmd");
+            Assert.Equal(["plain", "keep-item"], command.Command.Arguments.Select(argument => argument.ToUtf8String()));
+            var atCommand = budget.ReservedBytes;
+            command.SetResult(new CommandExecutionResult.Completed(0));
+            Assert.Null(await NextStepAsync(state));
+            Assert.Equal(0, state.LastExitCode);
+            owner.Dispose();
+            Assert.Equal(0, budget.ReservedBytes);
+            return (betweenFields, atCommand);
+        }
+    }
+
+    [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(false, false)]
