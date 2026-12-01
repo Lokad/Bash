@@ -461,10 +461,10 @@ internal sealed class ShellSourceCursor
                             {
                                 if (captures == null)
                                 {
-                                    context.SyntaxMemory?.Grow(32);
+                                    resultMemory?.Grow(32);
                                     captures = [];
                                 }
-                                context.SyntaxMemory?.PrepareListCapacity(captures, 1);
+                                resultMemory?.PrepareListCapacity(captures, 1);
                                 captures.Add(new SpellingCapture(ProjectOffset(first), cursor.Position - first, capture));
                                 if (capture.Script.RenderedLineBreaks is { } lines)
                                     RecordLineChange(first, cursor.Position, lines);
@@ -532,11 +532,11 @@ internal sealed class ShellSourceCursor
         {
             if (!spelling.EndsAtDecodedNul && bodyStart == first + opening.Length && after == bodyEnd + closing.Length
                 && source.Slice(bodyStart, bodyEnd - bodyStart).Bytes.Equals(spelling.Source.Bytes))
-                spelling.CopyCaptures(ProjectOffset(bodyStart), ref captures, context.SyntaxMemory);
+                spelling.CopyCaptures(ProjectOffset(bodyStart), ref captures, resultMemory);
             else
             {
                 var target = AppendBefore(first).Append(opening);
-                spelling.CopyCaptures(target.Length, ref captures, context.SyntaxMemory);
+                spelling.CopyCaptures(target.Length, ref captures, resultMemory);
                 target.Append(spelling.Source.AsSpan());
                 if (!spelling.EndsAtDecodedNul)
                     target.Append(closing);

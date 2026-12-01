@@ -18,6 +18,50 @@ public sealed class SourceMemoryLifetimeTests
     private const string SelectorCapture = "$(read -r item <<I\n1\nI\nprintf '%s' \"$item\")";
 
     [Theory]
+    [InlineData("", "")]
+    [InlineData("$(( ", " ))")]
+    [InlineData("$[ ", " ]")]
+    public void AdjacentArithmeticRetainsOnlyPublishedCaptureOffsets(string opening, string closing)
+    {
+        const string capture = "$(printf 3)";
+        var separator = opening.Length == 0 ? " " : " + ";
+        var source = ShellSource.FromText("printf " + opening + string.Join(separator, Enumerable.Repeat(capture, 4)) + closing);
+        var governor = new MemoryGovernor(512 * 1024);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        var scan = new ShellScanContext { SyntaxMemory = syntax, RetainCaptureLookahead = true };
+        var cursor = new ShellSourceCursor(source, "printf ".Length, scan);
+        while (!cursor.IsAtEnd)
+        {
+            if (cursor.Current == (byte)'$')
+                Assert.IsType<ShellNestedExpansionScan.Complete>(cursor.SkipNestedExpansion(BracedParameterRecognition.All));
+            else
+                cursor.Advance();
+        }
+        var before = syntax.Bytes;
+
+        SourceSpelling spelling;
+        using (var workspace = new MemoryCapacity(owner, 0))
+            spelling = ShellSourceCursor.ReadAdjacentCaptureSpelling(scan, source, 0, source.Length,
+                workspace, prepareReplay: true, out _, out _, out _);
+
+        Assert.Equal(source.Bytes, spelling.Source.Bytes);
+        var offsets = Assert.IsType<List<SpellingCapture>>(spelling.Captures);
+        Assert.Equal(4, offsets.Count);
+        for (var index = 0; index < offsets.Count; index++)
+        {
+            var start = "printf ".Length + opening.Length + index * (capture.Length + separator.Length);
+            Assert.True(scan.TryGetCommandSubstitution(source, start, out var cached));
+            Assert.Same(cached.Substitution, offsets[index].Syntax);
+            Assert.Equal(start, offsets[index].Offset);
+            Assert.Equal(capture.Length, offsets[index].Length);
+        }
+        Assert.Equal(32 + MemoryCapacity.ArrayBackingBytes<SpellingCapture>(offsets.Capacity), syntax.Bytes - before);
+        syntax.ReleaseUnusedCapacity();
+        Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(false, 1)]
     [InlineData(false, 16)]
     [InlineData(true, 1)]
