@@ -21,6 +21,7 @@ namespace Lokad.Bash.Evaluation;
 /// </remarks>
 internal static class BraceExpansion
 {
+    private const int ScanBlockBytes = 4096;
     private static readonly SearchValues<byte> BraceScanMarkers = SearchValues.Create("{},.$`\\\"'"u8);
 
     private readonly record struct Position(int Part, int Offset);
@@ -506,7 +507,6 @@ internal static class BraceExpansion
         bool keepLiteralGroups, bool renderedQuotes)
     {
         const int BraceBytes = 192;
-        const int MaximumScanBytes = 4096;
         var braces = new List<Brace>();
         var open = new List<Brace>();
         var context = new ShellScanContext { SyntaxMemory = scratch };
@@ -543,7 +543,7 @@ internal static class BraceExpansion
                 {
                     // Plain bytes cannot change the cursor's quote or brace state.
                     var next = offset + 1;
-                    var window = bytes.Slice(next, Math.Min(bytes.Length - next, MaximumScanBytes - 1));
+                    var window = bytes.Slice(next, Math.Min(bytes.Length - next, ScanBlockBytes - 1));
                     var marker = window.IndexOfAny(BraceScanMarkers);
                     cursor.Skip(1 + (marker < 0 ? window.Length : marker));
                     continue;
@@ -679,7 +679,7 @@ internal static class BraceExpansion
                 }
 
                 // Count commas in unescaped runs, keeping cancellation checks between bounded scans.
-                var window = bytes.Slice(offset, Math.Min(end - offset, MaximumScanBytes));
+                var window = bytes.Slice(offset, Math.Min(end - offset, ScanBlockBytes));
                 var escape = window.IndexOf((byte)'\\');
                 var literalLength = escape < 0 ? window.Length : escape;
                 rawCommas += window[..literalLength].Count((byte)',');
@@ -924,6 +924,21 @@ internal static class BraceExpansion
 
         static bool IsLetter(ReadOnlySpan<byte> token) =>
             token.Length == 1 && AsciiByte.ToLowerAscii(token[0]) is >= (byte)'a' and <= (byte)'z';
+
+        static int IndexOfDoubleDot(ReadOnlySpan<byte> span, int start, CancellationToken cancellationToken)
+        {
+            while (span.Length - start >= 2)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var windowLength = Math.Min(ScanBlockBytes, span.Length - start);
+                var index = span.Slice(start, windowLength).IndexOf(".."u8);
+                if (index >= 0)
+                    return start + index;
+                // The next window must still consider a pair starting at this window's last byte.
+                start += windowLength - 1;
+            }
+            return -1;
+        }
     }
 
     private static ShellSource[] MaterializeSequence(
@@ -964,24 +979,4 @@ internal static class BraceExpansion
         }
     }
 
-    /// <summary>
-    /// Finds the next ".." sequence starting at the provided index.
-    /// </summary>
-    /// <param name="span">The sequence text to scan.</param>
-    /// <param name="start">The index to start scanning.</param>
-    /// <returns>The index of the first dot in a ".." sequence, or -1 if none found.</returns>
-    /// <param name="cancellationToken">Cancels scanning the source.</param>
-    private static int IndexOfDoubleDot(ReadOnlySpan<byte> span, int start, CancellationToken cancellationToken)
-    {
-        for (var index = start; index + 1 < span.Length; index++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (span[index] == (byte)'.' && span[index + 1] == (byte)'.')
-            {
-                return index;
-            }
-        }
-
-        return -1;
-    }
 }

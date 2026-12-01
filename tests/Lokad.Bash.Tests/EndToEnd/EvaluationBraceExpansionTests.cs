@@ -683,6 +683,26 @@ public sealed class EvaluationBraceExpansionTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void BraceSequenceReadsBothDotsAtTheEdgeOfAScanWindow(bool paddedStart)
+    {
+        var padding = new string('0', 4094);
+        var spelling = paddedStart ? "{" + padding + "1..3..2}" : "{1.." + padding + "3..2}";
+        var word = new Word([WordPart.FromText(WordPartKind.Unquoted, spelling)]);
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        var memory = new EvaluationMemory(owner);
+
+        var expanded = BraceExpansion.Expand(word, memory, CancellationToken.None);
+
+        Assert.Equal([padding + "1", padding + "3"],
+            expanded.Select(branch => Assert.Single(branch.Parts).GetUtf8Text()));
+        memory.Finish(retainVariables: false);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData("list")]
     [InlineData("range")]
     [InlineData("product")]
