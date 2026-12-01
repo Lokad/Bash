@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
@@ -614,6 +615,96 @@ public sealed class CommandSubstitutionSyntaxTests
         Assert.Equal(payload, legacy.Source.ToUtf8String());
         Assert.Equal(borrowed, source.TryGetViewOffset(legacy.Source, out _));
         Assert.Equal(continuations, legacy.RemovedLineContinuations);
+    }
+
+    [Theory]
+    [InlineData("literal")]
+    [InlineData("continued")]
+    [InlineData("escaped")]
+    [InlineData("buffered")]
+    [InlineData("incomplete")]
+    public void LegacyScannerRetainsOnlyPublishedPayloadBacking(string role)
+    {
+        const string buffered = "already read `\n";
+        var field = new string('p', 4096);
+        var (authored, visible) = role switch
+        {
+            "literal" => (field + field, field + field),
+            "escaped" => (field + "\\$" + field, field + "\\$" + field),
+            "buffered" => (field + buffered + "\\\n" + field, field + "\\\n" + field),
+            _ => (field + "\\\n" + field, field + "\\\n" + field)
+        };
+        var closed = role != "incomplete";
+        var source = ShellSource.FromText("`" + authored + (closed ? "`" : ""));
+        var governor = new MemoryGovernor(512 * 1024);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        var context = new ShellScanContext { SyntaxMemory = syntax, ScriptInput = source };
+        if (role == "buffered")
+            context.BeginHereDocumentReadAhead().Add(0, 1 + field.Length, 1 + field.Length + buffered.Length, 1, syntax);
+        var admitted = syntax.Bytes;
+        var status = CommandSubstitutionScanner.ScanParsed(context, source, 0, doubleQuoted: false,
+            out var end, out var capture, out _);
+
+        if (closed)
+        {
+            Assert.Equal(ShellScanStatus.Complete, status);
+            Assert.Equal(source.Length - 1, end);
+            var legacy = Assert.IsType<CommandSubstitutionSyntax.Legacy>(capture);
+            Assert.Equal("`" + visible + "`", legacy.Spelling.ToUtf8String());
+            Assert.Equal(field + (role == "escaped" ? "$" : "") + field, legacy.Source.ToUtf8String());
+            if (role == "literal")
+            {
+                Assert.True(source.TryGetViewOffset(legacy.Source, out _));
+                Assert.Equal(admitted, syntax.Bytes);
+            }
+            else
+            {
+                Assert.False(source.TryGetViewOffset(legacy.Source, out _));
+                Assert.True(MemoryMarshal.TryGetArray(legacy.Source.Bytes, out var payload));
+                var backing = Assert.IsType<byte[]>(payload.Array);
+                var spellingCharge = role == "buffered" ? legacy.Spelling.Length : 0;
+                Assert.Equal(MemoryCapacity.ArrayBackingBytes<byte>(backing.Length) + spellingCharge, syntax.Bytes - admitted);
+            }
+        }
+        else
+        {
+            Assert.Equal(ShellScanStatus.Incomplete, status);
+            Assert.Equal(0, end);
+            Assert.Null(capture);
+            Assert.Equal(admitted, syntax.Bytes);
+        }
+        syntax.ReleaseUnusedCapacity();
+        Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LegacyScannerReturnsUnpublishedBackingAfterRefusal(bool buffered)
+    {
+        const string body = "already read `\n";
+        var field = new string('p', 4096);
+        var large = ShellSource.FromText("`" + field + (buffered ? body : "") + "\\\n" + field + "`");
+        var small = ShellSource.FromText("`first\\\nlast`");
+        var governor = new MemoryGovernor(buffered ? 15000 : 6000);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        var context = new ShellScanContext { SyntaxMemory = syntax, ScriptInput = large };
+        if (buffered)
+            context.BeginHereDocumentReadAhead().Add(0, 1 + field.Length, 1 + field.Length + body.Length, 1, syntax);
+        var admitted = syntax.Bytes;
+
+        Assert.Throws<MemoryBudgetExceededException>(() => CommandSubstitutionScanner.ScanParsed(
+            context, large, 0, doubleQuoted: false, out _, out _, out _));
+        Assert.InRange(governor.PeakBytes, buffered ? 2 * field.Length : field.Length, governor.LimitBytes);
+        Assert.Equal(admitted, syntax.Bytes);
+        syntax.ReleaseUnusedCapacity();
+        Assert.Equal(admitted, governor.ReservedBytes);
+        Assert.Equal(ShellScanStatus.Complete, CommandSubstitutionScanner.ScanParsed(
+            context, small, 0, doubleQuoted: false, out var end, out var capture, out _));
+        Assert.Equal(small.Length - 1, end);
+        Assert.Equal("firstlast", Assert.IsType<CommandSubstitutionSyntax.Legacy>(capture).Source.ToUtf8String());
     }
 
     [Theory]
