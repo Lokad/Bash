@@ -384,22 +384,30 @@ public partial class EvaluationTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
-    [Fact]
-    public async Task ReadarrayCallbackCanConsumeTheNextRecordFromTheSelectedDescriptor()
+    [Theory]
+    [BothExecutionModes("e\n", 0)]
+    [BothExecutionModes("e", 1)]
+    public async Task ReadarrayCallbackAndFollowingReadShareTheSelectedDescriptor(
+        bool prepared, string finalRecord, int tailStatus)
     {
         await using var host = new TestHost();
-        host.AddFile("/input", "a\nb' with spaces\nc\nd\ne\n");
-        var result = await host.RunAsync("""
-            cb(){ IFS= read -r skipped <&3; printf '<%s><%s><%s>' "$1" "$2" "$skipped"; }
+        host.AddFile("/input", "a\nb' with spaces\nc\nd\n" + finalRecord);
+        const string script = """
+            cb(){ IFS= read -r skipped <&3; printf '<callback:%s:%s:%s:%s>' "$?" "$1" "$2" "$skipped"; }
             exec 3<input
             readarray -tc2 -C cb -n3 arr <&3
+            printf '<readarray:%s>' "$?"
             printf '[%s]' "${arr[@]}"
             IFS= read -r tail <&3
-            printf '<tail:%s>' "$tail"
-            """, CancellationToken.None);
+            printf '<tail:%s:%s>' "$?" "$tail"
+            """;
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("<1><b' with spaces><c>[a][b' with spaces][d]<tail:e>", host.StandardOutput.TextContent);
+        Assert.Equal(0, status);
+        Assert.Equal($"<callback:0:1:b' with spaces:c><readarray:0>[a][b' with spaces][d]<tail:{tailStatus}:e>",
+            host.StandardOutput.TextContent);
         Assert.Empty(host.StandardError.Content.ToArray());
         Assert.Equal(0, host.OpenFileCount);
     }
