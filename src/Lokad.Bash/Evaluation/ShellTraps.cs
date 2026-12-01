@@ -76,7 +76,7 @@ internal sealed class ShellTraps
 
     public void Reset(TrapCondition condition) => _handlers.Remove(condition);
 
-    // The child owns the listing and the active map for ignored signals. Action bytes stay shared.
+    // Keep the conservative per-fork allowance for listings and active ignored handlers.
     internal long EstimateForkBackingBytes() => 128L + EntryMemoryBytes * (ListedHandlers.Count + _handlers.Count);
 
     public ShellTraps Fork(ShellForkKind kind)
@@ -84,10 +84,11 @@ internal sealed class ShellTraps
         // Bash keeps an active EXIT context in substitutions and simple pipeline commands.
         // Explicit subshells and compound pipeline stages start with no handler in progress.
         var inheritExitContext = kind != ShellForkKind.Subshell && ExitTrapStatus.HasValue;
-        var listed = ListedHandlers;
         var child = new ShellTraps
         {
-            _inheritedForListing = listed.Count == 0 ? null : new Dictionary<TrapCondition, ShellValue>(listed),
+            // Snapshot the live map once. Descendants can only read or drop this listing.
+            _inheritedForListing = _inheritedForListing
+                ?? (_handlers.Count == 0 ? null : new Dictionary<TrapCondition, ShellValue>(_handlers)),
             _exitHandled = inheritExitContext,
             ExitTrapStatus = inheritExitContext ? ExitTrapStatus : null
         };

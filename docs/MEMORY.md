@@ -303,9 +303,11 @@ Directory stacks admit replacement backing before growth, and retained capacity
 and owned path text stay charged across commands. Navigation admits normalized
 path storage before construction, and stack mutations update the retained path
 estimate as entries are replaced or removed. Child shell-state forks admit
-independent stack and trap-map containers while borrowing immutable paths and
-action bytes from the active parent. Inline subshells keep the saved stack and
-handlers admitted through restoration. Directory output encodes directly into
+independent stack and active trap maps while borrowing immutable paths and
+action bytes from the active parent. A fork snapshots the live trap listing.
+Descendants share that immutable snapshot and each retains its conservative
+listing allowance. Inline subshells keep the saved stack and handlers admitted
+through restoration. Directory output encodes directly into
 one admitted byte array that survives the host's write. Descriptor snapshots
 use the map writer's admitted capture headroom.
 
