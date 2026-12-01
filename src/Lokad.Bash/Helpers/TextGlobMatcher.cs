@@ -219,23 +219,42 @@ public static class TextGlobMatcher
 
     /// <summary>Matches a prepared path pattern against valid UTF-8 subjects and reuses bracket decisions.</summary>
     internal struct Utf8PathMatcher(
-        ReadOnlyMemory<byte> pattern, GlobMask mask, MemoryCapacity memory, bool ignoreAsciiCase, bool literal)
+        ReadOnlyMemory<byte> pattern, GlobMask mask, MemoryCapacity memory, bool ignoreAsciiCase, int firstWildcard)
     {
-        private enum PatternKind : byte { Literal, Scalar, Byte }
-
-        private readonly PatternKind _kind = literal
-            ? PatternKind.Literal : System.Text.Unicode.Utf8.IsValid(pattern.Span) ? PatternKind.Scalar : PatternKind.Byte;
+        private readonly bool _byteCharacters = firstWildcard >= 0 && !System.Text.Unicode.Utf8.IsValid(pattern.Span);
         private PatternBrackets _brackets;
 
         public bool Matches(ReadOnlySpan<byte> subject, CancellationToken cancellationToken)
         {
-            if (_kind == PatternKind.Literal)
+            if (firstWildcard < 0)
                 return MatchesLiteralPath(pattern.Span, subject, ignoreAsciiCase, cancellationToken);
 
-            var byteCharacters = _kind == PatternKind.Byte;
-            return MatchRepeated(new GlobInput(pattern.Span, byteCharacters, reverse: false), mask.AsSpan(),
-                new GlobInput(subject, byteCharacters, reverse: false), memory, ignoreAsciiCase, pathname: true, ref _brackets,
-                cancellationToken);
+            var spelling = pattern.Span;
+            var activity = mask.AsSpan();
+            if (firstWildcard > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (subject.Length < firstWildcard)
+                    return false;
+                for (var offset = 0; offset < firstWildcard;)
+                {
+                    var length = Math.Min(GlobMask.SyntaxScanBlockBytes, firstWildcard - offset);
+                    if (!MatchesLiteralPath(spelling.Slice(offset, length), subject.Slice(offset, length),
+                            ignoreAsciiCase, cancellationToken))
+                        return false;
+                    offset += length;
+                }
+                // The first active wildcard is ASCII and starts on a character boundary.
+                spelling = spelling[firstWildcard..];
+                subject = subject[firstWildcard..];
+                var maskBytes = mask.Memory.Span;
+                if (!maskBytes.IsEmpty)
+                    activity = new GlobMaskSpan(maskBytes[firstWildcard..]);
+            }
+
+            return MatchRepeated(new GlobInput(spelling, _byteCharacters, reverse: false), activity,
+                new GlobInput(subject, _byteCharacters, reverse: false), memory, ignoreAsciiCase, pathname: true,
+                ref _brackets, cancellationToken);
         }
     }
 

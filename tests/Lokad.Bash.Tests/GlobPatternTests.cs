@@ -632,6 +632,29 @@ public sealed class GlobPatternTests
     }
 
     [Theory]
+    [InlineData(@"dir/a\*[xy]\?", "dir/a*x?", "dir/abx?", false)]
+    [InlineData(@"dir/a[x]\*", "dir/ax*", "dir/axy", false)]
+    [InlineData("DIR/Ä?", "dir/Ä\U0001F642", "dir/ä\U0001F642", true)]
+    [InlineData("dir/only-tail*", "dir/only-tail", "dir/only", false)]
+    public void ReachedGlobIgnoreWildcardKeepsTheDecodedPrefixAndSuffix(
+        string pattern, string excluded, string retained, bool ignoreAsciiCase)
+    {
+        var governor = new MemoryGovernor(TestMemoryBudget.EvaluationBytes);
+        using var scope = governor.CreateScope();
+        using var cancellation = new CancellationTokenSource();
+        var memory = new EvaluationMemory(scope);
+        using (var ignore = new GlobIgnorePatterns(ShellValue.FromText(pattern), ignoreAsciiCase, memory))
+        {
+            Assert.True(ignore.Excludes(excluded, CancellationToken.None));
+            Assert.False(ignore.Excludes(retained, CancellationToken.None));
+            cancellation.Cancel();
+            Assert.ThrowsAny<OperationCanceledException>(() => ignore.Excludes(retained, cancellation.Token));
+        }
+        memory.Finish(retainVariables: false);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(true, false)]
     [InlineData(false, false)]
     [InlineData(true, true)]

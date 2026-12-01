@@ -134,7 +134,7 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
             var beforeDecoding = owner.Bytes;
             var spelling = value.Bytes[range];
             if (!GlobMask.AllActive.TryUnescapeAndClassify(ShellValue.FromBytes(spelling), memory, owner,
-                    cancellationToken, out var pattern, out var mask, out var literal))
+                    cancellationToken, out var pattern, out var mask, out var firstWildcard))
             {
                 if (owner.Bytes != beforeDecoding)
                 {
@@ -144,6 +144,7 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
                 return;
             }
 
+            var literal = firstWildcard < 0;
             if (literal && !ReferenceEquals(mask, GlobMask.AllActive))
             {
                 mask = GlobMask.AllActive;
@@ -159,7 +160,7 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
             }
             patterns ??= [];
             memory.PrepareListCapacity(owner, patterns, 1);
-            patterns.Add(new TextGlobMatcher.Utf8PathMatcher(pattern.Bytes, mask, owner, ignoreAsciiCase, literal));
+            patterns.Add(new TextGlobMatcher.Utf8PathMatcher(pattern.Bytes, mask, owner, ignoreAsciiCase, firstWildcard));
         }
     }
 

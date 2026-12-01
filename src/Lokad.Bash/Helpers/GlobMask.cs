@@ -40,12 +40,17 @@ public sealed class GlobMask(ReadOnlyMemory<byte> mask)
 
     /// <summary>Reuses the syntax-free prefix for escape decoding and wildcard classification.</summary>
     internal bool TryUnescapeAndClassify(ShellValue value, EvaluationMemory memory, CancellationToken cancellationToken,
-        out ShellValue unescaped, out GlobMask unescapedMask, out bool literal) =>
-        TryUnescapeAndClassify(value, memory, memory.Workspace, cancellationToken, out unescaped, out unescapedMask, out literal);
+        out ShellValue unescaped, out GlobMask unescapedMask, out bool literal)
+    {
+        var complete = TryUnescapeAndClassify(value, memory, memory.Workspace, cancellationToken,
+            out unescaped, out unescapedMask, out var firstWildcard);
+        literal = firstWildcard < 0;
+        return complete;
+    }
 
-    /// <summary>Classifies escaped spelling and admits any decoded storage under the supplied owner.</summary>
+    /// <summary>Locates the first active wildcard after escape decoding, with -1 for literal spelling.</summary>
     internal bool TryUnescapeAndClassify(ShellValue value, EvaluationMemory memory, MemoryCapacity owner,
-        CancellationToken cancellationToken, out ShellValue unescaped, out GlobMask unescapedMask, out bool literal)
+        CancellationToken cancellationToken, out ShellValue unescaped, out GlobMask unescapedMask, out int firstWildcard)
     {
         var bytes = value.Bytes.Span;
         var activity = AsSpan();
@@ -54,7 +59,7 @@ public sealed class GlobMask(ReadOnlyMemory<byte> mask)
         {
             unescaped = value;
             unescapedMask = this;
-            literal = true;
+            firstWildcard = -1;
             return true;
         }
 
@@ -64,7 +69,8 @@ public sealed class GlobMask(ReadOnlyMemory<byte> mask)
         var complete = TryUnescapeAt(value, firstEscape, memory, owner, cancellationToken,
             out unescaped, out unescapedMask);
         // Decoding preserves both bytes and activity before the first escape.
-        literal = !wildcardBeforeEscape && unescapedMask.AsSpan().IsLiteral(unescaped.Bytes.Span, firstEscape, cancellationToken);
+        firstWildcard = wildcardBeforeEscape ? firstSyntax
+            : unescapedMask.AsSpan().FindFirstWildcard(unescaped.Bytes.Span, firstEscape, cancellationToken);
         return complete;
     }
 
@@ -172,10 +178,10 @@ public readonly ref struct GlobMaskSpan(ReadOnlySpan<byte> mask)
     public byte this[int index] => _mask.IsEmpty ? GlobMask.Active : _mask[index];
 
     internal bool IsLiteral(ReadOnlySpan<byte> pattern, CancellationToken cancellationToken) =>
-        IsLiteral(pattern, 0, cancellationToken);
+        FindFirstWildcard(pattern, 0, cancellationToken) < 0;
 
-    internal bool IsLiteral(ReadOnlySpan<byte> pattern, int start, CancellationToken cancellationToken) =>
-        IndexOfActiveByte(pattern, WildcardBytes, start, cancellationToken) < 0;
+    internal int FindFirstWildcard(ReadOnlySpan<byte> pattern, int start, CancellationToken cancellationToken) =>
+        IndexOfActiveByte(pattern, WildcardBytes, start, cancellationToken);
 
     internal int IndexOfActiveByte(ReadOnlySpan<byte> bytes, GlobSyntaxBytes candidates, int start,
         CancellationToken cancellationToken)
