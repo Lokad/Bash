@@ -1255,9 +1255,8 @@ internal static partial class WordExpansion
                     && ArithmeticExpansionScanner.HasMissingCloserInOperandQuotes(arithmeticSource,
                         skipLegacyCaptures: bracketed, scope.Effects.Memory.Workspace))
                 {
-                    var spelling = bracketed ? content : arithmeticSource;
-                    await ReportWordSyntaxAsync(spelling.ToValue(), WordSyntaxFailure.MissingArithmeticParenthesis, scope,
-                            hereDocument: quoteContext == ExpansionQuoteContext.HereDocument).ConfigureAwait(false);
+                    await ReportRejectedArithmeticOperandAsync(bracketed ? content : arithmeticSource, arithmetic)
+                        .ConfigureAwait(false);
                     return null;
                 }
                 // Arithmetic and braced parameter operands start their own expansion.
@@ -1632,6 +1631,30 @@ internal static partial class WordExpansion
             quoteContext == ExpansionQuoteContext.HereDocument ? null : scope.ExpansionWord,
             content, WordSyntaxFailure.MissingArithmeticParenthesis, scope, captures: null,
             quoteSegment: quoteContext == ExpansionQuoteContext.DoubleQuoted);
+
+        async Task ReportRejectedArithmeticOperandAsync(ShellSource spelling, ArithmeticSource? arithmetic)
+        {
+            var hereDocument = quoteContext == ExpansionQuoteContext.HereDocument;
+            if (arithmetic is not { Captures: { } retained } || !spelling.TryGetViewOffset(arithmetic.Source, out var offset))
+            {
+                await ReportWordSyntaxAsync(spelling.ToValue(), WordSyntaxFailure.MissingArithmeticParenthesis, scope, hereDocument)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            var captures = new ShellScanContext();
+            captures.BorrowCommandSubstitutionLookahead(arithmetic.Source, retained);
+            var budget = scope.Effects.Memory.Budget;
+            using var rendered = new ByteMemoryBuilder(0, budget);
+            // Legacy bracket syntax reports the enclosing segment as well as the operand.
+            if (!rendered.TryAppend(spelling.AsSpan(0, offset))
+                || !FunctionDefinitionFormatter.TryAppendSourceWithCaptures(arithmetic.Source, captures, rendered, budget,
+                    scope.Effects.CancellationToken)
+                || !rendered.TryAppend(spelling.AsSpan()[(offset + arithmetic.Source.Length)..]))
+                throw new ByteMemoryBuilder.LimitExceededException();
+            await ReportWordSyntaxAsync(ShellValue.FromBytes(rendered.ToMemory()), WordSyntaxFailure.MissingArithmeticParenthesis,
+                scope, hereDocument).ConfigureAwait(false);
+        }
 
         void AppendLiteral(ShellSource literal)
         {

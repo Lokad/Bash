@@ -172,6 +172,35 @@ public sealed class ArithmeticErrorTestsEndToEnd
     }
 
     private const string QuotedChild = "$(printf 3; printf \"%s\" \"$((1 # note))\")";
+
+    [Theory]
+    [BothExecutionModes("$((1+", "))", ">child", false)]
+    [BothExecutionModes("$((1+", "))", "> child", false)]
+    [BothExecutionModes("$[1+", "]", ">child", true)]
+    [BothExecutionModes("$[1+", "]", "> child", true)]
+    public async Task RejectedArithmeticOperandRendersItsRetainedCapture(
+        bool prepared, string arithmeticStart, string arithmeticEnd, string redirection, bool wholeWord)
+    {
+        const string canonical = "$(printf 3; : > child; printf %s \"$((2 + $((1 # note))))\")";
+        var child = canonical.Replace("> child", redirection, StringComparison.Ordinal);
+        var target = "result" + arithmeticStart + child + arithmeticEnd;
+        var script = $"printf '<%s>' \"$(printf prior >argument; printf value)\" >\"{target}\"\n"
+            + "printf '[after:%s]' \"$?\"";
+        var operand = wholeWord ? $"result{arithmeticStart}{canonical}{arithmeticEnd}" : "1+" + canonical;
+
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("[after:1]", host.StandardOutput.TextContent);
+        Assert.Equal($"line 1: bad substitution: no closing `)' in {operand}\n", host.StandardError.TextContent);
+        Assert.Equal("prior", host.ReadFile("/argument"));
+        Assert.False(await EndToEndHarness.FileExistsAsync(host, "/child"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     private const string LegacyCapture = "`printf 3; : '$((1 # note))'`";
     private const string LegacyBraceWord = "\"${present:-" + LegacyCapture + "}\"";
 
