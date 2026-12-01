@@ -164,6 +164,36 @@ public sealed class ShellSourceScannerTests
     }
 
     [Theory]
+    [InlineData("'pre", "'\\\n", "tail'", false, "pretail")]
+    [InlineData("$'pre", "'\\\n", "tail'", false, "pretail")]
+    [InlineData("$'pre\\", "h\n", "'", false, "pre\\")]
+    [InlineData("$'pre\\", "h", "'", false, "pre\\")]
+    [InlineData("'pre\\", "h\n", "'", false, "pre\\")]
+    [InlineData("$'pre\\'", "body\n", "tail'", false, "pre'tail")]
+    [InlineData("$'pre", "'\\\n", "tail", false, null)]
+    [InlineData("$'pre", "'\\\n", "tail", true, "pretail")]
+    public void QuotedLiteralBoundariesSkipBodiesAndPreservePhysicalEscapes(
+        string prefix, string body, string tail, bool allowUnterminated, string? expected)
+    {
+        const string next = "next";
+        var literalEnd = prefix.Length + body.Length + tail.Length;
+        var source = ShellSource.FromText(prefix + body + tail + next);
+        var view = tail.EndsWith('\'') ? source : source[..literalEnd];
+        var context = new ShellScanContext { ScriptInput = source };
+        context.BeginHereDocumentReadAhead().Add(0, prefix.Length, prefix.Length + body.Length,
+            body.EndsWith('\n') ? 1 : 0, memory: null);
+        var cursor = new ShellSourceCursor(view, 0, context);
+
+        var complete = cursor.TryReadQuotedLiteral(out var value, allowUnterminated);
+
+        Assert.Equal(expected != null, complete);
+        Assert.Equal(expected ?? "", value.ToUtf8String());
+        Assert.Equal(literalEnd, cursor.Position);
+        if (!cursor.IsAtEnd)
+            Assert.Equal(next, view[cursor.Position..].ToUtf8String());
+    }
+
+    [Theory]
     [InlineData("$\\\n((1+\\\n2)\\\n)tail")]
     [InlineData("$\\\n[1+\\\n2]tail")]
     public void ContinuedExpansionClosersRetainPhysicalOffsets(string source)

@@ -316,14 +316,36 @@ internal sealed class ShellSourceCursor
         kind = Current == (byte)'$' ? ShellQuoteKind.AnsiC : ShellQuoteKind.Single;
         _ = TryConsumeQuoteOrEscape();
         var start = Position;
+        var readAhead = _context.HereDocumentReadAhead;
+        var body = FindNextBody();
+        var ansiC = kind == ShellQuoteKind.AnsiC;
         while (!IsAtEnd && IsQuoted)
-            if (!TrySkipReadAheadBodies())
-                _ = TryConsumeQuoteOrEscape();
+        {
+            if (Position >= body.Start.Value)
+            {
+                Position = Math.Max(Position, body.End.Value);
+                body = FindNextBody();
+                continue;
+            }
+
+            var run = _text.AsSpan(Position, body.Start.Value - Position);
+            if (run[0] != (byte)'\'' && (!ansiC || run[0] != (byte)'\\'))
+            {
+                var next = ansiC ? run[1..].IndexOfAny((byte)'\'', (byte)'\\') : run[1..].IndexOf((byte)'\'');
+                Position += next < 0 ? run.Length : next + 1;
+                if (next < 0)
+                    continue;
+            }
+            // ANSI-C escapes consume one physical byte, including at a body boundary.
+            _ = TryConsumeQuoteOrEscape();
+        }
         if (IsQuoted && !allowUnterminated)
             return false;
 
         payload = _text.Slice(start, Position - start - (IsQuoted ? 0 : 1));
         return true;
+
+        Range FindNextBody() => readAhead?.FindNextBody(_text, Position) ?? (_text.Length.._text.Length);
     }
 
     /// <summary>
