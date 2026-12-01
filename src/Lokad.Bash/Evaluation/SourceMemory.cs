@@ -52,7 +52,12 @@ internal sealed class SourceMemory
         try
         {
             if (reader?._diagnosticName is { } name)
-                owner.OwnDiagnosticName(name);
+            {
+                // The original reader already owns exact, immutable backing. Admit the
+                // name in this scope so it can survive release of the original reader.
+                owner.SyntaxMemory.Grow(MemoryCapacity.ArrayBackingBytes<byte>(name.Bytes.Length));
+                owner._diagnosticName = name;
+            }
             return owner;
         }
         catch

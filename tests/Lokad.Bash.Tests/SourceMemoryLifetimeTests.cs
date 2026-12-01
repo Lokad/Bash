@@ -18,6 +18,46 @@ public sealed class SourceMemoryLifetimeTests
     private const string SelectorCapture = "$(read -r item <<I\n1\nI\nprintf '%s' \"$item\")";
 
     [Theory]
+    [InlineData("./library", false)]
+    [InlineData("./bibliothèque", true)]
+    public void IndependentReaderSharesItsAdmittedNameAfterTheOriginalReaderRetires(string path, bool commandString)
+    {
+        var input = ShellValue.FromText(path);
+        var bytes = MemoryCapacity.ArrayBackingBytes<byte>(input.Bytes.Length);
+        var governor = new MemoryGovernor(2 * bytes);
+        var kind = commandString ? SourceMemory.ReaderKind.CommandString : SourceMemory.ReaderKind.Script;
+        SourceMemory? independent = null;
+        try
+        {
+            var original = new SourceMemory(governor.CreateScope(), parent: null, kind);
+            ReadOnlyMemory<byte> ownedName;
+            try
+            {
+                original.OwnDiagnosticName(input);
+                ownedName = Assert.NotNull(original.GetDiagnosticName(inFunction: false)).Bytes;
+                Assert.False(input.Bytes.Equals(ownedName));
+                using (governor.Reserve(1))
+                    Assert.Throws<MemoryBudgetExceededException>(() => SourceMemory.CreateIndependentReader(governor, original));
+                Assert.Equal(bytes, governor.ReservedBytes);
+
+                independent = SourceMemory.CreateIndependentReader(governor, original);
+                Assert.Equal(2 * bytes, governor.ReservedBytes);
+            }
+            finally { original.Release(); }
+
+            Assert.Equal(bytes, governor.ReservedBytes);
+            Assert.Equal(kind, independent.Kind);
+            var received = Assert.NotNull(independent.GetDiagnosticName(inFunction: false));
+            Assert.Equal(input, received);
+            Assert.True(ownedName.Equals(received.Bytes));
+            Assert.Equal(commandString ? SourceMemory.EnvironmentDiagnosticName : input,
+                independent.GetDiagnosticName(inFunction: true));
+        }
+        finally { independent?.Release(); }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData("plain", false)]
     [InlineData("plain", true)]
     [InlineData("modern", false)]

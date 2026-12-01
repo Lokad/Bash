@@ -561,9 +561,9 @@ by the caller's evaluation scope. The source owner also admits the displayed pat
 used by failed redirection opens. Eval and trap admit exact-sized source backing.
 A single expanded operand with exact-sized immutable backing can share that
 array with the reader. Other input is copied with the required separators.
-Eval, traps and array reader callbacks retain the displayed path with their
-input. The independent source owner keeps its admission while the caller's
-source can retire. Each command unit has a coarse syntax owner
+Eval, traps and array reader callbacks share the already owned immutable bytes
+of the displayed path. The independent source owner admits the name so it can
+survive the caller's source. Each command unit has a coarse syntax owner
 retaining its input owner. Completed units refund their metadata unless surviving
 definitions or active users retain it; one early definition does not keep every
 later unit's scratch alive. Completed command units, deferred captures and imported
