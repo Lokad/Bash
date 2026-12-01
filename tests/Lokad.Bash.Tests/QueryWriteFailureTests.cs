@@ -144,12 +144,6 @@ public sealed class QueryWriteFailureTests
     [Theory]
     [InlineData("printf x", "line 1: printf")]
     [InlineData("echo x", "line 1: echo")]
-    [InlineData("printf --help", "printf")]
-    [InlineData("read --help", "read")]
-    [InlineData("mapfile --help", "mapfile")]
-    [InlineData("readarray --help", "readarray")]
-    [InlineData("dirs --help", "dirs")]
-    [InlineData("eval --help", "eval")]
     public async Task BuiltinOutputFailureKeepsTheHostCause(string script, string diagnosticName)
     {
         var host = new TestOperationVisitor([]) { RecordAppends = true };
@@ -161,6 +155,33 @@ public sealed class QueryWriteFailureTests
         Assert.Equal(FileDescriptor.StdErr, host.Appends[1].Descriptor);
         Assert.Equal($"{diagnosticName}: write error: reported output failure\n",
             Encoding.UTF8.GetString(host.Appends[1].Content));
+    }
+
+    [Theory]
+    [BothExecutionModes("printf")]
+    [BothExecutionModes("read")]
+    [BothExecutionModes("mapfile")]
+    [BothExecutionModes("readarray")]
+    [BothExecutionModes("dirs")]
+    [BothExecutionModes("eval")]
+    [BothExecutionModes("declare")]
+    [BothExecutionModes("return")]
+    [BothExecutionModes("command")]
+    public async Task BuiltinHelpKeepsUsageStatusWhenTheHostRejectsOutput(bool prepared, string command)
+    {
+        var script = command + " --help";
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueAppendResult(DescriptorWriteResult.Failure(new OperationError("reported output failure\n")));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+
+        var result = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, CancellationToken.None)
+            : await BashScript.RunAsync(host, script, EvaluationOptions.Default, CancellationToken.None);
+
+        Assert.Equal(2, result.ExitCode);
+        var write = Assert.Single(host.Appends);
+        Assert.Equal(FileDescriptor.StdOut, write.Descriptor);
+        Assert.StartsWith(command + ": ", Encoding.UTF8.GetString(write.Content));
     }
 
     [Theory]

@@ -13,7 +13,7 @@ public sealed partial class Evaluation
     internal bool BuiltinDiagnosticsOpen => _builtinDiagnostics?.Result.CanAcceptMore != false;
 
     private enum ClosedStderrHandling { AttemptWrite, Discard }
-    private enum BuiltinHelpOutput { Standard, Control, Prepared }
+    private enum BuiltinHelpLayout { Standard, Control }
 
     private static string InvalidDecimalOperandSuffix(ShellValue operand) =>
         operand.Bytes.Span.StartsWith("0x"u8) ? ": invalid hex number" : ": invalid number";
@@ -88,31 +88,31 @@ public sealed partial class Evaluation
 
     private Task<EvaluationResult> WriteBuiltinHelpUnlessStdoutClosedAsync(
         ShellValue name, BuiltinKind kind, string commandName, bool negated) =>
-        WriteBuiltinHelpUnlessStdoutClosedAsync(name, kind, commandName, BuiltinHelpOutput.Standard, negated);
+        WriteBuiltinHelpUnlessStdoutClosedAsync(name, kind, commandName, BuiltinHelpLayout.Standard, negated);
 
     private Task<EvaluationResult> WriteControlHelpAsync(ShellValue name, BuiltinKind kind, string commandName, bool negated) =>
-        WriteBuiltinHelpUnlessStdoutClosedAsync(name, kind, commandName, BuiltinHelpOutput.Control, negated);
+        WriteBuiltinHelpUnlessStdoutClosedAsync(name, kind, commandName, BuiltinHelpLayout.Control, negated);
 
     private Task<EvaluationResult> WriteBuiltinHelpAsync(ShellValue name, string synopsis, string description, bool negated) =>
-        WriteBuiltinHelpAsync(name, synopsis, description, BuiltinHelpOutput.Standard, negated);
+        WriteBuiltinHelpAsync(name, synopsis, description, BuiltinHelpLayout.Standard, negated);
 
     private Task<EvaluationResult> WriteBuiltinHelpUnlessStdoutClosedAsync(
-        ShellValue name, BuiltinKind kind, string commandName, BuiltinHelpOutput mode, bool negated)
+        ShellValue name, BuiltinKind kind, string commandName, BuiltinHelpLayout layout, bool negated)
     {
         if (GetStdOutDescriptor().IsClosed)
             return FinalizeResultAsync(EvaluationResult.FromExitCode(2), negated);
         var documentation = BuiltinDocumentation.For(kind);
         return WriteBuiltinHelpAsync(name, documentation.Synopsis(commandName), documentation.Description,
-            mode, negated);
+            layout, negated);
     }
 
     private async Task<EvaluationResult> WriteBuiltinHelpAsync(
-        ShellValue name, string synopsis, string description, BuiltinHelpOutput mode, bool negated)
+        ShellValue name, string synopsis, string description, BuiltinHelpLayout layout, bool negated)
     {
         var encoding = Utf8Text.StrictUtf8;
         var synopsisLength = encoding.GetByteCount(synopsis);
         var descriptionLength = encoding.GetByteCount(description);
-        var descriptionPrefix = mode == BuiltinHelpOutput.Control ? "\n"u8 : "\n    "u8;
+        var descriptionPrefix = layout == BuiltinHelpLayout.Control ? "\n"u8 : "\n    "u8;
         using var output = new ByteMemoryBuilder(
             checked(name.Bytes.Length + synopsisLength + descriptionLength + descriptionPrefix.Length + 3), Memory.Budget);
         output.Append(name.Bytes);
@@ -121,19 +121,11 @@ public sealed partial class Evaluation
         output.Append(descriptionPrefix);
         encoding.GetBytes(description.AsSpan(), output.AppendSpan(descriptionLength));
         output.Append((byte)'\n');
-        var result = await ExecuteWriteAsync(GetStdOutDescriptor(), output.ToMemory()).ConfigureAwait(false);
-        if (mode == BuiltinHelpOutput.Standard && result.IsError)
-        {
-            await ReportBuiltinWriteFailureAsync(name, result).ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
-        }
+        await ExecuteWriteAsync(GetStdOutDescriptor(), output.ToMemory()).ConfigureAwait(false);
         return await FinalizeResultAsync(EvaluationResult.FromExitCode(2), negated).ConfigureAwait(false);
     }
 
     /// <summary>Reports a known output failure through the builtin's current stderr mapping.</summary>
-    private Task ReportBuiltinWriteFailureAsync(ShellValue name, DescriptorWriteResult result) =>
-        ReportBuiltinWriteFailureAsync(name, result, default);
-
     private Task ReportBuiltinWriteFailureAsync(ShellValue name, DescriptorWriteResult result,
         SyntaxDiagnosticPrefix sourcePrefix) =>
         result.Error is { } cause && !GetStdErrDescriptor().IsClosed

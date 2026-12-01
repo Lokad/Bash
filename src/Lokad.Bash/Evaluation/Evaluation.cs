@@ -1943,7 +1943,7 @@ public sealed partial class Evaluation : IFileTester
                 if (terminal.Help is { } help)
                 {
                     var helpResult = await WriteBuiltinHelpUnlessStdoutClosedAsync(help.Name, help.Kind, help.CommandName,
-                        BuiltinHelpOutput.Prepared, negated: false).ConfigureAwait(false);
+                        negated: false).ConfigureAwait(false);
                     return CompleteCommandResult(helpResult, terminal.Completion, commandInvoked: true);
                 }
                 if (terminal.Diagnostic is { } diagnostic)

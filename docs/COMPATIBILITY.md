@@ -2789,7 +2789,8 @@ remove that binding by its own name. Both pinned GNU Bash builds can remove
 the named readonly reference when a later writable reference supplies
 the check, or when the named reference is uninitialized.
 
-`help --help` uses the same output and status rules. A list of topics succeeds
+`help --help` uses the same output and status rules. A host-reported write
+failure during a builtin help request keeps status 2. A list of topics succeeds
 when any topic matches. If all topics miss, status 1 accompanies a diagnostic
 on stderr that preserves the final topic's bytes. The topic catalog and help
 records describe the builtins supported by Lokad.Bash.
