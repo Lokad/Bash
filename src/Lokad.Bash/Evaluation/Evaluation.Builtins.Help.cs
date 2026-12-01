@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Text.Unicode;
 using System.Threading.Tasks;
-using Lokad.Bash.Files;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
 
@@ -128,12 +127,10 @@ public sealed partial class Evaluation
         var status = 0;
         if (output == null)
         {
-            CheckCancellation();
-            await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
-            CheckCancellation();
+            var failure = await CompleteClosedWriteAsync().ConfigureAwait(false);
             if (!catalog)
             {
-                await ReportBuiltinWriteFailureAsync(command, DescriptorWriteResult.WriteFailure, sourcePrefix)
+                await ReportBuiltinWriteFailureAsync(command, failure, sourcePrefix)
                     .ConfigureAwait(false);
                 status = 1;
             }

@@ -72,9 +72,7 @@ public sealed partial class Evaluation
         if (stdout.IsClosed)
         {
             // The selected frame determines the status independently of its output.
-            CheckCancellation();
-            await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
-            CheckCancellation();
+            await CompleteClosedWriteAsync().ConfigureAwait(false);
             return await FinalizeResultAsync(EvaluationResult.FromExitCode(0), negated).ConfigureAwait(false);
         }
 

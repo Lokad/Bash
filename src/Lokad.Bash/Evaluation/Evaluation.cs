@@ -7443,12 +7443,21 @@ public sealed partial class Evaluation : IFileTester
     /// <summary>
     /// Emits an append operation, retaining downstream closure and any known failure cause.
     /// </summary>
-    internal async Task<DescriptorWriteResult> ExecuteWriteAsync(FileDescriptor fileDescriptor, ReadOnlyMemory<byte> content)
+    internal Task<DescriptorWriteResult> ExecuteWriteAsync(FileDescriptor fileDescriptor, ReadOnlyMemory<byte> content) =>
+        CompleteWriteAsync(fileDescriptor, content).AsTask();
+
+    /// <summary>Settles queued diagnostics for an output the shell has already closed.</summary>
+    private ValueTask<DescriptorWriteResult> CompleteClosedWriteAsync() =>
+        CompleteWriteAsync(destination: null, content: ReadOnlyMemory<byte>.Empty);
+
+    private async ValueTask<DescriptorWriteResult> CompleteWriteAsync(FileDescriptor? destination, ReadOnlyMemory<byte> content)
     {
         CheckCancellation();
         await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
         // Keep the buffer and descriptor borrowed until the host finishes the write.
-        var result = await WriteOperation.AsTask(PublishOperation, fileDescriptor, content).ConfigureAwait(false);
+        var result = destination is { } descriptor
+            ? await WriteOperation.AsTask(PublishOperation, descriptor, content).ConfigureAwait(false)
+            : DescriptorWriteResult.WriteFailure;
         CheckCancellation();
         return result;
     }

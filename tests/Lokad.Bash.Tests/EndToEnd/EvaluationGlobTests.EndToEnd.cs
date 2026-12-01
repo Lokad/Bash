@@ -314,6 +314,84 @@ public sealed class EvaluationGlobTestsEndToEnd
     }
 
     [Theory]
+    [InlineData("f() { caller 1>&- 3>held; }; f", false, 0, null, null)]
+    [InlineData("help 1>&- 3>held", false, 0, null, null)]
+    [InlineData("help -s true 1>&- 3>held", false, 1, "help", null)]
+    [InlineData("shopt -p sourcepath 1>&- 3>held", false, 1, "shopt", null)]
+    [InlineData("help -s true 1>&- 3>held", true, 0, null, null)]
+    [InlineData("help -s true 3>held", false, 0, null, "true: true\n")]
+    public async Task QueuedGlobIgnoreDiagnosticSettlesBeforeBuiltinOutputCompletes(string script, bool cancel,
+        int status, string? failingBuiltin, string? expectedOutput)
+    {
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        var evaluation = new Evaluation.Evaluation(Parser.Parse(script));
+        evaluation.Memory.Budget = owner;
+        using var cancellation = new CancellationTokenSource();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var completion = evaluation.EnsureRunning(cancellation.Token);
+
+        var opened = new FileDescriptor(9);
+        var open = Assert.IsType<OpenFileOperation>(await evaluation.WaitForNextStepAsync(deadline.Token));
+        var source = ShellSource.FromText("$(");
+        var failure = new ParserFailure(new SyntaxError("Missing delimiter", source.Length), ParserFailureKind.Delimiter)
+        {
+            UnclosedDelimiter = new UnclosedDelimiter(')', source.Length)
+        };
+        // Queue the diagnostic while the last redirection is waiting on the host.
+        evaluation.RecordGlobIgnoreDiagnostic(source, failure, new ScopedEvaluation(evaluation, Variables.CreateEmpty(), default));
+        open.SetResult(FileOpenResult.Opened(opened, readSize: null));
+
+        var warning = Assert.IsType<WriteOperation>(await evaluation.WaitForNextStepAsync(deadline.Token));
+        Assert.Equal(FileDescriptor.StdErr, warning.FileDescriptor);
+        Assert.Equal("command substitution: line 2: unexpected EOF while looking for matching `)'\n"u8.ToArray(),
+            warning.Content.ToArray());
+        var held = governor.ReservedBytes;
+        if (cancel)
+        {
+            cancellation.Cancel();
+            Assert.False(completion.IsCompleted);
+            Assert.Equal(held, governor.ReservedBytes);
+        }
+        warning.SetResult(DescriptorWriteResult.Open);
+
+        if (expectedOutput != null)
+        {
+            var output = Assert.IsType<WriteOperation>(await evaluation.WaitForNextStepAsync(deadline.Token));
+            Assert.Equal(FileDescriptor.StdOut, output.FileDescriptor);
+            Assert.Equal(expectedOutput, Utf8Text.Decode(output.Content));
+            output.SetResult(DescriptorWriteResult.Open);
+        }
+        if (failingBuiltin != null)
+        {
+            var diagnostic = Assert.IsType<WriteOperation>(await evaluation.WaitForNextStepAsync(deadline.Token));
+            Assert.Equal(FileDescriptor.StdErr, diagnostic.FileDescriptor);
+            Assert.Equal($"line 1: {failingBuiltin}: write error: Bad file descriptor\n", Utf8Text.Decode(diagnostic.Content));
+            diagnostic.SetResult(DescriptorWriteResult.Open);
+        }
+        var close = Assert.IsType<CloseDescriptorOperation>(await evaluation.WaitForNextStepAsync(deadline.Token));
+        Assert.Equal(opened, close.Descriptor);
+        close.SetResult(null);
+        if (cancel)
+        {
+            var canceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion.WaitAsync(deadline.Token));
+            Assert.Equal(cancellation.Token, canceled.CancellationToken);
+            var nextCanceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => evaluation.WaitForNextStepAsync(deadline.Token));
+            Assert.Equal(cancellation.Token, nextCanceled.CancellationToken);
+        }
+        else
+        {
+            await completion.WaitAsync(deadline.Token);
+            Assert.Equal(status, evaluation.LastExitCode);
+            Assert.Null(await evaluation.WaitForNextStepAsync(deadline.Token));
+        }
+        Assert.True(governor.ReservedBytes < held);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData("GLOBIGNORE=$bad", false)]
     [InlineData("GLOBIGNORE=$bad printf ''", false)]
     [InlineData("declare GLOBIGNORE=$bad", true)]

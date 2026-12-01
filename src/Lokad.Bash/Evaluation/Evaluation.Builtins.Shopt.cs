@@ -139,10 +139,7 @@ public sealed partial class Evaluation
                 return;
             if (output == null)
             {
-                CheckCancellation();
-                await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
-                CheckCancellation();
-                RecordWriteOutcome(DescriptorWriteResult.WriteFailure);
+                RecordWriteOutcome(await CompleteClosedWriteAsync().ConfigureAwait(false));
                 return;
             }
             output.Truncate(0);
