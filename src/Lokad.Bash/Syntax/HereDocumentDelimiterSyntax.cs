@@ -27,8 +27,7 @@ internal sealed record HereDocumentDelimiterSyntax(ShellSource Spelling, ShellSo
             spelling = ShellSource.FromBytes(visible.Bytes.ToArray());
         }
 
-        var logical = NormalizeSpelling(visible, spelling, context);
-        var value = allowsExpansion ? logical : RemoveQuotes(logical, context);
+        var value = ReadValue(visible, spelling, allowsExpansion, context);
         return new HereDocumentDelimiterSyntax(spelling, value, allowsExpansion);
 
         static bool ContainsStructuredSpelling(ReadOnlySpan<byte> bytes)
@@ -49,15 +48,20 @@ internal sealed record HereDocumentDelimiterSyntax(ShellSource Spelling, ShellSo
 
     // Preserve the text of complete nested forms while normalizing their lexical
     // escapes and quote prefixes. The ordinary scanners still select their bounds.
-    private static ShellSource NormalizeSpelling(ShellSource source, ShellSource spelling, ShellScanContext context)
+    private static ShellSource ReadValue(ShellSource source, ShellSource spelling, bool allowsExpansion, ShellScanContext context)
     {
         var nextEdit = FindEdit(0);
         if (nextEdit == source.Length)
-            return spelling;
+            return allowsExpansion ? spelling : RemoveQuotes(spelling, context);
 
-        using var builder = context.CreateByteBuilder(source.Length);
+        using var builder = ByteMemoryBuilder.CreateForPublication(source.Length, context.SyntaxMemory);
         AppendRange(0, source.Length);
-        return ShellSource.FromBytes(builder.ToCompactMemory(context.SyntaxMemory));
+        if (!allowsExpansion)
+        {
+            var bytes = builder.WrittenSpan;
+            builder.Truncate(RemoveQuotes(bytes, bytes));
+        }
+        return ShellSource.FromBytes(builder.TakeCompactMemory());
 
         int FindEdit(int start)
         {
@@ -147,12 +151,18 @@ internal sealed record HereDocumentDelimiterSyntax(ShellSource Spelling, ShellSo
         }
     }
 
-    // Outer quoting selects quote removal on the entire word. The nested syntax
-    // then contributes ordinary spelling bytes, including its inner quotes.
     private static ShellSource RemoveQuotes(ShellSource spelling, ShellScanContext context)
     {
-        using var builder = context.CreateByteBuilder(spelling.Length);
-        var bytes = spelling.AsSpan();
+        using var builder = ByteMemoryBuilder.CreateForPublication(spelling.Length, context.SyntaxMemory);
+        builder.Truncate(RemoveQuotes(spelling.AsSpan(), builder.AppendSpan(spelling.Length)));
+        return ShellSource.FromBytes(builder.TakeCompactMemory());
+    }
+
+    // Outer quoting selects quote removal on the entire word, including nested spellings.
+    // The value can share the input buffer because the write position never overtakes the read.
+    private static int RemoveQuotes(ReadOnlySpan<byte> bytes, Span<byte> value)
+    {
+        var written = 0;
         var doubleQuoted = false;
         for (var position = 0; position < bytes.Length; position++)
         {
@@ -166,12 +176,11 @@ internal sealed record HereDocumentDelimiterSyntax(ShellSource Spelling, ShellSo
             {
                 var tail = bytes[(position + 1)..];
                 var end = tail.IndexOf((byte)'\'');
+                var content = end < 0 ? tail : tail[..end];
+                content.CopyTo(value[written..]);
+                written += content.Length;
                 if (end < 0)
-                {
-                    builder.Append(tail);
                     break;
-                }
-                builder.Append(tail[..end]);
                 position += end + 1;
                 continue;
             }
@@ -179,11 +188,11 @@ internal sealed record HereDocumentDelimiterSyntax(ShellSource Spelling, ShellSo
             {
                 var escaped = bytes[++position];
                 if (doubleQuoted && !ShellSourceCursor.IsDoubleQuoteEscape(escaped))
-                    builder.Append(current);
+                    value[written++] = current;
                 current = escaped;
             }
-            builder.Append(current);
+            value[written++] = current;
         }
-        return ShellSource.FromBytes(builder.ToCompactMemory(context.SyntaxMemory));
+        return written;
     }
 }

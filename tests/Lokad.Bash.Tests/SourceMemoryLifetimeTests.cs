@@ -18,6 +18,57 @@ public sealed class SourceMemoryLifetimeTests
     private const string SelectorCapture = "$(read -r item <<I\n1\nI\nprintf '%s' \"$item\")";
 
     [Theory]
+    [InlineData(6, "plain", true)]
+    [InlineData(4096, "plain", true)]
+    [InlineData(4096, "plain", false)]
+    [InlineData(4096, "quoted", true)]
+    [InlineData(4096, "quoted", false)]
+    [InlineData(4096, "quotes-only", true)]
+    [InlineData(4096, "quotes-only", false)]
+    public void StructuredDelimiterValueRetainsOnlyPublishedSpellingAndValue(int width, string form, bool continued)
+    {
+        const string suffix = "${item}";
+        var prefix = new string('p', width);
+        var authoredPrefix = form switch
+        {
+            "plain" => prefix,
+            "quoted" => "'" + prefix + "'",
+            "quotes-only" => new string('\'', width),
+            _ => throw new ArgumentOutOfRangeException(nameof(form))
+        };
+        var spelling = authoredPrefix + (continued ? "\\\n" : "") + suffix;
+        var value = (form == "quotes-only" ? "" : prefix) + suffix;
+        var source = ShellSource.FromText(spelling);
+        var tokenizer = new Tokenizer(source);
+        Assert.True(tokenizer.NextToken().TryGetWordToken(out var declaration));
+        var word = Assert.IsType<WordToken>(declaration).Word;
+        var governor = new MemoryGovernor(512 * 1024);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        var scan = new ShellScanContext { SyntaxMemory = syntax };
+
+        var delimiter = Assert.IsType<HereDocumentDelimiterSyntax>(HereDocumentDelimiterSyntax.Prepare(word, source, scan));
+
+        Assert.Equal(spelling, delimiter.Spelling.ToUtf8String());
+        Assert.Equal(value, delimiter.Value.ToUtf8String());
+        Assert.Equal(form == "plain", delimiter.AllowsExpansion);
+        var spellingBacking = SpellingBackingBytes(delimiter.Spelling);
+        if (form == "plain" && !continued)
+        {
+            var part = Assert.IsType<SourceWordPart>(Assert.Single(word.Parts));
+            Assert.Equal(part.Source.Bytes, delimiter.Spelling.Bytes);
+            Assert.Equal(delimiter.Spelling.Bytes, delimiter.Value.Bytes);
+            spellingBacking = 0;
+        }
+        var valueBacking = delimiter.Spelling.Bytes.Equals(delimiter.Value.Bytes) ? 0 : SpellingBackingBytes(delimiter.Value);
+        Assert.Equal(96 + spellingBacking + valueBacking, syntax.Bytes);
+        syntax.ReleaseUnusedCapacity();
+        Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+        syntax.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(0, 6, true)]
     [InlineData(4096, 4096, true)]
     [InlineData(0, 6, false)]
