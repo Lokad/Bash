@@ -73,6 +73,8 @@ public static class EchoFormatting
         var format = GetOutputFormat(arguments, escapesByDefault, out var needsEscaping);
         if (!needsEscaping && format.SuppressNewline && format.FirstArgument == arguments.Count - 1)
             return arguments[format.FirstArgument].Bytes;
+        if (format.Length == 0)
+            return ReadOnlyMemory<byte>.Empty;
 
         return Format(arguments, format, needsEscaping, memory);
     }

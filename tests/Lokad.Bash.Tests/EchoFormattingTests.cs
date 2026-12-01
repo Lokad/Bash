@@ -84,6 +84,23 @@ public sealed class EchoFormattingTests
     }
 
     [Theory]
+    [InlineData("-nn", null)]
+    [InlineData("-e", @"\cignored")]
+    public void EmptyEvaluatorOutputNeedsNoBuilder(string option, string? operand)
+    {
+        ShellValue[] arguments = operand == null
+            ? [ShellValue.FromText(option)]
+            : [ShellValue.FromText(option), ShellValue.FromText(operand)];
+        var governor = new MemoryGovernor(0);
+        using var owner = governor.CreateScope();
+
+        Assert.True(EchoFormatting.Format(arguments, escapesByDefault: false, owner).IsEmpty);
+        AllocationAssert.SustainedReuse(() => EchoFormatting.Format(arguments, escapesByDefault: false, owner),
+            iterations: 64, maximumBytes: 0);
+        Assert.Equal(0, governor.PeakBytes);
+    }
+
+    [Theory]
     [InlineData(@"a\tb", "610962")]
     [InlineData(@"a\cignored", "61")]
     public void DecodingAndStoppingKeepTheirOwnedOutput(string operand, string expectedHex)
