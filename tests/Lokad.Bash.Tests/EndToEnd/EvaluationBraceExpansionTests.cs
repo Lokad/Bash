@@ -134,6 +134,19 @@ public sealed class EvaluationBraceExpansionTests
         Assert.Empty(result.StdErr);
     }
 
+    [Fact]
+    public async Task OutermostLiteralAndListGroupsKeepLaterAndEnclosingSequenceCounts()
+    {
+        var prefix = new string('x', 4097);
+        var source = "printf '<%s>\\n' {" + prefix + ",first}{a..'x,y'} {" + prefix + "}{b..d} {{a,'b,c'}..d}";
+        var result = await EvaluationTestHelper.RunAsync(source);
+
+        Assert.Equal($"<{prefix}a..x,y>\n<firsta..x,y>\n<{{{prefix}}}b>\n<{{{prefix}}}c>\n<{{{prefix}}}d>\n<a..d>\n<b,c..d>\n",
+            result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
     [Theory]
     [BothExecutionModes("""unset x; printf '<%s>' "${x:-"{1..3}"}" """, "<1><2><3>")]
     [BothExecutionModes("""x=live; printf '<%s>' "${x:-"{a,b}"}" """, "<live><live>")]

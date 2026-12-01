@@ -626,7 +626,12 @@ internal static class BraceExpansion
                             case (byte)'}' when open.Count != 0:
                                 var brace = open[^1];
                                 open.RemoveAt(open.Count - 1);
-                                CountRawCommas(bytes, offset, ref rawOffset);
+                                // The next top-level opening resets the counters. Only an enclosing
+                                // group or a sequence without exposed commas needs this final count.
+                                if (open.Count != 0 || brace.HasSequenceSeparator && brace.Commas == null)
+                                    CountRawCommas(bytes, offset, ref rawOffset);
+                                else if (rawOffset < offset)
+                                    cancellationToken.ThrowIfCancellationRequested();
                                 brace.Closing = new(new(partIndex, offset), braces.Count);
                                 var opening = brace.Opening;
                                 if (brace.Commas != null || brace.HasSequenceSeparator && rawCommas != brace.PreviousCommas)
