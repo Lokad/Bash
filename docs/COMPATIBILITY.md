@@ -1061,8 +1061,9 @@ Command substitution clears errexit by default. It inherits the setting
 with `shopt -s inherit_errexit`. Parenthesized subshells inherit it directly.
 `$-` and `${-}` expose the supported mutable flags. `set -o` and `set +o`
 inspect the mutable options `allexport`, `braceexpand`, `errexit`, `keyword`,
-`noexec`, `noglob`, `nounset`, `onecmd`, `verbose`, and `xtrace`, along with
-the fixed `pipefail` setting. Unsupported option changes report a diagnostic.
+`noexec`, `noglob`, `nounset`, `onecmd`, `verbose`, and `xtrace`.
+The fixed `pipefail` setting appears in `SHELLOPTS` and in `shopt -o` output.
+`set -o pipefail` and `set +o pipefail` both report an invalid option name.
 Downstream closure stops inspection output and diagnostics routed to the
 same handle. Option and positional processing continues.
 With shell-closed stdout, an inspection reports a write failure only when
@@ -1083,13 +1084,13 @@ during application, preserving any changes already applied. After `-`,
 `inherit_errexit`, `lastpipe`, `localvar_inherit`, `nocaseglob`, `nocasematch`, `nullglob`,
 `patsub_replacement`, `promptvars`, `shift_verbose`, `sourcepath`,
 `varredir_close`, and `xpg_echo`.
-`-p` prints reusable settings and `-q` suppresses listing output.
+`-p` prints settings in command form and `-q` suppresses listing output.
 Named queries return status 1 if a selected option is off or unrecognized.
 An output write error returns status 1 and is reported after the reached
 option-name diagnostics. A shell-closed stdout skips formatting the rows.
 `-s` and `-u` with names set and unset the reached options. Without names
-they list enabled and disabled options respectively. `-o` selects the same
-option names as `set -o`.
+they list enabled and disabled options respectively. `-o` selects the mutable
+options from the `set` namespace and the fixed `pipefail` setting.
 
 `shopt -s assoc_expand_once` treats associative subscripts in expanded
 `let`, `test -v`, `unset`, `printf -v`, and `read` operands as literal keys
