@@ -1015,14 +1015,22 @@ redirections. Setup diagnostics use the stderr mapping reached so far.
 Readonly descriptor allocation reports the selected binding first and the
 written allocation variable second, using the same source location for both
 errors. A logically closed stderr stays closed during allocation.
-After an ambiguous redirection, the evaluator expands the operand again to name
-it in the diagnostic. Direct command substitutions remain text in that pass.
-Arithmetic and braced parameter operands keep their own expansion behavior. If
-the pass produces zero or multiple fields, the diagnostic uses the operand's
-spelling. The diagnostic reports the reached line, with a filename when the
-reader has one. An unmatched literal pattern removed by `nullglob` uses its
-authored spelling directly. A descriptor move closes the destination when the operand produces
-zero or multiple fields. A single quoted empty field reports a bad descriptor.
+An ambiguous allocated pathname or duplication operand reports the descriptor
+binding's spelling, including any authored subscript, after one expansion.
+For implicit and numeric descriptors, the evaluator can expand the operand
+again to name it in the diagnostic. Direct command substitutions remain text in
+that pass. Arithmetic and braced parameter operands keep their expansion
+behavior. If the pass produces zero or multiple fields, the diagnostic uses
+the operand's spelling. An unmatched literal pattern removed by `nullglob`
+uses its authored spelling directly.
+
+When a bare redirection immediately follows the initial command word, with no
+preceding assignments or redirections, the diagnostic uses the line where its
+operand starts. Named readers include their name. Ambiguity at line zero of an
+imported function uses `environment:` without a line number. Positive imported
+lines and builtin usage diagnostics retain their lines. A descriptor move
+closes the destination when the operand produces zero or multiple fields. A
+single quoted empty field reports a bad descriptor.
 An empty or closed descriptor reports the reached source filename and line.
 A closed literal source uses its descriptor number. An expanded duplication
 reports the word spelling for the default descriptor and the destination
