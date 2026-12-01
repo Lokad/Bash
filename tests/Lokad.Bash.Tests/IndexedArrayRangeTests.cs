@@ -303,6 +303,40 @@ public sealed class IndexedArrayRangeTests
         }
     }
 
+    [Fact]
+    public void ValuesFrom_MultivalueWindowAtTheSparseMaximumUsesItsExistingEntry()
+    {
+        var array = new IndexedArray(isInitialized: true);
+        Assert.True(IndexedArrayIndex.TryCreate(long.MaxValue, out var maximum));
+        array.Set(default, ShellValue.FromText("first"));
+        array.Set(IndexedArrayIndex.FromUnsigned(4096), ShellValue.FromText("middle"));
+        var selected = array.ValuesFrom(maximum, int.MaxValue);
+
+        array.Set(maximum, null);
+        Assert.Equal(ShellValue.Empty, Assert.Single(selected));
+        var malformed = ShellValue.FromByte(0xff);
+        array.Set(maximum, malformed);
+
+        var actual = ShellValue.Empty;
+        var hasValue = false;
+        var hasAnother = false;
+        const int iterations = 256;
+        AllocationAssert.SustainedReuse(ReadWindow, iterations, maximumBytes: 192L * iterations);
+        Assert.True(hasValue);
+        Assert.Equal(malformed, actual);
+        Assert.False(hasAnother);
+        array.Remove(maximum);
+        Assert.Empty(selected);
+
+        void ReadWindow()
+        {
+            using var iterator = array.ValuesFrom(maximum, int.MaxValue).GetEnumerator();
+            hasValue = iterator.MoveNext();
+            actual = hasValue ? iterator.Current : ShellValue.Empty;
+            hasAnother = iterator.MoveNext();
+        }
+    }
+
     [Theory]
     [InlineData(0, -1, "")]
     [InlineData(0, 0, "")]

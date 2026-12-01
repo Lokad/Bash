@@ -290,6 +290,12 @@ internal sealed class IndexedArray
             yield break;
         }
 
+        if (range.Start == range.End)
+        {
+            yield return _elements[range.End].GetValueOrDefault();
+            yield break;
+        }
+
         foreach (var occupied in PositionsInRange(range))
         {
             yield return _elements[occupied].GetValueOrDefault();
