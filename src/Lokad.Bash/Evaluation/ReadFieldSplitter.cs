@@ -11,6 +11,8 @@ namespace Lokad.Bash.Evaluation;
 /// <remarks>Fields borrow the input or use the supplied scratch budget. Detach borrowed slices and admit retained backing before assigning.</remarks>
 internal static class ReadFieldSplitter
 {
+    private const int MaxScannedAsciiSeparators = 5;
+
     internal static List<ShellValue> Split(ReadOnlyMemory<byte> content, int fieldCount, ReadBuiltinOptions options,
         MemoryCapacity scratch, Variables variables, EvaluationMemory memory, CancellationToken cancellationToken)
     {
@@ -20,10 +22,11 @@ internal static class ReadFieldSplitter
         List<ShellValue> SplitReadFields(int contentEnd)
         {
             var separatorBytes = fieldSeparators.Bytes;
-            // Span searches specialize sets of up to three bytes.
-            var shortAscii = separatorBytes.Length is > 0 and <= 3 && Ascii.IsValid(separatorBytes.Span);
+            // Small ASCII sets need only span search and bounded stack scratch.
+            var shortAscii = separatorBytes.Length is > 0 and <= MaxScannedAsciiSeparators
+                && Ascii.IsValid(separatorBytes.Span);
             var interpretEscapes = options.BackslashMode == ReadBackslashMode.InterpretEscapes;
-            Span<byte> boundaryStorage = stackalloc byte[4];
+            Span<byte> boundaryStorage = stackalloc byte[MaxScannedAsciiSeparators + 1];
             scoped ReadOnlySpan<byte> boundaries = separatorBytes.Span;
             if (shortAscii && interpretEscapes && !boundaries.Contains((byte)'\\'))
             {
@@ -32,7 +35,7 @@ internal static class ReadFieldSplitter
                 boundaries = boundaryStorage[..(boundaries.Length + 1)];
             }
 
-            Span<byte> whitespaceStorage = stackalloc byte[3];
+            Span<byte> whitespaceStorage = stackalloc byte[MaxScannedAsciiSeparators];
             var whitespaceLength = 0;
             if (shortAscii)
                 foreach (var separator in separatorBytes.Span)

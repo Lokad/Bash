@@ -481,16 +481,18 @@ public sealed class ByteStoredValueTests
     }
 
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    public void ReadFitsWithoutAnAsciiMembershipIndex(bool raw, bool retainEscape)
+    [InlineData(true, false, " \t:")]
+    [InlineData(false, false, " \t:")]
+    [InlineData(false, true, " \t:")]
+    [InlineData(true, false, " \t:;")]
+    [InlineData(false, true, " \t:;|")]
+    public void ReadFitsWithoutAnAsciiMembershipIndex(bool raw, bool retainEscape, string separators)
     {
         var governor = new MemoryGovernor(retainEscape ? 384 : 256);
         using var owner = governor.CreateScope();
         var memory = new EvaluationMemory(owner);
         var variables = Variables.CreateEmpty();
-        Assert.True(variables.TrySetScalar("IFS", ShellValue.FromText(" \t:")));
+        Assert.True(variables.TrySetScalar("IFS", ShellValue.FromText(separators)));
         using var content = new ByteMemoryBuilder(0, owner);
         var input = new ReadInputBuffer(content, raw
             ? ReadBackslashMode.Preserve : ReadBackslashMode.InterpretEscapes);
