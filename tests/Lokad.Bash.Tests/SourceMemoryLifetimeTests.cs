@@ -18,6 +18,74 @@ public sealed class SourceMemoryLifetimeTests
     private const string SelectorCapture = "$(read -r item <<I\n1\nI\nprintf '%s' \"$item\")";
 
     [Theory]
+    [InlineData("tail", "tail", true)]
+    [InlineData("tail", "tail", false)]
+    [InlineData("\\x41", "A", true)]
+    [InlineData("\\x41", "A", false)]
+    [InlineData("\\n", "\n", true)]
+    [InlineData("\\n", "\n", false)]
+    [InlineData("\\0tail", "", true)]
+    [InlineData("\\0tail", "", false)]
+    [InlineData("\\x27", "'", true)]
+    [InlineData("\\x27", "'", false)]
+    [InlineData("\\q", "\\q", true)]
+    [InlineData("\\q", "\\q", false)]
+    public void SpellingAssemblyReleasesDecodedAnsiCLiterals(string authoredTail, string decodedTail, bool delimiter)
+    {
+        const string suffix = "${item}";
+        var prefix = new string('p', 4096);
+        var literal = "$'" + prefix + authoredTail + "'";
+        var decoded = prefix + decodedTail;
+        var authored = literal + (delimiter ? suffix : "");
+        var source = ShellSource.FromText(authored);
+        var governor = new MemoryGovernor(512 * 1024);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        var scan = new ShellScanContext { SyntaxMemory = syntax };
+
+        var retained = delimiter ? ReadDelimiter() : ReadAdjacent();
+
+        Assert.Equal(retained, syntax.Bytes);
+        syntax.ReleaseUnusedCapacity();
+        Assert.Equal(retained, governor.ReservedBytes);
+        syntax.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+
+        long ReadDelimiter()
+        {
+            var tokenizer = new Tokenizer(source);
+            Assert.True(tokenizer.NextToken().TryGetWordToken(out var declaration));
+            var word = Assert.IsType<WordToken>(declaration).Word;
+            var result = Assert.IsType<HereDocumentDelimiterSyntax>(HereDocumentDelimiterSyntax.Prepare(word, source, scan));
+            Assert.Equal(authored, result.Spelling.ToUtf8String());
+            Assert.Equal(decoded + suffix, result.Value.ToUtf8String());
+            Assert.False(result.AllowsExpansion);
+            return 96 + SpellingBackingBytes(result.Spelling) + SpellingBackingBytes(result.Value);
+        }
+
+        long ReadAdjacent()
+        {
+            var result = ShellSourceCursor.ReadAdjacentCaptureSpelling(scan, source, 0, source.Length,
+                syntax, prepareReplay: true, out var replay, out var edits, out var lines);
+            var normalized = "'" + decoded.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
+            Assert.Equal(normalized, result.Source.ToUtf8String());
+            Assert.Equal(normalized + ")", replay.ToUtf8String());
+            Assert.Equal(replay[..^1].Bytes, result.Source.Bytes);
+            var expectedLines = decodedTail == "\n" ? 1 : 0;
+            Assert.Equal(expectedLines, lines);
+            var backing = SpellingBackingBytes(result.Source);
+            if (expectedLines == 0)
+            {
+                Assert.Null(edits);
+                return backing;
+            }
+            var changes = Assert.IsType<List<SourceLineAdjustment>>(edits);
+            Assert.Equal(new SourceLineAdjustment(source.Length, expectedLines), Assert.Single(changes));
+            return backing + 32 + MemoryCapacity.ArrayBackingBytes<SourceLineAdjustment>(changes.Capacity);
+        }
+    }
+
+    [Theory]
     [InlineData("name", 256, true)]
     [InlineData("name", 4096, true)]
     [InlineData("adjacent-shared", 4096, true)]

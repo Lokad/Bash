@@ -251,9 +251,6 @@ internal sealed class ShellSourceCursor
     }
 
     /// <summary>Reads one ordinary or ANSI-C literal, retaining its physical span even after decoded NUL.</summary>
-    internal bool TryReadQuotedLiteral(out ShellValue value) =>
-        TryReadQuotedLiteral(out value, allowUnterminated: false);
-
     internal bool TryReadQuotedLiteral(out ShellValue value, bool allowUnterminated)
     {
         value = default;
@@ -274,6 +271,31 @@ internal sealed class ShellSourceCursor
     /// <summary>Advances over one literal without decoding again when the token already owns its value.</summary>
     internal bool TryReadQuotedLiteralSource(out ShellSource payload, out ShellQuoteKind kind) =>
         TryReadQuotedLiteralSource(out payload, out kind, allowUnterminated: false);
+
+    /// <summary>Copies the decoded literal into spelling and returns its temporary allowance.</summary>
+    internal static int AppendAnsiCLiteralSpelling(ByteMemoryBuilder output, ShellSource payload, MemoryCapacity? memory, bool countLines)
+    {
+        var before = memory?.Bytes ?? 0;
+        long? decodeCharge = null;
+        try
+        {
+            var decoded = ShellEscapeDecoder.DecodeAnsiCValue(payload.ToValue(), memory);
+            decodeCharge = (memory?.Bytes ?? 0) - before;
+            if (!ShellArgumentEscaping.TryAppendLiteralSingleQuoted(output, decoded.Bytes.Span))
+                throw new ByteMemoryBuilder.LimitExceededException();
+            return countLines ? decoded.Bytes.Span.Count((byte)'\n') : 0;
+        }
+        finally
+        {
+            if (memory != null)
+            {
+                // Output may grow against this same allowance after decoding completes.
+                var retained = decodeCharge is { } charge ? memory.Bytes - charge : before;
+                if (retained != memory.Bytes)
+                    memory.Resize(retained);
+            }
+        }
+    }
 
     private bool TryReadQuotedLiteralSource(out ShellSource payload, out ShellQuoteKind kind, bool allowUnterminated)
     {
@@ -471,10 +493,8 @@ internal sealed class ShellSourceCursor
                     {
                         if (!cursor.TryReadQuotedLiteralSource(out var value, out _))
                             break;
-                        var decoded = ShellEscapeDecoder.DecodeAnsiCValue(value.ToValue(), workspace);
-                        if (!ShellArgumentEscaping.TryAppendLiteralSingleQuoted(AppendBefore(first), decoded.Bytes.Span))
-                            throw new ByteMemoryBuilder.LimitExceededException();
-                        RecordLineChange(first, cursor.Position, decoded.Bytes.Span.Count((byte)'\n'));
+                        var lines = AppendAnsiCLiteralSpelling(AppendBefore(first), value, workspace, countLines: true);
+                        RecordLineChange(first, cursor.Position, lines);
                         written = cursor.Position;
                         continue;
                     }

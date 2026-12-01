@@ -94,10 +94,10 @@ internal sealed record HereDocumentDelimiterSyntax(ShellSource Spelling, ShellSo
                 {
                     if (ShellSourceCursor.TryMatchLogicalText(bytes, position, "$'", out _))
                     {
-                        if (!cursor.TryReadQuotedLiteral(out var literal))
+                        if (!cursor.TryReadQuotedLiteralSource(out var literal, out _))
                             builder.Append(bytes[position..Math.Min(cursor.Position, end)]);
-                        else if (!ShellArgumentEscaping.TryAppendLiteralSingleQuoted(builder, literal.Bytes.Span))
-                            throw new ByteMemoryBuilder.LimitExceededException();
+                        else
+                            ShellSourceCursor.AppendAnsiCLiteralSpelling(builder, literal, context.SyntaxMemory, countLines: false);
                         continue;
                     }
                     if (ShellSourceCursor.TryMatchLogicalText(bytes, position, "$\"", out var afterQuote))
