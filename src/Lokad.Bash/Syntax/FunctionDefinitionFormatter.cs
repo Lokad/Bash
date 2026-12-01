@@ -1204,6 +1204,7 @@ internal static class FunctionDefinitionFormatter
     }
 
     /// <summary>Completes captures whose bodies were read outside their original operand spelling.</summary>
+    /// <remarks>Returns the original view unchanged or a spelling whose backing belongs to syntax.</remarks>
     internal static ShellSource RenderReadAheadCaptures(ShellSource source, ShellScanContext context)
     {
         MemoryCapacity? workspace = null;

@@ -11,23 +11,23 @@ internal sealed record HereDocumentDelimiterSyntax(ShellSource Spelling, ShellSo
         // Ordinary delimiters already have all their spelling and quoting in the word parts.
         if (!ContainsStructuredSpelling(source.AsSpan()))
             return null;
-        source = FunctionDefinitionFormatter.RenderReadAheadCaptures(source, context);
+        var visible = FunctionDefinitionFormatter.RenderReadAheadCaptures(source, context);
 
         var allowsExpansion = true;
         foreach (var part in word.Parts)
             allowsExpansion &= part.Kind is WordPartKind.Unquoted or WordPartKind.CommandSubstitution;
 
         context.SyntaxMemory?.Grow(96);
-        ShellSource spelling;
-        if (word.Parts is [SourceWordPart plain] && plain.Source.AsSpan().SequenceEqual(source.AsSpan()))
+        var spelling = visible;
+        if (word.Parts is [SourceWordPart plain] && plain.Source.AsSpan().SequenceEqual(visible.AsSpan()))
             spelling = plain.Source;
-        else
+        else if (visible.Bytes.Equals(source.Bytes))
         {
-            context.SyntaxMemory?.Grow(32L + source.Length);
-            spelling = ShellSource.FromBytes(source.Bytes.ToArray());
+            context.SyntaxMemory?.Grow(32L + visible.Length);
+            spelling = ShellSource.FromBytes(visible.Bytes.ToArray());
         }
 
-        var logical = NormalizeSpelling(source, spelling, context);
+        var logical = NormalizeSpelling(visible, spelling, context);
         var value = allowsExpansion ? logical : RemoveQuotes(logical, context);
         return new HereDocumentDelimiterSyntax(spelling, value, allowsExpansion);
 

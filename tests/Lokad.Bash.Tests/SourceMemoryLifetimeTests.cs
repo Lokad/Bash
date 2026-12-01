@@ -18,6 +18,85 @@ public sealed class SourceMemoryLifetimeTests
     private const string SelectorCapture = "$(read -r item <<I\n1\nI\nprintf '%s' \"$item\")";
 
     [Theory]
+    [InlineData(6, "", "", true)]
+    [InlineData(4096, "", "", true)]
+    [InlineData(4096, "\\\n", "", true)]
+    [InlineData(4096, "$'tail'", "tail", false)]
+    public void BufferedStructuredDelimitersReuseTheVisibleBacking(
+        int width, string authoredMiddle, string logicalMiddle, bool allowsExpansion)
+    {
+        const string body = "body\n";
+        const string expansion = "$(printf delimiter)";
+        var prefix = new string('p', width);
+        var spelling = prefix + authoredMiddle + expansion;
+        var value = prefix + logicalMiddle + expansion;
+        var tokenizer = new Tokenizer(ShellSource.FromText(spelling));
+        Assert.True(tokenizer.NextToken().TryGetWordToken(out var declaration));
+        var word = Assert.IsType<WordToken>(declaration).Word;
+
+        var retainedCopy = Read(bodyInside: false);
+        var retainedProjection = Read(bodyInside: true);
+        Assert.InRange(retainedProjection, retainedCopy - 32, retainedCopy);
+
+        long Read(bool bodyInside)
+        {
+            var input = bodyInside ? prefix + body + authoredMiddle + expansion : spelling + "\n" + body;
+            var source = ShellSource.FromText(input);
+            var bodyStart = input.IndexOf(body, StringComparison.Ordinal);
+            var view = source[..(bodyInside ? source.Length : spelling.Length)];
+            var governor = new MemoryGovernor(512 * 1024);
+            using var owner = governor.CreateScope();
+            using var syntax = new MemoryCapacity(owner, 0);
+            var scan = new ShellScanContext { SyntaxMemory = syntax, ScriptInput = source };
+            scan.BeginHereDocumentReadAhead().Add(0, bodyStart, bodyStart + body.Length, 1, syntax);
+            var admitted = syntax.Bytes;
+
+            var delimiter = Assert.IsType<HereDocumentDelimiterSyntax>(HereDocumentDelimiterSyntax.Prepare(word, view, scan));
+            Assert.Equal(spelling, delimiter.Spelling.ToUtf8String());
+            Assert.Equal(value, delimiter.Value.ToUtf8String());
+            Assert.Equal(allowsExpansion, delimiter.AllowsExpansion);
+            Assert.False(source.TryGetViewOffset(delimiter.Spelling, out _));
+            Assert.Equal(authoredMiddle.Length == 0, delimiter.Spelling.Bytes.Equals(delimiter.Value.Bytes));
+            syntax.ReleaseUnusedCapacity();
+            Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+            return syntax.Bytes - admitted;
+        }
+    }
+
+    [Fact]
+    public void StructuredDelimiterKeepsTheRenderedCaptureBacking()
+    {
+        const string authored = "$(printf fixed <<DOC)";
+        const string rendered = "$(printf fixed <<DOC\nbody\nDOC\n)";
+        var source = ShellSource.FromText(authored + "\nbody\nDOC\n");
+        var tokenizer = new Tokenizer(ShellSource.FromText(authored));
+        Assert.True(tokenizer.NextToken().TryGetWordToken(out var declaration));
+        var word = Assert.IsType<WordToken>(declaration).Word;
+        var governor = new MemoryGovernor(64 * 1024);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        var scan = new ShellScanContext { SyntaxMemory = syntax, ScriptInput = source, RetainCaptureLookahead = true };
+        scan.BeginHereDocumentReadAhead();
+        Assert.Equal(ShellScanStatus.Complete, CommandSubstitutionScanner.ScanParsedForLaterReuse(
+            scan, source, 0, doubleQuoted: false, out var end, out var captured, out _));
+        Assert.True(Assert.IsType<CommandSubstitutionSyntax.Parsed>(captured).Script.HasReadAheadHereDocuments);
+        var view = source[..(end + 1)];
+
+        var admitted = syntax.Bytes;
+        var visible = FunctionDefinitionFormatter.RenderReadAheadCaptures(view, scan);
+        Assert.Equal(rendered, visible.ToUtf8String());
+        var projectionCharge = syntax.Bytes - admitted;
+        var delimiter = Assert.IsType<HereDocumentDelimiterSyntax>(HereDocumentDelimiterSyntax.Prepare(word, view, scan));
+
+        Assert.Equal(rendered, delimiter.Spelling.ToUtf8String());
+        Assert.Equal(delimiter.Spelling.Bytes, delimiter.Value.Bytes);
+        Assert.True(delimiter.AllowsExpansion);
+        Assert.Equal(projectionCharge + 96, syntax.Bytes - admitted - projectionCharge);
+        syntax.ReleaseUnusedCapacity();
+        Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(6)]
     [InlineData(4096)]
     public void BufferedConditionalRangesWriteToTheirFinalBacking(int width)
