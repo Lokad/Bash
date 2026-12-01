@@ -607,7 +607,7 @@ public sealed class EvaluationBraceExpansionTests
     {
         var field = new string('p', 4096);
         var capture = "$(printf '%s' \"$(printf '%s' '" + field + " # literal')\")";
-        var source = "{left,right}prefix\\\n" + string.Concat(Enumerable.Repeat(capture, 16)) + "$((1))";
+        var source = "{left,right}prefix\\\n" + string.Concat(Enumerable.Repeat(capture, 16)) + "`printf marker`$((1))";
         var word = new Word([WordPart.FromText(WordPartKind.Unquoted, source)]);
         Assert.True(word.HasBraceDelimiterCandidate);
         var governor = new MemoryGovernor(300 * 1024);
@@ -618,6 +618,30 @@ public sealed class EvaluationBraceExpansionTests
 
         Assert.True(await WordExpansion.CheckWordSyntaxAsync(word, scope));
         Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task BraceDiagnosticSkipsLegacyProjectionWithoutBackticks()
+    {
+        var field = new string('p', 4096);
+        var capture = "$(printf '%s' '" + field + " # literal')";
+        Assert.Equal(await CountAdmissions("__"), await CountAdmissions("\\\n"));
+
+        async Task<(long Reservations, long Admissions)> CountAdmissions(string separator)
+        {
+            var source = "{left,right}prefix" + separator + capture + "$((1))";
+            var word = new Word([WordPart.FromText(WordPartKind.Unquoted, source)]);
+            Assert.True(word.HasBraceDelimiterCandidate);
+            var governor = new MemoryGovernor(128 * 1024);
+            var budget = new CountingMemoryBudget(governor);
+            using var owner = budget.CreateScope();
+            var evaluation = new global::Lokad.Bash.Evaluation.Evaluation(Parser.Parse(string.Empty));
+            evaluation.Memory.Budget = owner;
+
+            Assert.True(await WordExpansion.CheckWordSyntaxAsync(word, new ScopedEvaluation(evaluation, Variables.CreateEmpty(), default)));
+            Assert.Equal(0, governor.ReservedBytes);
+            return (budget.ReservationCalls, budget.AdmissionCalls);
+        }
     }
 
     [Fact]

@@ -333,7 +333,8 @@ internal static partial class WordExpansion
             throw new ByteMemoryBuilder.LimitExceededException();
 
         var source = ShellSource.FromBytes(spelling.ToMemory());
-        using var normalized = source.AsSpan().IndexOf("\\\n"u8) < 0 ? null : new ByteMemoryBuilder(0, budget);
+        using var normalized = source.AsSpan().IndexOf("\\\n"u8) >= 0 && source.AsSpan().Contains((byte)'`')
+            ? new ByteMemoryBuilder(0, budget) : null;
         if (normalized != null)
         {
             // The projected bytes have their own builder. The diagnostic scan uses fresh lookahead.
