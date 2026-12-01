@@ -116,9 +116,9 @@ internal sealed class SourceMemory
         {
             using var syntaxMemory = new MemoryCapacity(parseScope, LegacyCacheEntryBytes);
             var input = legacy.Source.Bytes;
-            if (legacy.Origin == LegacySubstitutionOrigin.HereDocument)
+            if (legacy.Origin == LegacySubstitutionOrigin.HereDocument && !legacy.Spelling.TryGetViewOffset(legacy.Source, out _))
             {
-                // Here-document decoding happened in the active command's temporary storage.
+                // Edited here-document payloads were decoded in the active command's temporary storage.
                 syntaxMemory.Grow(32L + input.Length);
                 input = input.ToArray();
             }

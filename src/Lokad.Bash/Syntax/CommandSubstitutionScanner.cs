@@ -244,25 +244,45 @@ internal static class CommandSubstitutionScanner
         {
             legacyPayload = null;
             closingIndex = substitutionStart;
-            var builder = context.CreateByteBuilder(0);
+            ByteMemoryBuilder? builder = null;
+            var input = source.AsSpan();
+            var readAhead = context.HereDocumentReadAhead;
             var position = substitutionStart + 1;
+            var runStart = position;
             var removedLineContinuations = 0;
             var decodedQuoteMode = LegacyQuoteMode.NoEscapedQuote;
-            while (position < source.Length)
+            while (position < input.Length)
             {
-                var nextPosition = context.HereDocumentReadAhead?.SkipBodies(source, position) ?? position;
-                if (nextPosition != position)
+                var current = input[position];
+                if (readAhead == null)
                 {
-                    position = nextPosition;
-                    continue;
+                    if (current is not ((byte)'`' or (byte)'\\'))
+                    {
+                        var offset = input[(position + 1)..].IndexOfAny((byte)'`', (byte)'\\');
+                        if (offset < 0)
+                            break;
+                        position += offset + 1;
+                        current = input[position];
+                    }
                 }
-                var current = source[position];
+                else
+                {
+                    var nextPosition = readAhead.SkipBodies(source, position);
+                    if (nextPosition != position)
+                    {
+                        AppendRun();
+                        runStart = position = nextPosition;
+                        continue;
+                    }
+                }
+
                 if (current == (byte)'`')
                 {
+                    var run = source.Slice(runStart, position - runStart);
+                    var payload = builder == null ? run : ShellSource.FromBytes(builder.Append(run.AsSpan()).ToMemory());
                     var spelling = source.Slice(substitutionStart, position - substitutionStart + 1);
-                    spelling = context.HereDocumentReadAhead?.CopyWithoutBodies(spelling, context) ?? spelling;
-                    legacyPayload = new CommandSubstitutionSyntax.Legacy(ShellSource.FromBytes(builder.ToMemory()), spelling,
-                        context.LegacyOrigin)
+                    spelling = readAhead?.CopyWithoutBodies(spelling, context) ?? spelling;
+                    legacyPayload = new CommandSubstitutionSyntax.Legacy(payload, spelling, context.LegacyOrigin)
                     {
                         HasAuthoredHereDocumentSpelling = context.LegacyOrigin == LegacySubstitutionOrigin.HereDocument
                             && context.AuthoredHereDocument.TryGetViewOffset(spelling, out _),
@@ -273,27 +293,36 @@ internal static class CommandSubstitutionScanner
                     return ShellScanStatus.Complete;
                 }
 
-                if (current == (byte)'\\' && position + 1 < source.Length)
+                if (current == (byte)'\\' && position + 1 < input.Length)
                 {
-                    var next = source[position + 1];
+                    var next = input[position + 1];
                     if (next == (byte)'"')
                         decodedQuoteMode = quoteMode;
                     if (IsLegacyEscape(next) || next == (byte)'"' && quoteMode == LegacyQuoteMode.DoubleQuoted)
                     {
+                        var decoded = AppendRun();
                         if (next == (byte)'\n')
                             removedLineContinuations++;
                         else
-                            builder.Append(next);
+                            decoded.Append(next);
                         position += 2;
+                        runStart = position;
                         continue;
                     }
                 }
 
-                builder.Append(current);
                 position++;
             }
 
             return ShellScanStatus.Incomplete;
+
+            ByteMemoryBuilder AppendRun()
+            {
+                var decoded = builder ??= context.CreateByteBuilder(0);
+                if (position != runStart)
+                    decoded.Append(source.AsSpan(runStart, position - runStart));
+                return decoded;
+            }
         }
     }
 }

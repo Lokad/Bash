@@ -19,17 +19,24 @@ public sealed class ShellSourceScannerTests
         var governor = new MemoryGovernor(64);
         using var owner = governor.CreateScope();
         using var capacity = new MemoryCapacity(owner, 0);
-        var ordinary = Source("0");
-        Assert.True(Scan(ordinary, capacity));
-        capacity.Resize(0);
-        capacity.ReleaseUnusedCapacity();
-        Assert.Equal(0, governor.ReservedBytes);
+        AssertFits("0");
+        var literal = new string('0', 128);
+        if (legacy)
+            AssertFits("`printf " + literal + "`");
 
-        var nested = Source(legacy ? "`printf " + new string('0', 128) + "`" : "$(printf 0)");
+        var nested = Source(legacy ? "`printf " + literal + "\\\n0`" : "$(printf 0)");
         Assert.True(Scan(nested, null)); // Standalone caller preparation does not install a budget.
         Assert.Throws<MemoryBudgetExceededException>(() => Scan(nested, capacity));
         capacity.Dispose();
         Assert.Equal(0, governor.ReservedBytes); // Before disposing the supplied scope.
+
+        void AssertFits(string selector)
+        {
+            Assert.True(Scan(Source(selector), capacity));
+            capacity.Resize(0);
+            capacity.ReleaseUnusedCapacity();
+            Assert.Equal(0, governor.ReservedBytes);
+        }
 
         ShellSource Source(string selector) => ShellSource.FromText(role switch
         {
