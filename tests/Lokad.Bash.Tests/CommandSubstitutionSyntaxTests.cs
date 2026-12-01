@@ -616,12 +616,14 @@ public sealed class CommandSubstitutionSyntaxTests
         Assert.Equal(continuations, legacy.RemovedLineContinuations);
     }
 
-    [Fact]
-    public void LegacyScannerKeepsSpellingAndPayloadAroundBufferedBody()
+    [Theory]
+    [InlineData("`first", "last`", true, 0)]
+    [InlineData("`first\\\n", "last`", false, 1)]
+    [InlineData("`first", "la\\\nst`", false, 1)]
+    public void LegacyScannerKeepsSpellingAndPayloadAroundBufferedBody(string prefix, string suffix, bool shared,
+        int continuations)
     {
-        const string prefix = "`first\\\n";
         const string body = "already read `\n";
-        const string suffix = "last`";
         var source = ShellSource.FromText(prefix + body + suffix);
         var context = new ShellScanContext { ScriptInput = source };
         context.BeginHereDocumentReadAhead().Add(0, prefix.Length, prefix.Length + body.Length, 1, memory: null);
@@ -631,7 +633,28 @@ public sealed class CommandSubstitutionSyntaxTests
         Assert.Equal(source.Length - 1, end);
         Assert.Equal(prefix + suffix, legacy.Spelling.ToUtf8String());
         Assert.Equal("firstlast", legacy.Source.ToUtf8String());
-        Assert.Equal(1, legacy.RemovedLineContinuations);
+        Assert.Equal(continuations, legacy.RemovedLineContinuations);
+        Assert.Equal(shared, legacy.Spelling.TryGetViewOffset(legacy.Source, out var offset));
+        if (shared)
+            Assert.Equal(1, offset);
+    }
+
+    [Fact]
+    public void LegacyScannerSharesProjectedSpellingWhenBodyCoversOpener()
+    {
+        const string hidden = "`buffered\n";
+        const string visible = "tail`";
+        var source = ShellSource.FromText(hidden + visible);
+        var context = new ShellScanContext { ScriptInput = source };
+        context.BeginHereDocumentReadAhead().Add(0, 0, hidden.Length, 1, memory: null);
+        Assert.Equal(ShellScanStatus.Complete, CommandSubstitutionScanner.ScanParsed(
+            context, source, 0, doubleQuoted: false, out var end, out var syntax, out _));
+        var legacy = Assert.IsType<CommandSubstitutionSyntax.Legacy>(syntax);
+        Assert.Equal(source.Length - 1, end);
+        Assert.Equal(visible, legacy.Spelling.ToUtf8String());
+        Assert.Equal("tail", legacy.Source.ToUtf8String());
+        Assert.True(legacy.Spelling.TryGetViewOffset(legacy.Source, out var offset));
+        Assert.Equal(0, offset);
     }
 
     [Fact]

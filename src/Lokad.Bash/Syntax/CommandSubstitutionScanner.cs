@@ -247,9 +247,11 @@ internal static class CommandSubstitutionScanner
             ByteMemoryBuilder? builder = null;
             var input = source.AsSpan();
             var readAhead = context.HereDocumentReadAhead;
-            var position = substitutionStart + 1;
+            var payloadStart = substitutionStart + 1;
+            var position = payloadStart;
             var runStart = position;
-            var body = FindNextBody();
+            var body = FindNextBody(substitutionStart);
+            var openingWidth = substitutionStart < body.Start.Value ? 1 : 0;
             var removedLineContinuations = 0;
             var decodedQuoteMode = LegacyQuoteMode.NoEscapedQuote;
             while (position < input.Length)
@@ -258,10 +260,10 @@ internal static class CommandSubstitutionScanner
                 {
                     if (position < body.End.Value)
                     {
-                        AppendRun();
+                        builder?.Append(input[runStart..position]);
                         runStart = position = body.End.Value;
                     }
-                    body = FindNextBody();
+                    body = FindNextBody(position);
                     continue;
                 }
 
@@ -280,10 +282,11 @@ internal static class CommandSubstitutionScanner
 
                 if (current == (byte)'`')
                 {
-                    var run = source.Slice(runStart, position - runStart);
-                    var payload = builder == null ? run : ShellSource.FromBytes(builder.Append(run.AsSpan()).ToMemory());
+                    var payload = builder == null ? default : ShellSource.FromBytes(builder.Append(input[runStart..position]).ToMemory());
                     var spelling = source.Slice(substitutionStart, position - substitutionStart + 1);
                     spelling = readAhead?.CopyWithoutBodies(spelling, context) ?? spelling;
+                    if (builder == null)
+                        payload = spelling.Slice(openingWidth, spelling.Length - openingWidth - 1);
                     legacyPayload = new CommandSubstitutionSyntax.Legacy(payload, spelling, context.LegacyOrigin)
                     {
                         HasAuthoredHereDocumentSpelling = context.LegacyOrigin == LegacySubstitutionOrigin.HereDocument
@@ -303,11 +306,22 @@ internal static class CommandSubstitutionScanner
                         decodedQuoteMode = quoteMode;
                     if (IsLegacyEscape(next) || next == (byte)'"' && quoteMode == LegacyQuoteMode.DoubleQuoted)
                     {
-                        var decoded = AppendRun();
+                        if (builder == null && readAhead != null && runStart != payloadStart)
+                        {
+                            // Recover visible bytes before the first escape only when decoding needs a separate payload.
+                            builder = context.CreateByteBuilder(0);
+                            readAhead.AppendWithoutBodies(builder, source.Slice(payloadStart, position - payloadStart));
+                        }
+                        else
+                        {
+                            builder ??= context.CreateByteBuilder(0);
+                            if (position != runStart)
+                                builder.Append(input[runStart..position]);
+                        }
                         if (next == (byte)'\n')
                             removedLineContinuations++;
                         else
-                            decoded.Append(next);
+                            builder.Append(next);
                         position += 2;
                         runStart = position;
                         continue;
@@ -319,15 +333,7 @@ internal static class CommandSubstitutionScanner
 
             return ShellScanStatus.Incomplete;
 
-            Range FindNextBody() => readAhead?.FindNextBody(source, position) ?? (source.Length..source.Length);
-
-            ByteMemoryBuilder AppendRun()
-            {
-                var decoded = builder ??= context.CreateByteBuilder(0);
-                if (position != runStart)
-                    decoded.Append(source.AsSpan(runStart, position - runStart));
-                return decoded;
-            }
+            Range FindNextBody(int at) => readAhead?.FindNextBody(source, at) ?? (source.Length..source.Length);
         }
     }
 }
