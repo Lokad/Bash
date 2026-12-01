@@ -1222,18 +1222,35 @@ internal static class FunctionDefinitionFormatter
 
         var memory = resultMemory ?? context.GetWorkspace(ref workspace);
         using var buffer = ShellScanContext.CreateByteBuilder(0, memory);
-        var written = 0;
-        do
+        AppendBufferedCaptures(source, context, readAhead, buffer, index, cached);
+        return ShellSource.FromBytes(buffer.ToCompactMemory(memory));
+    }
+
+    /// <summary>Appends visible source and buffered captures to an existing spelling.</summary>
+    internal static void AppendReadAheadCaptures(ShellSource source, ShellScanContext context, ByteMemoryBuilder output)
+    {
+        if (context.HereDocumentReadAhead is not { } readAhead)
         {
-            readAhead.AppendWithoutBodies(buffer, source.Slice(written, index - written));
-            if (!TryAppendSubstitutionSource(cached.Substitution, buffer, context.SyntaxMemory?.Budget, CancellationToken.None))
+            output.Append(source.AsSpan());
+            return;
+        }
+        var index = FindNextCapture(source, context, 0, readAheadOnly: true, CancellationToken.None, out var cached);
+        AppendBufferedCaptures(source, context, readAhead, output, index, cached);
+    }
+
+    private static void AppendBufferedCaptures(ShellSource source, ShellScanContext context,
+        HereDocumentReadAhead readAhead, ByteMemoryBuilder output, int index, ShellScanContext.CachedParse cached)
+    {
+        var written = 0;
+        while (index >= 0)
+        {
+            readAhead.AppendWithoutBodies(output, source.Slice(written, index - written));
+            if (!TryAppendSubstitutionSource(cached.Substitution, output, context.SyntaxMemory?.Budget, CancellationToken.None))
                 throw new ByteMemoryBuilder.LimitExceededException();
             written = index + cached.Length;
             index = FindNextCapture(source, context, written, readAheadOnly: true, CancellationToken.None, out cached);
         }
-        while (index >= 0);
-        readAhead.AppendWithoutBodies(buffer, source.Slice(written));
-        return ShellSource.FromBytes(buffer.ToCompactMemory(memory));
+        readAhead.AppendWithoutBodies(output, source.Slice(written));
     }
 
     internal static int FindNextCapture(ShellSource source, ShellScanContext context, int start, bool readAheadOnly,

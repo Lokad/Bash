@@ -924,8 +924,7 @@ internal sealed class ConditionalParser : IDisposable
         void AppendRange(int beginning, int finish)
         {
             if (beginning < finish)
-                output.Append(FunctionDefinitionFormatter.RenderReadAheadCaptures(
-                    _source.Slice(beginning, finish - beginning), _context).AsSpan());
+                FunctionDefinitionFormatter.AppendReadAheadCaptures(_source.Slice(beginning, finish - beginning), _context, output);
         }
 
         bool AppendEdit(SpellingEdit edit)

@@ -18,6 +18,53 @@ public sealed class SourceMemoryLifetimeTests
     private const string SelectorCapture = "$(read -r item <<I\n1\nI\nprintf '%s' \"$item\")";
 
     [Theory]
+    [InlineData(6)]
+    [InlineData(4096)]
+    public void BufferedConditionalRangesWriteToTheirFinalBacking(int width)
+    {
+        Assert.Equal(Read(bodyInOperand: false), Read(bodyInOperand: true));
+
+        long Read(bool bodyInOperand)
+        {
+            const string body = "body\n";
+            var word = new string('p', width);
+            var head = "[[ -n  " + word[..(width / 2)] + "\\\n";
+            var tail = word[(width / 2)..] + " ]]";
+            var text = bodyInOperand ? head + body + tail : head + tail + "\n" + body;
+            var source = ShellSource.FromText(text);
+            var bodyStart = text.IndexOf(body, StringComparison.Ordinal);
+            var governor = new MemoryGovernor(512 * 1024);
+            using var owner = governor.CreateScope();
+            using var syntax = new MemoryCapacity(owner, 0);
+            var scan = new ShellScanContext { SyntaxMemory = syntax, ScriptInput = source };
+            scan.BeginHereDocumentReadAhead().Add(0, bodyStart, bodyStart + body.Length, 1, syntax);
+            var admitted = syntax.Bytes;
+            var reader = new Tokenizer(source, 0, scan);
+
+            Assert.True(ConditionalParser.TryReadCommand(source, 0..2, reader, out var value, out var end, out _, out var error));
+            Assert.Null(error);
+            Assert.Equal(text.IndexOf("]]", StringComparison.Ordinal) + 2, end);
+            var command = Assert.IsType<ConditionalCommand>(value);
+            Assert.Equal("-n  " + word, command.Expression.ToUtf8String());
+            Assert.Equal("-n " + word, command.Spelling.Source.ToUtf8String());
+            var unary = Assert.IsType<ConditionalExpression.Unary>(command.Condition);
+            var operand = Assert.IsType<SourceWordPart>(Assert.Single(unary.Operand.Parts));
+            Assert.Equal(word, operand.Source.ToUtf8String());
+            var published = SpellingBackingBytes(command.Expression) + SpellingBackingBytes(command.Spelling.Source)
+                + SpellingBackingBytes(operand.Source);
+            syntax.ReleaseUnusedCapacity();
+            Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+            return syntax.Bytes - admitted - published;
+        }
+    }
+
+    private static long SpellingBackingBytes(ShellSource source)
+    {
+        Assert.True(MemoryMarshal.TryGetArray(source.Bytes, out var array));
+        return MemoryCapacity.ArrayBackingBytes<byte>(Assert.IsType<byte[]>(array.Array).Length);
+    }
+
+    [Theory]
     [InlineData("", "$'tail'", "item:-prefix\n'tail'", false)]
     [InlineData("$'tail'", "text", "item:-'tail'prefix\ntext", false)]
     [InlineData("", "text", "item:-prefix\ntext", false)]
@@ -280,7 +327,7 @@ public sealed class SourceMemoryLifetimeTests
                 var display = command.Spelling;
                 Assert.Equal("-n " + operand, display.Source.ToUtf8String());
                 if (!source.TryGetViewOffset(display.Source, out _))
-                    displayBytes += Backing(display.Source);
+                    displayBytes += SpellingBackingBytes(display.Source);
                 displayBytes += CaptureBytes(display.Captures, offset: 3);
                 word = Assert.IsType<ConditionalExpression.Unary>(command.Condition).Operand;
             }
@@ -291,7 +338,8 @@ public sealed class SourceMemoryLifetimeTests
             }
             var part = Assert.IsType<SourceWordPart>(Assert.Single(word.Parts));
             Assert.Equal(operand, part.GetUtf8Text());
-            var result = syntax.Bytes - before - Backing(part.Source) - CaptureBytes(part.SpellingCaptures, offset: 0) - displayBytes;
+            var result = syntax.Bytes - before - SpellingBackingBytes(part.Source)
+                - CaptureBytes(part.SpellingCaptures, offset: 0) - displayBytes;
             syntax.ReleaseUnusedCapacity();
             Assert.Equal(syntax.Bytes, governor.ReservedBytes);
             syntax.Dispose();
@@ -317,12 +365,6 @@ public sealed class SourceMemoryLifetimeTests
                 }
                 return 32 + MemoryCapacity.ArrayBackingBytes<SpellingCapture>(list.Capacity);
             }
-        }
-
-        static long Backing(ShellSource source)
-        {
-            Assert.True(MemoryMarshal.TryGetArray(source.Bytes, out var array));
-            return MemoryCapacity.ArrayBackingBytes<byte>(Assert.IsType<byte[]>(array.Array).Length);
         }
     }
 
@@ -387,7 +429,7 @@ public sealed class SourceMemoryLifetimeTests
             var command = Assert.IsType<ConditionalCommand>(value);
             var display = command.Spelling.Source;
             Assert.Equal(borrowed, source.TryGetViewOffset(display, out _));
-            var retainedBacking = borrowed ? 0 : Backing(display);
+            var retainedBacking = borrowed ? 0 : SpellingBackingBytes(display);
             var term = command.Condition;
             while (term is ConditionalExpression.Logical logical)
             {
@@ -403,13 +445,7 @@ public sealed class SourceMemoryLifetimeTests
         static long UnaryBacking(ConditionalExpression expression)
         {
             var term = Assert.IsType<ConditionalExpression.Unary>(expression);
-            return Backing(Assert.IsType<SourceWordPart>(Assert.Single(term.Operand.Parts)).Source);
-        }
-
-        static long Backing(ShellSource source)
-        {
-            Assert.True(MemoryMarshal.TryGetArray(source.Bytes, out var array));
-            return MemoryCapacity.ArrayBackingBytes<byte>(Assert.IsType<byte[]>(array.Array).Length);
+            return SpellingBackingBytes(Assert.IsType<SourceWordPart>(Assert.Single(term.Operand.Parts)).Source);
         }
     }
 

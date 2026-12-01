@@ -117,9 +117,11 @@ internal sealed class HereDocumentReadAhead(ShellSource source)
         if (length == 0)
             return ShellSource.Empty;
 
-        using var buffer = ShellScanContext.CreateByteBuilder(length, resultMemory ?? context.GetWorkspace(ref workspace));
+        using var buffer = resultMemory == null
+            ? ByteMemoryBuilder.CreateForPublication(length, context.GetWorkspace(ref workspace))
+            : new ByteMemoryBuilder(length, resultMemory);
         AppendWithoutBodies(buffer, offset, end, first);
-        return ShellSource.FromBytes(buffer.ToMemory());
+        return ShellSource.FromBytes(buffer.DetachSnapshot());
     }
 
     internal void AppendWithoutBodies(ByteMemoryBuilder buffer, ShellSource view)
