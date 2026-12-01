@@ -1,5 +1,5 @@
 using System;
-using System.Diagnostics;
+using System.Buffers;
 using System.Threading;
 using Lokad.Bash.Commands;
 using Lokad.Bash.Evaluation;
@@ -13,6 +13,8 @@ namespace Lokad.Bash.Helpers;
 public sealed class GlobMask(ReadOnlyMemory<byte> mask)
 {
     internal static readonly GlobMask AllActive = new(ReadOnlyMemory<byte>.Empty);
+    private static readonly SearchValues<byte> EscapeBytes = SearchValues.Create("\\"u8);
+    private static readonly SearchValues<byte> SyntaxBytes = SearchValues.Create("\\*?["u8);
 
     /// <summary> Byte value meaning glob metacharacters are active at this position. </summary>
     public const byte Active = 1;
@@ -31,16 +33,47 @@ public sealed class GlobMask(ReadOnlyMemory<byte> mask)
     internal bool TryUnescape(ShellValue value, EvaluationMemory memory, MemoryCapacity owner, CancellationToken cancellationToken,
         out ShellValue unescaped, out GlobMask unescapedMask)
     {
+        var firstEscape = AsSpan().IndexOfActiveByte(value.Bytes.Span, EscapeBytes, 0, cancellationToken);
+        return TryUnescapeAt(value, firstEscape, memory, owner, cancellationToken, out unescaped, out unescapedMask);
+    }
+
+    /// <summary>Reuses the syntax-free prefix for escape decoding and wildcard classification.</summary>
+    internal bool TryUnescapeAndClassify(ShellValue value, EvaluationMemory memory, CancellationToken cancellationToken,
+        out ShellValue unescaped, out GlobMask unescapedMask, out bool literal)
+    {
+        var bytes = value.Bytes.Span;
+        var activity = AsSpan();
+        var firstSyntax = activity.IndexOfActiveByte(bytes, SyntaxBytes, 0, cancellationToken);
+        if (firstSyntax < 0)
+        {
+            unescaped = value;
+            unescapedMask = this;
+            literal = true;
+            return true;
+        }
+
+        var wildcardBeforeEscape = bytes[firstSyntax] != (byte)'\\';
+        var firstEscape = wildcardBeforeEscape
+            ? activity.IndexOfActiveByte(bytes, EscapeBytes, firstSyntax + 1, cancellationToken) : firstSyntax;
+        var complete = TryUnescapeAt(value, firstEscape, memory, memory.Workspace, cancellationToken,
+            out unescaped, out unescapedMask);
+        // Decoding preserves both bytes and activity before the first escape.
+        literal = !wildcardBeforeEscape && unescapedMask.AsSpan().IsLiteral(unescaped.Bytes.Span, firstEscape, cancellationToken);
+        return complete;
+    }
+
+    private bool TryUnescapeAt(ShellValue value, int firstEscape, EvaluationMemory memory, MemoryCapacity owner,
+        CancellationToken cancellationToken, out ShellValue unescaped, out GlobMask unescapedMask)
+    {
         unescaped = value;
         unescapedMask = this;
-        var bytes = value.Bytes.Span;
-        var activityMask = AsSpan();
-        var firstEscape = activityMask.IndexOfActiveByte(bytes, "\\"u8, cancellationToken);
         if (firstEscape < 0)
             return true;
+        var bytes = value.Bytes.Span;
         if (firstEscape == bytes.Length - 1)
             return false;
 
+        var activityMask = AsSpan();
         memory.Charge(owner, checked(4L * (2L * bytes.Length)));
         var content = new byte[bytes.Length];
         var activity = new byte[bytes.Length];
@@ -88,26 +121,26 @@ public sealed class GlobMask(ReadOnlyMemory<byte> mask)
 /// </summary>
 public readonly ref struct GlobMaskSpan(ReadOnlySpan<byte> mask)
 {
+    private static readonly SearchValues<byte> WildcardBytes = SearchValues.Create("*?["u8);
     private readonly ReadOnlySpan<byte> _mask = mask;
 
     public byte this[int index] => _mask.IsEmpty ? GlobMask.Active : _mask[index];
 
     internal bool IsLiteral(ReadOnlySpan<byte> pattern, CancellationToken cancellationToken) =>
-        IndexOfActiveByte(pattern, "*?["u8, cancellationToken) < 0;
+        IsLiteral(pattern, 0, cancellationToken);
 
-    internal int IndexOfActiveByte(ReadOnlySpan<byte> bytes, ReadOnlySpan<byte> candidates,
+    internal bool IsLiteral(ReadOnlySpan<byte> pattern, int start, CancellationToken cancellationToken) =>
+        IndexOfActiveByte(pattern, WildcardBytes, start, cancellationToken) < 0;
+
+    internal int IndexOfActiveByte(ReadOnlySpan<byte> bytes, SearchValues<byte> candidates, int start,
         CancellationToken cancellationToken)
     {
         const int ScanBytes = 4096;
-        Debug.Assert(candidates.Length is >= 1 and <= 3);
-        var first = candidates[0];
-        var second = candidates.Length > 1 ? candidates[1] : first;
-        var third = candidates.Length > 2 ? candidates[2] : second;
-        for (var offset = 0; offset < bytes.Length;)
+        for (var offset = start; offset < bytes.Length;)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var length = Math.Min(ScanBytes, bytes.Length - offset);
-            var hit = bytes.Slice(offset, length).IndexOfAny(first, second, third);
+            var hit = bytes.Slice(offset, length).IndexOfAny(candidates);
             var end = offset + length;
             if (hit >= 0)
             {
@@ -118,8 +151,7 @@ public readonly ref struct GlobMaskSpan(ReadOnlySpan<byte> mask)
                 // A dense quoted chunk uses one scan after its first hit.
                 for (index++; index < end; index++)
                 {
-                    var value = bytes[index];
-                    if ((value == first || value == second || value == third) && _mask[index] == GlobMask.Active)
+                    if (_mask[index] == GlobMask.Active && candidates.Contains(bytes[index]))
                         return index;
                 }
             }

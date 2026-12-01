@@ -32,8 +32,8 @@ internal sealed class ShellPattern
     /// <summary>Prepares a shell-word pattern, returning null if it cannot match any subject.</summary>
     public static ShellPattern? FromWords(
         IReadOnlyList<ExpandedWord> words, EvaluationMemory memory, CancellationToken cancellationToken)
-        => TryPrepareWords(words, memory, cancellationToken, out var value, out var mask)
-            ? FromUnescaped(value, mask, memory, cancellationToken) : null;
+        => TryPrepareWords(words, memory, cancellationToken, out var value, out var mask, out var literal)
+            ? Retain(value, mask, literal, ignoreAsciiCase: false, memory, cancellationToken) : null;
 
     /// <summary>Retains an already unescaped value and its quoting metadata for this command's matching.</summary>
     public static ShellPattern FromUnescaped(ShellValue value, GlobMask? mask, EvaluationMemory memory, CancellationToken cancellationToken)
@@ -44,6 +44,13 @@ internal sealed class ShellPattern
     {
         cancellationToken.ThrowIfCancellationRequested();
         var literal = mask == null || mask.AsSpan().IsLiteral(value.Bytes.Span, cancellationToken);
+        return Retain(value, mask, literal, ignoreAsciiCase, memory, cancellationToken);
+    }
+
+    private static ShellPattern Retain(ShellValue value, GlobMask? mask, bool literal, bool ignoreAsciiCase,
+        EvaluationMemory memory, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         if (literal && ignoreAsciiCase)
             value = FoldAscii(value, memory.Workspace, cancellationToken);
         memory.Charge(256);
@@ -66,13 +73,13 @@ internal sealed class ShellPattern
     public static bool MatchesWords(IReadOnlyList<ExpandedWord> words, ReadOnlySpan<byte> text,
         EvaluationMemory memory, CancellationToken cancellationToken, bool ignoreAsciiCase, ref bool? subjectHasMalformedUtf8)
     {
-        if (!TryPrepareWords(words, memory, cancellationToken, out var value, out var activity))
+        if (!TryPrepareWords(words, memory, cancellationToken, out var value, out var activity, out var literal))
             return false;
         var bytes = value.Bytes.Span;
-        var mask = activity == null ? default : activity.AsSpan();
-        if (activity == null || mask.IsLiteral(bytes, cancellationToken))
+        if (literal)
             return ignoreAsciiCase ? AsciiByte.EqualsIgnoringAsciiCase(bytes, text, cancellationToken) : text.SequenceEqual(bytes);
 
+        var mask = activity == null ? default : activity.AsSpan();
         var byteCharacters = !System.Text.Unicode.Utf8.IsValid(bytes);
         if (!byteCharacters)
         {
@@ -84,14 +91,17 @@ internal sealed class ShellPattern
     }
 
     private static bool TryPrepareWords(IReadOnlyList<ExpandedWord> words, EvaluationMemory memory,
-        CancellationToken cancellationToken, out ShellValue value, out GlobMask? mask)
+        CancellationToken cancellationToken, out ShellValue value, out GlobMask? mask, out bool literal)
     {
         (value, mask) = ExpandedWord.JoinPatternWithSpaces(words, memory);
         cancellationToken.ThrowIfCancellationRequested();
         if (mask == null)
+        {
+            literal = true;
             return true;
+        }
 
-        var complete = mask.TryUnescape(value, memory, cancellationToken, out value, out var unescapedMask);
+        var complete = mask.TryUnescapeAndClassify(value, memory, cancellationToken, out value, out var unescapedMask, out literal);
         mask = unescapedMask;
         if (complete)
             return true;

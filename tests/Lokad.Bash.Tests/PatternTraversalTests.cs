@@ -180,6 +180,46 @@ public sealed class PatternTraversalTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData("?\\*", "a*", "ab", false)]
+    [InlineData("?\\*", "a*", "ab", true)]
+    [InlineData("\\**", "*tail", "atail", false)]
+    [InlineData("\\**", "*tail", "atail", true)]
+    [InlineData("\\?", "?", "a", false)]
+    [InlineData("\\?", "?", "a", true)]
+    [InlineData("x\\", "x\\", "x", false)]
+    [InlineData("x\\", "x\\", "x", true)]
+    public void QuotedPatternPrefixPreservesActiveSyntaxAfterIt(
+        string suffix, string match, string miss, bool prepare)
+    {
+        var prefix = new string('x', 4096) + "*";
+        ExpandedWord[] words = [new([
+            new(ShellValue.FromText(prefix), isGlobQuoted: true),
+            new(ShellValue.FromText(suffix), isGlobQuoted: false)])];
+        var matched = ShellValue.FromText(prefix + match).Bytes;
+        var missed = ShellValue.FromText(prefix + miss).Bytes;
+        var governor = new MemoryGovernor(512 * 1024);
+        var memory = new EvaluationMemory(governor);
+        try
+        {
+            if (prepare)
+            {
+                var pattern = ShellPattern.FromWords(words, memory, CancellationToken.None);
+                Assert.NotNull(pattern);
+                Assert.True(pattern.TryMatchPrefix(matched.Span, shortest: false, CancellationToken.None, out var length));
+                Assert.Equal(matched.Length, length);
+                Assert.False(pattern.TryMatchPrefix(missed.Span, shortest: false, CancellationToken.None, out _));
+            }
+            else
+            {
+                Assert.True(ShellPattern.MatchesWords(words, matched.Span, memory, CancellationToken.None));
+                Assert.False(ShellPattern.MatchesWords(words, missed.Span, memory, CancellationToken.None));
+            }
+        }
+        finally { memory.Finish(retainVariables: false); }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Fact]
     public void PatternJoinMarksSeparatorsActiveAroundAnEmptyField()
     {
