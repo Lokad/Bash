@@ -1426,7 +1426,20 @@ public static class Parser
             return body;
 
         const string message = "Expected compound command as function body.";
-        if (!tokenizer.TryRecordUnexpectedDescriptorPrefix(message, opening))
+        if (tokenizer.TryRecordUnexpectedDescriptorPrefix(message, opening))
+            return null;
+
+        if (tokenizer.TryReadFunctionBodyArrayOpener(opening, out var assignment, out var initializer))
+        {
+            var items = ReadCompoundArrayValues(tokenizer, initializer.Source.Start.Value, declaration: false);
+            if (tokenizer.Error != null || tokenizer.QuotedEndOfInputFailure != null)
+                return null;
+
+            var suffix = tokenizer.IsAtWordBoundary() ? null : tokenizer.NextTokenCore().Word;
+            tokenizer.RecordUnexpectedFunctionBodyArray(
+                message, new AssignmentWord(assignment.Target, items, assignment.Operator), suffix);
+        }
+        else
             tokenizer.RecordUnexpectedToken(message, opening, tokenizer.Position);
         return null;
     }

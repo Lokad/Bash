@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Threading;
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
@@ -606,6 +607,63 @@ internal sealed class Tokenizer
         {
             UnexpectedToken = GetUnexpectedSyntax(token)
         });
+    }
+
+    /// <summary>Completes a compound assignment token at the rejected start of a function body.</summary>
+    internal bool TryReadFunctionBodyArrayOpener(Token token, out AssignmentWord assignment, out Token opener)
+    {
+        assignment = default;
+        opener = default;
+        if (Error != null || QuotedEndOfInputFailure != null || token.Word is not { } word)
+            return false;
+
+        if (TryReadArrayAssignment(new WordToken(token, word), groupSubscript: true, out assignment))
+        {
+            token = token with { Source = token.Source.Start..Position };
+            if (!HasAdjacentOpener(token))
+                return false;
+        }
+        else if (Error != null || !HasAdjacentOpener(token)
+            || !AssignmentWord.TrySplitScalar(word, _scanContext.SyntaxMemory, out assignment))
+            return false;
+
+        if (assignment.Value.Parts.Count != 0 || Error != null)
+            return false;
+
+        NextTokenCore();
+        opener = Consume(ReadToken(forHeader: false, ArrayTokenRole.Opener, out _));
+        return opener.Kind == TokenKind.OpenParen;
+
+        bool HasAdjacentOpener(Token prefix)
+        {
+            var next = ShellSourceCursor.SkipLineContinuations(_input.AsSpan(), prefix.Source.End.Value);
+            return next < _input.Length && _input[next] == (byte)'(';
+        }
+    }
+
+    internal void RecordUnexpectedFunctionBodyArray(string message, AssignmentWord assignment, Word? suffix)
+    {
+        if (Error != null || QuotedEndOfInputFailure != null)
+            return;
+        var failure = new ParserFailure(new SyntaxError(message, Position), ParserFailureKind.Grammar);
+        if (TrackUnexpectedTokens)
+        {
+            using var spelling = _scanContext.CreateByteBuilder(0);
+            var budget = _scanContext.SyntaxMemory?.Budget;
+            if (!FunctionDefinitionFormatter.TryAppendAssignmentDiagnostic(assignment, spelling, budget)
+                || suffix != null && !FunctionDefinitionFormatter.TryAppendWordDisplay(suffix, spelling, budget, CancellationToken.None))
+                throw new ByteMemoryBuilder.LimitExceededException();
+            var token = ShellSource.FromBytes(spelling.ToMemory());
+            if (token.AsSpan().IndexOfAnyExceptInRange((byte)0x20, (byte)0x7e) >= 0)
+            {
+                using var quoted = _scanContext.CreateByteBuilder(0);
+                if (!ShellArgumentEscaping.TryAppendArithmeticDiagnosticToken(quoted, token.AsSpan()))
+                    throw new ByteMemoryBuilder.LimitExceededException();
+                token = ShellSource.FromBytes(quoted.ToMemory());
+            }
+            failure = failure with { UnexpectedToken = new UnexpectedSyntax(token, _input.GetPhysicalLine(Position, out _), Position) };
+        }
+        RecordFailure(failure);
     }
 
     private void RecordExpansionFailure(ParserFailure? failure, bool quoted, string missingDelimiter, int start) =>

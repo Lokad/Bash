@@ -131,6 +131,57 @@ public sealed class EvaluationFunctionTestsEndToEnd
     }
 
     [Theory]
+    [InlineData("f() x=(  one\t \"two three\" )", "x=(one \"two three\")")]
+    [InlineData("function f x[1 + 2]+=(one)tail", "x[1 + 2]+=(one)tail")]
+    [InlineData("function f () x=($(printf value >out))", "x=($(printf value > out))")]
+    [InlineData("f() x=''=(one)", "x=''=")]
+    public async Task InvalidFunctionBodyReportsTheCompleteAdjacentArrayToken(string definition, string token)
+    {
+        var script = "printf before >before\n" + definition + "\nprintf wrong";
+        Assert.Throws<SyntaxException>(() => Parser.Parse(script));
+
+        await using var host = new TestHost();
+        var result = await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Empty(host.StandardOutput.Content.ToArray());
+        Assert.Equal($"syntax error near unexpected token `{token}'\n`{definition}'\n", host.StandardError.TextContent);
+        Assert.Equal("before", host.ReadFile("/before"));
+        Assert.False(host.FileExists("/out"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task SourcedRejectedArrayBodyUsesThePhysicalCloserLine()
+    {
+        await using var host = new TestHost();
+        host.AddFile("/input", "f() x=(one # ignored\n\\\ntwo)\n");
+        var result = await host.RunAsync("source ./input\nprintf 'status:%s' \"$?\"", CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("status:2", host.StandardOutput.TextContent);
+        Assert.Equal("./input: line 3: syntax error near unexpected token `x=(one two)'\n./input: line 3: `two)'\n",
+            host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task MalformedArrayBodyUsesTheExistingArrayRecoveryBoundary()
+    {
+        const string definition = "f() x=(one (two))";
+        var script = definition + "\nprintf 'later:%s' \"$?\"";
+        Assert.Throws<SyntaxException>(() => Parser.Parse(script));
+
+        await using var host = new TestHost();
+        var result = await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("later:1", host.StandardOutput.TextContent);
+        Assert.Equal($"syntax error near unexpected token `('\n`{definition}'\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("function f (x=inner; printf '%s' \"$x\"); x=outer; f; printf ':%s' \"$x\"", "inner:outer")]
     [InlineData("function f (x=inner; printf '%s' \"$x\") >out; x=outer; [ -e out ] && printf unwanted; f; printf '%s:' \"$x\"; cat out", "outer:inner")]
     [InlineData("printf '<%s>' \"$(function f (printf yes); f)\"", "<yes>")]
