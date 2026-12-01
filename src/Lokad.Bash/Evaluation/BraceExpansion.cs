@@ -83,25 +83,19 @@ internal static class BraceExpansion
             if (cursor.TryConsumeQuoteOrEscape())
                 continue;
             var start = cursor.Position;
-            var legacy = cursor.Current == (byte)'`';
-            if ((legacy || ShellSourceCursor.TryMatchLogicalText(bytes, start, "$(", out _))
-                && cursor.SkipNestedExpansion(BracedParameterRecognition.DoubleQuotedOnly) is ShellNestedExpansionScan.Complete)
+            if (cursor.TrySkipLegacySpelling(out var hasContinuations))
             {
-                if (legacy)
-                    for (var index = start + 1; index < cursor.Position - 1; index++)
-                    {
-                        if (bytes[index] != (byte)'\\')
-                            continue;
-                        if (bytes[index + 1] == (byte)'\n')
-                        {
-                            output.Append(bytes[written..index]);
-                            written = index + 2;
-                        }
-                        index++;
-                    }
+                if (!hasContinuations)
+                    continue;
+                if (!CommandSubstitutionScanner.TryAppendContinuedLegacySpelling(bytes[written..cursor.Position], start - written,
+                    output, cancellationToken))
+                    throw new ByteMemoryBuilder.LimitExceededException();
+                written = cursor.Position;
                 continue;
             }
-            cursor.Advance();
+            if (!ShellSourceCursor.TryMatchLogicalText(bytes, start, "$(", out _)
+                || cursor.SkipNestedExpansion(BracedParameterRecognition.DoubleQuotedOnly) is not ShellNestedExpansionScan.Complete)
+                cursor.Advance();
         }
         if (written == 0)
             return spelling;
@@ -127,8 +121,9 @@ internal static class BraceExpansion
             if (cursor.TryConsumeQuoteOrEscape(recognizeAnsiC: false))
                 continue;
             // The brace reader treats backticks as ordinary bytes inside double quotes.
-            if (cursor.Current == (byte)'$' && ShellSourceCursor.TryMatchLogicalText(bytes, start, "$(", out _)
-                || !cursor.IsQuoted && cursor.Current == (byte)'`')
+            if (!cursor.IsQuoted && cursor.TrySkipLegacySpelling(out _))
+                continue;
+            if (cursor.Current == (byte)'$' && ShellSourceCursor.TryMatchLogicalText(bytes, start, "$(", out _))
             {
                 var result = cursor.SkipNestedExpansion(BracedParameterRecognition.DoubleQuotedOnly);
                 if (context.MissingReachedArithmeticParenthesis)

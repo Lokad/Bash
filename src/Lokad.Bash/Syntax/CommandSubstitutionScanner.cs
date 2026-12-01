@@ -9,27 +9,40 @@ internal static class CommandSubstitutionScanner
 {
     /// <summary>Writes a backtick word as read, with its lexical continuations removed.</summary>
     internal static bool TryAppendLegacyWordSpelling(CommandSubstitutionSyntax.Legacy legacy, IByteMemoryWriter output,
+        CancellationToken cancellationToken) => legacy.RemovedLineContinuations == 0
+        ? output.TryAppend(legacy.Spelling.AsSpan())
+        : TryAppendContinuedLegacySpelling(legacy.Spelling.AsSpan(), opening: 0, output, cancellationToken);
+
+    /// <summary>Writes an unchanged prefix followed by a complete backtick word with known continuations.</summary>
+    internal static bool TryAppendContinuedLegacySpelling(ReadOnlySpan<byte> spelling, int opening, IByteMemoryWriter output,
         CancellationToken cancellationToken)
     {
-        var spelling = legacy.Spelling.AsSpan();
         var start = 0;
-        if (legacy.RemovedLineContinuations > 0)
+        for (var index = opening + 1; index + 1 < spelling.Length; index++)
         {
-            for (var index = 1; index + 1 < spelling.Length; index++)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (spelling[index] != (byte)'\\' || !IsLegacyEscape(spelling[index + 1]))
+                continue;
+            if (spelling[index + 1] == (byte)'\n')
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (spelling[index] != (byte)'\\' || !IsLegacyEscape(spelling[index + 1]))
-                    continue;
-                if (spelling[index + 1] == (byte)'\n')
-                {
-                    if (!output.TryAppend(spelling[start..index]))
-                        return false;
-                    start = index + 2;
-                }
-                index++;
+                if (!output.TryAppend(spelling[start..index]))
+                    return false;
+                start = index + 2;
             }
+            index++;
         }
         return output.TryAppend(spelling[start..]);
+    }
+
+    /// <summary>Locates a backtick word without constructing an executable payload.</summary>
+    internal static bool TryScanLegacySpelling(ShellScanContext context, ShellSource source, int start,
+        bool doubleQuoted, out int end, out bool hasContinuations)
+    {
+        var quoteMode = doubleQuoted ? LegacyQuoteMode.DoubleQuoted : LegacyQuoteMode.Unquoted;
+        var status = ScanLegacyBackticks(context, source, start, quoteMode, decodePayload: false,
+            out end, out var removedLineContinuations, out _);
+        hasContinuations = status == ShellScanStatus.Complete && removedLineContinuations > 0;
+        return status == ShellScanStatus.Complete;
     }
 
     private static bool IsLegacyEscape(byte value) => value is (byte)'$' or (byte)'`' or (byte)'\\' or (byte)'\n';
@@ -179,7 +192,7 @@ internal static class CommandSubstitutionScanner
             return ShellScanStatus.NotFound;
 
         if (text[startIndex] == (byte)'`')
-            return ScanLegacyBackticks(context, text, startIndex, quoteMode, out endIndex, out substitution);
+            return ScanLegacyBackticks(context, text, startIndex, quoteMode, decodePayload: true, out endIndex, out _, out substitution);
         if (!context.TryEnter())
             return ShellScanStatus.Invalid;
 
@@ -233,80 +246,90 @@ internal static class CommandSubstitutionScanner
             context.SubstitutionFailure = enclosingFailure;
             context.Exit();
         }
+    }
 
-        static ShellScanStatus ScanLegacyBackticks(
-            ShellScanContext context,
-            ShellSource source,
-            int substitutionStart,
-            LegacyQuoteMode quoteMode,
-            out int closingIndex,
-            out CommandSubstitutionSyntax? legacyPayload)
+    private static ShellScanStatus ScanLegacyBackticks(
+        ShellScanContext context,
+        ShellSource source,
+        int substitutionStart,
+        LegacyQuoteMode quoteMode,
+        bool decodePayload,
+        out int closingIndex,
+        out int removedLineContinuations,
+        out CommandSubstitutionSyntax? legacyPayload)
+    {
+        legacyPayload = null;
+        closingIndex = substitutionStart;
+        removedLineContinuations = 0;
+        ByteMemoryBuilder? builder = null;
+        var input = source.AsSpan();
+        var readAhead = context.HereDocumentReadAhead;
+        var payloadStart = substitutionStart + 1;
+        var position = payloadStart;
+        var runStart = position;
+        var body = FindNextBody(substitutionStart);
+        var openingWidth = substitutionStart < body.Start.Value ? 1 : 0;
+        var decodedQuoteMode = LegacyQuoteMode.NoEscapedQuote;
+        try
         {
-            legacyPayload = null;
-            closingIndex = substitutionStart;
-            ByteMemoryBuilder? builder = null;
-            var input = source.AsSpan();
-            var readAhead = context.HereDocumentReadAhead;
-            var payloadStart = substitutionStart + 1;
-            var position = payloadStart;
-            var runStart = position;
-            var body = FindNextBody(substitutionStart);
-            var openingWidth = substitutionStart < body.Start.Value ? 1 : 0;
-            var removedLineContinuations = 0;
-            var decodedQuoteMode = LegacyQuoteMode.NoEscapedQuote;
-            try
+            while (position < input.Length)
             {
-                while (position < input.Length)
+                if (position >= body.Start.Value)
                 {
-                    if (position >= body.Start.Value)
-                    {
-                        if (position < body.End.Value)
-                        {
-                            builder?.Append(input[runStart..position]);
-                            runStart = position = body.End.Value;
-                        }
-                        body = FindNextBody(position);
-                        continue;
-                    }
-
-                    var current = input[position];
-                    if (current is not ((byte)'`' or (byte)'\\'))
-                    {
-                        var offset = input[(position + 1)..body.Start.Value].IndexOfAny((byte)'`', (byte)'\\');
-                        if (offset < 0)
-                        {
-                            position = body.Start.Value;
-                            continue;
-                        }
-                        position += offset + 1;
-                        current = input[position];
-                    }
-
-                    if (current == (byte)'`')
+                    if (position < body.End.Value)
                     {
                         builder?.Append(input[runStart..position]);
-                        var spelling = source.Slice(substitutionStart, position - substitutionStart + 1);
-                        spelling = readAhead?.CopyWithoutBodies(spelling, context.SyntaxMemory) ?? spelling;
-                        var payload = builder == null ? spelling.Slice(openingWidth, spelling.Length - openingWidth - 1)
-                            : ShellSource.FromBytes(builder.DetachSnapshot());
-                        legacyPayload = new CommandSubstitutionSyntax.Legacy(payload, spelling, context.LegacyOrigin)
-                        {
-                            HasAuthoredHereDocumentSpelling = context.LegacyOrigin == LegacySubstitutionOrigin.HereDocument
-                                && context.AuthoredHereDocument.TryGetViewOffset(spelling, out _),
-                            RemovedLineContinuations = removedLineContinuations,
-                            QuoteMode = decodedQuoteMode
-                        };
+                        runStart = position = body.End.Value;
+                    }
+                    body = FindNextBody(position);
+                    continue;
+                }
+
+                var current = input[position];
+                if (current is not ((byte)'`' or (byte)'\\'))
+                {
+                    var offset = input[(position + 1)..body.Start.Value].IndexOfAny((byte)'`', (byte)'\\');
+                    if (offset < 0)
+                    {
+                        position = body.Start.Value;
+                        continue;
+                    }
+                    position += offset + 1;
+                    current = input[position];
+                }
+
+                if (current == (byte)'`')
+                {
+                    if (!decodePayload)
+                    {
                         closingIndex = position;
                         return ShellScanStatus.Complete;
                     }
-
-                    if (current == (byte)'\\' && position + 1 < input.Length)
+                    builder?.Append(input[runStart..position]);
+                    var spelling = source.Slice(substitutionStart, position - substitutionStart + 1);
+                    spelling = readAhead?.CopyWithoutBodies(spelling, context.SyntaxMemory) ?? spelling;
+                    var payload = builder == null ? spelling.Slice(openingWidth, spelling.Length - openingWidth - 1)
+                        : ShellSource.FromBytes(builder.DetachSnapshot());
+                    legacyPayload = new CommandSubstitutionSyntax.Legacy(payload, spelling, context.LegacyOrigin)
                     {
-                        // Legacy escapes take the following physical byte, even at a buffered body boundary.
-                        var next = input[position + 1];
-                        if (next == (byte)'"')
-                            decodedQuoteMode = quoteMode;
-                        if (IsLegacyEscape(next) || next == (byte)'"' && quoteMode == LegacyQuoteMode.DoubleQuoted)
+                        HasAuthoredHereDocumentSpelling = context.LegacyOrigin == LegacySubstitutionOrigin.HereDocument
+                            && context.AuthoredHereDocument.TryGetViewOffset(spelling, out _),
+                        RemovedLineContinuations = removedLineContinuations,
+                        QuoteMode = decodedQuoteMode
+                    };
+                    closingIndex = position;
+                    return ShellScanStatus.Complete;
+                }
+
+                if (current == (byte)'\\' && position + 1 < input.Length)
+                {
+                    // Legacy escapes take the following physical byte, even at a buffered body boundary.
+                    var next = input[position + 1];
+                    if (next == (byte)'"')
+                        decodedQuoteMode = quoteMode;
+                    if (IsLegacyEscape(next) || next == (byte)'"' && quoteMode == LegacyQuoteMode.DoubleQuoted)
+                    {
+                        if (decodePayload)
                         {
                             if (builder == null && readAhead != null && runStart != payloadStart)
                             {
@@ -320,27 +343,27 @@ internal static class CommandSubstitutionScanner
                                 if (position != runStart)
                                     builder.Append(input[runStart..position]);
                             }
-                            if (next == (byte)'\n')
-                                removedLineContinuations++;
-                            else
-                                builder.Append(next);
-                            position += 2;
-                            runStart = position;
-                            continue;
                         }
+                        if (next == (byte)'\n')
+                            removedLineContinuations++;
+                        else
+                            builder?.Append(next);
+                        position += 2;
+                        runStart = position;
+                        continue;
                     }
-
-                    position++;
                 }
 
-                return ShellScanStatus.Incomplete;
-            }
-            finally
-            {
-                builder?.Dispose();
+                position++;
             }
 
-            Range FindNextBody(int at) => readAhead?.FindNextBody(source, at) ?? (source.Length..source.Length);
+            return ShellScanStatus.Incomplete;
         }
+        finally
+        {
+            builder?.Dispose();
+        }
+
+        Range FindNextBody(int at) => readAhead?.FindNextBody(source, at) ?? (source.Length..source.Length);
     }
 }

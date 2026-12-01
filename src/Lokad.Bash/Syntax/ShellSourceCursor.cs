@@ -103,6 +103,18 @@ internal sealed class ShellSourceCursor
         return true;
     }
 
+    /// <summary>Consumes a backtick word in a projection that only needs its source boundary.</summary>
+    internal bool TrySkipLegacySpelling(out bool hasContinuations)
+    {
+        hasContinuations = false;
+        if (Current != (byte)'`' || _quote is ShellQuoteKind.Single or ShellQuoteKind.AnsiC
+            || !CommandSubstitutionScanner.TryScanLegacySpelling(_context, _text, Position, IsDoubleQuoted,
+                out var end, out hasContinuations))
+            return false;
+        Position = end + 1;
+        return true;
+    }
+
     /// <summary>Skips consecutive backslash-LF pairs, retaining physical source offsets.</summary>
     public static int SkipLineContinuations(ReadOnlySpan<byte> source, int position)
     {

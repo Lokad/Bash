@@ -564,6 +564,44 @@ public sealed class EvaluationBraceExpansionTests
         Assert.Equal(4096, governor.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData("\\\n", "", false, true)]
+    [InlineData("\\\n", "", true, true)]
+    [InlineData("\\\\\n", "\\\\\n", false, true)]
+    [InlineData("\\$\\\n", "\\$", true, true)]
+    [InlineData("\\\n", "\\\n", false, false)]
+    public void BraceSpellingProjectsBackticksWithoutDecodingTheirPayload(
+        string authored, string expected, bool doubleQuoted, bool closed)
+    {
+        var field = new string('p', 4096);
+        var first = doubleQuoted ? "prefix\"`" : "prefix`";
+        var last = !closed ? "" : doubleQuoted ? "`\"suffix" : "`suffix";
+        var source = ShellSource.FromText(first + field + authored + field + last);
+        var governor = new MemoryGovernor(128 * 1024);
+        using var owner = governor.CreateScope();
+        using var scratch = new MemoryCapacity(owner, 0);
+        using var output = new ByteMemoryBuilder(0, owner);
+
+        var spelling = BraceExpansion.RemoveLegacyContinuations(source, scratch, output, CancellationToken.None);
+        Assert.Equal(first + field + expected + field + last, spelling.ToUtf8String());
+        Assert.Equal(authored == expected, source.TryGetViewOffset(spelling, out _));
+        Assert.Equal(0, scratch.Bytes);
+    }
+
+    [Fact]
+    public void BraceDiagnosticSkipsArithmeticTextInsideAnOpaqueBacktickWord()
+    {
+        var field = new string('p', 4096);
+        var source = ShellSource.FromText("prefix`" + field + "\\$((1 # ignored\n" + field + "`suffix");
+        var governor = new MemoryGovernor(128 * 1024);
+        using var owner = governor.CreateScope();
+        using var scratch = new MemoryCapacity(owner, 0);
+
+        Assert.False(BraceExpansion.TryFindUnclosedParenthesis(source, scratch, CancellationToken.None, out _));
+        Assert.Equal(0, scratch.Bytes);
+        Assert.Equal(0, governor.PeakBytes);
+    }
+
     [Fact]
     public void QuotedChoicesReuseAdjacentCaptureParts()
     {
