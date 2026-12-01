@@ -6508,6 +6508,20 @@
       "stdoutHex": "5b6120625d5b6120625d5b625d",
       "stderrHex": "",
       "fileEffects": []
+    },
+    {
+      "id": "printf-time-fixed-reference-clock",
+      "classification": "supported",
+      "reason": "Checks UTC epoch conversion through the native verifier and the managed default timestamp.",
+      "locale": "C",
+      "script": "printf '%(%F %T %z)T\\n' 0 962409600",
+      "scriptSha256": "ed2d81f5de9a58d42c62c0ccc9b9547a1d4e3eecf99d1e79d52696cf707dd2b9",
+      "stdinHex": "",
+      "files": [],
+      "exitCode": 0,
+      "stdoutHex": "313937302d30312d30312030303a30303a3030202b303030300a323030302d30372d30312030303a30303a3030202b303030300a",
+      "stderrHex": "",
+      "fileEffects": []
     }
   ]
 }

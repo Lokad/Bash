@@ -112,9 +112,11 @@ at their expected byte offsets are preserved. Controls that explicitly
 discard a diagnostic in-script test status and prior effects; separate diagnostic
 tests retain responsibility for the message and active descriptor.
 
-Linux UTF-8 controls use the pinned Linux reference and locale. MSYS exclusions
-retain their reasons. Known managed departures carry separate native and managed
-expectations: a passing departure row does not establish GNU compatibility.
+The native verifier uses each case's locale and launches Bash with `TZ=UTC0`.
+The report records the reference timezone. Linux UTF-8 controls use the pinned
+Linux reference. MSYS exclusions retain their reasons. Known managed departures
+carry separate native and managed expectations. A passing departure row confirms
+the declared profile for the tested input.
 Reference verification collects correctness evidence and no comparative timings.
 Supply a fresh `-OutputPath` when rerunning `Verify-GnuBash.ps1`. The report's
 catalog hash identifies the exact bytes read for the invocation.

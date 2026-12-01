@@ -12,6 +12,7 @@ $catalogPath = Join-Path $repository 'tests/Lokad.Bash.Tests/Conformance/cases.j
 $catalogBytes = [System.IO.File]::ReadAllBytes($catalogPath)
 $catalog = [System.Text.Encoding]::UTF8.GetString($catalogBytes).TrimStart([char]0xfeff) | ConvertFrom-Json
 if ($catalog.schemaVersion -ne 1) { throw 'Unsupported conformance catalog schema.' }
+$referenceTimeZone = 'UTC0'
 $destination = if ([System.IO.Path]::IsPathRooted($OutputPath)) { $OutputPath } else { Join-Path $repository $OutputPath }
 if (Test-Path -LiteralPath $destination) { throw "Evidence output already exists: $destination" }
 
@@ -30,13 +31,14 @@ function Invoke-Reference([string[]]$Arguments, [string]$Locale, [byte[]]$InputB
     if ($WslDistribution) {
         $start.FileName = Join-Path ([System.Environment]::GetFolderPath('System')) 'wsl.exe'
         foreach ($argument in @('--distribution', $WslDistribution, '--exec', '/usr/bin/env', '-i',
-                "LC_ALL=$Locale", "LANG=$Locale", 'PATH=/usr/bin:/bin', $ReferencePath)) {
+                "LC_ALL=$Locale", "LANG=$Locale", "TZ=$referenceTimeZone", 'PATH=/usr/bin:/bin', $ReferencePath)) {
             $start.ArgumentList.Add($argument)
         }
     } else {
         $start.FileName = $ReferencePath
         $start.Environment['LC_ALL'] = $Locale
         $start.Environment['LANG'] = $Locale
+        $start.Environment['TZ'] = $referenceTimeZone
         $start.Environment['PATH'] = if ([System.OperatingSystem]::IsWindows()) {
             'C:\Program Files\Git\usr\bin;C:\Windows\System32'
         } else { '/usr/bin:/bin' }
@@ -225,6 +227,7 @@ $export = [ordered]@{
     referenceId = $referenceId
     referenceVersion = $reference[0].version
     referenceSha256 = $referenceHash
+    referenceTimeZone = $referenceTimeZone
     catalogSha256 = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($catalogBytes)).ToLowerInvariant()
     results = @($results)
 }
