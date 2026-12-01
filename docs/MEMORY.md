@@ -399,11 +399,12 @@ lookup and output paths.
 The operand batch creates the `GLOBIGNORE` filter at its first valid pathname
 match attempt. The filter owns its prepared rule storage and uses one reached
 path's UTF-8 scratch before admitting the candidate to the result list. Long
-spellings reuse an admitted buffer. A literal index admits its backing while the
-original literal list is live. Publication releases the list's backing and unused
-decoded terms. If the optional admission is refused, the list stays available
-for matching. The filter releases its allowance before a terminal diagnostic and
-on normal or exceptional batch exit.
+spellings reuse an admitted buffer. An optional literal index admits its slot
+array before construction. Slots refer to the existing literal list, which
+remains charged through matching. The filter refunds decoded bytes when an
+equivalent indexed term replaces them. If index admission is refused, matching
+continues against the list. The filter releases its allowance before a terminal
+diagnostic and on normal or exceptional batch exit.
 
 Sorting admits and orders the final path array directly. The sorted paths retain
 their allowance until the caller finishes encoding them.

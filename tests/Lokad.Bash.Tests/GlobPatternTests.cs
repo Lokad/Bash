@@ -627,14 +627,14 @@ public sealed class GlobPatternTests
                 Assert.False(ignore.Excludes("elsewhere/missing", CancellationToken.None));
 
             var before = governor.ReservedBytes;
-            using (var held = indexFits ? null : scope.Reserve(governor.LimitBytes - 2 * before))
+            using (var held = indexFits ? null : scope.Reserve(governor.LimitBytes - before))
             {
                 var calls = counted.AdmissionCalls;
                 Assert.False(ignore.Excludes("elsewhere/missing", CancellationToken.None));
                 Assert.True(counted.AdmissionCalls > calls);
                 var after = governor.ReservedBytes - (held?.Bytes ?? 0);
                 if (indexFits)
-                    Assert.True(after > before);
+                    Assert.InRange(after, before + 1, 2 * before);
                 else
                     Assert.Equal(before, after);
                 calls = counted.AdmissionCalls;
@@ -717,7 +717,7 @@ public sealed class GlobPatternTests
 
             void CancelAfterBackingAdmission()
             {
-                if (governor.ReservedBytes > 2 * prepared)
+                if (governor.ReservedBytes > prepared)
                     cancellation.Cancel();
             }
         }

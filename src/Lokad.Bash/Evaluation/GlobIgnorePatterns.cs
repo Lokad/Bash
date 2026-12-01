@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -18,7 +19,7 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
 
     private MemoryCapacity? _owner;
     private List<ReadOnlyMemory<byte>>? _literalPrefix;
-    private Dictionary<ReadOnlyMemory<byte>, byte>? _literalIndex;
+    private uint[]? _literalIndex;
     private int _wideSearchesRemaining = IndexingDisabled;
     private bool _prepared;
     private List<TextGlobMatcher.Utf8PathMatcher>? _patterns;
@@ -76,15 +77,15 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
                 _wideSearchesRemaining = IndexingDisabled;
                 IndexLiteralPrefix(pending, cancellationToken);
             }
-            if (_literalIndex is { } index)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                return index.GetAlternateLookup<LiteralLookup>().ContainsKey(new LiteralLookup(subject, cancellationToken));
-            }
             if (_literalPrefix is not { } prefix)
                 return false;
 
             var literals = CollectionsMarshal.AsSpan(prefix);
+            if (_literalIndex is { } index)
+            {
+                var hash = LiteralHash(subject, cancellationToken);
+                return index[FindLiteralSlot(index, literals, subject, hash, cancellationToken)] != 0;
+            }
             var term = 0;
             while (term < literals.Length && !TextGlobMatcher.MatchesLiteralPath(
                        literals[term].Span, subject, ignoreAsciiCase, cancellationToken))
@@ -166,81 +167,83 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
     {
         cancellationToken.ThrowIfCancellationRequested();
         var owner = _owner ?? throw new InvalidOperationException("The prepared filter has no owner.");
-        var existing = owner.Bytes;
-        if (!owner.TryResize(checked(existing + 128)))
+        // Keep at least one third of the slots vacant, including just above a power of two.
+        var terms = (uint)prefix.Count;
+        var capacity = BitOperations.RoundUpToPowerOf2(terms + (terms + 1) / 2);
+        if (capacity == 0 || capacity > Array.MaxLength
+            || !owner.TryResize(checked(owner.Bytes + MemoryCapacity.ArrayBackingBytes<uint>((int)capacity))))
             return;
 
-        var comparer = ignoreAsciiCase ? new LiteralComparer(true, cancellationToken) : LiteralComparer.Ordinal;
-        var index = new Dictionary<ReadOnlyMemory<byte>, byte>(comparer);
-        if (!owner.TryPrepareDictionaryCapacity(index, bytesPerEntry: 40, minimumCapacity: prefix.Count))
+        var slots = new uint[(int)capacity];
+        var mask = capacity - 1;
+        var literals = CollectionsMarshal.AsSpan(prefix);
+        for (var term = 0; term < literals.Length; term++)
         {
-            owner.Resize(existing);
-            owner.ReleaseUnusedCapacityOnPublication();
-            return;
+            var literal = literals[term];
+            var hash = LiteralHash(literal.Span, cancellationToken);
+            var slot = FindLiteralSlot(slots, literals, literal.Span, hash, cancellationToken);
+            var entry = slots[slot];
+            if (entry == 0)
+            {
+                slots[slot] = (hash & ~mask) | (uint)(term + 1);
+                continue;
+            }
+            // Only decoded terms own bytes. A duplicate borrowed slice refers to the original value.
+            if (!value.Bytes.Span.Overlaps(literal.Span)
+                && MemoryMarshal.TryGetArray(literal, out var backing) && backing.Array is { } decoded)
+            {
+                // Retain an equivalent literal even if cancellation leaves the list as the fallback.
+                literals[term] = literals[LiteralPosition(entry, mask)];
+                owner.Resize(owner.Bytes - GlobMask.DecodedArrayBytes(decoded.Length));
+            }
         }
-        var released = MemoryCapacity.ArrayBackingBytes<ReadOnlyMemory<byte>>(prefix.Capacity);
-        foreach (var literal in prefix)
+        owner.ReleaseUnusedCapacityOnPublication();
+        _literalIndex = slots;
+    }
+
+    // The slot count determines how many low bits a one-based list position needs.
+    // High hash bits screen comparisons. The full comparison resolves collisions. Zero is vacant.
+    private int FindLiteralSlot(ReadOnlySpan<uint> slots, ReadOnlySpan<ReadOnlyMemory<byte>> literals,
+        ReadOnlySpan<byte> subject, uint hash, CancellationToken cancellationToken)
+    {
+        var mask = (uint)(slots.Length - 1);
+        var fingerprint = hash & ~mask;
+        var slot = (int)(hash & mask);
+        while (slots[slot] is var entry && entry != 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            // Only decoded terms own bytes. A duplicate borrowed slice refers to the original value.
-            if (!index.TryAdd(literal, 0) && !value.Bytes.Span.Overlaps(literal.Span)
-                && MemoryMarshal.TryGetArray(literal, out var backing) && backing.Array is { } decoded)
-                released = checked(released + GlobMask.DecodedArrayBytes(decoded.Length));
+            if ((entry & ~mask) == fingerprint && TextGlobMatcher.MatchesLiteralPath(
+                    literals[LiteralPosition(entry, mask)].Span, subject, ignoreAsciiCase, cancellationToken))
+                break;
+            slot = (slot + 1) & (int)mask;
         }
-        prefix.Clear();
-        prefix.Capacity = 0;
-        _literalPrefix = null;
-        owner.Resize(owner.Bytes - released);
-        owner.ReleaseUnusedCapacityOnPublication();
-        _literalIndex = index;
+        return slot;
     }
 
-    private readonly ref struct LiteralLookup(ReadOnlySpan<byte> bytes, CancellationToken cancellationToken)
+    private static int LiteralPosition(uint entry, uint mask) => (int)(entry & mask) - 1;
+
+    private uint LiteralHash(ReadOnlySpan<byte> bytes, CancellationToken cancellationToken)
     {
-        public readonly ReadOnlySpan<byte> Bytes = bytes;
-        public readonly CancellationToken CancellationToken = cancellationToken;
-    }
-
-    private sealed class LiteralComparer(bool ignoreAsciiCase, CancellationToken preparationToken) :
-        IEqualityComparer<ReadOnlyMemory<byte>>, IAlternateEqualityComparer<LiteralLookup, ReadOnlyMemory<byte>>
-    {
-        public static LiteralComparer Ordinal { get; } = new(false, CancellationToken.None);
-
-        public ReadOnlyMemory<byte> Create(LiteralLookup alternate) => alternate.Bytes.ToArray();
-
-        public bool Equals(LiteralLookup alternate, ReadOnlyMemory<byte> value) => ignoreAsciiCase
-            ? AsciiByte.EqualsIgnoringAsciiCase(alternate.Bytes, value.Span, alternate.CancellationToken)
-            : alternate.Bytes.SequenceEqual(value.Span);
-
-        public bool Equals(ReadOnlyMemory<byte> left, ReadOnlyMemory<byte> right) =>
-            Equals(new LiteralLookup(left.Span, preparationToken), right);
-
-        public int GetHashCode(ReadOnlyMemory<byte> value) => GetHashCode(new LiteralLookup(value.Span, preparationToken));
-
-        public int GetHashCode(LiteralLookup lookup)
+        cancellationToken.ThrowIfCancellationRequested();
+        var hash = new HashCode();
+        if (!ignoreAsciiCase)
         {
-            var hash = new HashCode();
-            if (!ignoreAsciiCase)
-            {
-                hash.AddBytes(lookup.Bytes);
-                return hash.ToHashCode();
-            }
-
-            Span<byte> folded = stackalloc byte[256];
-            var remaining = lookup.Bytes;
-            while (!remaining.IsEmpty)
-            {
-                lookup.CancellationToken.ThrowIfCancellationRequested();
-                var block = remaining[..Math.Min(remaining.Length, folded.Length)];
-                Ascii.ToLower(block, folded, out var written);
-                // High bytes remain verbatim. ASCII letters after them still fold.
-                for (var index = written; index < block.Length; index++)
-                    folded[index] = AsciiByte.ToLowerAscii(block[index]);
-                hash.AddBytes(folded[..block.Length]);
-                remaining = remaining[block.Length..];
-            }
-            return hash.ToHashCode();
+            hash.AddBytes(bytes);
+            return (uint)hash.ToHashCode();
         }
+        Span<byte> folded = stackalloc byte[256];
+        while (!bytes.IsEmpty)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var block = bytes[..Math.Min(bytes.Length, folded.Length)];
+            Ascii.ToLower(block, folded, out var written);
+            // High bytes remain verbatim. ASCII letters after them still fold.
+            for (var index = written; index < block.Length; index++)
+                folded[index] = AsciiByte.ToLowerAscii(block[index]);
+            hash.AddBytes(folded[..block.Length]);
+            bytes = bytes[block.Length..];
+        }
+        return (uint)hash.ToHashCode();
     }
 
     /// <summary>Locates list separators in the stored pattern spelling without interpreting the groups.</summary>
