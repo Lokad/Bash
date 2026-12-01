@@ -75,6 +75,7 @@ public sealed class GlobMask(ReadOnlyMemory<byte> mask)
             return false;
 
         var decodeEnd = FindDecodeEnd(bytes, firstEscape, cancellationToken);
+        var decoding = bytes[..decodeEnd];
         var activityMask = AsSpan();
         memory.Charge(owner, checked(4L * (2L * bytes.Length)));
         var content = new byte[bytes.Length];
@@ -84,29 +85,33 @@ public sealed class GlobMask(ReadOnlyMemory<byte> mask)
         var count = firstEscape;
         var escapedQuote = false;
         var terminalEscape = false;
-        for (var index = firstEscape; index < decodeEnd; index++)
+        for (var index = firstEscape; index < decoding.Length; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var current = decoding[index];
             var active = escapedQuote ? Active : activityMask[index];
             escapedQuote = false;
-            if (active == Active && bytes[index] == (byte)'\\')
+            if (current == (byte)'\\' && active == Active)
             {
-                if (index + 1 == bytes.Length)
-                    terminalEscape = true;
-                else if (activityMask[index + 1] != Active || bytes[index + 1] is 1 or 127)
+                var next = index + 1;
+                if (next < decoding.Length)
                 {
-                    // Bash exposes its quoted-byte marker when an unquoted backslash consumes it.
-                    content[count++] = 1;
-                    escapedQuote = true;
-                    continue;
-                }
-                else
-                {
-                    index++;
+                    var following = decoding[next];
+                    if (activityMask[next] != Active || following is 1 or 127)
+                    {
+                        // Bash exposes its quoted-byte marker when an unquoted backslash consumes it.
+                        content[count++] = 1;
+                        escapedQuote = true;
+                        continue;
+                    }
+                    index = next;
+                    current = following;
                     active = 0;
                 }
+                else
+                    terminalEscape = true;
             }
-            content[count] = bytes[index];
+            content[count] = current;
             activity[count++] = active;
         }
         if (decodeEnd < bytes.Length)
