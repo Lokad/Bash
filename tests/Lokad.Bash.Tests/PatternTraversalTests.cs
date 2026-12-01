@@ -220,6 +220,37 @@ public sealed class PatternTraversalTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData((byte)'?', (byte)0)]
+    [InlineData((byte)1, GlobMask.Active)]
+    [InlineData((byte)127, GlobMask.Active)]
+    public void EscapeDecodingKeepsTheLastProtectedByteAndTheLiteralTail(byte protectedByte, byte activity)
+    {
+        var source = new byte[4 + 8192];
+        source.AsSpan().Fill((byte)'x');
+        source[0] = (byte)'\\';
+        source[1] = (byte)'*';
+        source[2] = (byte)'\\';
+        source[3] = protectedByte;
+        var inputActivity = new byte[source.Length];
+        inputActivity.AsSpan().Fill(GlobMask.Active);
+        inputActivity[3] = activity;
+        inputActivity[4] = 0;
+        inputActivity[^1] = 0;
+        var governor = new MemoryGovernor(128 * 1024);
+        var memory = new EvaluationMemory(governor);
+        try
+        {
+            var inputMask = new GlobMask(inputActivity);
+            Assert.True(inputMask.TryUnescape(ShellValue.FromBytes(source), memory, CancellationToken.None,
+                out var value, out var mask));
+            Assert.Equal<byte>([(byte)'*', 1, protectedByte, .. source.AsSpan(4)], value.Bytes.ToArray());
+            Assert.Equal<byte>([0, 0, GlobMask.Active, .. inputActivity.AsSpan(4)], mask.Memory.ToArray());
+        }
+        finally { memory.Finish(retainVariables: false); }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Fact]
     public void PatternJoinMarksSeparatorsActiveAroundAnEmptyField()
     {

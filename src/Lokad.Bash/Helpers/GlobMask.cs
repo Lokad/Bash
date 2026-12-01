@@ -12,6 +12,7 @@ namespace Lokad.Bash.Helpers;
 /// </summary>
 public sealed class GlobMask(ReadOnlyMemory<byte> mask)
 {
+    internal const int SyntaxScanBlockBytes = 4096;
     internal static readonly GlobMask AllActive = new(ReadOnlyMemory<byte>.Empty);
     private static readonly SearchValues<byte> EscapeBytes = SearchValues.Create("\\"u8);
     private static readonly SearchValues<byte> SyntaxBytes = SearchValues.Create("\\*?["u8);
@@ -73,19 +74,17 @@ public sealed class GlobMask(ReadOnlyMemory<byte> mask)
         if (firstEscape == bytes.Length - 1)
             return false;
 
+        var decodeEnd = FindDecodeEnd(bytes, firstEscape, cancellationToken);
         var activityMask = AsSpan();
         memory.Charge(owner, checked(4L * (2L * bytes.Length)));
         var content = new byte[bytes.Length];
         var activity = new byte[bytes.Length];
         bytes[..firstEscape].CopyTo(content);
-        if (mask.IsEmpty)
-            activity.AsSpan(0, firstEscape).Fill(Active);
-        else
-            mask.Span[..firstEscape].CopyTo(activity);
+        CopyActivity(mask.Span, 0, activity.AsSpan(0, firstEscape));
         var count = firstEscape;
         var escapedQuote = false;
         var terminalEscape = false;
-        for (var index = firstEscape; index < bytes.Length; index++)
+        for (var index = firstEscape; index < decodeEnd; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var active = escapedQuote ? Active : activityMask[index];
@@ -110,9 +109,43 @@ public sealed class GlobMask(ReadOnlyMemory<byte> mask)
             content[count] = bytes[index];
             activity[count++] = active;
         }
+        if (decodeEnd < bytes.Length)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var tail = bytes[decodeEnd..];
+            tail.CopyTo(content.AsSpan(count));
+            CopyActivity(mask.Span, decodeEnd, activity.AsSpan(count, tail.Length));
+            count += tail.Length;
+        }
         unescaped = ShellValue.FromBytes(content.AsMemory(0, count));
         unescapedMask = new GlobMask(activity.AsMemory(0, count));
         return !terminalEscape;
+
+        static int FindDecodeEnd(ReadOnlySpan<byte> bytes, int firstEscape, CancellationToken cancellationToken)
+        {
+            for (var end = bytes.Length; end > firstEscape;)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var start = Math.Max(firstEscape, end - SyntaxScanBlockBytes);
+                var slash = bytes[start..end].LastIndexOf((byte)'\\');
+                if (slash >= 0)
+                {
+                    // Even a quoted byte after the last backslash can receive new activity.
+                    var position = start + slash;
+                    return position == bytes.Length - 1 ? bytes.Length : position + 2;
+                }
+                end = start;
+            }
+            return bytes.Length;
+        }
+
+        static void CopyActivity(ReadOnlySpan<byte> source, int start, Span<byte> destination)
+        {
+            if (source.IsEmpty)
+                destination.Fill(Active);
+            else
+                source.Slice(start, destination.Length).CopyTo(destination);
+        }
     }
 }
 
@@ -135,11 +168,10 @@ public readonly ref struct GlobMaskSpan(ReadOnlySpan<byte> mask)
     internal int IndexOfActiveByte(ReadOnlySpan<byte> bytes, SearchValues<byte> candidates, int start,
         CancellationToken cancellationToken)
     {
-        const int ScanBytes = 4096;
         for (var offset = start; offset < bytes.Length;)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var length = Math.Min(ScanBytes, bytes.Length - offset);
+            var length = Math.Min(GlobMask.SyntaxScanBlockBytes, bytes.Length - offset);
             var hit = bytes.Slice(offset, length).IndexOfAny(candidates);
             var end = offset + length;
             if (hit >= 0)
