@@ -71,6 +71,27 @@ public sealed class TextGlobMatcherTests
     }
 
     [Theory]
+    [InlineData("\\")]
+    [InlineData("[")]
+    [InlineData("*?[")]
+    [InlineData("\\*?[")]
+    public void ActiveByteSearchAfterAQuotedHitRecognizesOnlyTheSelectedBytes(string syntax)
+    {
+        var candidates = Encoding.ASCII.GetBytes(syntax);
+        var syntaxBytes = new GlobSyntaxBytes(candidates);
+        Span<byte> pattern = [candidates[0], candidates[0], 0];
+        var mask = new GlobMaskSpan([GlobMask.Active, 0, GlobMask.Active]);
+
+        for (var value = 0; value <= byte.MaxValue; value++)
+        {
+            pattern[2] = (byte)value;
+            var expected = candidates.AsSpan().Contains((byte)value) ? 2 : -1;
+
+            Assert.Equal(expected, mask.IndexOfActiveByte(pattern, syntaxBytes, 1, CancellationToken.None));
+        }
+    }
+
+    [Theory]
     [InlineData("?", "é", true)]
     [InlineData("??", "é", false)]
     [InlineData("??", "😀", true)]

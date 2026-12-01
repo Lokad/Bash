@@ -13,7 +13,7 @@ namespace Lokad.Bash.Helpers;
 /// <remarks>Text overloads retain UTF-16 code-unit matching; byte overloads use UTF-8 or malformed-input byte matching. Callers own pathname policies.</remarks>
 public static class TextGlobMatcher
 {
-    private static readonly SearchValues<byte> OpeningBracket = SearchValues.Create("["u8);
+    private static readonly GlobSyntaxBytes OpeningBracket = new("["u8);
 
     /// <summary>Matches a pattern with every metacharacter active, without allocating a mask.</summary>
     public static bool IsMatch(ReadOnlySpan<char> pattern, ReadOnlySpan<char> text)

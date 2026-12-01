@@ -14,8 +14,8 @@ public sealed class GlobMask(ReadOnlyMemory<byte> mask)
 {
     internal const int SyntaxScanBlockBytes = 4096;
     internal static readonly GlobMask AllActive = new(ReadOnlyMemory<byte>.Empty);
-    private static readonly SearchValues<byte> EscapeBytes = SearchValues.Create("\\"u8);
-    private static readonly SearchValues<byte> SyntaxBytes = SearchValues.Create("\\*?["u8);
+    private static readonly GlobSyntaxBytes EscapeBytes = new("\\"u8);
+    private static readonly GlobSyntaxBytes SyntaxBytes = new("\\*?["u8);
 
     /// <summary> Byte value meaning glob metacharacters are active at this position. </summary>
     public const byte Active = 1;
@@ -159,7 +159,7 @@ public sealed class GlobMask(ReadOnlyMemory<byte> mask)
 /// </summary>
 public readonly ref struct GlobMaskSpan(ReadOnlySpan<byte> mask)
 {
-    private static readonly SearchValues<byte> WildcardBytes = SearchValues.Create("*?["u8);
+    private static readonly GlobSyntaxBytes WildcardBytes = new("*?["u8);
     private readonly ReadOnlySpan<byte> _mask = mask;
 
     public byte this[int index] => _mask.IsEmpty ? GlobMask.Active : _mask[index];
@@ -170,14 +170,14 @@ public readonly ref struct GlobMaskSpan(ReadOnlySpan<byte> mask)
     internal bool IsLiteral(ReadOnlySpan<byte> pattern, int start, CancellationToken cancellationToken) =>
         IndexOfActiveByte(pattern, WildcardBytes, start, cancellationToken) < 0;
 
-    internal int IndexOfActiveByte(ReadOnlySpan<byte> bytes, SearchValues<byte> candidates, int start,
+    internal int IndexOfActiveByte(ReadOnlySpan<byte> bytes, GlobSyntaxBytes candidates, int start,
         CancellationToken cancellationToken)
     {
         for (var offset = start; offset < bytes.Length;)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var length = Math.Min(GlobMask.SyntaxScanBlockBytes, bytes.Length - offset);
-            var hit = bytes.Slice(offset, length).IndexOfAny(candidates);
+            var hit = candidates.IndexOfAny(bytes.Slice(offset, length));
             var end = offset + length;
             if (hit >= 0)
             {
@@ -195,5 +195,34 @@ public readonly ref struct GlobMaskSpan(ReadOnlySpan<byte> mask)
             offset = end;
         }
         return -1;
+    }
+}
+
+/// <summary>Byte sets used by the block search and by its quoted-match fallback.</summary>
+internal readonly struct GlobSyntaxBytes
+{
+    // Every glob syntax byte is in the ASCII range from space through underscore.
+    private const byte FirstByte = (byte)' ';
+    private readonly SearchValues<byte> _search;
+    private readonly ulong _bits;
+
+    internal GlobSyntaxBytes(ReadOnlySpan<byte> values)
+    {
+        _search = SearchValues.Create(values);
+        foreach (var value in values)
+        {
+            var bit = (uint)(value - FirstByte);
+            if (bit >= 64)
+                throw new ArgumentOutOfRangeException(nameof(values));
+            _bits |= 1UL << (int)bit;
+        }
+    }
+
+    internal int IndexOfAny(ReadOnlySpan<byte> bytes) => bytes.IndexOfAny(_search);
+
+    internal bool Contains(byte value)
+    {
+        var bit = (uint)(value - FirstByte);
+        return bit < 64 && (_bits & (1UL << (int)bit)) != 0;
     }
 }
