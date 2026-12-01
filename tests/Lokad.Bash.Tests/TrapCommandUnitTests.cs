@@ -1242,6 +1242,43 @@ public sealed class TrapCommandUnitTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NestedSubshellTrapListingsFollowTheReachedShellWithoutRunningInheritedHandlers(bool prepared)
+    {
+        const string script = """
+            trap 'printf P' EXIT
+            trap 'printf T' TERM
+            (
+                printf '<child-before>\n'
+                trap -p EXIT TERM
+                printf '<grandchild-before>\n'
+                (trap -p EXIT TERM)
+                trap 'printf C' EXIT
+                printf '<grandchild-after>\n'
+                (trap -p EXIT TERM)
+                printf '<child-after>\n'
+                trap -p EXIT TERM
+            )
+            printf '\n<parent>\n'
+            trap -p EXIT TERM
+            """;
+        const string parentListing = "trap -- 'printf P' EXIT\ntrap -- 'printf T' SIGTERM\n";
+        const string childListing = "trap -- 'printf C' EXIT\n";
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("<child-before>\n" + parentListing + "<grandchild-before>\n" + parentListing
+            + "<grandchild-after>\n" + childListing + "<child-after>\n" + childListing + "C\n<parent>\n" + parentListing + "P",
+            host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("\"'\"", "\\'")]
     [InlineData("\"''\"", "''\\'''\\'''")]
     [InlineData("\"a'b\"", "'a'\\''b'")]
