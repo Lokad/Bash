@@ -55,8 +55,8 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
         : this(capacity, prepaidMemory, ownsPrepaidBacking: false) { }
 
     /// <summary>Builds a value whose backing is private until final publication.</summary>
-    internal static ByteMemoryBuilder CreateForPublication(MemoryCapacity? memory) => memory == null
-        ? CreateUnaccounted(0) : new ByteMemoryBuilder(0, memory, ownsPrepaidBacking: true);
+    internal static ByteMemoryBuilder CreateForPublication(int capacity, MemoryCapacity? memory) => memory == null
+        ? CreateUnaccounted(capacity) : new ByteMemoryBuilder(capacity, memory, ownsPrepaidBacking: true);
 
     private ByteMemoryBuilder(int capacity, MemoryCapacity prepaidMemory, bool ownsPrepaidBacking)
     {

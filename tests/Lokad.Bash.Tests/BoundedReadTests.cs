@@ -13,7 +13,7 @@ public sealed class BoundedReadTests
         var governor = new MemoryGovernor(256);
         using var owner = governor.CreateScope();
         using var memory = new MemoryCapacity(owner, 0);
-        using var output = ByteMemoryBuilder.CreateForPublication(memory).Append("word bytes"u8);
+        using var output = ByteMemoryBuilder.CreateForPublication(0, memory).Append("word bytes"u8);
         var oldBytes = MemoryCapacity.ArrayBackingBytes<byte>(output.Capacity);
 
         using (owner.Reserve(1))

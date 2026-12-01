@@ -53,6 +53,58 @@ public sealed class SourceMemoryLifetimeTests
     }
 
     [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    [InlineData(16)]
+    public void ConditionalDisplayRetainsOnlyPublishedBacking(int width)
+    {
+        var (authored, authoredBytes) = Read("${item:-'text'}", borrowed: true);
+        var (edited, editedBytes) = Read("${item:-$'text'}", borrowed: false);
+
+        Assert.Equal(authored, edited);
+        Assert.Equal(authoredBytes, editedBytes);
+
+        (string Display, long SyntaxWithoutBacking) Read(string operand, bool borrowed)
+        {
+            var source = ShellSource.FromText("[[ " + string.Join(" && ", Enumerable.Repeat("-n " + operand, width)) + " ]]");
+            var governor = new MemoryGovernor(512 * 1024);
+            using var owner = governor.CreateScope();
+            using var syntax = new MemoryCapacity(owner, 0);
+            var reader = new Tokenizer(source, 0, new ShellScanContext { SyntaxMemory = syntax });
+
+            Assert.True(ConditionalParser.TryReadCommand(source, 0..2, reader, out var value, out var end, out _, out var error));
+            Assert.Null(error);
+            Assert.Equal(source.Length, end);
+            var command = Assert.IsType<ConditionalCommand>(value);
+            var display = command.Spelling.Source;
+            Assert.Equal(borrowed, source.TryGetViewOffset(display, out _));
+            var retainedBacking = borrowed ? 0 : Backing(display);
+            var term = command.Condition;
+            while (term is ConditionalExpression.Logical logical)
+            {
+                retainedBacking += UnaryBacking(logical.Right);
+                term = logical.Left;
+            }
+            retainedBacking += UnaryBacking(term);
+            syntax.ReleaseUnusedCapacity();
+            Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+            return (display.ToUtf8String(), syntax.Bytes - retainedBacking);
+        }
+
+        static long UnaryBacking(ConditionalExpression expression)
+        {
+            var term = Assert.IsType<ConditionalExpression.Unary>(expression);
+            return Backing(Assert.IsType<SourceWordPart>(Assert.Single(term.Operand.Parts)).Source);
+        }
+
+        static long Backing(ShellSource source)
+        {
+            Assert.True(MemoryMarshal.TryGetArray(source.Bytes, out var array));
+            return MemoryCapacity.ArrayBackingBytes<byte>(Assert.IsType<byte[]>(array.Array).Length);
+        }
+    }
+
+    [Theory]
     [InlineData("${item:-text}", "item:-text", true)]
     [InlineData("${item:-$'text'}", "item:-text", false)]
     [InlineData("${item:-$'te\\0suffix'}", "item:-te", false)]

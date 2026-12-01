@@ -2059,12 +2059,11 @@ internal sealed class Tokenizer
         var quotes = syntax == ExpansionWordSyntax.Parameter && (!_isExpansionOperand || spelling.IsActive)
             ? quoted ? BracedParameterScanner.LexicalQuotes.DoubleQuoted : BracedParameterScanner.LexicalQuotes.Unquoted
             : BracedParameterScanner.LexicalQuotes.Preserve;
-        var payloadMemory = spelling.IsActive ? _scanContext.SyntaxMemory : null;
         var status = BracedParameterScanner.ScanWithPayload(
             _scanContext,
             _input,
             start,
-            payloadMemory,
+            editedPayloadMemory: null,
             out var endIndex,
             out var errorIndex,
             out var payload,
@@ -2078,6 +2077,7 @@ internal sealed class Tokenizer
         if (status == BracedParameterScanStatus.Found)
         {
             MemoryCapacity? retryWorkspace = null;
+            var selectedWorkspace = payloadWorkspace;
             try
             {
                 hasShellIdentityOpener = payload.HasShellIdentityOpener;
@@ -2090,7 +2090,7 @@ internal sealed class Tokenizer
                     {
                         var source = _input.Slice(quoteBounds.Start, quoteBounds.End - quoteBounds.Start);
                         var failure = _scanContext.SubstitutionFailure;
-                        if (BracedParameterScanner.ScanWithPayload(_scanContext, source, start - quoteBounds.Start, payloadMemory,
+                        if (BracedParameterScanner.ScanWithPayload(_scanContext, source, start - quoteBounds.Start, editedPayloadMemory: null,
                                 out var relativeEnd, out _, out var complete, out var completeAdjustment, out _, out var completeness,
                                 trackRenderedLines: true, quotes, resolveLateSubscripts: true, projectNameArithmetic: false,
                                 out var completeEdits, out var completeQuotes, out retryWorkspace) == BracedParameterScanStatus.Found
@@ -2098,6 +2098,7 @@ internal sealed class Tokenizer
                         {
                             endIndex = quoteBounds.Start + relativeEnd;
                             payload = complete;
+                            selectedWorkspace = retryWorkspace;
                             adjustment = completeAdjustment;
                             hasSpellingEdits = completeEdits;
                             expandedQuotes = completeQuotes;
@@ -2111,7 +2112,7 @@ internal sealed class Tokenizer
                 content.AppendExpansion(start, endIndex + 1, "${"u8, payload, "}"u8);
                 if (hasSpellingEdits)
                 {
-                    spelling.RecordParameter(start, endIndex + 1, payload);
+                    spelling.RecordParameter(start, endIndex + 1, payload, workspaceBacked: selectedWorkspace != null);
                     expandedParameterQuoteSyntax |= expandedQuotes;
                 }
             }
@@ -2517,7 +2518,7 @@ internal sealed class Tokenizer
         {
             if (_edited == null)
             {
-                _edited = ByteMemoryBuilder.CreateForPublication(context.SyntaxMemory);
+                _edited = ByteMemoryBuilder.CreateForPublication(0, context.SyntaxMemory);
                 _edited.Append(source.AsSpan(_start, _length));
             }
             return _edited;

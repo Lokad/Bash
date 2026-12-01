@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
@@ -364,17 +365,26 @@ internal sealed class ConditionalParser : IDisposable
         internal void RecordLocalePrefix(int start, int end) =>
             Record(new SpellingEdit(offset + start, offset + end, default, null, SpellingEditKind.Omit));
 
-        internal void RecordParameter(int start, int end, SourceSpelling payload) =>
-            Record(new SpellingEdit(offset + start, offset + (payload.EndsAtDecodedNul ? length : end),
+        internal void RecordParameter(int start, int end, SourceSpelling payload, bool workspaceBacked)
+        {
+            var memory = Record(new SpellingEdit(offset + start, offset + (payload.EndsAtDecodedNul ? length : end),
                 payload, null, SpellingEditKind.Parameter));
+            if (workspaceBacked && memory != null)
+            {
+                if (!MemoryMarshal.TryGetArray(payload.Source.Bytes, out var array) || array.Array is not { } backing)
+                    throw new InvalidOperationException("Rebuilt parameter spelling must have an array backing.");
+                memory.Grow(MemoryCapacity.ArrayBackingBytes<byte>(backing.Length));
+            }
+        }
 
-        private void Record(SpellingEdit edit)
+        private MemoryCapacity? Record(SpellingEdit edit)
         {
             if (parser == null)
-                return;
+                return null;
             if (parser._spellingEdits is [.., { Spelling.EndsAtDecodedNul: true } terminal] && edit.Start < terminal.End)
-                return;
+                return null;
             parser.AddEdit(ref parser._spellingEdits, edit);
+            return parser._editMemory;
         }
     }
 
@@ -874,7 +884,8 @@ internal sealed class ConditionalParser : IDisposable
         if (!display && _ignoredRanges != null)
             foreach (var range in _ignoredRanges)
                 capacity -= range.End - range.Start;
-        using var output = _context.CreateByteBuilder(display ? Math.Min(capacity, ByteMemoryBuilder.DefaultCapacity) : capacity);
+        using var output = ByteMemoryBuilder.CreateForPublication(
+            display ? Math.Min(capacity, ByteMemoryBuilder.DefaultCapacity) : capacity, _context.SyntaxMemory);
         var ignored = 0;
         var edited = 0;
         var spaced = 0;
@@ -913,7 +924,7 @@ internal sealed class ConditionalParser : IDisposable
         }
         AppendRange(start, end);
         return new SourceSpelling(
-            ShellSource.FromBytes(display ? output.ToCompactMemory(_context.SyntaxMemory) : output.ToMemory()), captures);
+            ShellSource.FromBytes(display ? output.TakeCompactMemory() : output.DetachSnapshot()), captures);
 
         void AppendRange(int beginning, int finish)
         {
