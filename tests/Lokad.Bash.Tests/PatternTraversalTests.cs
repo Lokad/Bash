@@ -97,6 +97,43 @@ public sealed class PatternTraversalTests
     }
 
     [Theory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(4096, false)]
+    [InlineData(4096, true)]
+    public void TerminalEscapeChecksTheNextActiveBracketAfterAClosedExpression(int quotedCount, bool closeSecond)
+    {
+        var quoted = new string('[', quotedCount);
+        ExpandedWord[] words =
+        [
+            new([
+                new(ShellValue.FromText("[x]"), isGlobQuoted: false),
+                new(ShellValue.FromText(quoted), isGlobQuoted: true),
+                new(ShellValue.FromText(closeSecond ? @"[y]\" : @"[y\"), isGlobQuoted: false)
+            ])
+        ];
+        var subject = Encoding.ASCII.GetBytes("x" + quoted + (closeSecond ? @"y\" : @"[y\"));
+        var governor = new MemoryGovernor(64 * 1024);
+        var memory = new EvaluationMemory(governor);
+        try
+        {
+            var prepared = ShellPattern.FromWords(words, memory, CancellationToken.None);
+
+            Assert.Equal(closeSecond, ShellPattern.MatchesWords(words, subject, memory, CancellationToken.None));
+            if (closeSecond)
+            {
+                var accepted = Assert.IsType<ShellPattern>(prepared);
+                Assert.True(accepted.TryMatchPrefix(subject, shortest: false, CancellationToken.None, out var length));
+                Assert.Equal(subject.Length, length);
+            }
+            else
+                Assert.Null(prepared);
+        }
+        finally { memory.Finish(retainVariables: false); }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(4095)]
     [InlineData(4096)]
     [InlineData(4097)]

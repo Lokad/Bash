@@ -179,14 +179,16 @@ public static class TextGlobMatcher
         for (var position = 0; position < pattern.Length;)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (pattern[position] == (byte)'[' && mask[position] == GlobMask.Active)
+            if (pattern[position] != (byte)'[' || mask[position] != GlobMask.Active)
             {
-                var members = new BracketMembership(-1, default, ignoreAsciiCase: false);
-                if (!TryReadBracket(input, in mask, ref position, ref members, ref scan, cancellationToken))
-                    return true;
+                position = mask.IndexOfActiveByte(pattern, OpeningBracket, position + 1, cancellationToken);
+                if (position < 0)
+                    return false;
             }
-            else
-                position++;
+
+            var members = new BracketMembership(-1, default, ignoreAsciiCase: false);
+            if (!TryReadBracket(input, in mask, ref position, ref members, ref scan, cancellationToken))
+                return true;
         }
         return false;
     }
