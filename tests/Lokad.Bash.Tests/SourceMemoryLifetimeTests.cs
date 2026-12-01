@@ -18,6 +18,41 @@ public sealed class SourceMemoryLifetimeTests
     private const string SelectorCapture = "$(read -r item <<I\n1\nI\nprintf '%s' \"$item\")";
 
     [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    [InlineData(16)]
+    public void TokenizedWordRetainsOnlyPublishedBacking(int width)
+    {
+        var (authored, authoredBytes, authoredBacking) = Read("${item:-'text'}");
+        var (edited, editedBytes, editedBacking) = Read("${item:-$'text'}");
+
+        Assert.Equal(authored, edited);
+        Assert.Equal(authoredBytes - authoredBacking, editedBytes - editedBacking);
+
+        (string Text, long Bytes, long Backing) Read(string operand)
+        {
+            var source = ShellSource.FromText(string.Concat(Enumerable.Repeat(operand, width)));
+            var governor = new MemoryGovernor(64 * 1024);
+            using var owner = governor.CreateScope();
+            using var syntax = new MemoryCapacity(owner, 0);
+            var tokenizer = new Tokenizer(source, 0, new ShellScanContext { SyntaxMemory = syntax });
+
+            var token = tokenizer.NextToken();
+
+            Assert.True(token.TryGetWordToken(out var declaration));
+            var part = Assert.IsType<SourceWordPart>(Assert.Single(Assert.IsType<WordToken>(declaration).Word.Parts));
+            Assert.True(MemoryMarshal.TryGetArray(part.Source.Bytes, out var array));
+            var capacity = Assert.IsType<byte[]>(array.Array).Length;
+            syntax.ReleaseUnusedCapacity();
+            Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+            var bytes = syntax.Bytes;
+            syntax.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return (part.GetUtf8Text(), bytes, MemoryCapacity.ArrayBackingBytes<byte>(capacity));
+        }
+    }
+
+    [Theory]
     [InlineData("${item:-text}", "item:-text", true)]
     [InlineData("${item:-$'text'}", "item:-text", false)]
     [InlineData("${item:-$'te\\0suffix'}", "item:-te", false)]
@@ -31,7 +66,7 @@ public sealed class SourceMemoryLifetimeTests
 
         var status = BracedParameterScanner.ScanWithPayload(scan, source, 0, syntax, out _, out _, out var spelling,
             out _, out var error, out _, trackRenderedLines: false, BracedParameterScanner.LexicalQuotes.DoubleQuoted,
-            resolveLateSubscripts: true, projectNameArithmetic: false, out _, out _);
+            resolveLateSubscripts: true, projectNameArithmetic: false, out _, out _, out _);
 
         Assert.Equal(BracedParameterScanStatus.Found, status);
         Assert.Null(error);

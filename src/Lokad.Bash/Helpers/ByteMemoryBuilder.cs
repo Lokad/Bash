@@ -13,6 +13,7 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
     private IMemoryReservation? _reservation;
     private readonly IMemoryBudget? _memoryBudget;
     private readonly MemoryCapacity? _prepaidMemory;
+    private readonly bool _ownsPrepaidBacking;
     private readonly int _expectedLength;
 
     /// <summary> Stores the backing buffer for appended bytes. </summary>
@@ -51,19 +52,37 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
 
     /// <summary>Spends a caller-owned allowance; snapshots remain charged until that owner resets it.</summary>
     public ByteMemoryBuilder(int capacity, MemoryCapacity prepaidMemory)
+        : this(capacity, prepaidMemory, ownsPrepaidBacking: false) { }
+
+    /// <summary>Builds a value whose backing is private until final publication.</summary>
+    internal static ByteMemoryBuilder CreateForPublication(MemoryCapacity? memory) => memory == null
+        ? CreateUnaccounted(0) : new ByteMemoryBuilder(0, memory, ownsPrepaidBacking: true);
+
+    private ByteMemoryBuilder(int capacity, MemoryCapacity prepaidMemory, bool ownsPrepaidBacking)
     {
         _prepaidMemory = prepaidMemory;
-        prepaidMemory.Grow(Math.Max(0, capacity));
+        _ownsPrepaidBacking = ownsPrepaidBacking;
+        prepaidMemory.Grow(PrepaidBackingBytes(Math.Max(0, capacity)));
         _buffer = capacity > 0 ? new byte[capacity] : [];
     }
 
     /// <summary>Releases accounting only when the buffer and its unpublished content are discarded.</summary>
     public void Dispose()
     {
+        ReleasePrivateBacking();
         _buffer = [];
         _length = 0;
         _reservation?.Dispose();
         _reservation = null;
+    }
+
+    private long PrepaidBackingBytes(int capacity) =>
+        _ownsPrepaidBacking ? MemoryCapacity.ArrayBackingBytes<byte>(capacity) : capacity;
+
+    private void ReleasePrivateBacking()
+    {
+        if (_ownsPrepaidBacking && _prepaidMemory is { } prepaid && _buffer.Length != 0)
+            prepaid.Resize(prepaid.Bytes - PrepaidBackingBytes(_buffer.Length));
     }
 
     /// <summary>
@@ -218,6 +237,17 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
         return written.ToArray();
     }
 
+    /// <summary>Finishes publication to the prepaid owner and releases an unused private backing.</summary>
+    internal ReadOnlyMemory<byte> TakeCompactMemory()
+    {
+        var result = ToCompactMemory(_prepaidMemory);
+        if (result.IsEmpty || !result.Equals(ToMemory()))
+            Dispose();
+        else
+            _ = DetachSnapshot();
+        return result;
+    }
+
     /// <summary>
     /// Ensures the backing buffer can hold the requested capacity.
     /// </summary>
@@ -261,10 +291,12 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
     private bool TryReplaceBuffer(int newSize, ReadOnlySpan<byte> previous, int destinationStart)
     {
         // Reserve the replacement before allocating: the old array still exists during growth.
-        // Prepaid owners conservatively retain earlier arrays until their result batch ends.
+        // A prepaid builder can release the old backing once it has no readers.
         _reservation ??= _memoryBudget?.Reserve(0);
         var previousBytes = _reservation?.Bytes ?? 0;
-        if (_prepaidMemory is { } prepaid && !prepaid.TryResize(checked(prepaid.Bytes + newSize)))
+        var prepaid = _prepaidMemory;
+        var previousPrepaidBytes = prepaid?.Bytes ?? 0;
+        if (prepaid != null && !prepaid.TryResize(checked(previousPrepaidBytes + PrepaidBackingBytes(newSize))))
             return false;
         if (_reservation is { } reservation && !reservation.TryResize(previousBytes + newSize))
             return false;
@@ -272,9 +304,15 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
         {
             var replacement = new byte[newSize];
             previous.CopyTo(replacement.AsSpan(destinationStart));
+            ReleasePrivateBacking();
             _buffer = replacement;
         }
-        catch { _reservation?.Resize(previousBytes); throw; }
+        catch
+        {
+            prepaid?.Resize(previousPrepaidBytes);
+            _reservation?.Resize(previousBytes);
+            throw;
+        }
         _reservation?.Resize((long)newSize);
         return true;
     }

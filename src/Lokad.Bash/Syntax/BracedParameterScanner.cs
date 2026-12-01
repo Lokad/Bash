@@ -105,6 +105,8 @@ internal static class BracedParameterScanner
             capturePayload: false, trackRenderedLines, resolveLateSubscripts ? ScanPhase.Operand : ScanPhase.Lexical, quotes, ref edits);
 
     /// <summary>Captures normalized payload bytes while retaining the structural scan's lookahead context.</summary>
+    /// <remarks>Without a destination allowance, a rebuilt payload can borrow its edit workspace.
+    /// The caller disposes that workspace after consuming the payload.</remarks>
     internal static BracedParameterScanStatus ScanWithPayload(
         ShellScanContext context,
         ShellSource text,
@@ -121,7 +123,8 @@ internal static class BracedParameterScanner
         bool resolveLateSubscripts,
         bool projectNameArithmetic,
         out bool hasSpellingEdits,
-        out bool expandedQuoteSyntax)
+        out bool expandedQuoteSyntax,
+        out MemoryCapacity? payloadWorkspace)
     {
         // Shape-only lookahead leaves these edits disabled, including inside arithmetic operands.
         var edits = new ParameterSpellingEdits { EditedPayloadMemory = editedPayloadMemory, ProjectNameArithmetic = projectNameArithmetic };
@@ -137,6 +140,7 @@ internal static class BracedParameterScanner
                 EndsAtDecodedNul = edits.EndsAtDecodedNul,
                 HasShellIdentityOpener = edits.HasShellIdentityOpener
             };
+            payloadWorkspace = status == BracedParameterScanStatus.Found ? edits.TakePayloadWorkspace() : null;
             return status;
         }
         finally { edits.Dispose(); }
@@ -620,6 +624,7 @@ internal static class BracedParameterScanner
         private List<SpellingCapture>? _captures;
         private bool _hasQuoteEdits;
         private bool _endsAtCapture;
+        private bool _payloadUsesWorkspace;
 
         internal readonly bool HasEdits => _edits != null;
         internal MemoryCapacity? EditedPayloadMemory { get; init; }
@@ -746,7 +751,8 @@ internal static class BracedParameterScanner
             }
             if (!EndsAtDecodedNul)
                 AppendSource(output, context, source.Slice(start, end - start), ref adjustment);
-            return ShellSource.FromBytes(output.ToCompactMemory(EditedPayloadMemory));
+            _payloadUsesWorkspace = EditedPayloadMemory == null && output.Length != 0;
+            return ShellSource.FromBytes(output.ToCompactMemory(EditedPayloadMemory ?? _scratch));
 
             static void AppendSource(ByteMemoryBuilder output, ShellScanContext context, ShellSource source, ref int adjustment)
             {
@@ -765,6 +771,15 @@ internal static class BracedParameterScanner
             }
             memory?.PrepareListCapacity(_captures, 1);
             _captures.Add(new SpellingCapture(offset, length, capture) { DocumentRead = read });
+        }
+
+        internal MemoryCapacity? TakePayloadWorkspace()
+        {
+            if (!_payloadUsesWorkspace)
+                return null;
+            var workspace = _scratch;
+            _scratch = null;
+            return workspace;
         }
 
         internal readonly void Dispose() => _scratch?.Dispose();

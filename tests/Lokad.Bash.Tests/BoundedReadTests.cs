@@ -8,6 +8,52 @@ namespace Lokad.Bash.Tests;
 public sealed class BoundedReadTests
 {
     [Fact]
+    public void PrivateBufferReturnsReplacedBackingAndPublishesTheCompactCopy()
+    {
+        var governor = new MemoryGovernor(256);
+        using var owner = governor.CreateScope();
+        using var memory = new MemoryCapacity(owner, 0);
+        using var output = ByteMemoryBuilder.CreateForPublication(memory).Append("word bytes"u8);
+        var oldBytes = MemoryCapacity.ArrayBackingBytes<byte>(output.Capacity);
+
+        using (owner.Reserve(1))
+        {
+            Assert.False(output.TryEnsureCapacity(32));
+            Assert.Equal(oldBytes, memory.Bytes);
+            Assert.Equal("word bytes"u8.ToArray(), output.WrittenSpan.ToArray());
+        }
+        Assert.True(output.TryEnsureCapacity(32));
+        Assert.Equal(MemoryCapacity.ArrayBackingBytes<byte>(32), memory.Bytes);
+
+        var compact = output.TakeCompactMemory();
+
+        Assert.Equal("word bytes"u8.ToArray(), compact.ToArray());
+        Assert.Equal(0, output.Capacity);
+        Assert.Equal(MemoryCapacity.ArrayBackingBytes<byte>(compact.Length), memory.Bytes);
+        output.Dispose();
+        memory.ReleaseUnusedCapacity();
+        Assert.Equal(memory.Bytes, governor.ReservedBytes);
+        memory.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void PrepaidSnapshotRemainsChargedAcrossOrdinaryBufferGrowth()
+    {
+        var governor = new MemoryGovernor(1024);
+        using var owner = governor.CreateScope();
+        using var memory = new MemoryCapacity(owner, 0);
+        using var output = new ByteMemoryBuilder(0, memory).Append("earlier"u8);
+        var firstCapacity = output.Capacity;
+        var snapshot = output.ToMemory();
+
+        Assert.True(output.TryEnsureCapacity(firstCapacity + 1));
+
+        Assert.Equal("earlier"u8.ToArray(), snapshot.ToArray());
+        Assert.Equal(firstCapacity + output.Capacity, memory.Bytes);
+    }
+
+    [Fact]
     public async Task ReusableLineGrowthReturnsOnlyTheNextRecordAndKeepsTheOverlapAdmitted()
     {
         byte[] first = [0xff, 13, 0, (byte)'a', (byte)'b', (byte)'c', (byte)'d', 10];

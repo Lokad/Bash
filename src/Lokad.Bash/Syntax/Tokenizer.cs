@@ -2059,11 +2059,12 @@ internal sealed class Tokenizer
         var quotes = syntax == ExpansionWordSyntax.Parameter && (!_isExpansionOperand || spelling.IsActive)
             ? quoted ? BracedParameterScanner.LexicalQuotes.DoubleQuoted : BracedParameterScanner.LexicalQuotes.Unquoted
             : BracedParameterScanner.LexicalQuotes.Preserve;
+        var payloadMemory = spelling.IsActive ? _scanContext.SyntaxMemory : null;
         var status = BracedParameterScanner.ScanWithPayload(
             _scanContext,
             _input,
             start,
-            _scanContext.SyntaxMemory,
+            payloadMemory,
             out var endIndex,
             out var errorIndex,
             out var payload,
@@ -2072,42 +2073,49 @@ internal sealed class Tokenizer
             out var incompleteSubscript,
             trackRenderedLines: true, quotes, resolveLateSubscripts: false, projectNameArithmetic: false,
             out var hasSpellingEdits,
-            out var expandedQuotes);
+            out var expandedQuotes, out var payloadWorkspace);
+        using var workspace = payloadWorkspace;
         if (status == BracedParameterScanStatus.Found)
         {
-            hasShellIdentityOpener = payload.HasShellIdentityOpener;
-            if (incompleteSubscript is ParameterSubscriptFailure.Direct or ParameterSubscriptFailure.Nested
-                && quoteBounds.IsActive)
+            MemoryCapacity? retryWorkspace = null;
+            try
             {
-                if (quoteBounds.End == 0)
-                    quoteBounds.End = ShellSourceCursor.FindDoubleQuoteEnd(_scanContext, _input, endIndex + 1);
-                if (quoteBounds.End >= endIndex + 1)
+                hasShellIdentityOpener = payload.HasShellIdentityOpener;
+                if (incompleteSubscript is ParameterSubscriptFailure.Direct or ParameterSubscriptFailure.Nested
+                    && quoteBounds.IsActive)
                 {
-                    var source = _input.Slice(quoteBounds.Start, quoteBounds.End - quoteBounds.Start);
-                    var failure = _scanContext.SubstitutionFailure;
-                    if (BracedParameterScanner.ScanWithPayload(_scanContext, source, start - quoteBounds.Start, _scanContext.SyntaxMemory,
-                            out var relativeEnd, out _, out var complete, out var completeAdjustment, out _, out var completeness,
-                            trackRenderedLines: true, quotes, resolveLateSubscripts: true, projectNameArithmetic: false,
-                            out var completeEdits, out var completeQuotes) == BracedParameterScanStatus.Found
-                        && completeness == ParameterSubscriptFailure.None && quoteBounds.Start + relativeEnd >= endIndex)
+                    if (quoteBounds.End == 0)
+                        quoteBounds.End = ShellSourceCursor.FindDoubleQuoteEnd(_scanContext, _input, endIndex + 1);
+                    if (quoteBounds.End >= endIndex + 1)
                     {
-                        endIndex = quoteBounds.Start + relativeEnd;
-                        payload = complete;
-                        adjustment = completeAdjustment;
-                        hasSpellingEdits = completeEdits;
-                        expandedQuotes = completeQuotes;
-                        incompleteSubscript = ParameterSubscriptFailure.None;
+                        var source = _input.Slice(quoteBounds.Start, quoteBounds.End - quoteBounds.Start);
+                        var failure = _scanContext.SubstitutionFailure;
+                        if (BracedParameterScanner.ScanWithPayload(_scanContext, source, start - quoteBounds.Start, payloadMemory,
+                                out var relativeEnd, out _, out var complete, out var completeAdjustment, out _, out var completeness,
+                                trackRenderedLines: true, quotes, resolveLateSubscripts: true, projectNameArithmetic: false,
+                                out var completeEdits, out var completeQuotes, out retryWorkspace) == BracedParameterScanStatus.Found
+                            && completeness == ParameterSubscriptFailure.None && quoteBounds.Start + relativeEnd >= endIndex)
+                        {
+                            endIndex = quoteBounds.Start + relativeEnd;
+                            payload = complete;
+                            adjustment = completeAdjustment;
+                            hasSpellingEdits = completeEdits;
+                            expandedQuotes = completeQuotes;
+                            incompleteSubscript = ParameterSubscriptFailure.None;
+                        }
+                        else
+                            _scanContext.SubstitutionFailure = failure;
                     }
-                    else
-                        _scanContext.SubstitutionFailure = failure;
+                }
+
+                content.AppendExpansion(start, endIndex + 1, "${"u8, payload, "}"u8);
+                if (hasSpellingEdits)
+                {
+                    spelling.RecordParameter(start, endIndex + 1, payload);
+                    expandedParameterQuoteSyntax |= expandedQuotes;
                 }
             }
-            content.AppendExpansion(start, endIndex + 1, "${"u8, payload, "}"u8);
-            if (hasSpellingEdits)
-            {
-                spelling.RecordParameter(start, endIndex + 1, payload);
-                expandedParameterQuoteSyntax |= expandedQuotes;
-            }
+            finally { retryWorkspace?.Dispose(); }
             renderedLineAdjustment += adjustment;
             if (quoted && subscriptFailure == ParameterSubscriptFailure.None
                 && incompleteSubscript is ParameterSubscriptFailure.Direct or ParameterSubscriptFailure.Nested)
@@ -2488,7 +2496,7 @@ internal sealed class Tokenizer
             var memory = context.SyntaxMemory;
             ReadOnlyMemory<byte> bytes;
             if (_edited != null)
-                bytes = _edited.ToCompactMemory(memory);
+                bytes = _edited.TakeCompactMemory();
             else
             {
                 // Values can outlive the source unit. Keep a compact owned part.
@@ -2509,7 +2517,7 @@ internal sealed class Tokenizer
         {
             if (_edited == null)
             {
-                _edited = context.CreateByteBuilder(0);
+                _edited = ByteMemoryBuilder.CreateForPublication(context.SyntaxMemory);
                 _edited.Append(source.AsSpan(_start, _length));
             }
             return _edited;

@@ -437,8 +437,10 @@ internal sealed class ShellSourceCursor
                             out var payload, out _, out _, out _, trackRenderedLines: false,
                             cursor.IsDoubleQuoted ? BracedParameterScanner.LexicalQuotes.DoubleQuoted
                                 : BracedParameterScanner.LexicalQuotes.Unquoted,
-                            resolveLateSubscripts: false, context.ProjectNameArithmetic, out _, out _) == BracedParameterScanStatus.Found)
+                            resolveLateSubscripts: false, context.ProjectNameArithmetic, out _, out _,
+                            out var payloadWorkspace) == BracedParameterScanStatus.Found)
                     {
+                        using var workspaceForPayload = payloadWorkspace;
                         cursor.Position = close + 1;
                         ProjectNested(first, payloadStart, close, cursor.Position, "${"u8, "}"u8, payload, CountLines(payload));
                         if (payload.EndsAtDecodedNul)
