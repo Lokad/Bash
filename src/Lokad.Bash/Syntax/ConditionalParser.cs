@@ -2,7 +2,6 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
-using System.Runtime.InteropServices;
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
@@ -365,16 +364,12 @@ internal sealed class ConditionalParser : IDisposable
         internal void RecordLocalePrefix(int start, int end) =>
             Record(new SpellingEdit(offset + start, offset + end, default, null, SpellingEditKind.Omit));
 
-        internal void RecordParameter(int start, int end, SourceSpelling payload, bool workspaceBacked)
+        internal void RecordParameter(int start, int end, SourceSpelling payload, long retainedBytes)
         {
             var memory = Record(new SpellingEdit(offset + start, offset + (payload.EndsAtDecodedNul ? length : end),
                 payload, null, SpellingEditKind.Parameter));
-            if (workspaceBacked && memory != null)
-            {
-                if (!MemoryMarshal.TryGetArray(payload.Source.Bytes, out var array) || array.Array is not { } backing)
-                    throw new InvalidOperationException("Rebuilt parameter spelling must have an array backing.");
-                memory.Grow(MemoryCapacity.ArrayBackingBytes<byte>(backing.Length));
-            }
+            if (retainedBytes != 0)
+                memory?.Grow(retainedBytes);
         }
 
         private MemoryCapacity? Record(SpellingEdit edit)

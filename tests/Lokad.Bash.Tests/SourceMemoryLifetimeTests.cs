@@ -18,6 +18,93 @@ public sealed class SourceMemoryLifetimeTests
     private const string SelectorCapture = "$(read -r item <<I\n1\nI\nprintf '%s' \"$item\")";
 
     [Theory]
+    [InlineData(false, 1)]
+    [InlineData(false, 16)]
+    [InlineData(true, 1)]
+    [InlineData(true, 16)]
+    public void BracedWordRetainsOnlyPublishedCaptureOffsets(bool conditional, int count)
+    {
+        Assert.Equal(Read(withCaptures: false), Read(withCaptures: true));
+
+        long Read(bool withCaptures)
+        {
+            const string capture = "$(printf text)";
+            const string opening = "${item:-";
+            var operand = opening + string.Concat(Enumerable.Repeat(withCaptures ? capture : "text", count)) + "}";
+            var prefix = conditional ? "[[ -n " : "";
+            var source = ShellSource.FromText(prefix + operand + (conditional ? " ]]" : ""));
+            var governor = new MemoryGovernor(512 * 1024);
+            using var owner = governor.CreateScope();
+            using var syntax = new MemoryCapacity(owner, 0);
+            var scan = new ShellScanContext { SyntaxMemory = syntax, RetainCaptureLookahead = true };
+            var edits = new BracedParameterScanner.ParameterSpellingEdits();
+            var status = BracedParameterScanner.ScanShape(scan, source, prefix.Length, out _, out _,
+                out var hasCaptures, out _, out _, out var shapeError, out _, out _, trackRenderedLines: false,
+                resolveLateSubscripts: false, BracedParameterScanner.LexicalQuotes.Preserve, ref edits);
+            edits.Dispose();
+            Assert.Equal(BracedParameterScanStatus.Found, status);
+            Assert.Equal(withCaptures, hasCaptures);
+            Assert.Null(shapeError);
+            var before = syntax.Bytes;
+
+            var reader = new Tokenizer(source, 0, scan);
+            Word word;
+            long displayBytes = 0;
+            if (conditional)
+            {
+                Assert.True(ConditionalParser.TryReadCommand(source, 0..2, reader, out var value, out _, out _, out var error));
+                Assert.Null(error);
+                var command = Assert.IsType<ConditionalCommand>(value);
+                var display = command.Spelling;
+                Assert.Equal("-n " + operand, display.Source.ToUtf8String());
+                if (!source.TryGetViewOffset(display.Source, out _))
+                    displayBytes += Backing(display.Source);
+                displayBytes += CaptureBytes(display.Captures, offset: 3);
+                word = Assert.IsType<ConditionalExpression.Unary>(command.Condition).Operand;
+            }
+            else
+            {
+                Assert.True(reader.NextToken().TryGetWordToken(out var declaration));
+                word = Assert.IsType<WordToken>(declaration).Word;
+            }
+            var part = Assert.IsType<SourceWordPart>(Assert.Single(word.Parts));
+            Assert.Equal(operand, part.GetUtf8Text());
+            var result = syntax.Bytes - before - Backing(part.Source) - CaptureBytes(part.SpellingCaptures, offset: 0) - displayBytes;
+            syntax.ReleaseUnusedCapacity();
+            Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+            syntax.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return result;
+
+            long CaptureBytes(IReadOnlyList<SpellingCapture>? captures, int offset)
+            {
+                if (!withCaptures)
+                {
+                    Assert.Null(captures);
+                    return 0;
+                }
+                var list = Assert.IsType<List<SpellingCapture>>(captures);
+                Assert.Equal(count, list.Count);
+                for (var index = 0; index < count; index++)
+                {
+                    var operandOffset = opening.Length + index * capture.Length;
+                    Assert.True(scan.TryGetCommandSubstitution(source, prefix.Length + operandOffset, out var cached));
+                    Assert.Same(cached.Substitution, list[index].Syntax);
+                    Assert.Equal(operandOffset + offset, list[index].Offset);
+                    Assert.Equal(capture.Length, list[index].Length);
+                }
+                return 32 + MemoryCapacity.ArrayBackingBytes<SpellingCapture>(list.Capacity);
+            }
+        }
+
+        static long Backing(ShellSource source)
+        {
+            Assert.True(MemoryMarshal.TryGetArray(source.Bytes, out var array));
+            return MemoryCapacity.ArrayBackingBytes<byte>(Assert.IsType<byte[]>(array.Array).Length);
+        }
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(4)]
     [InlineData(16)]

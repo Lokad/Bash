@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
@@ -105,8 +106,8 @@ internal static class BracedParameterScanner
             capturePayload: false, trackRenderedLines, resolveLateSubscripts ? ScanPhase.Operand : ScanPhase.Lexical, quotes, ref edits);
 
     /// <summary>Captures normalized payload bytes while retaining the structural scan's lookahead context.</summary>
-    /// <remarks>Without a destination allowance, a rebuilt payload can borrow its edit workspace.
-    /// The caller disposes that workspace after consuming the payload.</remarks>
+    /// <remarks>Without a destination allowance, the payload bytes and capture offsets can borrow the edit workspace.
+    /// The caller disposes the workspace after consuming the spelling.</remarks>
     internal static BracedParameterScanStatus ScanWithPayload(
         ShellScanContext context,
         ShellSource text,
@@ -124,7 +125,7 @@ internal static class BracedParameterScanner
         bool projectNameArithmetic,
         out bool hasSpellingEdits,
         out bool expandedQuoteSyntax,
-        out MemoryCapacity? payloadWorkspace)
+        out PayloadWorkspace payloadWorkspace)
     {
         // Shape-only lookahead leaves these edits disabled, including inside arithmetic operands.
         var edits = new ParameterSpellingEdits { EditedPayloadMemory = editedPayloadMemory, ProjectNameArithmetic = projectNameArithmetic };
@@ -140,10 +141,17 @@ internal static class BracedParameterScanner
                 EndsAtDecodedNul = edits.EndsAtDecodedNul,
                 HasShellIdentityOpener = edits.HasShellIdentityOpener
             };
-            payloadWorkspace = status == BracedParameterScanStatus.Found ? edits.TakePayloadWorkspace() : null;
+            payloadWorkspace = status == BracedParameterScanStatus.Found ? edits.TakePayloadWorkspace(payload) : default;
             return status;
         }
         finally { edits.Dispose(); }
+    }
+
+    internal readonly struct PayloadWorkspace(MemoryCapacity? memory, long retainedBytes) : IDisposable
+    {
+        internal long RetainedBytes => retainedBytes;
+
+        public void Dispose() => memory?.Dispose();
     }
 
     /// <summary>Reads an expansion within an already delimited word, including a selector spanning an early brace.</summary>
@@ -712,6 +720,7 @@ internal static class BracedParameterScanner
             var payload = source.Slice(start, end - start);
             if (_edits == null)
                 return ShellSourceCursor.PrepareExpansionSource(context, payload, ref adjustment);
+            var payloadMemory = EditedPayloadMemory ?? _scratch;
             if (!_hasQuoteEdits && !_endsAtCapture && context.HereDocumentReadAhead == null && payload.AsSpan().IndexOf("\\\n"u8) < 0)
             {
                 // Display-only edits can retain the operand bytes and the capture offsets.
@@ -719,7 +728,7 @@ internal static class BracedParameterScanner
                 {
                     foreach (var edit in _edits)
                         if (edit.Capture is { } capture)
-                            KeepCapture(context.SyntaxMemory, edit.Start - start, edit.End - edit.Start, capture, edit.DocumentRead);
+                            KeepCapture(payloadMemory, edit.Start - start, edit.End - edit.Start, capture, edit.DocumentRead);
                 }
                 return payload;
             }
@@ -733,7 +742,7 @@ internal static class BracedParameterScanner
                     var offset = output.Length;
                     AppendSource(output, context, source.Slice(edit.Start, edit.End - edit.Start), ref adjustment);
                     if (retainCaptures)
-                        KeepCapture(context.SyntaxMemory, offset, output.Length - offset, capture, edit.DocumentRead);
+                        KeepCapture(payloadMemory, offset, output.Length - offset, capture, edit.DocumentRead);
                 }
                 else if (edit.Protect)
                 {
@@ -752,7 +761,7 @@ internal static class BracedParameterScanner
             if (!EndsAtDecodedNul)
                 AppendSource(output, context, source.Slice(start, end - start), ref adjustment);
             _payloadUsesWorkspace = EditedPayloadMemory == null && output.Length != 0;
-            return ShellSource.FromBytes(output.ToCompactMemory(EditedPayloadMemory ?? _scratch));
+            return ShellSource.FromBytes(output.ToCompactMemory(payloadMemory));
 
             static void AppendSource(ByteMemoryBuilder output, ShellScanContext context, ShellSource source, ref int adjustment)
             {
@@ -773,13 +782,22 @@ internal static class BracedParameterScanner
             _captures.Add(new SpellingCapture(offset, length, capture) { DocumentRead = read });
         }
 
-        internal MemoryCapacity? TakePayloadWorkspace()
+        internal PayloadWorkspace TakePayloadWorkspace(ShellSource payload)
         {
-            if (!_payloadUsesWorkspace)
-                return null;
-            var workspace = _scratch;
+            if (EditedPayloadMemory != null || _scratch is not { } workspace || (!_payloadUsesWorkspace && _captures == null))
+                return default;
+
+            var retained = _captures == null ? 0 : 32 + MemoryCapacity.ArrayBackingBytes<SpellingCapture>(_captures.Capacity);
+            if (_payloadUsesWorkspace)
+            {
+                if (!MemoryMarshal.TryGetArray(payload.Bytes, out var array) || array.Array is not { } backing)
+                    throw new InvalidOperationException("Rebuilt parameter spelling must have an array backing.");
+                retained += MemoryCapacity.ArrayBackingBytes<byte>(backing.Length);
+            }
+            workspace.Resize(retained);
+            workspace.ReleaseUnusedCapacityOnPublication();
             _scratch = null;
-            return workspace;
+            return new PayloadWorkspace(workspace, retained);
         }
 
         internal readonly void Dispose() => _scratch?.Dispose();

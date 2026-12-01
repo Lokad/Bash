@@ -2076,7 +2076,7 @@ internal sealed class Tokenizer
         using var workspace = payloadWorkspace;
         if (status == BracedParameterScanStatus.Found)
         {
-            MemoryCapacity? retryWorkspace = null;
+            BracedParameterScanner.PayloadWorkspace retryWorkspace = default;
             var selectedWorkspace = payloadWorkspace;
             try
             {
@@ -2112,11 +2112,11 @@ internal sealed class Tokenizer
                 content.AppendExpansion(start, endIndex + 1, "${"u8, payload, "}"u8);
                 if (hasSpellingEdits)
                 {
-                    spelling.RecordParameter(start, endIndex + 1, payload, workspaceBacked: selectedWorkspace != null);
+                    spelling.RecordParameter(start, endIndex + 1, payload, selectedWorkspace.RetainedBytes);
                     expandedParameterQuoteSyntax |= expandedQuotes;
                 }
             }
-            finally { retryWorkspace?.Dispose(); }
+            finally { retryWorkspace.Dispose(); }
             renderedLineAdjustment += adjustment;
             if (quoted && subscriptFailure == ParameterSubscriptFailure.None
                 && incompleteSubscript is ParameterSubscriptFailure.Direct or ParameterSubscriptFailure.Nested)
