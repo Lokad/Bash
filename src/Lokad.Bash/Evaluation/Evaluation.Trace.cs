@@ -44,17 +44,9 @@ public sealed partial class Evaluation
             return;
         }
 
-        var name = operand.Name.Bytes;
-        var separator = operand.AssignmentSeparator.Bytes;
-        var length = (long)name.Length + separator.Length + value.Bytes.Length;
-        if (length >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
+        if (!ShellArgumentEscaping.TryAppendTraceDeclarationAssignment(record, operand.Name.Bytes.Span,
+                operand.AssignmentSeparator.Bytes.Span, value.Bytes.Span, Memory.Budget))
             throw new ByteMemoryBuilder.LimitExceededException();
-        using var word = new ByteMemoryBuilder(0, Memory.Budget);
-        var bytes = word.AppendSpan((int)length, exactCapacity: true);
-        name.Span.CopyTo(bytes);
-        separator.Span.CopyTo(bytes[name.Length..]);
-        value.Bytes.Span.CopyTo(bytes[(name.Length + separator.Length)..]);
-        AppendTraceWord(record, ShellValue.FromBytes(word.ToMemory()));
     }
 
     private async Task TraceAssignmentAsync(

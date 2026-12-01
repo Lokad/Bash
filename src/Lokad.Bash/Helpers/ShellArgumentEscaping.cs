@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
+using Lokad.Bash.Memory;
 
 namespace Lokad.Bash.Helpers;
 
@@ -106,12 +107,53 @@ public static class ShellArgumentEscaping
     {
         if (input.IsEmpty)
             return assignmentValue || output.TryAppend("''"u8);
-        if (input[0] is (byte)'#' or (byte)'~' || input.ContainsAny(TraceWordMetacharacters))
+        if (NeedsTraceSingleQuotes(input))
             return TryAppendBashSingleQuoted(output, input);
-        return input.IndexOfAnyExceptInRange((byte)0x20, (byte)0x7e) < 0
+        return IsTracePrintableAscii(input)
             ? output.TryAppend(input)
             : TryAppendQuoted(output, input, ShellQuoteStyle.AnsiC, QuoteProfile.Trace);
     }
+
+    /// <summary>Appends one declaration trace operand with its equals or append operator.</summary>
+    internal static bool TryAppendTraceDeclarationAssignment(ByteMemoryBuilder output, ReadOnlySpan<byte> name,
+        ReadOnlySpan<byte> separator, ReadOnlySpan<byte> value, IMemoryBudget budget)
+    {
+        var length = (long)name.Length + separator.Length + value.Length;
+        if (length >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
+            return false;
+
+        // Only the name can contain a leading metacharacter of the whole assignment word.
+        var singleQuoted = NeedsTraceSingleQuotes(name) || value.ContainsAny(TraceWordMetacharacters);
+        if (!singleQuoted && IsTracePrintableAscii(name) && IsTracePrintableAscii(value))
+        {
+            if (!TryAppendSeparator() || !output.CanAppend((int)length))
+                return false;
+            CopyAssignment(output.AppendSpan((int)length), name, separator, value);
+            return true;
+        }
+
+        using var joined = new ByteMemoryBuilder(0, budget);
+        CopyAssignment(joined.AppendSpan((int)length, exactCapacity: true), name, separator, value);
+        return TryAppendSeparator() && (singleQuoted
+            ? TryAppendBashSingleQuoted(output, joined.WrittenSpan)
+            : TryAppendQuoted(output, joined.WrittenSpan, ShellQuoteStyle.AnsiC, QuoteProfile.Trace));
+
+        bool TryAppendSeparator() => output.Length == 0 || output.TryAppend((byte)' ');
+
+        static void CopyAssignment(Span<byte> destination, ReadOnlySpan<byte> name,
+            ReadOnlySpan<byte> separator, ReadOnlySpan<byte> value)
+        {
+            name.CopyTo(destination);
+            separator.CopyTo(destination[name.Length..]);
+            value.CopyTo(destination[(name.Length + separator.Length)..]);
+        }
+    }
+
+    private static bool NeedsTraceSingleQuotes(ReadOnlySpan<byte> input) =>
+        !input.IsEmpty && (input[0] is (byte)'#' or (byte)'~' || input.ContainsAny(TraceWordMetacharacters));
+
+    private static bool IsTracePrintableAscii(ReadOnlySpan<byte> input) =>
+        input.IndexOfAnyExceptInRange((byte)0x20, (byte)0x7e) < 0;
 
     private static bool TryAppendQuoted(IByteMemoryWriter output, ReadOnlySpan<byte> input, ShellQuoteStyle style,
         QuoteProfile profile)

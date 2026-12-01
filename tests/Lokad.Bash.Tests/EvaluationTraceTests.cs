@@ -1,5 +1,6 @@
 using System.Text;
 using Lokad.Bash.Evaluation;
+using Lokad.Bash.Files;
 using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
 using Lokad.Bash.Tests.EndToEnd;
@@ -28,6 +29,42 @@ public sealed class EvaluationTraceTests
         Assert.Equal("++ printf step\n++ printf 'two words'\n"
             + "+ v='two words'\n+ command printf '[%s]' '' $'\\377'\n+ set +x\n", host.StandardError.TextContent);
         Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task PlainDeclarationTraceWritesDirectlyIntoTheRecord()
+    {
+        const int Count = 8;
+        var value = new string('x', 32_768);
+        var operands = string.Join(' ', Enumerable.Range(0, Count).Select(index => "item" + index + "=" + value));
+        var script = Parser.Parse("set -x\ndeclare " + operands + "\n");
+        var expected = "+ declare " + operands + "\n";
+        _ = await MeasureAsync();
+        var allocated = await MeasureAsync();
+        Assert.True(allocated <= 1_180_000, $"Plain declaration trace allocated {allocated:N0} bytes.");
+
+        async Task<long> MeasureAsync()
+        {
+            var evaluation = new Eval(script);
+            var governor = new MemoryGovernor(8 * 1024 * 1024);
+            using var owner = governor.CreateScope();
+            evaluation.Memory.Budget = owner;
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var pending = evaluation.GetNextStep();
+            var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.True(pending.IsCompletedSuccessfully);
+            var write = Assert.IsType<WriteOperation>(await pending);
+            Assert.Equal(FileDescriptor.StdErr, write.FileDescriptor);
+            Assert.Equal(expected, Encoding.ASCII.GetString(write.Content.Span));
+            write.SetResult(DescriptorWriteResult.Open);
+            Assert.Null(await evaluation.GetNextStep());
+            Assert.Equal(0, evaluation.LastExitCode);
+            Assert.Equal(value, evaluation.Variables["item0"].ToUtf8String());
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return bytes;
+        }
     }
 
     [Theory]
