@@ -158,14 +158,18 @@ internal static class BracedParameterScanner
         out ExpansionDelimiterFailure? identityFailure)
     {
         var edits = new ParameterSpellingEdits { RetainSelectorDocuments = retainSelectorDocuments };
-        var status = ScanCore(context, text, startIndex, out endIndex, out _, out payload, out _, out _, out _, out error,
-            out subscriptFailure, out _, capturePayload, trackRenderedLines: false, ScanPhase.Expansion,
-            doubleQuoted && context.ExtendedQuotesDisabled ? LexicalQuotes.RuntimeDoubleQuoted : LexicalQuotes.Preserve,
-            ref edits);
-        rejectedSelector = edits.RejectedSelector;
-        selectorDocuments = edits.SelectorDocuments;
-        identityFailure = edits.IdentityFailure;
-        return status;
+        try
+        {
+            var status = ScanCore(context, text, startIndex, out endIndex, out _, out payload, out _, out _, out _, out error,
+                out subscriptFailure, out _, capturePayload, trackRenderedLines: false, ScanPhase.Expansion,
+                doubleQuoted && context.ExtendedQuotesDisabled ? LexicalQuotes.RuntimeDoubleQuoted : LexicalQuotes.Preserve,
+                ref edits);
+            rejectedSelector = edits.RejectedSelector;
+            selectorDocuments = edits.SelectorDocuments;
+            identityFailure = edits.IdentityFailure;
+            return status;
+        }
+        finally { edits.Dispose(); }
     }
 
     private static BracedParameterScanStatus ScanCore(

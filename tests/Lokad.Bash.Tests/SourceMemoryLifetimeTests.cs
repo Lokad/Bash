@@ -17,6 +17,39 @@ public sealed class SourceMemoryLifetimeTests
     private const string SelectorCapture = "$(read -r item <<I\n1\nI\nprintf '%s' \"$item\")";
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReachedParameterReadReleasesItsSpellingEdits(bool closed)
+    {
+        const string prefix = "${word:-$(printf x)";
+        var source = ShellSource.FromText(closed ? prefix + "}" : prefix);
+        var governor = new MemoryGovernor(64 * 1024);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        var scan = new ShellScanContext { SyntaxMemory = syntax, ExtendedQuotesDisabled = true };
+
+        var status = BracedParameterScanner.ScanExpansion(scan, source, 0, doubleQuoted: true,
+            capturePayload: true, retainSelectorDocuments: false, out var end, out var payload,
+            out var error, out _, out _, out var selector, out _);
+        using var selectorDocuments = selector;
+
+        Assert.Null(error);
+        if (closed)
+        {
+            Assert.Equal(BracedParameterScanStatus.Found, status);
+            Assert.Equal(source.Length - 1, end);
+            Assert.Equal(source[2..end].Bytes, payload.Bytes);
+        }
+        else
+        {
+            Assert.Equal(BracedParameterScanStatus.Unterminated, status);
+            Assert.True(payload.IsEmpty);
+        }
+        syntax.ReleaseUnusedCapacity();
+        Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(4)]
     public async Task SelectorEchoAllowanceReturnsToWorkspaceBeforeOutput(int width)
