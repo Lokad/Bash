@@ -77,6 +77,19 @@ public sealed class CommandInvocationTests
     }
 
     [Fact]
+    public void StandardStreamsNeedNoCleanupListAllocation()
+    {
+        IReadOnlyList<FileDescriptor> borrowed = [new FileDescriptor(9)];
+        IReadOnlyList<FileDescriptor> owned = [];
+
+        AllocationAssert.SustainedReuse(() => owned = CommandContext.BuildDescriptorsToClose(
+            FileDescriptor.StdIn, FileDescriptor.StdOut, FileDescriptor.StdErr, borrowed),
+            iterations: 64, maximumBytes: 0);
+
+        Assert.Empty(owned);
+    }
+
+    [Fact]
     public void RuntimeInheritanceUsesOneUnionAfterSelectingOwnedStreams()
     {
         var output = new FileDescriptor(9);

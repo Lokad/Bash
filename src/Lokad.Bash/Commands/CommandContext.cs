@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Lokad.Bash.Helpers;
 
@@ -55,18 +56,19 @@ public class CommandContext
         FileDescriptor stdIn, FileDescriptor stdOut, FileDescriptor stdErr,
         IReadOnlyList<FileDescriptor> borrowedDescriptors)
     {
-        var descriptors = new List<FileDescriptor>(3);
-        AddDescriptor(stdIn);
-        AddDescriptor(stdOut);
-        AddDescriptor(stdErr);
-        return descriptors;
+        Span<FileDescriptor> descriptors = stackalloc FileDescriptor[3];
+        var count = 0;
+        AddDescriptor(stdIn, descriptors);
+        AddDescriptor(stdOut, descriptors);
+        AddDescriptor(stdErr, descriptors);
+        return descriptors[..count].ToArray();
 
-        void AddDescriptor(FileDescriptor descriptor)
+        void AddDescriptor(FileDescriptor descriptor, Span<FileDescriptor> owned)
         {
             if (descriptor.Id <= FileDescriptor.StdErr.Id || descriptor.IsDevNull
-                || IsBorrowed(descriptor) || descriptors.Contains(descriptor))
+                || IsBorrowed(descriptor) || owned[..count].Contains(descriptor))
                 return;
-            descriptors.Add(descriptor);
+            owned[count++] = descriptor;
         }
 
         bool IsBorrowed(FileDescriptor descriptor)
