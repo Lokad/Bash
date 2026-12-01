@@ -81,6 +81,18 @@ internal static partial class WordExpansion
         };
     }
 
+    private readonly struct SelectorCaptureSelection(MemoryCapacity workspace, long bytes,
+        List<CommandSubstitutionSyntax>? captures) : IDisposable
+    {
+        internal List<CommandSubstitutionSyntax>? Captures => captures;
+
+        public void Dispose()
+        {
+            if (bytes != 0)
+                workspace.Resize(workspace.Bytes - bytes);
+        }
+    }
+
     private static async Task ExpandBracedParameterAsync(
         ShellSource content,
         ShellScanContext scanContext,
@@ -119,7 +131,7 @@ internal static partial class WordExpansion
             && quoteContext == ExpansionQuoteContext.Unquoted
                 ? ExpansionPurpose.ArithmeticSource : ExpansionPurpose.Arithmetic;
         var selectionScope = selectorDelimiters != null ? scope with { EchoSelectorOperands = true } : scope;
-        var selectorCaptures = ReadSelectorCaptures();
+        using var selectorCaptures = ReadSelectorCaptures();
         ShellSource? indirectName = null;
         ParameterValue? initialRemovalValue = null;
         if (selectorDelimiters != null)
@@ -625,40 +637,55 @@ internal static partial class WordExpansion
 
         async Task EchoSelectorDelimitersAsync(int visits)
         {
-            if (selectorCaptures == null)
+            if (selectorCaptures.Captures is not { } captures)
                 return;
             for (var visit = 0; visit < visits && scope.Effects.CanEchoCaptureSource; visit++)
             {
-                foreach (var capture in selectorCaptures)
+                foreach (var capture in captures)
                     await scope.Effects.EchoCaptureDocumentsAsync(capture).ConfigureAwait(false);
             }
         }
 
-        List<CommandSubstitutionSyntax>? ReadSelectorCaptures()
+        SelectorCaptureSelection ReadSelectorCaptures()
         {
             if (selectorDelimiters == null)
-                return null;
+                return default;
             var memory = scope.Effects.Memory;
-            memory.Charge(32);
-            var captures = new List<CommandSubstitutionSyntax>();
-            foreach (var span in selectorDelimiters)
+            var workspace = memory.Workspace;
+            var before = workspace.Bytes;
+            List<CommandSubstitutionSyntax>? captures = null;
+            try
             {
-                var source = segment[span];
-                for (var next = 0; next < source.Length;)
+                foreach (var span in selectorDelimiters)
                 {
-                    var position = FunctionDefinitionFormatter.FindNextCapture(source, scanContext, next, readAheadOnly: false,
-                        scope.Effects.CancellationToken, out var capture);
-                    if (position < 0)
-                        break;
-                    next = position + capture.Length;
-                    if (capture.Substitution is CommandSubstitutionSyntax.Parsed { Script.HasHereDocuments: true })
+                    var source = segment[span];
+                    for (var next = 0; next < source.Length;)
                     {
-                        memory.PrepareListCapacity(captures, 1);
+                        var position = FunctionDefinitionFormatter.FindNextCapture(source, scanContext, next, readAheadOnly: false,
+                            scope.Effects.CancellationToken, out var capture);
+                        if (position < 0)
+                            break;
+                        next = position + capture.Length;
+                        if (capture.Substitution is not CommandSubstitutionSyntax.Parsed { Script.HasHereDocuments: true })
+                            continue;
+                        if (captures == null)
+                        {
+                            const int initialCapacity = 4;
+                            memory.Charge(32 + MemoryCapacity.ArrayBackingBytes<CommandSubstitutionSyntax>(initialCapacity));
+                            captures = new List<CommandSubstitutionSyntax>(initialCapacity);
+                        }
+                        else
+                            memory.PrepareListCapacity(captures, 1);
                         captures.Add(capture.Substitution);
                     }
                 }
+                return new SelectorCaptureSelection(workspace, workspace.Bytes - before, captures);
             }
-            return captures;
+            catch
+            {
+                workspace.Resize(before);
+                throw;
+            }
         }
 
         async Task<ParameterValue> ReadParameterAsync()

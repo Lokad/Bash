@@ -14,6 +14,55 @@ namespace Lokad.Bash.Tests;
 public sealed class SourceMemoryLifetimeTests
 {
     private const int PaddingBytes = 32768;
+    private const string SelectorCapture = "$(read -r item <<I\n1\nI\nprintf '%s' \"$item\")";
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task SelectorCaptureAllowanceReturnsToWorkspaceBeforeOutput(int width)
+    {
+        var (bareBytes, bareEcho) = await ObserveAllowanceAsync(SelectorCapture);
+        var (wrappedBytes, wrappedEcho) = await ObserveAllowanceAsync("\"" + SelectorCapture + "\"");
+        var delimiterRanges = 32 + MemoryCapacity.ArrayBackingBytes<Range>(4);
+        Assert.Equal(width * delimiterRanges, wrappedBytes - bareBytes);
+        Assert.Equal(string.Concat(Enumerable.Repeat("1\nI\n", width)), bareEcho);
+        Assert.Equal(string.Concat(Enumerable.Repeat("1\nI\n", 5 * width)), wrappedEcho);
+
+        async Task<(long Bytes, string Echo)> ObserveAllowanceAsync(string selector)
+        {
+            var args = string.Join(' ', Enumerable.Repeat("${#unknown[" + selector + "]}", width));
+            var evaluation = new Eval(Parser.Parse("set -v; printf '<%s>' " + args + "; set +v\n"));
+            var governor = new MemoryGovernor(1024 * 1024);
+            using var owner = governor.CreateScope();
+            evaluation.Memory.Budget = owner;
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var echo = new StringBuilder();
+            long? bytes = null;
+            while (await evaluation.GetNextStep(deadline.Token) is { } step)
+            {
+                var write = Assert.IsType<WriteOperation>(step);
+                try
+                {
+                    var content = Encoding.UTF8.GetString(write.Content.Span);
+                    if (write.FileDescriptor == FileDescriptor.StdErr)
+                        echo.Append(content);
+                    else
+                    {
+                        Assert.Equal(FileDescriptor.StdOut, write.FileDescriptor);
+                        Assert.Equal(string.Concat(Enumerable.Repeat("<0>", width)), content);
+                        Assert.Null(bytes);
+                        bytes = evaluation.Memory.Workspace.Bytes;
+                    }
+                }
+                finally { write.SetResult(DescriptorWriteResult.Open); }
+            }
+            Assert.NotNull(bytes);
+            Assert.Equal(0, evaluation.LastExitCode);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return (bytes.Value, echo.ToString());
+        }
+    }
 
     [Theory]
     [InlineData(false)]
