@@ -1073,6 +1073,8 @@ during application, preserving any changes already applied. After `-`,
 `varredir_close`, and `xpg_echo`.
 `-p` prints reusable settings and `-q` suppresses listing output.
 Named queries return status 1 if a selected option is off or unrecognized.
+An output write error returns status 1 and is reported after the reached
+option-name diagnostics. A shell-closed stdout skips formatting the rows.
 `-s` and `-u` with names set and unset the reached options. Without names
 they list enabled and disabled options respectively. `-o` selects the same
 option names as `set -o`.

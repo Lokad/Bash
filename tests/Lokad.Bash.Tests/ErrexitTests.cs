@@ -102,6 +102,32 @@ public sealed class ErrexitTests
     }
 
     [Theory]
+    [InlineData("", "synthetic output failure")]
+    [InlineData(" 1>&-", "Bad file descriptor")]
+    public async Task ShoptReportsInvalidNamesBeforeItsWriteFailure(string redirection, string cause)
+    {
+        var state = new Eval(Parser.Parse("shopt -p sourcepath missing_first nullglob missing_last" + redirection));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var writes = new List<(FileDescriptor Descriptor, ShellValue Content)>();
+        while (await state.GetNextStep(deadline.Token) is { } step)
+        {
+            var write = Assert.IsType<WriteOperation>(step);
+            writes.Add((write.FileDescriptor, ShellValue.FromBytes(write.Content.ToArray())));
+            write.SetResult(write.FileDescriptor == FileDescriptor.StdErr ? DescriptorWriteResult.Open
+                : DescriptorWriteResult.Failure(new OperationError(cause + "\n")));
+        }
+
+        var expected = new List<(FileDescriptor, ShellValue)>();
+        if (redirection.Length == 0)
+            expected.Add((FileDescriptor.StdOut, ShellValue.FromText("shopt -s sourcepath\n")));
+        expected.Add((FileDescriptor.StdErr, ShellValue.FromText("line 1: shopt: missing_first: invalid shell option name\n")));
+        expected.Add((FileDescriptor.StdErr, ShellValue.FromText("line 1: shopt: missing_last: invalid shell option name\n")));
+        expected.Add((FileDescriptor.StdErr, ShellValue.FromText($"line 1: shopt: write error: {cause}\n")));
+        Assert.Equal(expected, writes);
+        Assert.Equal(1, state.LastExitCode);
+    }
+
+    [Theory]
     [InlineData("shopt -q nullglob", 1)]
     [InlineData("shopt -pq", 0)]
     [InlineData("shopt -s nullglob", 0)]

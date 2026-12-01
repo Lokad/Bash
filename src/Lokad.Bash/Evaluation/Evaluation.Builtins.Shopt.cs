@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using Lokad.Bash.Files;
 using Lokad.Bash.Helpers;
 
 namespace Lokad.Bash.Evaluation;
@@ -52,15 +53,17 @@ public sealed partial class Evaluation
         var first = cursor.ArgumentIndex;
         var listing = first == words.Count;
         var status = 0;
-        var outputClosed = (flags & ShoptFlags.Quiet) != 0;
-        using var output = !outputClosed && (listing || mode == ShoptFlags.None)
+        var stdout = GetStdOutDescriptor();
+        var skipRows = (flags & ShoptFlags.Quiet) != 0;
+        DescriptorWriteResult? writeFailure = null;
+        using var output = !skipRows && !stdout.IsClosed && (listing || mode == ShoptFlags.None)
             ? new ByteMemoryBuilder(0, Memory.Budget)
             : null;
-        if (listing && output != null)
+        if (listing && !skipRows)
         {
             var entries = ShellOptions.Names(setOptions);
             var batch = false;
-            if (!GetStdOutDescriptor().IsClosed)
+            if (output != null)
             {
                 var length = 0;
                 foreach (var entry in entries)
@@ -81,15 +84,14 @@ public sealed partial class Evaluation
                 if (batch)
                     FormatRow(entry.Name, enabled, output);
                 else
+                {
                     await WriteRowAsync(entry.Name, enabled).ConfigureAwait(false);
+                    if (skipRows)
+                        break;
+                }
             }
-            if (batch && output.Length != 0)
-            {
-                var result = await ExecuteWriteAsync(GetStdOutDescriptor(), output.ToMemory()).ConfigureAwait(false);
-                output.Dispose();
-                await ReportBuiltinWriteFailureAsync(command, result, prefix).ConfigureAwait(false);
-                status = result.IsError ? 1 : 0;
-            }
+            if (batch && output is { Length: > 0 })
+                RecordWriteOutcome(await ExecuteWriteAsync(stdout, output.ToMemory()).ConfigureAwait(false));
         }
         for (var index = first; index < words.Count; index++)
         {
@@ -124,20 +126,41 @@ public sealed partial class Evaluation
                 _state.PublishBashOptions();
             InvalidateOptionExport(variables, setOptions ? ShellOptions.SetOptionsName : ShellOptions.BashOptionsName);
         }
+        output?.Dispose();
+        if (writeFailure is { } failure)
+            await ReportBuiltinWriteFailureAsync(command, failure, prefix).ConfigureAwait(false);
         return await FinishAsync(status).ConfigureAwait(false);
 
         bool IsListed(bool enabled) => mode == ShoptFlags.None || enabled == (mode == ShoptFlags.Enable);
 
         async Task WriteRowAsync(ShellValue name, bool enabled)
         {
-            if (outputClosed || output == null)
+            if (skipRows)
                 return;
+            if (output == null)
+            {
+                CheckCancellation();
+                await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
+                CheckCancellation();
+                RecordWriteOutcome(DescriptorWriteResult.WriteFailure);
+                return;
+            }
             output.Truncate(0);
             FormatRow(name, enabled, output);
-            var result = await WriteBuiltinOutputAsync(command, output.ToMemory(), prefix).ConfigureAwait(false);
-            outputClosed = !result.CanAcceptMore;
+            RecordWriteOutcome(await ExecuteWriteAsync(stdout, output.ToMemory()).ConfigureAwait(false));
+        }
+
+        void RecordWriteOutcome(DescriptorWriteResult result)
+        {
+            skipRows = !result.CanAcceptMore;
+            if (skipRows)
+                output?.Dispose();
             if (result.IsError)
+            {
                 status = 1;
+                // Report the write failure after diagnostics for all reached option names.
+                writeFailure = result;
+            }
         }
 
         int FormatRow(ShellValue name, bool enabled, ByteMemoryBuilder? destination)
