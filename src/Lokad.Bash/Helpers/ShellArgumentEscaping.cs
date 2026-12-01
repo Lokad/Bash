@@ -26,7 +26,9 @@ public static class ShellArgumentEscaping
     private const byte BackslashSpecial = 2;
     private static readonly byte[] UnquotedSpecialLookup = CreateUnquotedSpecialLookup();
     private static readonly SearchValues<byte> DoubleQuoteEscapes = SearchValues.Create("\"$`\\"u8);
-    private static readonly SearchValues<byte> TraceWordMetacharacters = SearchValues.Create("\t\n !\"$&'()*;<>?[\\]^`{|}"u8);
+    private static ReadOnlySpan<byte> TraceMetacharacters => "\t\n !\"$&'()*;<>?[\\]^`{|}~"u8;
+    private static readonly SearchValues<byte> TraceWordMetacharacters = SearchValues.Create(TraceMetacharacters);
+    private static readonly SearchValues<byte> TraceUnconditionalMetacharacters = SearchValues.Create(TraceMetacharacters[..^1]);
     private enum QuoteProfile { Default, ArithmeticDiagnostic, Trace }
 
     private static byte[] CreateUnquotedSpecialLookup()
@@ -107,7 +109,7 @@ public static class ShellArgumentEscaping
     {
         if (input.IsEmpty)
             return assignmentValue || output.TryAppend("''"u8);
-        if (NeedsTraceSingleQuotes(input))
+        if (NeedsTraceSingleQuotes(input, followsAssignmentOperator: false))
             return TryAppendBashSingleQuoted(output, input);
         return IsTracePrintableAscii(input)
             ? output.TryAppend(input)
@@ -122,8 +124,8 @@ public static class ShellArgumentEscaping
         if (length >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
             return false;
 
-        // Only the name can contain a leading metacharacter of the whole assignment word.
-        var singleQuoted = NeedsTraceSingleQuotes(name) || value.ContainsAny(TraceWordMetacharacters);
+        var singleQuoted = NeedsTraceSingleQuotes(name, followsAssignmentOperator: false)
+            || NeedsTraceSingleQuotes(value, followsAssignmentOperator: true);
         if (!singleQuoted && IsTracePrintableAscii(name) && IsTracePrintableAscii(value))
         {
             if (!TryAppendSeparator() || !output.CanAppend((int)length))
@@ -149,8 +151,21 @@ public static class ShellArgumentEscaping
         }
     }
 
-    private static bool NeedsTraceSingleQuotes(ReadOnlySpan<byte> input) =>
-        !input.IsEmpty && (input[0] is (byte)'#' or (byte)'~' || input.ContainsAny(TraceWordMetacharacters));
+    private static bool NeedsTraceSingleQuotes(ReadOnlySpan<byte> input, bool followsAssignmentOperator)
+    {
+        if (!followsAssignmentOperator && input is [(byte)'#', ..])
+            return true;
+        var marker = input.IndexOfAny(TraceWordMetacharacters);
+        if (marker < 0)
+            return false;
+        if (input[marker] != (byte)'~' || marker == 0 || input[marker - 1] is (byte)'=' or (byte)':')
+            return true;
+
+        // A non-qualifying tilde leaves the later metacharacters and tilde pairs to check.
+        var suffix = input[(marker + 1)..];
+        return suffix.ContainsAny(TraceUnconditionalMetacharacters)
+            || suffix.IndexOf("=~"u8) >= 0 || suffix.IndexOf(":~"u8) >= 0;
+    }
 
     private static bool IsTracePrintableAscii(ReadOnlySpan<byte> input) =>
         input.IndexOfAnyExceptInRange((byte)0x20, (byte)0x7e) < 0;

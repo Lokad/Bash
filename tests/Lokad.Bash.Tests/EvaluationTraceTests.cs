@@ -68,6 +68,31 @@ public sealed class EvaluationTraceTests
     }
 
     [Theory]
+    [BothExecutionModes("declare")]
+    [BothExecutionModes("local")]
+    [BothExecutionModes("export")]
+    [BothExecutionModes("readonly")]
+    public async Task DeclarationTraceQuotesTildeInAssignmentPositions(bool prepared, string command)
+    {
+        const string setup = "generated='dynamic=left=~tail'\n";
+        var body = "set -x\n" + command + " a='~first' b+='left:~tail' c='mid~tail'\n"
+            + command + " \"$generated\" d='mid~/path' e='#value' f='earlier~:~later'\nset +x\n";
+        var script = setup + (command == "local" ? "f() {\n" + body + "}\nf\n" : body);
+        await using var host = new TestHost();
+
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        var commandTraces = host.StandardError.TextContent.Split('\n')
+            .Where(line => line.StartsWith($"+ {command} ", StringComparison.Ordinal));
+        Assert.Equal(
+            [
+                $"+ {command} 'a=~first' 'b+=left:~tail' c=mid~tail",
+                $"+ {command} 'dynamic=left=~tail' d=mid~/path e=#value 'f=earlier~:~later'",
+            ],
+            commandTraces);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ConditionalTraceKeepsOnlyTheNegationAuthoredOnItsPredicate(bool prepared)

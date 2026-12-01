@@ -1185,6 +1185,9 @@ including later validation and a default assignment's second selection.
 includes expanded arguments, assignment records and reached structured
 operands. A simple invocation writes its record before its own redirections
 open, through the stderr mapping inherited from the enclosing command.
+An invocation trace uses whole-word single quotes for an argument with a
+tilde at its start or immediately after `=` or `:`. This includes the start
+of a declaration assignment value.
 Scalar assignment operands to `export` and `readonly` emit a separate record
 before attempting the assignment. This record uses the builtin's active
 redirections and temporary bindings. An invalid identifier or an explicit
