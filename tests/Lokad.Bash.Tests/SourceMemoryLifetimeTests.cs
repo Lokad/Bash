@@ -60,7 +60,7 @@ public sealed class SourceMemoryLifetimeTests
 
         var status = BracedParameterScanner.ScanWithPayload(scan, source, 0, retained ? syntax : null,
             out var end, out _, out var spelling, out _, out var error, out _, trackRenderedLines: true,
-            BracedParameterScanner.LexicalQuotes.Unquoted, resolveLateSubscripts: false, projectNameArithmetic: true,
+            BracedParameterScanner.LexicalQuotes.Unquoted, resolveLateSubscripts: false, projectNameArithmetic: true, normalizeLegacyCaptures: false,
             out _, out _, out var workspace);
         using (workspace)
         {
@@ -122,7 +122,7 @@ public sealed class SourceMemoryLifetimeTests
                     : BracedParameterScanner.LexicalQuotes.Unquoted;
                 var status = BracedParameterScanner.ScanWithPayload(scan, view, 0, editedPayloadMemory: null,
                     out var end, out _, out var spelling, out _, out var error, out _, trackRenderedLines: true,
-                    quotes, resolveLateSubscripts: false, projectNameArithmetic: false, out _, out _, out var workspace);
+                    quotes, resolveLateSubscripts: false, projectNameArithmetic: false, normalizeLegacyCaptures: false, out _, out _, out var workspace);
                 using (workspace)
                 {
                     Assert.Equal(BracedParameterScanStatus.Found, status);
@@ -552,7 +552,7 @@ public sealed class SourceMemoryLifetimeTests
 
         var status = BracedParameterScanner.ScanWithPayload(scan, source, 0, retained ? syntax : null,
             out var end, out _, out var spelling, out var adjustment, out var error, out _, trackRenderedLines: true,
-            BracedParameterScanner.LexicalQuotes.Unquoted, resolveLateSubscripts: false, projectNameArithmetic: false,
+            BracedParameterScanner.LexicalQuotes.Unquoted, resolveLateSubscripts: false, projectNameArithmetic: false, normalizeLegacyCaptures: false,
             out _, out _, out var workspace);
         using (workspace)
         {
@@ -593,7 +593,7 @@ public sealed class SourceMemoryLifetimeTests
 
         var status = BracedParameterScanner.ScanWithPayload(scan, source, 0, editedPayloadMemory: null,
             out var end, out _, out var spelling, out var adjustment, out var error, out _, trackRenderedLines: true,
-            BracedParameterScanner.LexicalQuotes.Unquoted, resolveLateSubscripts: false, projectNameArithmetic: false,
+            BracedParameterScanner.LexicalQuotes.Unquoted, resolveLateSubscripts: false, projectNameArithmetic: false, normalizeLegacyCaptures: false,
             out _, out _, out var workspace);
         using (workspace)
         {
@@ -657,7 +657,7 @@ public sealed class SourceMemoryLifetimeTests
 
         var status = BracedParameterScanner.ScanWithPayload(scan, source, 0, edited ? null : syntax,
             out var end, out _, out var spelling, out var adjustment, out var error, out _, trackRenderedLines: true,
-            BracedParameterScanner.LexicalQuotes.Unquoted, resolveLateSubscripts: false, projectNameArithmetic: false,
+            BracedParameterScanner.LexicalQuotes.Unquoted, resolveLateSubscripts: false, projectNameArithmetic: false, normalizeLegacyCaptures: false,
             out var hasEdits, out _, out var workspace);
         using (workspace)
         {
@@ -819,7 +819,7 @@ public sealed class SourceMemoryLifetimeTests
         var word = new string('p', 4096);
         var (authored, normalized) = role switch
         {
-            "single" => ("'q\\\nr' " + word + "\\\ns", "'q\\\nr' " + word + "s"),
+            "single" => ("'q\\\nr' " + word + "\\\ns", (adjacent ? "'qr' " : "'q\\\nr' ") + word + "s"),
             "double" => ("\"q" + word + "\\\nr\"", "\"q" + word + "r\""),
             "escaped" => ("q\\\\\nr " + word + "\\\ns", "q\\\\\nr " + word + "s"),
             "buffered" => (word + buffered + "\\\nq", word + buffered + "q"),
@@ -854,7 +854,9 @@ public sealed class SourceMemoryLifetimeTests
             Assert.Equal(normalized.Count(c => c == '\n'), renderedLines);
             if (modified)
             {
-                Assert.Equal(new SourceLineAdjustment(captureEnd, -1), Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<SourceLineAdjustment>>(changes)));
+                var adjustment = normalized.Count(c => c == '\n') - authored.Count(c => c == '\n');
+                Assert.Equal(new SourceLineAdjustment(captureEnd, adjustment),
+                    Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<SourceLineAdjustment>>(changes)));
                 Assert.Equal(spelling.Source.Bytes, replay[..^1].Bytes);
                 Assert.Equal((byte)')', replay[^1]);
             }
@@ -1054,7 +1056,7 @@ public sealed class SourceMemoryLifetimeTests
 
         var status = BracedParameterScanner.ScanWithPayload(scan, source, 0, syntax, out _, out _, out var spelling,
             out _, out var error, out _, trackRenderedLines: false, BracedParameterScanner.LexicalQuotes.DoubleQuoted,
-            resolveLateSubscripts: true, projectNameArithmetic: false, out _, out _, out _);
+            resolveLateSubscripts: true, projectNameArithmetic: false, normalizeLegacyCaptures: false, out _, out _, out _);
 
         Assert.Equal(BracedParameterScanStatus.Found, status);
         Assert.Null(error);

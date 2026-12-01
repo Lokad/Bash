@@ -123,12 +123,18 @@ internal static class BracedParameterScanner
         LexicalQuotes quotes,
         bool resolveLateSubscripts,
         bool projectNameArithmetic,
+        bool normalizeLegacyCaptures,
         out bool hasSpellingEdits,
         out bool expandedQuoteSyntax,
         out PayloadWorkspace payloadWorkspace)
     {
         // Shape-only lookahead leaves these edits disabled, including inside arithmetic operands.
-        var edits = new ParameterSpellingEdits { EditedPayloadMemory = editedPayloadMemory, ProjectNameArithmetic = projectNameArithmetic };
+        var edits = new ParameterSpellingEdits
+        {
+            EditedPayloadMemory = editedPayloadMemory,
+            ProjectNameArithmetic = projectNameArithmetic,
+            NormalizeLegacyCaptures = normalizeLegacyCaptures
+        };
         try
         {
             var status = ScanCore(context, text, startIndex, out endIndex, out errorIndex, out var payload, out _, out _,
@@ -388,6 +394,8 @@ internal static class BracedParameterScanner
                             or SubstitutionSyntaxFailure.NestedHereDocumentSeparator or SubstitutionSyntaxFailure.MissingPipelinePrefixCommand
                             or SubstitutionSyntaxFailure.NestedPipelinePrefixCommand))
                         FunctionDefinitionFormatter.AddDiagnosticCaptureEdits(text, nestedStart, cursor.Position, context, ref edits);
+                    else if (nested.Kind == ShellNestedExpansionKind.Arithmetic && nested.ContainsCommandSubstitution && edits.NormalizeLegacyCaptures)
+                        AddArithmeticLegacyEdits(context, text, nestedStart, cursor.Position, ref edits);
                     continue;
                 }
 
@@ -554,6 +562,28 @@ internal static class BracedParameterScanner
             selectorDelimiters.Release();
             context.Exit();
         }
+
+        static void AddArithmeticLegacyEdits(ShellScanContext context, ShellSource source, int start, int end,
+            ref ParameterSpellingEdits edits)
+        {
+            var operand = source.Slice(start, end - start);
+            var bytes = operand.AsSpan();
+            if (bytes.IndexOf("\\\n"u8) < 0)
+                return;
+            for (var position = 0; position < bytes.Length; position++)
+            {
+                var next = bytes[position..].IndexOfAny((byte)'$', (byte)'`');
+                if (next < 0)
+                    break;
+                position += next;
+                if (!context.TryGetCommandSubstitution(operand, position, out var cached))
+                    continue;
+                if (cached.Substitution is CommandSubstitutionSyntax.Legacy { RemovedLineContinuations: > 0 } legacy)
+                    edits.AddCapture(context, start + position, start + position + cached.Length, legacy);
+                // A modern capture applies its own replay or authored spelling rules.
+                position += cached.Length - 1;
+            }
+        }
     }
 
     private static void KeepSelectorDocuments(ShellSource source, int offset, ShellScanContext scan,
@@ -635,6 +665,7 @@ internal static class BracedParameterScanner
         internal RejectedSelectorCapture RejectedSelector { get; set; }
         internal bool RetainSelectorDocuments { get; init; }
         internal bool ProjectNameArithmetic { get; init; }
+        internal bool NormalizeLegacyCaptures { get; init; }
         internal SelectorDocumentSpelling? SelectorDocuments { get; set; }
         internal bool HasUnprotectedEdits { get; private set; }
         internal bool HasShellIdentityOpener { get; set; }
@@ -688,7 +719,7 @@ internal static class BracedParameterScanner
             try
             {
                 var spelling = ShellSourceCursor.ReadArithmeticSpelling(context, source, start, end, ref workspace,
-                    context.SyntaxMemory?.Budget, containsCommandSubstitution);
+                    context.SyntaxMemory?.Budget, containsCommandSubstitution, NormalizeLegacyCaptures);
                 projectionCharge = (workspace?.Bytes ?? 0) - before;
                 if (spelling.Operand is { Captures: null, EndsAtDecodedNul: false }
                     && spelling.OperandStart == start + spelling.Opening.Length && end == spelling.OperandEnd + spelling.Closing.Length
@@ -757,7 +788,13 @@ internal static class BracedParameterScanner
             foreach (var edit in _edits)
             {
                 ShellSourceCursor.AppendExpansionSource(context, source.Slice(start, edit.Start - start), output, ref adjustment, ref _scratch);
-                if (edit.Capture is { } capture)
+                if (NormalizeLegacyCaptures && edit.Capture is CommandSubstitutionSyntax.Legacy legacy
+                    && source.TryGetViewOffset(legacy.Spelling, out _))
+                {
+                    if (!CommandSubstitutionScanner.TryAppendLegacyWordSpelling(legacy, output, CancellationToken.None))
+                        throw new ByteMemoryBuilder.LimitExceededException();
+                }
+                else if (edit.Capture is { } capture)
                 {
                     var offset = output.Length;
                     ShellSourceCursor.AppendExpansionSource(context, source.Slice(edit.Start, edit.End - edit.Start), output, ref adjustment,

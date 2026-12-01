@@ -557,7 +557,7 @@ public sealed class AnsiCQuotedWordTests
             var status = BracedParameterScanner.ScanWithPayload(context, source, 0, editedPayloadMemory: null,
                 out _, out _, out var spelling,
                 out _, out _, out _, trackRenderedLines: true, BracedParameterScanner.LexicalQuotes.Unquoted,
-                resolveLateSubscripts: false, projectNameArithmetic: false, out _, out _, out _);
+                resolveLateSubscripts: false, projectNameArithmetic: false, normalizeLegacyCaptures: false, out _, out _, out _);
             if (status != BracedParameterScanStatus.Found)
                 throw new InvalidOperationException("Expected a complete braced operand.");
             return spelling.Source;

@@ -257,6 +257,44 @@ public sealed class CommandSubstitutionSyntaxTests
     }
 
     [Theory]
+    [BothExecutionModes("\"`printf '%s' '1\\\n2'`\"", "<12>", 2, 3)]
+    [BothExecutionModes("\"${unset_value:-`printf '%s' 1\\\n2`}\"", "<12>", 2, 3)]
+    [BothExecutionModes("\"${unset_value:-`printf '%s' \"1\\\n2\"`}\"", "<12>", 2, 3)]
+    [BothExecutionModes("\"$((1 + `printf '%s' '1\\\n2'`))\"", "<13>", 2, 3)]
+    [BothExecutionModes("\"${unset_value:-$((1 + `printf '%s' '1\\\n2'`))}\"", "<13>", 2, 3)]
+    [BothExecutionModes("\"$((1 + ${unset_value:-`printf '%s' '1\\\n2'`}))\"", "<13>", 2, 3)]
+    [BothExecutionModes("\"$((printf '%s' \"`printf '%s' '1\\\n2'`\"); printf '|middle=%s' \"$LINENO\")\"", "<12|middle=2>", 2, 3)]
+    [BothExecutionModes("\"`printf '%s' 12`\"", "<12>", 1, 2)]
+    public async Task AdjacentCaptureUsesBacktickContinuationLinesInsideTheCapture(
+        bool prepared, string operand, string value, int inside, int outside)
+    {
+        var source = "value=$((printf '<%s>' " + operand + "); printf '|inside=%s' \"$LINENO\")\n"
+            + "printf '<%s|outside=%s>\\n' \"$value\" \"$LINENO\"\n";
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(source, host, prepared));
+        Assert.Equal($"<{value}|inside={inside}|outside={outside}>\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [BothExecutionModes("\"`printf '%s' '1\\\n2'`\"", "\"`printf '%s' '12'`\"")]
+    [BothExecutionModes("\"${unset_value:-`printf '%s' \"1\\\n2\"`}\"", "\"${unset_value:-`printf '%s' \"12\"`}\"")]
+    [BothExecutionModes("\"$((1 + `printf '%s' '1\\\n2'`))\"", "\"$((1 + `printf '%s' '12'`))\"")]
+    [BothExecutionModes("\"${unset_value:-$((1 + `printf '%s' '1\\\n2'`))}\"", "\"${unset_value:-$((1 + `printf '%s' '12'`))}\"")]
+    public async Task AdjacentCaptureDisplaysNormalizedBackticks(bool prepared, string operand, string normalized)
+    {
+        var source = "report() {\n    value=$((printf '<%s>' " + operand + "); printf '|inside=%s' \"$LINENO\")\n"
+            + "    printf '%s\\n' \"$value\"\n}\ndeclare -f report\n";
+        var expected = "report () \n{ \n    value=$((printf '<%s>' " + normalized + "); printf '|inside=%s' \"$LINENO\");\n"
+            + "    printf '%s\\n' \"$value\"\n}\n";
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(source, host, prepared));
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+    }
+
+    [Theory]
     [BothExecutionModes]
     public async Task AdjacentCaptureWarningUsesTheSourcedLineAndReachedDescriptor(bool prepared)
     {

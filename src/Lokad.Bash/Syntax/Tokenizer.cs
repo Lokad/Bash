@@ -2070,7 +2070,7 @@ internal sealed class Tokenizer
             out var adjustment,
             out var error,
             out var incompleteSubscript,
-            trackRenderedLines: true, quotes, resolveLateSubscripts: false, projectNameArithmetic: false,
+            trackRenderedLines: true, quotes, resolveLateSubscripts: false, projectNameArithmetic: false, normalizeLegacyCaptures: false,
             out var hasSpellingEdits,
             out var expandedQuotes, out var payloadWorkspace);
         using var workspace = payloadWorkspace;
@@ -2092,7 +2092,7 @@ internal sealed class Tokenizer
                         var failure = _scanContext.SubstitutionFailure;
                         if (BracedParameterScanner.ScanWithPayload(_scanContext, source, start - quoteBounds.Start, editedPayloadMemory: null,
                                 out var relativeEnd, out _, out var complete, out var completeAdjustment, out _, out var completeness,
-                                trackRenderedLines: true, quotes, resolveLateSubscripts: true, projectNameArithmetic: false,
+                                trackRenderedLines: true, quotes, resolveLateSubscripts: true, projectNameArithmetic: false, normalizeLegacyCaptures: false,
                                 out var completeEdits, out var completeQuotes, out retryWorkspace) == BracedParameterScanStatus.Found
                             && completeness == ParameterSubscriptFailure.None && quoteBounds.Start + relativeEnd >= endIndex)
                         {

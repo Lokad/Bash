@@ -488,15 +488,17 @@ internal sealed class ShellSourceCursor
     internal static SourceSpelling ReadAdjacentCaptureSpelling(ShellScanContext context, ShellSource input,
         int start, int end, MemoryCapacity? workspace, bool prepareReplay, out ShellSource projectedInput,
         out IReadOnlyList<SourceLineAdjustment>? lineAdjustments, out int renderedLines) =>
-        ReadMatchedPairSpelling(context, input, start, end, workspace, context.SyntaxMemory, prepareReplay, ShellQuoteKind.None,
+        ReadMatchedPairSpelling(context, input, start, end, workspace, context.SyntaxMemory, prepareReplay,
+            normalizeLegacyCaptures: prepareReplay, ShellQuoteKind.None,
             out projectedInput, out lineAdjustments, out renderedLines);
 
     internal static SourceSpelling ReadNameWordSpelling(ShellScanContext context, ShellSource source, bool doubleQuoted) =>
-        ReadMatchedPairSpelling(context, source, 0, source.Length, context.SyntaxMemory, context.SyntaxMemory, prepareReplay: false,
+        ReadMatchedPairSpelling(context, source, 0, source.Length, context.SyntaxMemory, context.SyntaxMemory, prepareReplay: false, normalizeLegacyCaptures: false,
             doubleQuoted ? ShellQuoteKind.Double : ShellQuoteKind.None, out _, out _, out _);
 
     private static SourceSpelling ReadMatchedPairSpelling(ShellScanContext context, ShellSource input,
-        int start, int end, MemoryCapacity? workspace, MemoryCapacity? resultMemory, bool prepareReplay, ShellQuoteKind initialQuote,
+        int start, int end, MemoryCapacity? workspace, MemoryCapacity? resultMemory, bool prepareReplay, bool normalizeLegacyCaptures,
+        ShellQuoteKind initialQuote,
         out ShellSource projectedInput, out IReadOnlyList<SourceLineAdjustment>? lineAdjustments, out int renderedLines)
     {
         var source = input.Slice(start, end - start);
@@ -553,7 +555,7 @@ internal sealed class ShellSourceCursor
                             out var payload, out _, out _, out _, trackRenderedLines: false,
                             cursor.IsDoubleQuoted ? BracedParameterScanner.LexicalQuotes.DoubleQuoted
                                 : BracedParameterScanner.LexicalQuotes.Unquoted,
-                            resolveLateSubscripts: false, context.ProjectNameArithmetic, out _, out _,
+                            resolveLateSubscripts: false, context.ProjectNameArithmetic, normalizeLegacyCaptures, out _, out _,
                             out var payloadWorkspace) == BracedParameterScanStatus.Found)
                     {
                         using var workspaceForPayload = payloadWorkspace;
@@ -585,10 +587,20 @@ internal sealed class ShellSourceCursor
                                 if (capture.Script.RenderedLineBreaks is { } lines)
                                     RecordLineChange(first, cursor.Position, lines);
                             }
-                            else if (cached.Substitution is CommandSubstitutionSyntax.Legacy { RemovedLineContinuations: > 0 })
+                            else if (cached.Substitution is CommandSubstitutionSyntax.Legacy { RemovedLineContinuations: > 0 } legacy)
                             {
                                 var body = source.Slice(first + 1, cursor.Position - first - 2);
-                                if (HasLineContinuationPair(body))
+                                if (normalizeLegacyCaptures && source.TryGetViewOffset(legacy.Spelling, out _))
+                                {
+                                    // An adjacent replay uses the backtick reader's continuation rules even inside body quotes.
+                                    var target = AppendBefore(first);
+                                    var openingOffset = target.Length;
+                                    if (!CommandSubstitutionScanner.TryAppendLegacyWordSpelling(legacy, target, CancellationToken.None))
+                                        throw new ByteMemoryBuilder.LimitExceededException();
+                                    written = cursor.Position;
+                                    RecordLineChange(first, written, target.WrittenSpan[openingOffset..].Count((byte)'\n'));
+                                }
+                                else if (HasLineContinuationPair(body))
                                 {
                                     var target = AppendBefore(first).Append((byte)'`');
                                     var bodyOffset = target.Length;
@@ -603,7 +615,7 @@ internal sealed class ShellSourceCursor
                         else if (expansion.Kind == ShellNestedExpansionKind.Arithmetic)
                         {
                             var arithmetic = ReadArithmeticSpelling(context, source, first, cursor.Position, ref arithmeticWorkspace, workspace?.Budget,
-                                expansion.ContainsCommandSubstitution);
+                                expansion.ContainsCommandSubstitution, normalizeLegacyCaptures);
                             ProjectNested(first, arithmetic.OperandStart, arithmetic.OperandEnd, cursor.Position,
                                 arithmetic.Opening, arithmetic.Closing, arithmetic.Operand, arithmetic.Lines);
                             if (arithmeticWorkspace is { Bytes: > 0 })
@@ -709,7 +721,7 @@ internal sealed class ShellSourceCursor
 
     /// <summary>Projects the operand of an arithmetic expansion whose delimiters have been matched.</summary>
     internal static ArithmeticSpelling ReadArithmeticSpelling(ShellScanContext context, ShellSource source,
-        int start, int after, ref MemoryCapacity? workspace, IMemoryBudget? budget, bool containsCommandSubstitution)
+        int start, int after, ref MemoryCapacity? workspace, IMemoryBudget? budget, bool containsCommandSubstitution, bool normalizeLegacyCaptures)
     {
         var bracketed = TryMatchLogicalText(source.AsSpan(), start, "$[", out var operandStart);
         var operandEnd = after - 1;
@@ -730,7 +742,7 @@ internal sealed class ShellSourceCursor
             if (workspace == null && budget != null)
                 workspace = new MemoryCapacity(budget, 0);
             var spelling = ReadMatchedPairSpelling(context, source, operandStart, operandEnd, workspace, workspace,
-                prepareReplay: false, ShellQuoteKind.None, out _, out _, out var lines);
+                prepareReplay: false, normalizeLegacyCaptures, ShellQuoteKind.None, out _, out _, out var lines);
             return new ArithmeticSpelling(operandStart, operandEnd, bracketed, spelling, lines);
         }
         return new ArithmeticSpelling(operandStart, operandEnd, bracketed, new SourceSpelling(body, null), bytes.Count((byte)'\n'));
