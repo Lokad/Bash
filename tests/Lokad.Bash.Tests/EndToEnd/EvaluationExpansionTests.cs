@@ -206,6 +206,42 @@ public sealed class EvaluationExpansionTests
         Assert.Empty(host.StandardError.TextContent);
     }
 
+    [Fact]
+    public async Task CompoundPrefix_FrozenLeadingItemsAvoidAStagedGroupVector()
+    {
+        const int Count = 2048;
+        var items = string.Join(' ', Enumerable.Repeat("'plain'", Count - 1));
+        var script = Parser.Parse("show() { printf '%s' \"$A\"; }; A=(" + items + " \"$@\") show");
+        var expected = "(" + string.Join(' ', Enumerable.Repeat("plain", Count - 1)) + " )";
+        _ = await MeasureAsync();
+        var allocated = await MeasureAsync();
+        Assert.True(allocated <= 160_000, $"Frozen compound prefix allocated {allocated:N0} bytes.");
+
+        async Task<long> MeasureAsync()
+        {
+            var evaluation = new global::Lokad.Bash.Evaluation.Evaluation(script);
+            var governor = new MemoryGovernor(1024 * 1024);
+            using var owner = governor.CreateScope();
+            evaluation.Memory.Budget = owner;
+
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var pending = evaluation.GetNextStep();
+            var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.True(pending.IsCompletedSuccessfully);
+            var write = Assert.IsType<WriteOperation>(await pending);
+            Assert.Equal(FileDescriptor.StdOut, write.FileDescriptor);
+            Assert.Equal(expected, Utf8Text.Decode(write.Content));
+            write.SetResult(DescriptorWriteResult.Open);
+            Assert.Null(await evaluation.GetNextStep());
+            Assert.Equal(0, evaluation.LastExitCode);
+            Assert.False(evaluation.Variables.ContainsKey("A"));
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return bytes;
+        }
+    }
+
     [Theory]
     [InlineData(16, true)]
     [InlineData(26, false)]

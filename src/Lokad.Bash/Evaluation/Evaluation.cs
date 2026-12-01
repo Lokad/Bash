@@ -2513,22 +2513,30 @@ public sealed partial class Evaluation : IFileTester
 
             async Task<ShellValue> ExpandCompoundPrefixAsync(IReadOnlyList<CompoundArrayItem> words)
             {
-                using var itemMemory = new MemoryCapacity(Memory.Budget, 0);
-                var items = new List<IReadOnlyList<ExpandedWord>>();
                 var prefixScope = assignmentScope with { CompoundPrefixItems = words };
                 var length = 2L;
-                foreach (var word in words)
+                var firstStaged = 0;
+                for (; firstStaged < words.Count && prefixScope.CanExpand
+                    && words[firstStaged].Word.LiteralFields is { } literal; firstStaged++)
+                {
+                    CheckCancellation();
+                    length += ExpandedWord.GetJoinedValueLength(literal) + (firstStaged == 0 ? 0L : 1L);
+                }
+
+                using var itemMemory = new MemoryCapacity(Memory.Budget, 0);
+                var items = new List<IReadOnlyList<ExpandedWord>>();
+                for (var index = firstStaged; index < words.Count; index++)
                 {
                     // The enclosing await reports any limit once, before active redirections unwind.
                     var expanded = await WordExpansion.ExpandWithoutBraceAsync(
-                        word.Word, prefixScope, allowWordSplitting: false, ExpansionPurpose.CompoundPrefix,
+                        words[index].Word, prefixScope, allowWordSplitting: false, ExpansionPurpose.CompoundPrefix,
                         TildeExpansion.None)
                         .ConfigureAwait(false);
                     if (_state.HasPendingExpansionError)
                         return ShellValue.Empty;
 
                     // Even a group with no fields occupies its source item's place in the prefix text.
-                    length += ExpandedWord.GetJoinedValueLength(expanded) + (items.Count == 0 ? 0L : 1L);
+                    length += ExpandedWord.GetJoinedValueLength(expanded) + (index == 0 ? 0L : 1L);
                     Memory.PrepareListCapacity(itemMemory, items, 1);
                     items.Add(expanded);
                 }
@@ -2541,14 +2549,17 @@ public sealed partial class Evaluation : IFileTester
                 joined[0] = (byte)'(';
                 joined[^1] = (byte)')';
                 var destination = joined.AsSpan(1, joined.Length - 2);
-                for (var index = 0; index < items.Count; index++)
+                for (var index = 0; index < words.Count; index++)
                 {
                     if (index > 0)
                     {
                         destination[0] = (byte)' ';
                         destination = destination[1..];
                     }
-                    destination = ExpandedWord.CopyJoinedValueTo(items[index], destination);
+                    var fields = index < firstStaged
+                        ? words[index].Word.LiteralFields ?? throw new InvalidOperationException("Expected frozen compound prefix fields.")
+                        : items[index - firstStaged];
+                    destination = ExpandedWord.CopyJoinedValueTo(fields, destination);
                 }
                 return ShellValue.FromBytes(joined);
             }
