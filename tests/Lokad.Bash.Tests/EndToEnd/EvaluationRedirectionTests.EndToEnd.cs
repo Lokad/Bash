@@ -744,6 +744,31 @@ cat /out".Replace("\r\n", "\n", StringComparison.Ordinal);
     }
 
     [Theory]
+    [BothExecutionModes("{fd}>", "missing*", "fd", false)]
+    [BothExecutionModes("{fd[0]}<&", "prefix*", "fd[0]", false)]
+    [BothExecutionModes("{fd}>&", "prefix*", "fd", true)]
+    public async Task AllocatedAmbiguousRedirectionReportsTheBindingWithoutRepeatingExpansion(
+        bool prepared, string redirect, string pattern, string subject, bool closedStderr)
+    {
+        var stderr = closedStderr ? "2>&- " : "";
+        var script = "shopt -s nullglob\nfd=prior; i=0; values=('" + pattern + "' final)\n: " + stderr
+            + redirect + "${values[i++]} >unreached\nprintf '%s|%s|%s\\n' \"$?\" \"$fd\" \"$i\"\n";
+        await using var host = EndToEndHarness.BuildTree([("/prefix_a", "first"), ("/prefix_b", "second")]);
+
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("1|prior|1\n", host.StandardOutput.TextContent);
+        Assert.Equal(closedStderr ? "" : $"line 3: {subject}: ambiguous redirect\n", host.StandardError.TextContent);
+        Assert.Equal("first", host.ReadFile("/prefix_a"));
+        Assert.Equal("second", host.ReadFile("/prefix_b"));
+        Assert.False(host.FileExists("/unreached"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [BothExecutionModes("fd=()", ">out", "cannot assign fd to variable")]
     [BothExecutionModes("declare -A fd; fd[@]=10", ">&-", "ambiguous redirect")]
     public async Task DescriptorArrayAggregatesCannotSelectASingleHandle(

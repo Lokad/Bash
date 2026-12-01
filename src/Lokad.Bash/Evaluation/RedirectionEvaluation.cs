@@ -162,7 +162,7 @@ internal sealed class RedirectionEvaluation
         LogicalDescriptor? secondaryTargetDescriptor)
     {
         ResumeTemporaryLookup(scope);
-        var path = await ExpandRedirectionTargetAsync(scope, redirection.Target).ConfigureAwait(false);
+        var path = await ExpandRedirectionTargetAsync(scope, redirection).ConfigureAwait(false);
         if (path == null)
         {
             return;
@@ -230,7 +230,7 @@ internal sealed class RedirectionEvaluation
         if (scope.Effects.HasPendingExpansionError) return RedirectionOutcome.Failure;
         if (fieldCount != 1 && !move)
         {
-            await scope.Effects.ReportAmbiguousRedirectAsync(_descriptorTable, target, fieldCount, scope)
+            await ReportAmbiguousRedirectAsync(scope, redirection, target, fieldCount)
                 .ConfigureAwait(false);
             return RedirectionOutcome.Failure;
         }
@@ -259,7 +259,7 @@ internal sealed class RedirectionEvaluation
                     .ConfigureAwait(false);
             if (move || redirection.Kind != RedirectionKind.DuplicateOutput || targetDescriptor != LogicalDescriptor.StdOut)
             {
-                await scope.Effects.ReportAmbiguousRedirectAsync(_descriptorTable, target, fieldCount, scope)
+                await ReportAmbiguousRedirectAsync(scope, redirection, target, fieldCount)
                     .ConfigureAwait(false);
                 return RedirectionOutcome.Failure;
             }
@@ -522,23 +522,27 @@ internal sealed class RedirectionEvaluation
     }
 
     /// <summary> Expands the redirection target word into a single path or returns null on failure. </summary>
-    private async Task<string?> ExpandRedirectionTargetAsync(
-        ScopedEvaluation scope,
-        Word target)
+    private async Task<string?> ExpandRedirectionTargetAsync(ScopedEvaluation scope, Redirection redirection)
     {
+        var target = redirection.Target;
         var (fieldCount, path) = await scope.Effects.ExpandRedirectionFieldsAsync(target, scope).ConfigureAwait(false);
         if (scope.Effects.HasPendingExpansionError)
             return null;
 
         if (fieldCount != 1)
         {
-            await scope.Effects.ReportAmbiguousRedirectAsync(_descriptorTable, target, fieldCount, scope)
+            await ReportAmbiguousRedirectAsync(scope, redirection, target, fieldCount)
                 .ConfigureAwait(false);
             return null;
         }
 
         return path;
     }
+
+    private Task ReportAmbiguousRedirectAsync(ScopedEvaluation scope, Redirection redirection, Word target, int fieldCount) =>
+        redirection.VariableName.Length != 0
+            ? scope.Effects.ReportAmbiguousRedirectAsync(_descriptorTable, redirection.DescriptorVariableSpelling, scope)
+            : scope.Effects.ReportAmbiguousRedirectAsync(_descriptorTable, target, fieldCount, scope);
 
     private enum RedirectionOutcome
     {
