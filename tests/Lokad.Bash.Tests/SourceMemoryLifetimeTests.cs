@@ -18,6 +18,59 @@ public sealed class SourceMemoryLifetimeTests
     private const string SelectorCapture = "$(read -r item <<I\n1\nI\nprintf '%s' \"$item\")";
 
     [Theory]
+    [InlineData("name", 256, true)]
+    [InlineData("name", 4096, true)]
+    [InlineData("adjacent-shared", 4096, true)]
+    [InlineData("adjacent-scratch", 4096, true)]
+    [InlineData("adjacent-scratch", 4096, false)]
+    public void MatchedPairSpellingKeepsOnlyPublishedBackingAndLineAdjustments(string role, int width, bool continued)
+    {
+        var first = new string('p', width);
+        var last = new string('q', width);
+        var source = ShellSource.FromText(first + (continued ? "\\\n" : "") + last);
+        var governor = new MemoryGovernor(512 * 1024);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        using var scratch = new MemoryCapacity(owner, 0);
+        var scan = new ShellScanContext { SyntaxMemory = syntax };
+        var workspace = role == "adjacent-scratch" ? scratch : syntax;
+        var replay = ShellSource.Empty;
+        IReadOnlyList<SourceLineAdjustment>? edits = null;
+        var renderedLines = 0;
+
+        var spelling = role == "name" ? ShellSourceCursor.ReadNameWordSpelling(scan, source, doubleQuoted: false)
+            : ShellSourceCursor.ReadAdjacentCaptureSpelling(scan, source, 0, source.Length, workspace,
+                prepareReplay: true, out replay, out edits, out renderedLines);
+
+        Assert.Equal(first + last, spelling.Source.ToUtf8String());
+        Assert.Null(spelling.Captures);
+        Assert.Equal(0, renderedLines);
+        Assert.Equal(!continued, source.TryGetViewOffset(spelling.Source, out _));
+        var adjustmentCharge = 0L;
+        if (continued && role != "name")
+        {
+            Assert.Equal(first + last + ")", replay.ToUtf8String());
+            Assert.Equal(replay[..^1].Bytes, spelling.Source.Bytes);
+            var changes = Assert.IsType<List<SourceLineAdjustment>>(edits);
+            Assert.Equal(new SourceLineAdjustment(width + 2, -1), Assert.Single(changes));
+            adjustmentCharge = 32 + MemoryCapacity.ArrayBackingBytes<SourceLineAdjustment>(changes.Capacity);
+        }
+        else
+        {
+            Assert.Null(edits);
+            Assert.True(replay.IsEmpty);
+        }
+        var backing = continued ? SpellingBackingBytes(spelling.Source) : 0;
+        Assert.Equal(backing + (ReferenceEquals(workspace, syntax) ? adjustmentCharge : 0), syntax.Bytes);
+        Assert.Equal(ReferenceEquals(workspace, scratch) ? adjustmentCharge : 0, scratch.Bytes);
+        scratch.Dispose();
+        syntax.ReleaseUnusedCapacity();
+        Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+        syntax.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(6, "plain", true)]
     [InlineData(4096, "plain", true)]
     [InlineData(4096, "plain", false)]

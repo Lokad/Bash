@@ -565,7 +565,9 @@ internal sealed class ShellSourceCursor
             var length = output.Length;
             if (prepareReplay && !endsAtDecodedNul)
                 output.Append((byte)')');
-            var normalized = ShellSource.FromBytes(output.ToCompactMemory(resultMemory));
+            var bytes = ReferenceEquals(workspace, resultMemory)
+                ? output.TakeCompactMemory() : output.ToCompactMemory(resultMemory);
+            var normalized = ShellSource.FromBytes(bytes);
             var spelling = new SourceSpelling(normalized.Slice(0, length), captures) { EndsAtDecodedNul = endsAtDecodedNul };
             if (endsAtDecodedNul)
                 renderedLines = CountLines(spelling);
@@ -581,7 +583,7 @@ internal sealed class ShellSourceCursor
 
         ByteMemoryBuilder AppendBefore(int position)
         {
-            output ??= workspace == null ? ByteMemoryBuilder.CreateUnaccounted(0) : new ByteMemoryBuilder(0, workspace);
+            output ??= ByteMemoryBuilder.CreateForPublication(0, workspace);
             output.Append(source.AsSpan(written, position - written));
             return output;
         }
