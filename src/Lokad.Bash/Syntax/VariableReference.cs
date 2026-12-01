@@ -74,9 +74,6 @@ internal readonly record struct VariableReference
     }
 
     /// <summary>Recognizes a whole reference without expanding or flattening its selector.</summary>
-    public static bool TryParse(string text, out VariableReference reference)
-        => TryParse(text, memory: null, out reference);
-
     internal static bool TryParse(string text, EvaluationMemory? memory, out VariableReference reference)
     {
         if (!text.Contains('['))
@@ -90,9 +87,6 @@ internal readonly record struct VariableReference
         memory?.Charge(checked(4L * (System.Text.Encoding.UTF8.GetByteCount(text))));
         return TryParse(ShellSource.FromText(text), memory, out reference);
     }
-
-    public static bool TryParse(ShellSource text, out VariableReference reference)
-        => TryParse(text, memory: null, out reference);
 
     internal static bool TryParse(ShellSource text, EvaluationMemory? memory, out VariableReference reference)
         => TryParseSource(text, memory?.Workspace, out reference);

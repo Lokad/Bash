@@ -57,8 +57,6 @@ public sealed partial class Variables
         public bool HasNamerefAttribute => this is NamerefSlot || IsArrayNameref;
 
         /// <summary>Copies mutable containers and attributes, sharing only immutable name/value bytes.</summary>
-        public VariableSlot Clone() => Clone(shellOwner: null);
-
         public VariableSlot Clone(Variables? shellOwner)
         {
             var copy = this switch
