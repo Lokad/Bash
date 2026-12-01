@@ -421,29 +421,46 @@ internal sealed class RedirectionEvaluation
         ScopedEvaluation scope, Redirection redirection)
     {
         var variable = redirection.DescriptorVariable;
+        ShellValue value;
         if (variable.IsAggregate)
         {
-            var name = redirection.DescriptorVariableSpelling;
-            await scope.Effects.ReportBuiltinDiagnosticAsync([name], [ShellValue.FromText("bad array subscript")], scope.Context)
-                .ConfigureAwait(false);
-            return await RejectVariableAsync(name).ConfigureAwait(false);
+            // A whole scalar supplies the close value. An aggregate on an array cannot select a handle.
+            var selection = await WordExpansion.ResolveReadBindingAsync(variable.Name, scope).ConfigureAwait(false);
+            if (scope.Effects.HasPendingExpansionError) return RedirectionOutcome.Failure;
+            if (selection is not { Reference.Kind: VariableReferenceKind.Name } binding)
+                return await RejectVariableAsync().ConfigureAwait(false);
+            if (binding.Owner.GetArrayMetadata(binding.Name) is { } array)
+            {
+                if (array.IsInitialized)
+                    await scope.Effects.ReportBuiltinDiagnosticAsync([redirection.DescriptorVariableSpelling],
+                        [ShellValue.FromText("bad array subscript")], scope.Context).ConfigureAwait(false);
+                return await RejectVariableAsync().ConfigureAwait(false);
+            }
+            if (!binding.Owner.TryReadResolvedExpansionValue(binding.Name, out value))
+                return await RejectVariableAsync().ConfigureAwait(false);
         }
-        var reference = await WordExpansion.ResolveReadReferenceAsync(variable, scope).ConfigureAwait(false);
-        if (scope.Effects.HasPendingExpansionError) return RedirectionOutcome.Failure;
-        if (reference == null || !reference.TryRead(scope.Variables, out var value) || value.IsEmpty)
-            return await RejectVariableAsync(redirection.DescriptorVariableSpelling).ConfigureAwait(false);
+        else
+        {
+            var reference = await WordExpansion.ResolveReadReferenceAsync(variable, scope).ConfigureAwait(false);
+            if (scope.Effects.HasPendingExpansionError) return RedirectionOutcome.Failure;
+            if (reference == null || !reference.TryRead(scope.Variables, out value))
+                return await RejectVariableAsync().ConfigureAwait(false);
+        }
+        if (value.IsEmpty)
+            return await RejectVariableAsync().ConfigureAwait(false);
         // Bash converts a stored, nonempty value to signed decimal and then Int32.
         // A failed numeric conversion supplies zero; a negative Int32 is rejected.
         _ = Integers.TryParseNumber(value.Bytes.Span.Trim(" \t\r\n\v\f"u8), out var parsed);
         var number = unchecked((int)parsed);
         if (number < 0)
-            return await RejectVariableAsync(redirection.DescriptorVariableSpelling).ConfigureAwait(false);
+            return await RejectVariableAsync().ConfigureAwait(false);
         SetDescriptor(scope, new LogicalDescriptor(number), DescriptorBinding.Closed);
         return RedirectionOutcome.Success;
 
-        async Task<RedirectionOutcome> RejectVariableAsync(ShellValue name)
+        async Task<RedirectionOutcome> RejectVariableAsync()
         {
-            await scope.Effects.ReportAmbiguousRedirectAsync(_descriptorTable, name, scope).ConfigureAwait(false);
+            await scope.Effects.ReportAmbiguousRedirectAsync(_descriptorTable, redirection.DescriptorVariableSpelling, scope)
+                .ConfigureAwait(false);
             return RedirectionOutcome.Failure;
         }
     }

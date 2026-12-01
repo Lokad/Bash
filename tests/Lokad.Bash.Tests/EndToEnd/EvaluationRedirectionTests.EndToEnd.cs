@@ -726,6 +726,40 @@ cat /out".Replace("\r\n", "\n", StringComparison.Ordinal);
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [BothExecutionModes("declare -A fd")]
+    [BothExecutionModes("declare -a fd")]
+    public async Task AggregateDescriptorCloseOnAnUninitializedArrayReportsOnlyTheMissingValue(bool prepared, string setup)
+    {
+        var script = setup + "\n: {fd[*]}>&-\nprintf '%s' \"$?\"\n";
+        await using var host = new TestHost();
+        var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal("1", host.StandardOutput.TextContent);
+        Assert.Equal("line 2: fd[*]: ambiguous redirect\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [BothExecutionModes("fd=8", ":", "marker", "")]
+    [BothExecutionModes("target=8; declare -n fd=target", "exec", "", "line 4: 8: Bad file descriptor\n")]
+    public async Task AggregateDescriptorCloseUsesTheReachedScalarAndRestoresOrdinaryCommands(
+        bool prepared, string setup, string command, string file, string diagnostic)
+    {
+        var script = "exec 8>out\n" + setup + "\n" + command + " {fd[@]}>&-\nprintf marker >&8; printf end\n";
+        await using var host = new TestHost();
+        var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal("end", host.StandardOutput.TextContent);
+        Assert.Equal(diagnostic, host.StandardError.TextContent);
+        Assert.Equal(file, host.ReadFile("/out"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task Evaluation_Redirection_OpenAndClosedFilesAreNonterminal()
     {

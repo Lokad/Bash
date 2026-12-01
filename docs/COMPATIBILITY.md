@@ -1016,6 +1016,9 @@ reports the word spelling for the default descriptor and the destination
 number for a non-default descriptor. An expanded move reports the destination.
 When closing through an allocated descriptor variable, an absent, empty, or
 negative value reports an ambiguous redirect naming the variable.
+A close using an unquoted `[@]` or `[*]` reads a scalar binding as a whole.
+An initialized array reports a bad subscript before the ambiguous redirect.
+A declared array without an initializer reports the ambiguous redirect alone.
 A failed move to an open destination during restorable setup first reports
 the failed duplication. A failed allocation also reports the duplication.
 When the allocation operand supplies no valid descriptor number, the

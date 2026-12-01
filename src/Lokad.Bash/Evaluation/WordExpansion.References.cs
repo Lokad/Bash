@@ -551,6 +551,10 @@ internal static partial class WordExpansion
     internal static Task<ResolvedVariableReference?> ResolveReadReferenceAsync(VariableReference reference, ScopedEvaluation scope) =>
         ResolveReferenceAsync(reference, ReferenceUse.BindingRead, scope, ExpansionPurpose.ArithmeticSource);
 
+    /// <summary>Selects the binding before evaluating any selector on the reference it denotes.</summary>
+    internal static ValueTask<VariableBinding?> ResolveReadBindingAsync(BindingName name, ScopedEvaluation scope) =>
+        ResolveReadBindingAsync(VariableReference.ForName(name), ReferenceUse.BindingRead, scope, scope.Variables);
+
     internal static Task<bool> TestVariableAsync(UnaryPredicateKind predicate, ShellValue operand, ScopedEvaluation scope,
         bool literalAssociativeSubscript)
     {
