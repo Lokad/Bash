@@ -882,8 +882,11 @@ internal static class FunctionDefinitionFormatter
                 var endsAtDecodedNul = part is SourceWordPart { EndsAtDecodedNul: true }
                     or CommandSubstitutionWordPart { Substitution: CommandSubstitutionSyntax.Parsed { AdjacentSpelling.EndsAtDecodedNul: true } };
                 // Keep quote boundaries in the balance projection without walking their contents.
-                if (quotedPart && !endsAtDecodedNul && output is ArithmeticExpansionScanner.ArithmeticOperandSpelling)
+                if (quotedPart && !endsAtDecodedNul && output is ArithmeticExpansionScanner.ArithmeticOperandSpelling balance)
+                {
+                    balance.OmittedQuotedWordParts = true;
                     continue;
+                }
                 if (capture && lines != null && part is SourceWordPart sourcePart)
                     CountWordFunctionBraces(sourcePart, lines);
                 var success = part.Kind switch

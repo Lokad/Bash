@@ -340,6 +340,7 @@ public sealed class ArithmeticOperandTests
 
     [Theory]
     [BothExecutionModes("printf '<%s>\\n' \"$(( $(case x in (x) printf inner >>events; printf unit;; esac) + 1 ))\"", "picked", "innerouter")]
+    [BothExecutionModes("printf '<%s>\\n' \"$(( $(case x in x) printf \"inner\" >>events; printf \"unit\";; esac) + 1 ))\"", "picked", "innerouter")]
     [BothExecutionModes("printf '<%s>\\n' \"${missing:-$(( $(case x in x) printf inner >>events; printf unit;; esac) + 1 ))}\"", "picked", "innerouter")]
     [BothExecutionModes("cat <<EOF\n<$(( $(case x in x) printf inner >>events; printf unit;; esac) + 1 ))>\nEOF", "picked", "innerouter")]
     [BothExecutionModes("cat <<EOF\n<$(( $(case x in (x) printf inner >>events; printf unit;; esac) + 1 ))>\nEOF", "4", "inner")]

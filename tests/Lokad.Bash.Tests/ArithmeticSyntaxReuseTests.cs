@@ -7,6 +7,32 @@ namespace Lokad.Bash.Tests;
 
 public sealed class ArithmeticSyntaxReuseTests
 {
+    [Fact]
+    public void ReachedCaseReusesTheCompleteRenderedOperand()
+    {
+        var source = ShellSource.FromText("$(( $(case x in x) "
+            + string.Concat(Enumerable.Repeat(":; ", 8)) + "printf 3;; esac) + 1 ))");
+        var scan = new ShellScanContext();
+        var status = ArithmeticExpansionScanner.ScanShape(scan, source, 0, out var end,
+            out var containsCapture, out _, out _, out var error);
+        Assert.Equal(ShellScanStatus.Complete, status);
+        Assert.True(containsCapture);
+        Assert.Null(error);
+
+        var reached = Read();
+        Assert.Equal(source.Length - 1, reached.End);
+        Assert.False(reached.Missing);
+        var body = Assert.IsType<CommandSubstitutionSyntax.AdjacentSubshell>(reached.Subshell);
+        Assert.Contains("printf 3", body.Source.ToUtf8String(), StringComparison.Ordinal);
+
+        const int iterations = 32;
+        AllocationAssert.SustainedReuse(() => _ = Read(), iterations, maximumBytes: iterations * 5500);
+
+        ArithmeticExpansionScanner.ReachedParentheses Read() =>
+            ArithmeticExpansionScanner.ReadReachedArithmeticParentheses(scan, source, 0, end,
+                containsCommandSubstitution: containsCapture, authoredSpelling: false);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

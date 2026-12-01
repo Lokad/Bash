@@ -250,8 +250,12 @@ internal static class ArithmeticExpansionScanner
         RenderOperand(writer);
         if (ShellSourceCursor.HasBalancedOperandParentheses(ShellSource.FromBytes(rendered.ToMemory()[1..]), quotes, null, writer.Captures))
             return reached;
-        rendered.Truncate(1);
-        RenderOperand(rendered);
+        // The balance projection already has the full capture when it omitted no word parts.
+        if (writer.OmittedQuotedWordParts)
+        {
+            rendered.Truncate(1);
+            RenderOperand(rendered);
+        }
         rendered.Append((byte)')');
         return new ReachedParentheses(authoredEnd,
             new CommandSubstitutionSyntax.AdjacentSubshell(ShellSource.FromBytes(rendered.ToCompactMemory(context.SyntaxMemory))), false);
@@ -268,6 +272,7 @@ internal static class ArithmeticExpansionScanner
         private readonly List<Range> _captures = [];
 
         internal IReadOnlyList<Range> Captures => _captures;
+        internal bool OmittedQuotedWordParts { get; set; }
 
         public int EnterSubstitution()
         {
