@@ -467,6 +467,60 @@ public sealed class ReadTargetBindingTests
         }
     }
 
+    [Fact]
+    public async Task ReadKeepsTheCommittedDecodedFieldAcrossALaterInvalidTargetDiagnostic()
+    {
+        var longField = new string('x', 8191);
+        var shorter = await MeasureAsync("a", longField);
+        var longer = await MeasureAsync(longField, "a");
+        var retainedDifference = Variables.EstimateValueBytes(longField.Length) - Variables.EstimateValueBytes(1);
+
+        Assert.True(longer.Diagnostic > shorter.Diagnostic);
+        Assert.Equal(retainedDifference, longer.AfterRead - shorter.AfterRead);
+        Assert.Equal(shorter.AfterUnset, longer.AfterUnset);
+
+        static async Task<(long Diagnostic, long AfterRead, long AfterUnset)> MeasureAsync(string first, string unused)
+        {
+            var governor = new MemoryGovernor(TestMemoryBudget.EvaluationBytes);
+            using var owner = governor.CreateScope();
+            await using var host = new MockFileSystem { MemoryBudget = governor };
+            // Swapping the field widths preserves raw and normalized lengths. The first field is always decoded.
+            host.SetStandardInput("\\" + first + " " + unused + "\n");
+            var state = new Eval(Parser.Parse("read first bad-name; printf '%s' \"$?\"; unset first; printf 'done'"));
+            state.Memory.Budget = owner;
+
+            var read = Assert.IsType<ReadLineOperation>(await state.GetNextStep());
+            await ShellOperationDispatcher.DispatchAsync(read, host, CancellationToken.None);
+            var diagnostic = Assert.IsType<WriteOperation>(await state.GetNextStep());
+            Assert.Equal(FileDescriptor.StdErr, diagnostic.FileDescriptor);
+            Assert.True(diagnostic.Content.Span.SequenceEqual("line 1: read: `bad-name': not a valid identifier\n"u8));
+            var committed = state.Variables["first"];
+            Assert.Equal(ShellValue.FromText(first), committed);
+            Assert.True(committed.TryGetCompactArrayCapacity(out var capacity));
+            Assert.Equal(first.Length + 1, capacity);
+            var duringDiagnostic = governor.ReservedBytes;
+            diagnostic.SetResult(DescriptorWriteResult.Open);
+
+            var status = Assert.IsType<WriteOperation>(await state.GetNextStep());
+            Assert.Equal(FileDescriptor.StdOut, status.FileDescriptor);
+            Assert.True(status.Content.Span.SequenceEqual("1"u8));
+            Assert.Equal(committed.Bytes, state.Variables["first"].Bytes);
+            var afterRead = state.Memory.Workspace.Bytes;
+            status.SetResult(DescriptorWriteResult.Open);
+
+            var done = Assert.IsType<WriteOperation>(await state.GetNextStep());
+            Assert.Equal(FileDescriptor.StdOut, done.FileDescriptor);
+            Assert.True(done.Content.Span.SequenceEqual("done"u8));
+            Assert.False(state.Variables.ContainsKey("first"));
+            var afterUnset = state.Memory.Workspace.Bytes;
+            done.SetResult(DescriptorWriteResult.Open);
+            Assert.Null(await state.GetNextStep());
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return (duringDiagnostic, afterRead, afterUnset);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
