@@ -669,9 +669,11 @@ public sealed class EvaluationGetoptsTestsEndToEnd
     [BothExecutionModes("v=0; declare -n OPTERR=v; v=1; scan", "<0:?:2:unset:1>\n", "")]
     [BothExecutionModes("v=0; declare -n OPTERR=v; OPTERR=1; scan", "<0:?:2:unset:1>\n", "")]
     [BothExecutionModes("v=1; declare -n OPTERR=v; OPTERR=0 source ./part; scan",
-        "<0:?:2:unset:0>\n<0:?:2:unset:1>\n", "runner: illegal option -- x\nrunner: illegal option -- x\n")]
-    [BothExecutionModes("v=0; f() { local -n OPTERR=v; v=1; scan; }; f; scan",
+        "<0:?:2:unset:0>\n<0:?:2:unset:1>\n", "runner: illegal option -- y\nrunner: illegal option -- x\n")]
+    [BothExecutionModes("v=0; f() { local -n OPTERR=v; v=1; scan y; }; f; scan",
         "<0:?:2:unset:1>\n<0:?:2:unset:1>\n", "runner: illegal option -- x\n")]
+    [BothExecutionModes("v=0; declare -n OPTERR=v; v=1; (scan y); captured=$(scan z); printf '%s\\n' \"$captured\"; scan",
+        "<0:?:2:unset:1>\n<0:?:2:unset:1>\n<0:?:2:unset:1>\n", "")]
     [BothExecutionModes("getopts a OPTERR -a; OPTIND=1; scan",
         "<0:?:2:unset:a>\n", "runner: illegal option -- x\n")]
     [BothExecutionModes("v=1; declare -n OPTERR=v; declare +n OPTERR; scan",
@@ -683,7 +685,7 @@ public sealed class EvaluationGetoptsTestsEndToEnd
             BASH_ARGV0=runner
             scan() {
                 OPTARG=old
-                getopts a picked -x
+                getopts a picked "-${1-x}"
                 printf '<%s:%s:%s:%s:%s>\n' "$?" "$picked" "$OPTIND" "${OPTARG-unset}" "$OPTERR"
                 OPTIND=1
             }
@@ -692,7 +694,7 @@ public sealed class EvaluationGetoptsTestsEndToEnd
 
         var governor = new MemoryGovernor(TestMemoryBudget.DefaultBytes);
         using var owner = governor.CreateScope();
-        await using var host = EndToEndHarness.BuildTree([], [("/part", "scan\n")]);
+        await using var host = EndToEndHarness.BuildTree([], [("/part", "scan y\n")]);
         host.MemoryBudget = owner;
         var result = prepared
             ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
