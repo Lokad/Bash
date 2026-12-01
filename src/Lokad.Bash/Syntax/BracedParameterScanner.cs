@@ -380,11 +380,7 @@ internal static class BracedParameterScanner
                             edits.AddCapture(context, nestedStart, cursor.Position, legacy);
                     }
                     else if (nested.Kind == ShellNestedExpansionKind.Arithmetic && edits.ProjectNameArithmetic)
-                    {
-                        var spelling = ShellSourceCursor.ReadArithmeticSpelling(context, text, nestedStart, cursor.Position,
-                            context.SyntaxMemory, nested.ContainsCommandSubstitution);
-                        edits.AddArithmetic(context, text, nestedStart, cursor.Position, spelling);
-                    }
+                        edits.AddArithmetic(context, text, nestedStart, cursor.Position, nested.ContainsCommandSubstitution);
                     else if (quotes != LexicalQuotes.Preserve && (nested.Kind == ShellNestedExpansionKind.Arithmetic
                             || nested.Kind == ShellNestedExpansionKind.Parameter && selectorDepth != 0)
                         && nested.ContainsCommandSubstitution
@@ -684,19 +680,37 @@ internal static class BracedParameterScanner
         }
 
         internal void AddArithmetic(ShellScanContext context, ShellSource source, int start, int end,
-            ShellSourceCursor.ArithmeticSpelling spelling)
+            bool containsCommandSubstitution)
         {
-            if (spelling.Operand is { Captures: null, EndsAtDecodedNul: false }
-                && spelling.OperandStart == start + spelling.Opening.Length && end == spelling.OperandEnd + spelling.Closing.Length
-                && source.Bytes.Slice(spelling.OperandStart, spelling.OperandEnd - spelling.OperandStart).Equals(spelling.Operand.Source.Bytes))
-                return;
-            var edits = PrepareEdit(context);
-            using var output = _scratch == null ? ByteMemoryBuilder.CreateUnaccounted(0) : new ByteMemoryBuilder(0, _scratch);
-            if (!FunctionDefinitionFormatter.TryAppendNameArithmetic(spelling, output, _scratch?.Budget))
-                throw new ByteMemoryBuilder.LimitExceededException();
-            var endsAtNul = spelling.Operand.EndsAtDecodedNul;
-            edits.Add(new Edit(start, end, ShellValue.FromBytes(output.ToCompactMemory(_scratch)), Protect: false, null, endsAtNul));
-            _hasQuoteEdits = true;
+            var workspace = _scratch;
+            context.GetWorkspace(ref workspace);
+            var before = workspace?.Bytes ?? 0;
+            var projectionCharge = 0L;
+            try
+            {
+                var spelling = ShellSourceCursor.ReadArithmeticSpelling(context, source, start, end, workspace, containsCommandSubstitution);
+                projectionCharge = (workspace?.Bytes ?? 0) - before;
+                if (spelling.Operand is { Captures: null, EndsAtDecodedNul: false }
+                    && spelling.OperandStart == start + spelling.Opening.Length && end == spelling.OperandEnd + spelling.Closing.Length
+                    && source.Bytes.Slice(spelling.OperandStart, spelling.OperandEnd - spelling.OperandStart).Equals(spelling.Operand.Source.Bytes))
+                    return;
+
+                _scratch = workspace;
+                var edits = PrepareEdit(context);
+                using var output = ByteMemoryBuilder.CreateForPublication(0, workspace);
+                if (!FunctionDefinitionFormatter.TryAppendNameArithmetic(spelling, output, workspace?.Budget))
+                    throw new ByteMemoryBuilder.LimitExceededException();
+                var value = ShellValue.FromBytes(output.TakeCompactMemory());
+                edits.Add(new Edit(start, end, value, Protect: false, null, spelling.Operand.EndsAtDecodedNul));
+                _hasQuoteEdits = true;
+            }
+            finally
+            {
+                if (!ReferenceEquals(workspace, _scratch))
+                    workspace?.Dispose();
+                else if (projectionCharge != 0 && workspace != null)
+                    workspace.Resize(workspace.Bytes - projectionCharge);
+            }
         }
 
         internal void AddSelectorDocument(ShellScanContext context, int start, int end, CommandSubstitutionSyntax capture,
@@ -708,11 +722,7 @@ internal static class BracedParameterScanner
         {
             if (_edits == null)
             {
-                if (context.SyntaxMemory is { } memory)
-                {
-                    _scratch = new MemoryCapacity(memory.Budget, 0);
-                    _scratch.Grow(32);
-                }
+                context.GetWorkspace(ref _scratch)?.Grow(32);
                 _edits = [];
             }
             _scratch?.PrepareListCapacity(_edits, 1);

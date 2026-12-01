@@ -18,6 +18,74 @@ public sealed class SourceMemoryLifetimeTests
     private const string SelectorCapture = "$(read -r item <<I\n1\nI\nprintf '%s' \"$item\")";
 
     [Theory]
+    [InlineData("plain", false)]
+    [InlineData("plain", true)]
+    [InlineData("modern", false)]
+    [InlineData("modern", true)]
+    [InlineData("legacy", false)]
+    [InlineData("legacy", true)]
+    [InlineData("capture", false)]
+    [InlineData("capture", true)]
+    public void BracedNameArithmeticReleasesItsProjectionAfterRendering(string role, bool retained)
+    {
+        const string prefix = "${item:-";
+        const string capture = "$(printf 3)";
+        var first = new string('p', 4096);
+        var last = new string('q', 4096);
+        var opening = role == "legacy" ? "$[" : "$((";
+        var closing = role == "legacy" ? "]" : "))";
+        var authoredOperand = role == "plain" ? "2+3" : first + "\\\n + " + (role == "capture" ? capture : "$'3'") + " + " + last;
+        var projectedOperand = role == "plain" ? authoredOperand : first + " + " + (role == "capture" ? capture : "'3'") + " + " + last;
+        var source = ShellSource.FromText(prefix + opening + authoredOperand + closing + "}");
+        var governor = new MemoryGovernor(512 * 1024);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        var scan = new ShellScanContext { SyntaxMemory = syntax, RetainCaptureLookahead = true };
+        var captureStart = -1;
+        CommandSubstitutionSyntax? captured = null;
+        if (role == "capture")
+        {
+            var shape = new BracedParameterScanner.ParameterSpellingEdits();
+            Assert.Equal(BracedParameterScanStatus.Found, BracedParameterScanner.ScanShape(scan, source, 0,
+                out _, out _, out var containsCapture, out _, out _, out var shapeError, out _, out _,
+                trackRenderedLines: false, resolveLateSubscripts: false, BracedParameterScanner.LexicalQuotes.Preserve, ref shape));
+            shape.Dispose();
+            Assert.True(containsCapture);
+            Assert.Null(shapeError);
+            captureStart = prefix.Length + opening.Length + first.Length + "\\\n + ".Length;
+            Assert.True(scan.TryGetCommandSubstitution(source, captureStart, out var cached));
+            captured = cached.Substitution;
+        }
+        var before = syntax.Bytes;
+
+        var status = BracedParameterScanner.ScanWithPayload(scan, source, 0, retained ? syntax : null,
+            out var end, out _, out var spelling, out _, out var error, out _, trackRenderedLines: true,
+            BracedParameterScanner.LexicalQuotes.Unquoted, resolveLateSubscripts: false, projectNameArithmetic: true,
+            out _, out _, out var workspace);
+        using (workspace)
+        {
+            Assert.Equal(BracedParameterScanStatus.Found, status);
+            Assert.Equal(source.Length - 1, end);
+            Assert.Null(error);
+            Assert.Null(spelling.Captures);
+            Assert.Equal("item:-" + opening + projectedOperand + closing, spelling.Source.ToUtf8String());
+            Assert.Equal(role == "plain", source.TryGetViewOffset(spelling.Source, out _));
+            var backing = role == "plain" ? 0 : SpellingBackingBytes(spelling.Source);
+            Assert.Equal(retained ? backing : 0, syntax.Bytes - before);
+            Assert.Equal(retained ? 0 : backing, workspace.RetainedBytes);
+            if (captured != null)
+            {
+                Assert.True(scan.TryGetCommandSubstitution(source, captureStart, out var cached));
+                Assert.Same(captured, cached.Substitution);
+            }
+        }
+        syntax.ReleaseUnusedCapacity();
+        Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+        syntax.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData("matched-name", "tail", "tail")]
     [InlineData("matched-name", "\\x41", "A")]
     [InlineData("ansi-token", "\\x41", "A")]
