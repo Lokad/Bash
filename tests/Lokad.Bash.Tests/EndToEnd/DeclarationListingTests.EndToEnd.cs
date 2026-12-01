@@ -67,16 +67,16 @@ public sealed class DeclarationListingTestsEndToEnd
 
         Assert.Equal(1, result.ExitCode);
         Assert.Empty(result.StdOut);
-        Assert.Equal("set: write error: Bad file descriptor\n", result.StdErr);
+        Assert.Equal("line 1: set: write error: Bad file descriptor\n", result.StdErr);
     }
 
     [Theory]
-    [InlineData("f(){ local a=value; local -F >&-; }; f", "local", 0)]
+    [InlineData("f(){ local a=value; local -F >&-; }; f", "line 1: local", 0)]
     [InlineData("f(){ local a=value; local -p a >&-; }; f", "line 1: local", 1)]
-    [InlineData("declare -a a=([7]=tail); declare -a >&-", "declare", 0)]
-    [InlineData("probe_f(){ :; }; declare -F >&-", "declare", 0)]
+    [InlineData("declare -a a=([7]=tail); declare -a >&-", "line 1: declare", 0)]
+    [InlineData("probe_f(){ :; }; declare -F >&-", "line 1: declare", 0)]
     [InlineData("probe_f(){ :; }; declare -F probe_f >&-", "line 1: declare", 1)]
-    [InlineData("a=value; declare >&-", "declare", 1)]
+    [InlineData("a=value; declare >&-", "line 1: declare", 1)]
     public async Task ClosedStdoutKeepsTheListingDiagnosticAndSelectsStatusByRole(
         string script, string diagnosticLabel, int status)
     {
@@ -85,6 +85,31 @@ public sealed class DeclarationListingTestsEndToEnd
         Assert.Equal(status, result.ExitCode);
         Assert.Empty(result.StdOut);
         Assert.Equal(diagnosticLabel + ": write error: Bad file descriptor\n", result.StdErr);
+    }
+
+    [Theory]
+    [BothExecutionModes("export", "", false)]
+    [BothExecutionModes("readonly", " -p", false)]
+    [BothExecutionModes("export", " -fp", true)]
+    [BothExecutionModes("readonly", " -fp", true)]
+    public async Task ExportAndReadonlyListingsReportTheReachedWriteLine(
+        bool prepared, string command, string options, bool redirectedStderr)
+    {
+        const string prelude = "value=chosen\nexport value\nreadonly value\nhelper() { :; }; export -f helper; readonly -f helper\n";
+        var destination = redirectedStderr ? " 2>diagnostics" : string.Empty;
+        var script = prelude + command + options + destination + " 1>&-\nprintf '<%s>' \"$?\"\n";
+        var diagnostic = $"line 5: {command}: write error: Bad file descriptor\n";
+        await using var host = new TestHost();
+
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("<1>", host.StandardOutput.TextContent);
+        Assert.Equal(redirectedStderr ? string.Empty : diagnostic, host.StandardError.TextContent);
+        if (redirectedStderr)
+            Assert.Equal(diagnostic, host.ReadFile("/diagnostics"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
@@ -118,7 +143,7 @@ public sealed class DeclarationListingTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("declare -- a=\"value\"\n", result.StdOut);
-        Assert.Equal("declare: write error: Bad file descriptor\n", result.StdErr);
+        Assert.Equal("line 1: declare: write error: Bad file descriptor\n", result.StdErr);
     }
 
     [Fact]

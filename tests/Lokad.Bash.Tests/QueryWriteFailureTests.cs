@@ -74,8 +74,8 @@ public sealed class QueryWriteFailureTests
     [InlineData("dirs", "line 1: dirs")]
     [InlineData("label=sample; declare -p label", "line 1: declare")]
     [InlineData("f(){ :; }; declare -f f", "line 1: declare")]
-    [InlineData("export label=sample; export -p", "export")]
-    [InlineData("readonly label=sample; readonly -p", "readonly")]
+    [InlineData("export label=sample; export -p", "line 1: export")]
+    [InlineData("readonly label=sample; readonly -p", "line 1: readonly")]
     [InlineData("set -o", "line 1: set")]
     [InlineData("set +o", "line 1: set")]
     public async Task ListingsReportClosedOutputThroughTheReachedErrorDescriptor(string script, string diagnosticName)

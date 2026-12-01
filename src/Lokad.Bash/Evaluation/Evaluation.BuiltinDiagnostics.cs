@@ -78,9 +78,6 @@ public sealed partial class Evaluation
             : WriteDiagnosticAsync([command], [ShellValue.FromText("`"), operand, ShellValue.FromText("': " + message)],
                 scope, closedStderr, prefix);
 
-    private Task<DescriptorWriteResult> WriteBuiltinOutputAsync(ShellValue name, ReadOnlyMemory<byte> content) =>
-        WriteBuiltinOutputAsync(name, content, default);
-
     private async Task<DescriptorWriteResult> WriteBuiltinOutputAsync(ShellValue name, ReadOnlyMemory<byte> content,
         SyntaxDiagnosticPrefix sourcePrefix)
     {

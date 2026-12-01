@@ -2765,7 +2765,8 @@ public sealed partial class Evaluation : IFileTester
 
             Task<DescriptorWriteResult> WriteListingRowAsync(ReadOnlyMemory<byte> output, bool shellClosed) => shellClosed
                 ? ExecuteWriteAsync(GetStdOutDescriptor(), output)
-                : WriteBuiltinOutputAsync(ShellValue.FromText(commandName), output);
+                : WriteBuiltinOutputAsync(ShellValue.FromText(commandName), output,
+                    GetBuiltinDiagnosticPrefix(declarationScope.Context));
 
             Task ReportNamedListingOutputFailureAsync(DescriptorWriteResult result) => ReportBuiltinWriteFailureAsync(
                 ShellValue.FromText(commandName), result, GetBuiltinDiagnosticPrefix(declarationScope.Context));

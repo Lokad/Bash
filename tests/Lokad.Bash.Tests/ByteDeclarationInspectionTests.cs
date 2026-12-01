@@ -194,7 +194,7 @@ public sealed class ByteDeclarationInspectionTests
             diagnostic =>
             {
                 Assert.Equal(FileDescriptor.StdErr, diagnostic.Descriptor);
-                Assert.Equal("declare: write error: Write failed\n"u8.ToArray(), diagnostic.Content);
+                Assert.Equal("line 1: declare: write error: Write failed\n"u8.ToArray(), diagnostic.Content);
             });
         Assert.Empty(host.ClosedDescriptors);
     }
@@ -250,7 +250,7 @@ public sealed class ByteDeclarationInspectionTests
             diagnostic =>
             {
                 Assert.Equal(FileDescriptor.StdErr, diagnostic.Descriptor);
-                Assert.Equal("declare: write error: Bad file descriptor\n"u8.ToArray(), diagnostic.Content);
+                Assert.Equal("line 1: declare: write error: Bad file descriptor\n"u8.ToArray(), diagnostic.Content);
             });
         Assert.Empty(host.ClosedDescriptors);
         owner.Dispose();
