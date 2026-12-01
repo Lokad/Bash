@@ -18,6 +18,85 @@ public sealed class SourceMemoryLifetimeTests
     private const string SelectorCapture = "$(read -r item <<I\n1\nI\nprintf '%s' \"$item\")";
 
     [Theory]
+    [InlineData(0, 6, true)]
+    [InlineData(4096, 4096, true)]
+    [InlineData(0, 6, false)]
+    [InlineData(4096, 4096, false)]
+    public void BufferedCapturePublicationChargesOnlyTheFinalBacking(int prefixWidth, int bodyWidth, bool retained)
+    {
+        var governor = new MemoryGovernor(512 * 1024);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        var (scan, view, expected) = PrepareBufferedCapture(syntax, prefixWidth, bodyWidth);
+        syntax.ReleaseUnusedCapacity();
+        var admitted = syntax.Bytes;
+        MemoryCapacity? workspace = null;
+
+        var spelling = FunctionDefinitionFormatter.RenderReadAheadCaptures(view, scan, retained ? syntax : null, ref workspace);
+        using (workspace)
+        {
+            Assert.Equal(expected, spelling.ToUtf8String());
+            Assert.False(view.TryGetViewOffset(spelling, out _));
+            var backing = SpellingBackingBytes(spelling);
+            Assert.Equal(admitted + (retained ? backing : 0), syntax.Bytes);
+            Assert.Equal(retained ? 0 : backing, workspace?.Bytes ?? 0);
+            syntax.ReleaseUnusedCapacity();
+            workspace?.ReleaseUnusedCapacity();
+            Assert.Equal(admitted + backing, governor.ReservedBytes);
+        }
+        Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+        syntax.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void BufferedCaptureGrowthRefusalReleasesUnpublishedBackingBeforeRetry()
+    {
+        const int prefixWidth = 4096;
+        const long existingScratch = 128;
+        var governor = new MemoryGovernor(512 * 1024);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        var (scan, view, expected) = PrepareBufferedCapture(syntax, prefixWidth, bodyWidth: 4096);
+        syntax.ReleaseUnusedCapacity();
+        var admitted = syntax.Bytes;
+        using var scratch = new MemoryCapacity(owner, existingScratch);
+        MemoryCapacity? workspace = scratch;
+
+        using (governor.Reserve(governor.LimitBytes - governor.ReservedBytes - 8192))
+        {
+            var before = governor.ReservedBytes;
+            Assert.Throws<MemoryBudgetExceededException>(() =>
+                FunctionDefinitionFormatter.RenderReadAheadCaptures(view, scan, resultMemory: null, ref workspace));
+            Assert.True(governor.PeakBytes - before >= prefixWidth);
+            Assert.Equal(existingScratch, scratch.Bytes);
+            scratch.ReleaseUnusedCapacity();
+            Assert.Equal(before, governor.ReservedBytes);
+        }
+        var spelling = FunctionDefinitionFormatter.RenderReadAheadCaptures(view, scan, resultMemory: null, ref workspace);
+        Assert.Equal(expected, spelling.ToUtf8String());
+        Assert.Equal(existingScratch + SpellingBackingBytes(spelling), scratch.Bytes);
+        scratch.Dispose();
+        Assert.Equal(admitted, governor.ReservedBytes);
+    }
+
+    private static (ShellScanContext Scan, ShellSource View, string Expected) PrepareBufferedCapture(
+        MemoryCapacity syntax, int prefixWidth, int bodyWidth)
+    {
+        const string authored = "$(printf fixed <<DOC)";
+        var prefix = new string('q', prefixWidth);
+        var body = new string('p', bodyWidth);
+        var source = ShellSource.FromText(prefix + authored + "\n" + body + "\nDOC\n");
+        var scan = new ShellScanContext { SyntaxMemory = syntax, ScriptInput = source, RetainCaptureLookahead = true };
+        scan.BeginHereDocumentReadAhead();
+        Assert.Equal(ShellScanStatus.Complete, CommandSubstitutionScanner.ScanParsedForLaterReuse(
+            scan, source, prefixWidth, doubleQuoted: false, out var end, out var captured, out _));
+        Assert.True(Assert.IsType<CommandSubstitutionSyntax.Parsed>(captured).Script.HasReadAheadHereDocuments);
+        Assert.Equal(prefixWidth + authored.Length, end + 1);
+        return (scan, source[..(end + 1)], prefix + "$(printf fixed <<DOC\n" + body + "\nDOC\n)");
+    }
+
+    [Theory]
     [InlineData(6, "", "", true)]
     [InlineData(4096, "", "", true)]
     [InlineData(4096, "\\\n", "", true)]

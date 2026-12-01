@@ -1222,9 +1222,9 @@ internal static class FunctionDefinitionFormatter
             return readAhead.CopyWithoutBodies(source, context, resultMemory, ref workspace);
 
         var memory = resultMemory ?? context.GetWorkspace(ref workspace);
-        using var buffer = ShellScanContext.CreateByteBuilder(0, memory);
+        using var buffer = ByteMemoryBuilder.CreateForPublication(0, memory);
         AppendBufferedCaptures(source, context, readAhead, buffer, index, cached);
-        return ShellSource.FromBytes(buffer.ToCompactMemory(memory));
+        return ShellSource.FromBytes(buffer.TakeCompactMemory());
     }
 
     /// <summary>Appends visible source and buffered captures to an existing spelling.</summary>
