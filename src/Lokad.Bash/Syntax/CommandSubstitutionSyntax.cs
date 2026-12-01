@@ -29,6 +29,7 @@ internal abstract record CommandSubstitutionSyntax(ShellSource Source)
     internal sealed record Legacy(ShellSource SourceText, ShellSource Spelling, LegacySubstitutionOrigin Origin)
         : CommandSubstitutionSyntax(SourceText)
     {
+        internal bool HasAuthoredHereDocumentSpelling { get; init; }
         internal int RemovedLineContinuations { get; init; }
         internal LegacyQuoteMode QuoteMode { get; init; }
     }

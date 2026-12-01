@@ -34,6 +34,34 @@ public sealed class CommandSubstitutionSyntaxTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NestedHereDocumentBackticksPreserveAuthoredSpelling(bool projected)
+    {
+        const string capture = "$(printf '%s' $(printf '%s' `printf item`))";
+        var document = ShellSource.FromText("prefix:" + capture + "\n");
+        var input = projected ? ShellSource.FromText(capture) : document.Slice("prefix:".Length, capture.Length);
+        var context = new ShellScanContext
+        {
+            AuthoredHereDocument = document,
+            LegacyOrigin = LegacySubstitutionOrigin.HereDocument
+        };
+        Assert.Equal(ShellScanStatus.Complete, CommandSubstitutionScanner.ScanParsed(
+            context, input, 0, doubleQuoted: false, out _, out var syntax, out _));
+        var legacy = Assert.IsType<CommandSubstitutionSyntax.Legacy>(GetPrintArgument(GetPrintArgument(syntax)));
+        Assert.Equal(LegacySubstitutionOrigin.HereDocument, legacy.Origin);
+        Assert.Equal("`printf item`", legacy.Spelling.ToUtf8String());
+        Assert.Equal(!projected, legacy.HasAuthoredHereDocumentSpelling);
+
+        static CommandSubstitutionSyntax GetPrintArgument(CommandSubstitutionSyntax? captureSyntax)
+        {
+            var parsed = Assert.IsType<CommandSubstitutionSyntax.Parsed>(captureSyntax);
+            var print = Assert.IsType<SimpleCommand>(Assert.Single(parsed.Script.Commands));
+            return Assert.IsType<CommandSubstitutionWordPart>(Assert.Single(print.Words[2].Parts)).Substitution;
+        }
+    }
+
+    [Theory]
     [InlineData("value=$(time)")]
     [InlineData("value=\"$(false; time)\"")]
     [InlineData("value=$(! !)")]

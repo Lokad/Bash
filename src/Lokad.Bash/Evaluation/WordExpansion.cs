@@ -1610,6 +1610,7 @@ internal static partial class WordExpansion
         {
             SyntaxMemory = scope.Effects.Memory.Workspace,
             HereDocumentParameters = hereDocumentParameters,
+            AuthoredHereDocument = hereDocumentParameters?.Source ?? default,
             LegacyOrigin = LegacySubstitutionOrigin.HereDocument,
             ExtendedQuotesDisabled = ExpansionDisablesExtendedQuotes(scope, extendedQuotesDisabledAtRead: false),
             ReadHereDocumentArithmeticDelimiters = true
@@ -1740,6 +1741,7 @@ internal static partial class WordExpansion
         var context = new ShellScanContext
         {
             SyntaxMemory = scope.Effects.Memory.Workspace,
+            AuthoredHereDocument = scope.HereDocumentReads?.Source ?? default,
             LegacyOrigin = scope.ExpansionOrigin,
             ExtendedQuotesDisabled = ExpansionDisablesExtendedQuotes(scope, extendedQuotesDisabledAtRead: false),
             ReadPromptSubstitution = readPromptSubstitution,
@@ -1916,6 +1918,7 @@ internal static partial class WordExpansion
         new()
         {
             SyntaxMemory = scope.Effects.Memory.Workspace,
+            AuthoredHereDocument = scope.HereDocumentReads?.Source ?? default,
             LegacyOrigin = scope.ExpansionOrigin,
             ExtendedQuotesDisabled = ExpansionDisablesExtendedQuotes(scope, extendedQuotesDisabledAtRead)
         };

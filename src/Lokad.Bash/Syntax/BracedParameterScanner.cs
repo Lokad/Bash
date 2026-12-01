@@ -778,7 +778,9 @@ internal sealed class HereDocumentParameterReads(ShellSource source, IMemoryBudg
     internal readonly record struct Extent(int Length, int Depth);
     private readonly record struct Entry(Extent Extent, int PreviousOffset);
 
-    internal bool ContainsSource(ShellSource view) => source.TryGetViewOffset(view, out _);
+    internal ShellSource Source => source;
+
+    private bool ContainsSource(ShellSource view) => source.TryGetViewOffset(view, out _);
 
     internal void RetireExtents()
     {

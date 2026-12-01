@@ -264,6 +264,8 @@ internal static class CommandSubstitutionScanner
                     legacyPayload = new CommandSubstitutionSyntax.Legacy(ShellSource.FromBytes(builder.ToMemory()), spelling,
                         context.LegacyOrigin)
                     {
+                        HasAuthoredHereDocumentSpelling = context.LegacyOrigin == LegacySubstitutionOrigin.HereDocument
+                            && context.AuthoredHereDocument.TryGetViewOffset(spelling, out _),
                         RemovedLineContinuations = removedLineContinuations,
                         QuoteMode = decodedQuoteMode
                     };
