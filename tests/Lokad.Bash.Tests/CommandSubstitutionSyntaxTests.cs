@@ -295,6 +295,23 @@ public sealed class CommandSubstitutionSyntaxTests
     }
 
     [Theory]
+    [BothExecutionModes("items", "'1\\\n2'", "indexed", 4, 5)]
+    [BothExecutionModes("fields", "\"1\\\n2\"", "associative", 4, 5)]
+    [BothExecutionModes("items", "12", "indexed", 3, 4)]
+    public async Task AdjacentCaptureUsesBacktickContinuationLinesInArraySelectors(
+        bool prepared, string array, string key, string value, int replayLine, int physicalEnd)
+    {
+        var source = "items[12]=indexed\ndeclare -A fields=([12]=associative)\n"
+            + "value=$((printf '<%s>' \"${" + array + "[`printf '%s' " + key + "`]}\"); printf '|inside=%s' \"$LINENO\")\n"
+            + "printf '<%s|outside=%s>\\n' \"$value\" \"$LINENO\"\n";
+        await using var host = new TestHost();
+        Assert.Equal(0, await RunAsync(source, host, prepared));
+        Assert.Equal($"<<{value}>|inside={replayLine}|outside={physicalEnd}>\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [BothExecutionModes]
     public async Task AdjacentCaptureWarningUsesTheSourcedLineAndReachedDescriptor(bool prepared)
     {

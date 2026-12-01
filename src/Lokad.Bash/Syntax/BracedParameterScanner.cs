@@ -381,8 +381,8 @@ internal static class BracedParameterScanner
                                 && normalized is { Script.HasHereDocuments: true, HasDecodedNulWord: false })
                                 edits.AddSelectorDocument(context, nestedStart, cursor.Position, normalized, CaptureDocumentRead.QuotedSelector);
                         }
-                        else if (readsDollarQuotes && selectorDepth == 0
-                            && cached.Substitution is CommandSubstitutionSyntax.Legacy { RemovedLineContinuations: > 0 } legacy)
+                        else if (readsDollarQuotes && cached.Substitution is CommandSubstitutionSyntax.Legacy { RemovedLineContinuations: > 0 } legacy
+                            && (selectorDepth == 0 || edits.NormalizeLegacyCaptures && text.TryGetViewOffset(legacy.Spelling, out _)))
                             edits.AddCapture(context, nestedStart, cursor.Position, legacy);
                     }
                     else if (nested.Kind == ShellNestedExpansionKind.Arithmetic && edits.ProjectNameArithmetic)
