@@ -816,7 +816,7 @@ public static class Parser
             }
         }
 
-        var first = ParseCommandAtom(tokenizer, afterPipe: false);
+        var first = ParseCommandAtom(tokenizer, CommandAtomPosition.PipelineHead);
         if (first == null)
         {
             if (prefixed)
@@ -834,7 +834,7 @@ public static class Parser
             }
 
             tokenizer.NextTokenCore();
-            var right = ParseCommandAtom(tokenizer, afterPipe: true);
+            var right = ParseCommandAtom(tokenizer, CommandAtomPosition.PipelineStage);
             if (right == null)
             {
                 tokenizer.RecordUnexpectedToken("Expected command after pipeline operator.");
@@ -907,10 +907,12 @@ public static class Parser
         }
     }
 
+    private enum CommandAtomPosition { PipelineHead, PipelineStage, FunctionBody }
+
     /// <summary>
     /// Parses a single command atom: simple command, compound command, or control structure.
     /// </summary>
-    private static ICommand? ParseCommandAtom(Tokenizer tokenizer, bool afterPipe)
+    private static ICommand? ParseCommandAtom(Tokenizer tokenizer, CommandAtomPosition position)
     {
         if (tokenizer.Error != null)
             return null;
@@ -952,7 +954,7 @@ public static class Parser
                                 return null;
                             command = conditionalCommand;
                             break;
-                        case KeywordKind.Function:
+                        case KeywordKind.Function when position != CommandAtomPosition.FunctionBody:
                             command = ParseFunctionDefinition(tokenizer);
                             break;
                         case KeywordKind.Case:
@@ -971,12 +973,16 @@ public static class Parser
                                 commandLine = bindingLine;
                             break;
                         default:
+                            // The function header rejects this token before any simple-command operands are read.
+                            if (position == CommandAtomPosition.FunctionBody)
+                                return null;
                             if (TryParseNameFunctionDefinition(tokenizer, token, out var functionDefinition))
                             {
                                 command = functionDefinition;
                                 break;
                             }
-                            if (keyword != KeywordKind.None && !(afterPipe && keyword == KeywordKind.Time))
+                            if (keyword != KeywordKind.None
+                                && !(position == CommandAtomPosition.PipelineStage && keyword == KeywordKind.Time))
                             {
                                 tokenizer.RecordUnexpectedToken("Unexpected reserved word.", token, tokenizer.Position);
                                 return null;
@@ -1415,12 +1421,8 @@ public static class Parser
         var opening = tokenizer.PeekTokenCore();
         if (opening.Kind == TokenKind.OpenBrace)
             tokenizer.RecordFunctionBrace(opening.Source.Start.Value);
-        var body = ParseCommandAtom(tokenizer, afterPipe: false);
-        var compound = body;
-        while (compound is RedirectedCommand redirected)
-            compound = redirected.Body;
-
-        if (IsCompoundCommand(compound))
+        var body = ParseCommandAtom(tokenizer, CommandAtomPosition.FunctionBody);
+        if (body != null)
             return body;
 
         tokenizer.RecordUnexpectedToken("Expected compound command as function body.", opening, tokenizer.Position);

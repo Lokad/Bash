@@ -1,6 +1,7 @@
 using Lokad.Bash.Tests.EndToEnd;
 using Lokad.Bash.Files;
 using Lokad.Bash.Helpers;
+using Lokad.Bash.Syntax;
 using Lokad.Bash.Tree;
 namespace Lokad.Bash.Tests.EndToEnd;
 
@@ -56,6 +57,43 @@ public sealed class EvaluationFunctionTestsEndToEnd
         Assert.Equal("before", host.StandardOutput.TextContent);
         Assert.NotEmpty(host.StandardError.Content.ToArray());
         Assert.False(host.FileExists("/out"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData("f() >out (printf wrong)", ">")]
+    [InlineData("function f() 2>out ( | printf wrong)", "2")]
+    [InlineData("function f x=1 (printf wrong)", "x=1")]
+    [InlineData("f() g() >out (printf wrong)", "g")]
+    public async Task InvalidFunctionBodyReportsItsOpeningToken(string definition, string token)
+    {
+        var script = "printf before >before\n" + definition + "\nprintf wrong";
+        Assert.Throws<SyntaxException>(() => Parser.Parse(script));
+
+        await using var host = new TestHost();
+        var result = await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Empty(host.StandardOutput.Content.ToArray());
+        Assert.Equal($"syntax error near unexpected token `{token}'\n`{definition}'\n", host.StandardError.TextContent);
+        Assert.Equal("before", host.ReadFile("/before"));
+        Assert.False(host.FileExists("/out"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task SourcedInvalidFunctionBodyReportsTheReachedLocation()
+    {
+        await using var host = new TestHost();
+        const string definition = "f() <<END (printf wrong)";
+        host.AddFile("/input", "printf before >before\n" + definition + "\nignored\nEND\n");
+        var result = await host.RunAsync("source ./input\nprintf 'status:%s' \"$?\"", CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("status:2", host.StandardOutput.TextContent);
+        Assert.Equal($"./input: line 2: syntax error near unexpected token `<<'\n./input: line 2: `{definition}'\n",
+            host.StandardError.TextContent);
+        Assert.Equal("before", host.ReadFile("/before"));
         Assert.Equal(0, host.OpenFileCount);
     }
 
