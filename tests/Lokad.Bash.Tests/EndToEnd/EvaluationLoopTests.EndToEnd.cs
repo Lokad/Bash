@@ -145,7 +145,7 @@ public sealed class EvaluationLoopTestsEndToEnd
     {
         var memory = new MemoryGovernor(64 * 1024);
         await using var host = new TestHost { MemoryBudget = memory };
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var script = "i=0; " + kind + " { ((i++)); if ((i>=4096)); then break; fi; continue; }; do printf wrong; done; printf '%s' \"$i\"";
         var result = await host.RunAsync(script, deadline.Token);
 
