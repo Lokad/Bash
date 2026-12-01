@@ -29,7 +29,7 @@ public sealed class SourceMemoryLifetimeTests
         using var syntax = new MemoryCapacity(owner, 0);
         var scan = new ShellScanContext { SyntaxMemory = syntax };
 
-        var status = BracedParameterScanner.ScanWithPayload(scan, source, 0, editedPayloadMemory: null,
+        var status = BracedParameterScanner.ScanWithPayload(scan, source, 0, edited ? null : syntax,
             out var end, out _, out var spelling, out var adjustment, out var error, out _, trackRenderedLines: true,
             BracedParameterScanner.LexicalQuotes.Unquoted, resolveLateSubscripts: false, projectNameArithmetic: false,
             out var hasEdits, out _, out var workspace);
@@ -48,6 +48,38 @@ public sealed class SourceMemoryLifetimeTests
         }
         syntax.ReleaseUnusedCapacity();
         Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(6)]
+    [InlineData(4096)]
+    public void TokenizedContinuationPayloadRetainsOnlyTheFinishedWord(int width)
+    {
+        var left = new string('p', width / 2);
+        var right = new string('p', width - width / 2);
+        var (authored, authoredBytes) = Read(left + right);
+        var (projected, projectedBytes) = Read(left + "\\\n" + right);
+
+        Assert.Equal(authored, projected);
+        Assert.Equal(authoredBytes, projectedBytes);
+
+        (string Text, long SyntaxWithoutBacking) Read(string operand)
+        {
+            var source = ShellSource.FromText("${item:-" + operand + "}");
+            var governor = new MemoryGovernor(64 * 1024);
+            using var owner = governor.CreateScope();
+            using var syntax = new MemoryCapacity(owner, 0);
+            var tokenizer = new Tokenizer(source, 0, new ShellScanContext { SyntaxMemory = syntax });
+
+            Assert.True(tokenizer.NextToken().TryGetWordToken(out var declaration));
+            var part = Assert.IsType<SourceWordPart>(Assert.Single(Assert.IsType<WordToken>(declaration).Word.Parts));
+
+            Assert.True(MemoryMarshal.TryGetArray(part.Source.Bytes, out var array));
+            var capacity = Assert.IsType<byte[]>(array.Array).Length;
+            syntax.ReleaseUnusedCapacity();
+            Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+            return (part.GetUtf8Text(), syntax.Bytes - MemoryCapacity.ArrayBackingBytes<byte>(capacity));
+        }
     }
 
     [Theory]

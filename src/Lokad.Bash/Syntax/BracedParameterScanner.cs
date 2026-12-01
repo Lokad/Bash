@@ -719,7 +719,12 @@ internal static class BracedParameterScanner
         {
             var payload = source.Slice(start, end - start);
             if (_edits == null)
-                return ShellSourceCursor.PrepareExpansionSource(context, payload, ref adjustment);
+            {
+                var normalized = ShellSourceCursor.PrepareExpansionSource(context, payload, ref adjustment,
+                    EditedPayloadMemory, ref _scratch);
+                _payloadUsesWorkspace = _scratch != null && !normalized.IsEmpty;
+                return normalized;
+            }
             var payloadMemory = EditedPayloadMemory ?? _scratch;
             if (!_hasQuoteEdits && !_endsAtCapture && context.HereDocumentReadAhead == null && payload.AsSpan().IndexOf("\\\n"u8) < 0)
             {

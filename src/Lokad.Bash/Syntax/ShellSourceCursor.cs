@@ -352,15 +352,27 @@ internal sealed class ShellSourceCursor
         if (!HasLineContinuationPair(source))
             return source;
         var context = new ShellScanContext { SyntaxMemory = syntaxMemory, LegacyOrigin = origin };
-        return ReadLexicalLayer(context, source, normalize: true, SeparatorScan.None, out _);
+        return ReadLexicalLayer(context, source, syntaxMemory, normalize: true, SeparatorScan.None, out _);
     }
 
     /// <summary>Normalizes a scanned payload without rebuilding its nested lookahead syntax.</summary>
     internal static ShellSource RemoveLineContinuations(ShellScanContext context, ShellSource source) =>
-        ReadLexicalLayer(context, source, normalize: HasLineContinuationPair(source), SeparatorScan.None, out _);
+        ReadLexicalLayer(context, source, context.SyntaxMemory, normalize: HasLineContinuationPair(source), SeparatorScan.None, out _);
 
     internal static ShellSource PrepareExpansionSource(ShellScanContext context, ShellSource source, ref int renderedLineAdjustment) =>
         RemoveLineContinuations(context, RenderExpansionDocuments(context, source, ref renderedLineAdjustment));
+
+    /// <summary>Normalizes an operand under its requested owner or a workspace created for the normalized bytes.</summary>
+    internal static ShellSource PrepareExpansionSource(ShellScanContext context, ShellSource source, ref int renderedLineAdjustment,
+        MemoryCapacity? resultMemory, ref MemoryCapacity? workspace)
+    {
+        var expanded = RenderExpansionDocuments(context, source, ref renderedLineAdjustment);
+        if (!HasLineContinuationPair(expanded))
+            return expanded;
+        if (resultMemory == null && context.SyntaxMemory is { } syntax)
+            resultMemory = workspace ??= new MemoryCapacity(syntax.Budget, 0);
+        return ReadLexicalLayer(context, expanded, resultMemory, normalize: true, SeparatorScan.None, out _);
+    }
 
     /// <summary>Appends normalized spelling to the caller's payload builder.</summary>
     internal static void AppendExpansionSource(ShellScanContext context, ShellSource source, ByteMemoryBuilder output,
@@ -626,7 +638,8 @@ internal sealed class ShellSourceCursor
     /// <summary>Finds separators while normalizing a loop header on its original source backing.</summary>
     internal static ShellSource ReadArithmeticForHeader(ShellScanContext context, ShellSource source,
         out ArithmeticForSeparators separators) =>
-        ReadLexicalLayer(context, source, normalize: HasLineContinuationPair(source), SeparatorScan.Validate, out separators);
+        ReadLexicalLayer(context, source, context.SyntaxMemory, normalize: HasLineContinuationPair(source),
+            SeparatorScan.Validate, out separators);
 
     /// <summary>Finds clause boundaries in the spelling supplied to a caller-created AST.</summary>
     internal static ArithmeticForSeparators FindArithmeticForSeparators(ShellSource source)
@@ -638,9 +651,11 @@ internal sealed class ShellSourceCursor
     private static bool HasLineContinuationPair(ShellSource source) => source.AsSpan().IndexOf("\\\n"u8) >= 0;
 
     private static ShellSource ReadLexicalLayer(ShellScanContext context, ShellSource source,
-        bool normalize, SeparatorScan separatorScan, out ArithmeticForSeparators separators)
+        MemoryCapacity? resultMemory, bool normalize, SeparatorScan separatorScan, out ArithmeticForSeparators separators)
     {
-        using var result = normalize ? context.CreateByteBuilder(source.Length) : null;
+        using var result = normalize
+            ? resultMemory == null ? ByteMemoryBuilder.CreateUnaccounted(source.Length) : new ByteMemoryBuilder(source.Length, resultMemory)
+            : null;
         ScanLexicalLayer(context, source, result, separatorScan, out separators);
         return result == null ? source : ShellSource.FromBytes(result.ToMemory());
     }
