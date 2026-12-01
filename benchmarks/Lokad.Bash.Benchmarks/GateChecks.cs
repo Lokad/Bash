@@ -34,6 +34,7 @@ internal static class GateChecks
             try { VerificationGate.Validate(process with { Probe = null }, catalog, VerificationTransport.ManagedProcess, probeExecutable: null, referenceCatalog: null); }
             catch (InvalidDataException) { rejected = true; }
             if (!rejected) throw new InvalidOperationException("Unidentified probe was accepted.");
+            CheckProcessObservations(process);
         }
         CheckProbeResult();
         CheckExclusiveEvidence();
@@ -102,6 +103,33 @@ internal static class GateChecks
 
             static ContentDigest ChangeDigest(ContentDigest digest) =>
                 digest with { Sha256 = (digest.Sha256[0] == '0' ? '1' : '0') + digest.Sha256[1..] };
+        }
+
+        void CheckProcessObservations(VerificationReport process)
+        {
+            var rows = process.Results.ToArray();
+            var index = Array.FindIndex(rows, row => row.Status == VerificationStatus.Passed);
+            if (index < 0 || rows[index].Observation is not JsonElement observation)
+                throw new InvalidDataException("Gate controls require a verified process outcome.");
+            var row = rows[index];
+            var output = observation.GetProperty("output");
+            var probe = observation.GetProperty("probe").Deserialize<ProbeResult>(WorkloadCatalog.Json)
+                ?? throw new InvalidDataException("Missing verified probe observation for gate controls.");
+
+            RejectProbe("runtime major", probe with { RuntimeMajor = probe.RuntimeMajor == 10 ? 11 : 10 });
+            RejectProbe("runtime description", probe with { Runtime = probe.Runtime + " (other runtime)" });
+            RejectProbe("architecture", probe with { Architecture = probe.Architecture == "X64" ? "Arm64" : "X64" });
+            RejectProbe("execution mode", probe with { Mode = ProbeMode.Prepared });
+            RejectProbe("allocation instrumentation", probe with { Allocations = new ProbeAllocations(1, 0, 0, 0) });
+
+            void RejectProbe(string field, ProbeResult changed)
+            {
+                rows[index] = row with { Observation = JsonSerializer.SerializeToElement(new { output, probe = changed }, WorkloadCatalog.Json) };
+                try { VerificationGate.Validate(process with { Results = rows }, catalog, VerificationTransport.ManagedProcess,
+                    probeExecutable: null, referenceCatalog: null); }
+                catch (InvalidDataException error) when (error.Message == "Process correctness used another runtime, execution or instrumentation lane.") { return; }
+                throw new InvalidOperationException($"Verification accepted a changed probe {field}.");
+            }
         }
 
         void CheckProbeResult()

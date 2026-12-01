@@ -119,10 +119,12 @@ hashes. Its negative controls reject partial reports, duplicate/missing rows
 and false skips. The outcome controls vary the exit status, stdout and stderr
 byte counts and digests, and file set independently. When the packet has an
 expected file effect, the gate also varies that file's byte count and digest
-independently. The driver digests output as it consumes it, keeping transcript
-memory bounded. `smoke` executes one selected
-parse/public/prepared invocation and exports correctness and optional memory
-observations, without collecting timings.
+independently. For a fresh-process report, it also varies the recorded child
+runtime major, runtime description, architecture, execution mode and allocation
+instrumentation separately. The driver digests output as it consumes it, keeping
+transcript memory bounded. `smoke` executes one selected parse/public/prepared
+invocation and exports correctness and optional memory observations, without
+collecting timings.
 
 ## Measurement lanes and preview
 
