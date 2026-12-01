@@ -1633,9 +1633,9 @@ public static class Parser
                     sawAny = true;
                     if (trackRedirectionLine)
                         RecordInitialRedirection(token, token.Source.Start.Value);
-                    ReadRedirection(tokenizer, token, null, string.Empty, descriptorElement: null, ref redirections);
-                    if (trackRedirectionLine)
-                        redirectionDiagnosticLine = tokenizer.GetLine(tokenizer.ConsumedPosition);
+                    var targetOffset = ReadRedirection(tokenizer, token, null, string.Empty, descriptorElement: null, ref redirections);
+                    if (trackRedirectionLine && targetOffset is { } targetStart)
+                        redirectionDiagnosticLine = tokenizer.GetLine(targetStart);
                     continue;
                 case TokenKind.Word:
                 case TokenKind.OpenBrace:

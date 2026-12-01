@@ -241,6 +241,41 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
     }
 
     [Theory]
+    [BothExecutionModes("missing_\\\nword*", 2)]
+    [BothExecutionModes("\\\nmissing_\\\nword*", 3)]
+    public async Task AmbiguousRedirectionKeepsTheStartOfAContinuedOperand(bool prepared, string operand, int line)
+    {
+        var script = "shopt -s nullglob\n: >" + operand + " >unreached\nprintf 'status=%s\\n' \"$?\"\n";
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("status=1\n", host.StandardOutput.TextContent);
+        Assert.Equal($"line {line}: missing_word*: ambiguous redirect\n", host.StandardError.TextContent);
+        Assert.False(host.FileExists("/unreached"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [BothExecutionModes]
+    public async Task BuiltinErrorUsesTheStartOfItsContinuedRedirectionOperand(bool prepared)
+    {
+        const string script = ":\nshift >first_\\\nword bad\nprintf 'status=%s\\n' \"$?\"\n";
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("status=1\n", host.StandardOutput.TextContent);
+        Assert.Equal("line 2: shift: bad: numeric argument required\n", host.StandardError.TextContent);
+        Assert.Empty(host.ReadFile("/first_word"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("time cat <<END\nbody\nEND\n", "body\n")]
     [InlineData("time ! cat <<END\nbody\nEND\n", "body\n")]
     [InlineData("time { cat <<END; }\nbody\nEND\n", "body\n")]

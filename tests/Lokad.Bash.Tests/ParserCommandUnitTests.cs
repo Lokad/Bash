@@ -58,10 +58,10 @@ public sealed class ParserCommandUnitTests
     }
 
     [Theory]
-    [InlineData(": >'a\nb'\n", 1, 2, 2)]
+    [InlineData(": >'a\nb'\n", 1, 2, 1)]
     [InlineData(": 2>'a\nb'\n", 1, 2, 1)]
     [InlineData(": {out}>'a\nb'\n", 1, 2, 1)]
-    [InlineData(": >'a\nb' 'later\nword'\n", 3, 3, 2)]
+    [InlineData(": >'a\nb' 'later\nword'\n", 3, 3, 1)]
     public void MultilineRedirectionsKeepTheLastCommandWordLine(
         string source, int lastWordLine, int endLine, int diagnosticLine)
     {
