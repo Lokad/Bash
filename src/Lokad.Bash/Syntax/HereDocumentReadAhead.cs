@@ -94,6 +94,13 @@ internal sealed class HereDocumentReadAhead(ShellSource source)
 
     internal ShellSource CopyWithoutBodies(ShellSource view, ShellScanContext context)
     {
+        MemoryCapacity? workspace = null;
+        return CopyWithoutBodies(view, context, context.SyntaxMemory, ref workspace);
+    }
+
+    internal ShellSource CopyWithoutBodies(ShellSource view, ShellScanContext context, MemoryCapacity? resultMemory,
+        ref MemoryCapacity? workspace)
+    {
         if (_bodies.Count == 0 || !source.TryGetViewOffset(view, out var offset))
             return view;
         var end = offset + view.Length;
@@ -110,7 +117,7 @@ internal sealed class HereDocumentReadAhead(ShellSource source)
         if (length == 0)
             return ShellSource.Empty;
 
-        using var buffer = context.CreateByteBuilder(length);
+        using var buffer = ShellScanContext.CreateByteBuilder(length, resultMemory ?? context.GetWorkspace(ref workspace));
         AppendWithoutBodies(buffer, offset, end, first);
         return ShellSource.FromBytes(buffer.ToMemory());
     }

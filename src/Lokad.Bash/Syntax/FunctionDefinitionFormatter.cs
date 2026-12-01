@@ -1206,14 +1206,22 @@ internal static class FunctionDefinitionFormatter
     /// <summary>Completes captures whose bodies were read outside their original operand spelling.</summary>
     internal static ShellSource RenderReadAheadCaptures(ShellSource source, ShellScanContext context)
     {
+        MemoryCapacity? workspace = null;
+        return RenderReadAheadCaptures(source, context, context.SyntaxMemory, ref workspace);
+    }
+
+    internal static ShellSource RenderReadAheadCaptures(ShellSource source, ShellScanContext context,
+        MemoryCapacity? resultMemory, ref MemoryCapacity? workspace)
+    {
         if (context.HereDocumentReadAhead is not { } readAhead)
             return source;
 
         var index = FindNextCapture(source, context, 0, readAheadOnly: true, CancellationToken.None, out var cached);
         if (index < 0)
-            return readAhead.CopyWithoutBodies(source, context);
+            return readAhead.CopyWithoutBodies(source, context, resultMemory, ref workspace);
 
-        using var buffer = context.CreateByteBuilder(0);
+        var memory = resultMemory ?? context.GetWorkspace(ref workspace);
+        using var buffer = ShellScanContext.CreateByteBuilder(0, memory);
         var written = 0;
         do
         {
@@ -1225,7 +1233,7 @@ internal static class FunctionDefinitionFormatter
         }
         while (index >= 0);
         readAhead.AppendWithoutBodies(buffer, source.Slice(written));
-        return ShellSource.FromBytes(buffer.ToCompactMemory(context.SyntaxMemory));
+        return ShellSource.FromBytes(buffer.ToCompactMemory(memory));
     }
 
     internal static int FindNextCapture(ShellSource source, ShellScanContext context, int start, bool readAheadOnly,

@@ -18,6 +18,119 @@ public sealed class SourceMemoryLifetimeTests
     private const string SelectorCapture = "$(read -r item <<I\n1\nI\nprintf '%s' \"$item\")";
 
     [Theory]
+    [InlineData("", "$'tail'", "item:-prefix\n'tail'", false)]
+    [InlineData("$'tail'", "text", "item:-'tail'prefix\ntext", false)]
+    [InlineData("", "text", "item:-prefix\ntext", false)]
+    [InlineData("", "text", "item:-prefix\ntext", true)]
+    public void BufferedParameterFragmentsSettleInTheRequestedOwner(string before, string after, string expected, bool retained)
+    {
+        const string buffered = "body\n";
+        var prefix = "${item:-" + before + "prefix\n";
+        var source = ShellSource.FromText(prefix + buffered + after + "}");
+        var governor = new MemoryGovernor(64 * 1024);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        var scan = new ShellScanContext { SyntaxMemory = syntax, ScriptInput = source };
+        var readAhead = scan.BeginHereDocumentReadAhead();
+        var bodyStart = readAhead.FindBodyStart(afterCloser: 0);
+        Assert.Equal(prefix.Length, bodyStart);
+        readAhead.Add(0, bodyStart, bodyStart + buffered.Length, 1, syntax);
+        var admitted = syntax.Bytes;
+
+        var status = BracedParameterScanner.ScanWithPayload(scan, source, 0, retained ? syntax : null,
+            out var end, out _, out var spelling, out var adjustment, out var error, out _, trackRenderedLines: true,
+            BracedParameterScanner.LexicalQuotes.Unquoted, resolveLateSubscripts: false, projectNameArithmetic: false,
+            out _, out _, out var workspace);
+        using (workspace)
+        {
+            Assert.Equal(BracedParameterScanStatus.Found, status);
+            Assert.Equal(source.Length - 1, end);
+            Assert.Equal(1, adjustment);
+            Assert.Null(error);
+            Assert.Equal(expected, spelling.Source.ToUtf8String());
+            Assert.Equal(retained ? expected.Length : 0, syntax.Bytes - admitted);
+            Assert.Equal(!retained, workspace.RetainedBytes > 0);
+        }
+        syntax.ReleaseUnusedCapacity();
+        Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BufferedCaptureRenderingSettlesAfterParameterAssembly(bool ansiEdit)
+    {
+        const string prefix = "${item:-";
+        var source = ShellSource.FromText(prefix + "$(printf fixed <<DOC)" + (ansiEdit ? "$'tail'" : "") + "}\nbody\nDOC\n");
+        var governor = new MemoryGovernor(64 * 1024);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        var scan = new ShellScanContext { SyntaxMemory = syntax, ScriptInput = source, RetainCaptureLookahead = true };
+        var shapeEdits = new BracedParameterScanner.ParameterSpellingEdits();
+        var shape = BracedParameterScanner.ScanShape(scan, source, 0, out var closing, out _, out var hasCaptures, out _, out _,
+            out var shapeError, out _, out _, trackRenderedLines: false, resolveLateSubscripts: false,
+            BracedParameterScanner.LexicalQuotes.Preserve, ref shapeEdits);
+        shapeEdits.Dispose();
+        Assert.Equal(BracedParameterScanStatus.Found, shape);
+        Assert.True(hasCaptures);
+        Assert.Null(shapeError);
+        Assert.True(scan.TryGetCommandSubstitution(source, prefix.Length, out var cached));
+        Assert.True(Assert.IsType<CommandSubstitutionSyntax.Parsed>(cached.Substitution).Script.HasReadAheadHereDocuments);
+        var admitted = syntax.Bytes;
+
+        var status = BracedParameterScanner.ScanWithPayload(scan, source, 0, editedPayloadMemory: null,
+            out var end, out _, out var spelling, out var adjustment, out var error, out _, trackRenderedLines: true,
+            BracedParameterScanner.LexicalQuotes.Unquoted, resolveLateSubscripts: false, projectNameArithmetic: false,
+            out _, out _, out var workspace);
+        using (workspace)
+        {
+            Assert.Equal(BracedParameterScanStatus.Found, status);
+            Assert.Null(error);
+            Assert.Equal(closing, end);
+            Assert.Equal(0, adjustment);
+            Assert.Equal(admitted, syntax.Bytes);
+            Assert.NotNull(spelling.Captures);
+            var capture = Assert.Single(spelling.Captures);
+            Assert.Same(cached.Substitution, capture.Syntax);
+            Assert.Equal("$(printf fixed <<DOC\nbody\nDOC\n)", spelling.Source.Slice(capture.Offset, capture.Length).ToUtf8String());
+            Assert.Equal(ansiEdit ? "'tail'" : "", spelling.Source[(capture.Offset + capture.Length)..].ToUtf8String());
+        }
+        syntax.ReleaseUnusedCapacity();
+        Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void BufferedSpellingKeepsLineContinuationAndLookaheadAccountingSeparate()
+    {
+        const string prefix = "left\\\n";
+        const string body = "body\n";
+        const string capture = "$(printf text)";
+        var source = ShellSource.FromText(prefix + body + capture);
+        var governor = new MemoryGovernor(64 * 1024);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        var scan = new ShellScanContext { SyntaxMemory = syntax, ScriptInput = source };
+        var readAhead = scan.BeginHereDocumentReadAhead();
+        readAhead.Add(0, prefix.Length, prefix.Length + body.Length, 1, syntax);
+        var admitted = syntax.Bytes;
+        var adjustment = 0;
+        MemoryCapacity? workspace = null;
+        try
+        {
+            var spelling = ShellSourceCursor.PrepareExpansionSource(scan, source, ref adjustment, resultMemory: null, ref workspace);
+
+            Assert.Equal("left" + capture, spelling.ToUtf8String());
+            Assert.Equal(1, adjustment);
+            Assert.True(scan.HasCommandSubstitutionLookahead);
+            Assert.True(syntax.Bytes - admitted >= prefix.Length + capture.Length);
+            Assert.Equal(prefix.Length + capture.Length, Assert.IsType<MemoryCapacity>(workspace).Bytes);
+        }
+        finally { workspace?.Dispose(); }
+        syntax.ReleaseUnusedCapacity();
+        Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData("pre\\\nfix", "item:-prefix", false)]
     [InlineData("pre\\\nfix$'tail'", "item:-prefix'tail'", true)]
     [InlineData("$'tail'pre\\\nfix", "item:-'tail'prefix", true)]

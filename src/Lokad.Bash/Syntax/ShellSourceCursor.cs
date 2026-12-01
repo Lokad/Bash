@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
@@ -359,40 +360,72 @@ internal sealed class ShellSourceCursor
     internal static ShellSource RemoveLineContinuations(ShellScanContext context, ShellSource source) =>
         ReadLexicalLayer(context, source, context.SyntaxMemory, normalize: HasLineContinuationPair(source), SeparatorScan.None, out _);
 
-    internal static ShellSource PrepareExpansionSource(ShellScanContext context, ShellSource source, ref int renderedLineAdjustment) =>
-        RemoveLineContinuations(context, RenderExpansionDocuments(context, source, ref renderedLineAdjustment));
+    internal static ShellSource PrepareExpansionSource(ShellScanContext context, ShellSource source, ref int renderedLineAdjustment)
+    {
+        MemoryCapacity? workspace = null;
+        return PrepareExpansionSource(context, source, ref renderedLineAdjustment, context.SyntaxMemory, ref workspace);
+    }
 
     /// <summary>Normalizes an operand under its requested owner or a workspace created for the normalized bytes.</summary>
     internal static ShellSource PrepareExpansionSource(ShellScanContext context, ShellSource source, ref int renderedLineAdjustment,
         MemoryCapacity? resultMemory, ref MemoryCapacity? workspace)
     {
-        var expanded = RenderExpansionDocuments(context, source, ref renderedLineAdjustment);
+        var before = (resultMemory ?? workspace)?.Bytes ?? 0;
+        var expanded = RenderExpansionDocuments(context, source, ref renderedLineAdjustment, resultMemory, ref workspace,
+            out var projected);
         if (!HasLineContinuationPair(expanded))
             return expanded;
-        if (resultMemory == null && context.SyntaxMemory is { } syntax)
-            resultMemory = workspace ??= new MemoryCapacity(syntax.Budget, 0);
-        return ReadLexicalLayer(context, expanded, resultMemory, normalize: true, SeparatorScan.None, out _);
+        var memory = resultMemory ?? context.GetWorkspace(ref workspace);
+        var temporaryBytes = 0L;
+        if (projected && KeepProjectionForLexicalLookahead(context, expanded, memory) && memory != null)
+            temporaryBytes = memory.Bytes - before;
+        var normalized = ReadLexicalLayer(context, expanded, memory, normalize: true, SeparatorScan.None, out _);
+        if (temporaryBytes != 0 && memory != null)
+            memory.Resize(memory.Bytes - temporaryBytes);
+        return normalized;
     }
 
     /// <summary>Appends normalized spelling to the caller's payload builder.</summary>
     internal static void AppendExpansionSource(ShellScanContext context, ShellSource source, ByteMemoryBuilder output,
-        ref int renderedLineAdjustment)
+        ref int renderedLineAdjustment, ref MemoryCapacity? workspace)
     {
         if (source.IsEmpty)
             return;
-        var expanded = RenderExpansionDocuments(context, source, ref renderedLineAdjustment);
+        var before = workspace?.Bytes ?? 0;
+        var expanded = RenderExpansionDocuments(context, source, ref renderedLineAdjustment, resultMemory: null, ref workspace,
+            out var projected);
+        var temporaryBytes = (workspace?.Bytes ?? 0) - before;
         if (HasLineContinuationPair(expanded))
+        {
+            if (projected)
+                KeepProjectionForLexicalLookahead(context, expanded, workspace);
             ScanLexicalLayer(context, expanded, output, SeparatorScan.None, out _);
+        }
         else
             output.Append(expanded.AsSpan());
+        if (temporaryBytes != 0 && workspace != null)
+            workspace.Resize(workspace.Bytes - temporaryBytes);
     }
 
-    private static ShellSource RenderExpansionDocuments(ShellScanContext context, ShellSource source, ref int renderedLineAdjustment)
+    private static ShellSource RenderExpansionDocuments(ShellScanContext context, ShellSource source,
+        ref int renderedLineAdjustment, MemoryCapacity? resultMemory, ref MemoryCapacity? workspace, out bool projected)
     {
-        var expanded = FunctionDefinitionFormatter.RenderReadAheadCaptures(source, context);
-        if (!expanded.Bytes.Equals(source.Bytes))
+        var expanded = FunctionDefinitionFormatter.RenderReadAheadCaptures(source, context, resultMemory, ref workspace);
+        projected = !expanded.Bytes.Equals(source.Bytes);
+        if (projected)
             renderedLineAdjustment += source.AsSpan().Count((byte)'\n') - expanded.AsSpan().Count((byte)'\n');
         return expanded;
+    }
+
+    private static bool KeepProjectionForLexicalLookahead(ShellScanContext context, ShellSource source, MemoryCapacity? memory)
+    {
+        if (context.SyntaxMemory is not { } syntax || ReferenceEquals(syntax, memory))
+            return false;
+        // Nested lookahead uses views of this input as its cache keys.
+        if (!MemoryMarshal.TryGetArray(source.Bytes, out var array) || array.Array is not { } backing)
+            throw new InvalidOperationException("Projected document spelling must have an array backing.");
+        syntax.Grow(MemoryCapacity.ArrayBackingBytes<byte>(backing.Length));
+        return true;
     }
 
     /// <summary>Preserves the matched-pair spelling of an adjacent capture, including its final connector.</summary>
@@ -653,9 +686,7 @@ internal sealed class ShellSourceCursor
     private static ShellSource ReadLexicalLayer(ShellScanContext context, ShellSource source,
         MemoryCapacity? resultMemory, bool normalize, SeparatorScan separatorScan, out ArithmeticForSeparators separators)
     {
-        using var result = normalize
-            ? resultMemory == null ? ByteMemoryBuilder.CreateUnaccounted(source.Length) : new ByteMemoryBuilder(source.Length, resultMemory)
-            : null;
+        using var result = normalize ? ShellScanContext.CreateByteBuilder(source.Length, resultMemory) : null;
         ScanLexicalLayer(context, source, result, separatorScan, out separators);
         return result == null ? source : ShellSource.FromBytes(result.ToMemory());
     }
@@ -1143,8 +1174,13 @@ internal sealed class ShellScanContext
     private SourceLineCursor _scriptDiagnosticLines;
     private (HashSet<int> Starts, List<CompoundItemReadDiagnostic> Items)? _compoundItemDiagnostics;
 
-    internal ByteMemoryBuilder CreateByteBuilder(int capacity) => SyntaxMemory is { } memory
+    internal ByteMemoryBuilder CreateByteBuilder(int capacity) => CreateByteBuilder(capacity, SyntaxMemory);
+
+    internal static ByteMemoryBuilder CreateByteBuilder(int capacity, MemoryCapacity? allowance) => allowance is { } memory
         ? new ByteMemoryBuilder(capacity, memory) : ByteMemoryBuilder.CreateUnaccounted(capacity);
+
+    internal MemoryCapacity? GetWorkspace(ref MemoryCapacity? workspace) =>
+        workspace ??= SyntaxMemory is { } syntax ? new MemoryCapacity(syntax.Budget, 0) : null;
 
     internal BoundedByteMemoryBuilder CreateBoundedByteBuilder(int capacity, int maximumLength) => SyntaxMemory is { } memory
         ? new BoundedByteMemoryBuilder(capacity, maximumLength, memory)
