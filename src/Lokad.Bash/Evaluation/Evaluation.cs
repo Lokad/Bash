@@ -6018,7 +6018,8 @@ public sealed partial class Evaluation : IFileTester
         {
             var detail = ShellValue.FromText("ambiguous redirect");
             var coordinates = scope.Context.Coordinates;
-            var prefix = GetBuiltinDiagnosticPrefix(scope.Context, coordinates.RedirectionOpenLine ?? coordinates.Line);
+            var prefix = GetReachedDiagnosticPrefix(scope.Context,
+                coordinates.RedirectionOpenLine ?? coordinates.Line, includeImportedLineZero: false);
             if (target == null)
                 await WriteDiagnosticAsync(standardError, [name], [detail], scope: null, prefix).ConfigureAwait(false);
             else
@@ -6852,13 +6853,14 @@ public sealed partial class Evaluation : IFileTester
         GetCommandDiagnosticPrefix(scope.Context, scope.Context.Coordinates.Line);
 
     private static SyntaxDiagnosticPrefix GetBuiltinDiagnosticPrefix(EvaluationContext context) =>
-        GetBuiltinDiagnosticPrefix(context, context.Coordinates.Line);
+        GetReachedDiagnosticPrefix(context, context.Coordinates.Line, includeImportedLineZero: true);
 
-    private static SyntaxDiagnosticPrefix GetBuiltinDiagnosticPrefix(EvaluationContext context, int fallbackLine)
+    private static SyntaxDiagnosticPrefix GetReachedDiagnosticPrefix(
+        EvaluationContext context, int fallbackLine, bool includeImportedLineZero)
     {
         var originLine = context.Coordinates.RedirectionDiagnosticLine;
         var line = originLine != 0 ? originLine : fallbackLine;
-        return context.SourceMemory?.Kind == SourceMemory.ReaderKind.ImportedFunction
+        return context.SourceMemory?.Kind == SourceMemory.ReaderKind.ImportedFunction && (line != 0 || includeImportedLineZero)
             ? new SyntaxDiagnosticPrefix(context.DiagnosticName, SyntaxDiagnosticOrigin.ScriptLine, line)
             : GetCommandDiagnosticPrefix(context, line);
     }

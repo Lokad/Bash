@@ -415,6 +415,30 @@ public sealed class HostedFunctionExportTests
             host.StandardError.TextContent);
     }
 
+    [Theory]
+    [BothExecutionModes(": >odd_\\\nword*", "environment: odd_word*: ambiguous redirect\n", "")]
+    [BothExecutionModes(": 2>diagnostic >odd_*", "", "environment: odd_*: ambiguous redirect\n")]
+    [BothExecutionModes("eval ': >odd_*'", "environment: odd_*: ambiguous redirect\n", "")]
+    [BothExecutionModes(":\n: >odd_*", "environment: line 1: odd_*: ambiguous redirect\n", "")]
+    public async Task ImportedAmbiguousRedirectionOmitsOnlyLineZero(bool prepared, string body,
+        string stderr, string redirectedDiagnostic)
+    {
+        var script = "f() {\n" + body + "\n}\nexport -f f\n"
+            + "bash -O nullglob -c 'f; printf \"status:%s\" \"$?\"' label\n";
+        await using var host = new TestHost();
+        var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal("status:1", host.StandardOutput.TextContent);
+        Assert.Equal(stderr, host.StandardError.TextContent);
+        if (redirectedDiagnostic.Length != 0)
+            Assert.Equal(redirectedDiagnostic, host.ReadFile("/diagnostic"));
+        else
+            Assert.False(host.FileExists("/diagnostic"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task ReplacementExportListKeepsStrictStartupValidation()
     {
