@@ -49,6 +49,31 @@ public sealed class SourceMemoryLifetimeTests
         Assert.Equal(syntax.Bytes, governor.ReservedBytes);
     }
 
+    [Fact]
+    public void ReachedParameterReadOmitsUnusedCaptureProjection()
+    {
+        var source = ShellSource.FromText("${word:-$(printf x)}");
+        var governor = new MemoryGovernor(64 * 1024);
+        Assert.Equal(ObserveSyntaxBytes(doubleQuoted: false), ObserveSyntaxBytes(doubleQuoted: true));
+
+        long ObserveSyntaxBytes(bool doubleQuoted)
+        {
+            using var owner = governor.CreateScope();
+            using var syntax = new MemoryCapacity(owner, 0);
+            var scan = new ShellScanContext { SyntaxMemory = syntax, ExtendedQuotesDisabled = true };
+            var status = BracedParameterScanner.ScanExpansion(scan, source, 0, doubleQuoted,
+                capturePayload: true, retainSelectorDocuments: false, out var end, out var payload,
+                out var error, out _, out _, out var selector, out _);
+            using var selectorDocuments = selector;
+
+            Assert.Equal(BracedParameterScanStatus.Found, status);
+            Assert.Equal(source.Length - 1, end);
+            Assert.Null(error);
+            Assert.Equal(source[2..end].Bytes, payload.Bytes);
+            return syntax.Bytes;
+        }
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(4)]

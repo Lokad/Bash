@@ -457,7 +457,8 @@ internal static class BracedParameterScanner
                             payload = text.Slice(payloadStart, endIndex - payloadStart);
                     }
                     else if (capturePayload)
-                        payload = edits.BuildPayload(context, text, payloadStart, endIndex, ref renderedLineAdjustment);
+                        payload = edits.BuildPayload(context, text, payloadStart, endIndex, ref renderedLineAdjustment,
+                            retainCaptures: phase != ScanPhase.Expansion);
                     if (phase == ScanPhase.Expansion && selectorDelimiters.Enabled
                         && selectorDocuments != SubscriptDocumentReads.None && selectorDepth == 0 && lateSelectorEnd < 0)
                     {
@@ -699,7 +700,7 @@ internal static class BracedParameterScanner
         }
 
         internal ShellSource BuildPayload(ShellScanContext context, ShellSource source, int start, int end,
-            ref int adjustment)
+            ref int adjustment, bool retainCaptures = true)
         {
             var payload = source.Slice(start, end - start);
             if (_edits == null)
@@ -707,9 +708,12 @@ internal static class BracedParameterScanner
             if (!_hasQuoteEdits && !_endsAtCapture && context.HereDocumentReadAhead == null && payload.AsSpan().IndexOf("\\\n"u8) < 0)
             {
                 // Display-only edits can retain the operand bytes and the capture offsets.
-                foreach (var edit in _edits)
-                    if (edit.Capture is { } capture)
-                        KeepCapture(context.SyntaxMemory, edit.Start - start, edit.End - edit.Start, capture, edit.DocumentRead);
+                if (retainCaptures)
+                {
+                    foreach (var edit in _edits)
+                        if (edit.Capture is { } capture)
+                            KeepCapture(context.SyntaxMemory, edit.Start - start, edit.End - edit.Start, capture, edit.DocumentRead);
+                }
                 return payload;
             }
             using var output = _scratch is { } scratch ? new ByteMemoryBuilder(0, scratch)
@@ -721,7 +725,8 @@ internal static class BracedParameterScanner
                 {
                     var offset = output.Length;
                     AppendSource(output, context, source.Slice(edit.Start, edit.End - edit.Start), ref adjustment);
-                    KeepCapture(context.SyntaxMemory, offset, output.Length - offset, capture, edit.DocumentRead);
+                    if (retainCaptures)
+                        KeepCapture(context.SyntaxMemory, offset, output.Length - offset, capture, edit.DocumentRead);
                 }
                 else if (edit.Protect)
                 {
