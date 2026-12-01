@@ -486,6 +486,7 @@ internal sealed class ConditionalParser : IDisposable
         }
         var cursor = new ShellSourceCursor(_source, start, _context);
         var parentheses = 0;
+        var regexGroupStart = start;
         var quoteStart = 0;
         var trimFinalBackslash = false;
         while (!cursor.IsAtEnd)
@@ -498,7 +499,11 @@ internal sealed class ConditionalParser : IDisposable
                 // Regex parentheses nest at the shell-word layer. Brackets are interpreted
                 // later by the matcher. Outside a regex group, | remains part of its word.
                 if (regex && ch == (byte)'(')
+                {
+                    if (parentheses == 0)
+                        regexGroupStart = cursor.Position;
                     parentheses++;
+                }
                 else if (ch == (byte)')' && parentheses > 0)
                     parentheses--;
                 else if (parentheses == 0 && Tokenizer.IsWordDelimiter(ch) && (!regex || ch != (byte)'|'))
@@ -564,6 +569,21 @@ internal sealed class ConditionalParser : IDisposable
                 {
                     ConditionalEndOfInput = new ConditionalEndOfInput(GetEndLine(), cursor.IsDoubleQuoted,
                         _reader.GetLine(quoteStart), default)
+                };
+            }
+            else if (_failure == null && _reader != null && parentheses != 0 && cursor.IsAtEnd)
+            {
+                _localReaderFailure = true;
+                // EOF while reading a regex group advances past its last physical line once.
+                var endLine = _reader.GetLine(_source.Length) + (span[^1] == (byte)'\n' ? 0 : 1);
+                _failure = new ParserFailure(new SyntaxError("Invalid or unterminated conditional operand.", _position),
+                    ParserFailureKind.Delimiter)
+                {
+                    UnclosedDelimiter = new UnclosedDelimiter(')', regexGroupStart)
+                    {
+                        AtOpeningDelimiter = true,
+                        Conditional = new(ConditionalReaderError.None, endLine)
+                    }
                 };
             }
             else
@@ -646,11 +666,12 @@ internal sealed class ConditionalParser : IDisposable
     private void FailReader(string message, Token token, ConditionalReaderError error, int reasonPosition)
     {
         if (_localReaderFailure
-            && _failure is { UnclosedDelimiter: { Conditional.Error: ConditionalReaderError.None } delimiter } failure
+            && _failure is { UnclosedDelimiter: { Conditional: { Error: ConditionalReaderError.None } pending } delimiter } failure
             && _reader != null)
         {
             var readLine = _reader.GetLine(delimiter.ReadPosition) + delimiter.LineAdvance;
-            var delimiterReasonLine = delimiter.AtOpeningDelimiter ? GetEndLine() : readLine;
+            var delimiterReasonLine = pending.ReasonLine != 0 ? pending.ReasonLine
+                : delimiter.AtOpeningDelimiter ? GetEndLine() : readLine;
             if (error is ConditionalReaderError.MissingCloser or ConditionalReaderError.GroupClose)
                 delimiterReasonLine = _reader.GetLine(reasonPosition);
             _failure = failure with

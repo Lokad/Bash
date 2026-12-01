@@ -1740,6 +1740,10 @@ public sealed class ScriptCommandUnitTests
         "input: line 4: unexpected EOF while looking for matching `''\n"
         + "input: line 5: unexpected argument to conditional binary operator\n"
         + "input: line 3: expected `)'\ninput: line 2: expected `)'\n")]
+    [InlineData("[[ (\n (\n a =~ (a\nb\n",
+        "input: line 4: unexpected EOF while looking for matching `)'\n"
+        + "input: line 6: unexpected argument to conditional binary operator\n"
+        + "input: line 3: expected `)'\ninput: line 2: expected `)'\n")]
     public async Task SourcedConditionalDiagnosticsUseTheLineForEachReaderMessage(string unit, string diagnostic)
     {
         var memory = new MemoryGovernor(256 * 1024);
@@ -1770,6 +1774,30 @@ public sealed class ScriptCommandUnitTests
         var prefix = System.Text.Encoding.UTF8.GetBytes($"line 1: unexpected EOF while looking for matching `{quote}'\nline 2: " + reason);
         byte[] expected = suffix.Length == 0 ? prefix : [.. prefix, 0xff, .. System.Text.Encoding.UTF8.GetBytes(suffix)];
         Assert.Equal(expected, host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
+    [InlineData("[[ a =~ (a", 3)]
+    [InlineData("[[ a =~ (a\\\n", 3)]
+    [InlineData("[[ a =~ (a\\", 3)]
+    [InlineData("[[ a =~ (a\n (b\n", 4)]
+    [InlineData("[[ a =~ ($(printf mark >untouched; printf a)\n", 3)]
+    public async Task ConditionalRegexEndOfInputReportsTheOuterRegexOpeningAndRejectedOperand(string unit, int endLine)
+    {
+        var source = "printf before\n" + unit;
+        Assert.False(Parser.TryParse(source, out _, out _));
+        var memory = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = memory };
+
+        var result = await host.RunAsync(source, CancellationToken.None);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal("before", host.StandardOutput.TextContent);
+        Assert.Equal("line 2: unexpected EOF while looking for matching `)'\n"
+            + $"line {endLine}: unexpected argument to conditional binary operator\n", host.StandardError.TextContent);
+        Assert.False(host.FileExists("/untouched"));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, memory.ReservedBytes);
     }
 
     [Theory]

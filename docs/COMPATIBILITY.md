@@ -1711,6 +1711,9 @@ LF and `#`. Shell quoting and escapes govern parenthesis balancing even within
 a regex bracket expression. At the top level of a regex word, unquoted `|` is
 alternation data and `&&` ends the word and resumes conditional parsing. An
 empty regex word before `&&` or a conditional `)` uses the .NET regex profile.
+At EOF an unfinished regex group reports its outer opening line, then the
+rejected binary operand at the reader's end line. Unfinished operand quotes
+report their own delimiter.
 Definition display and export render implicit nonempty predicates with `-n`,
 use spaces around groups and connectors, and render locale quotes as double
 quotes in the invariant locale. Nested captures use the same conditional
