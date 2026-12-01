@@ -150,7 +150,7 @@ public sealed partial class Evaluation
             {
                 using var scratch = new MemoryCapacity(Memory.Budget, 0);
                 var reply = ReadFieldSplitter.DecodeField(input.Content, input.FieldBackslashMode, scratch, _cancellationToken);
-                var assignment = await AssignReadFieldAsync(firstReference, reply, input.Content).ConfigureAwait(false);
+                var assignment = await AssignReadFieldAsync(firstReference, reply, input.Content, default).ConfigureAwait(false);
                 return await FinishAsync(assignment == BuiltinAssignmentResult.Failed ? 1 : exitCode).ConfigureAwait(false);
             }
 
@@ -222,7 +222,10 @@ public sealed partial class Evaluation
                 var field = fields != null && index < fields.Count ? fields[index] : ShellValue.Empty;
                 if (fields == null && index == 0)
                     field = ReadFieldSplitter.DecodeField(input.Content, input.FieldBackslashMode, fieldMemory, _cancellationToken);
-                var assignment = await AssignReadFieldAsync(reference, field, input.Content).ConfigureAwait(false);
+                (List<ShellValue> Fields, MemoryCapacity Allowance)? pendingFields =
+                    fields != null && index + 1 < fields.Count ? (fields, fieldMemory) : null;
+                var assignment = await AssignReadFieldAsync(reference, field, input.Content, pendingFields)
+                    .ConfigureAwait(false);
                 if (assignment == BuiltinAssignmentResult.Failed)
                 {
                     exitCode = 1;
@@ -244,9 +247,10 @@ public sealed partial class Evaluation
         }
         return await FinishAsync(exitCode).ConfigureAwait(false);
 
-        Task<BuiltinAssignmentResult> AssignReadFieldAsync(VariableReference reference, ShellValue value, ReadOnlyMemory<byte> record) =>
+        Task<BuiltinAssignmentResult> AssignReadFieldAsync(VariableReference reference, ShellValue value,
+            ReadOnlyMemory<byte> record, (List<ShellValue> Fields, MemoryCapacity Allowance)? pendingFields) =>
             AssignBuiltinAsync(reference, RetainField(value, record.Span), scope,
-                bindings, BuiltinAssignmentKind.Read, command, expansionWriteTarget: null);
+                bindings, BuiltinAssignmentKind.Read, command, expansionWriteTarget: null, pendingFields);
 
         ShellValue RetainField(ShellValue value, ReadOnlySpan<byte> record)
         {

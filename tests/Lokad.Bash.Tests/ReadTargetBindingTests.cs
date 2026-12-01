@@ -406,15 +406,19 @@ public sealed class ReadTargetBindingTests
     }
 
     [Theory]
-    [InlineData("written")]
-    [InlineData("refused")]
-    [InlineData("cancelled")]
-    public async Task ReadReturnsUnusedDecodedFieldsBeforeALaterInvalidTargetDiagnostic(string settlement)
+    [InlineData(false, "written")]
+    [InlineData(false, "refused")]
+    [InlineData(false, "cancelled")]
+    [InlineData(true, "written")]
+    [InlineData(true, "refused")]
+    [InlineData(true, "cancelled")]
+    public async Task ReadReturnsUnusedDecodedFieldsBeforeALaterTargetDiagnostic(bool readOnly, string settlement)
     {
         // Both inputs use the same record workspace. Only the escaped field needs decoded backing.
         var unused = new string('x', 8191);
-        var plain = await MeasureAsync("keep " + unused + " later\0\nnext\n");
-        var escaped = await MeasureAsync("keep \\" + unused + " later\nnext\n");
+        var selected = readOnly ? "skip " : "";
+        var plain = await MeasureAsync("keep " + selected + unused + " later\0\nnext\n");
+        var escaped = await MeasureAsync("keep " + selected + "\\" + unused + " later\nnext\n");
 
         Assert.True(plain == escaped, $"The pending diagnostic held {plain} bytes for plain input and {escaped} for escaped input.");
 
@@ -425,7 +429,9 @@ public sealed class ReadTargetBindingTests
             using var cancellation = new CancellationTokenSource();
             await using var host = new MockFileSystem { MemoryBudget = governor };
             host.SetStandardInput(input);
-            var state = new Eval(Parser.Parse("read first bad-name later; status=$?; read tail"));
+            var script = readOnly ? "readonly locked=old; read first locked later; status=$?; read tail"
+                : "read first bad-name later; status=$?; read tail";
+            var state = new Eval(Parser.Parse(script));
             state.Memory.Budget = owner;
             var completion = state.EnsureRunning(cancellation.Token);
 
@@ -433,7 +439,13 @@ public sealed class ReadTargetBindingTests
             await ShellOperationDispatcher.DispatchAsync(read, host, CancellationToken.None);
             var diagnostic = Assert.IsType<WriteOperation>(await state.GetNextStep());
             Assert.Equal(FileDescriptor.StdErr, diagnostic.FileDescriptor);
-            Assert.True(diagnostic.Content.Span.SequenceEqual("line 1: read: `bad-name': not a valid identifier\n"u8));
+            if (readOnly)
+            {
+                Assert.True(diagnostic.Content.Span.SequenceEqual("line 1: locked: readonly variable\n"u8));
+                Assert.Equal(ShellValue.FromText("old"), state.Variables["locked"]);
+            }
+            else
+                Assert.True(diagnostic.Content.Span.SequenceEqual("line 1: read: `bad-name': not a valid identifier\n"u8));
             Assert.Equal(ShellValue.FromText("keep"), state.Variables["first"]);
             Assert.False(state.Variables.ContainsKey("later"));
             var pending = governor.ReservedBytes;

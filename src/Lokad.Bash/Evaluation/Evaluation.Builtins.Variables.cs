@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Lokad.Bash.Helpers;
+using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
 
 namespace Lokad.Bash.Evaluation;
@@ -583,10 +584,17 @@ public sealed partial class Evaluation
     internal enum BuiltinAssignmentResult { Assigned, NoWrite, Failed, Readonly }
 
     /// <summary>Shares selected output writes without replaying selectors; null publishes an unassigned value.</summary>
-    internal async Task<BuiltinAssignmentResult> AssignBuiltinAsync(
+    internal Task<BuiltinAssignmentResult> AssignBuiltinAsync(
         VariableReference reference, ShellValue? value, ScopedEvaluation scope,
         Variables.CommandBindings? persistentOutputs, BuiltinAssignmentKind kind, ShellValue command,
-        ScopedEvaluation.ExpansionBindings? expansionWriteTarget)
+        ScopedEvaluation.ExpansionBindings? expansionWriteTarget) =>
+        AssignBuiltinAsync(reference, value, scope, persistentOutputs, kind, command, expansionWriteTarget, default);
+
+    private async Task<BuiltinAssignmentResult> AssignBuiltinAsync(
+        VariableReference reference, ShellValue? value, ScopedEvaluation scope,
+        Variables.CommandBindings? persistentOutputs, BuiltinAssignmentKind kind, ShellValue command,
+        ScopedEvaluation.ExpansionBindings? expansionWriteTarget,
+        (List<ShellValue> Fields, MemoryCapacity Allowance)? pendingReadFields)
     {
         var sourceName = reference.Name;
         var sourceKind = reference.Kind;
@@ -736,6 +744,13 @@ public sealed partial class Evaluation
         }
         if (recreatesBinding ? destination.IsReadonlyBinding(target.Name) : destination.IsReadonly(target.Name))
         {
+            // A readonly target ends read's field assignment. Previously assigned values have their own admission.
+            if (pendingReadFields is { } pending)
+            {
+                pending.Fields.Clear();
+                pending.Fields.Capacity = 0;
+                pending.Allowance.Dispose();
+            }
             var readonlyName = projected && (sourceKind != VariableReferenceKind.Name
                 || kind == BuiltinAssignmentKind.PrintfCount && target is WordExpansion.ResolvedVariableReference.Indexed { IsWholeBindingRead: true })
                 ? sourceName : target.Name;
