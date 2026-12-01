@@ -1097,6 +1097,8 @@ public sealed partial class Variables
 
             var visibleBinding = prefixes?.Contains(name) == true ? command : savedBinding;
             visibleBinding.RefreshBashCommandBinding(name);
+            // The declaration observes this binding before saving it or rejecting the shadow.
+            visibleBinding.RefreshDirectoryStackListing(name);
             if (name == LineNumberName)
                 visibleBinding.RefreshListingScalar(name);
             var updated = command;
@@ -1130,7 +1132,8 @@ public sealed partial class Variables
                 {
                     if (inherit && name != LineNumberName)
                         inherited.RefreshListingScalar(name);
-                    inherited.RefreshDirectoryStackListing(name);
+                    if (!ReferenceEquals(inherited, visibleBinding))
+                        inherited.RefreshDirectoryStackListing(name);
                     memory.Charge(inherited.EstimateBindingBytes(name));
                     local.CopyBindingFrom(inherited, name, borrowedCopyAdmitted: true, shellOwner: null);
                     if (inherit)

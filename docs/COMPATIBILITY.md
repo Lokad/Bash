@@ -464,7 +464,8 @@ Children start with their own stack. A named declaration listing shows the
 current array and refreshes the binding's listing snapshot. Operand-free
 listings start with an empty array and then show the snapshot from the last
 reached lookup. Directory edits leave that snapshot available until a lookup
-refreshes it. An inherited local keeps its own snapshot.
+refreshes it. A local declaration observes the visible stack before creating
+its shadow. An inherited local keeps its own snapshot.
 Successful stack edits retain success if the
 listing write fails, and the write cause is reported through active stderr.
 `pwd`, `dirs`, and declaration and option listings report write failures.

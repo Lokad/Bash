@@ -137,6 +137,33 @@ public sealed class EvaluationDirectoryStackTestsEndToEnd
     }
 
     [Theory]
+    [BothExecutionModes("f() { local DIRSTACK=local; pushd -n beta >/dev/null; }; f",
+        "DIRSTACK=([0]=\"/\" [1]=\"alpha\")\n</>\n<beta>\n<alpha>\n")]
+    [BothExecutionModes("f() { pushd -n beta >/dev/null; local -a DIRSTACK; }; f",
+        "DIRSTACK=([0]=\"/\" [1]=\"beta\" [2]=\"alpha\")\n</>\n<beta>\n<alpha>\n")]
+    [BothExecutionModes("f() { local DIRSTACK; dirs -c; }; f",
+        "DIRSTACK=([0]=\"/\" [1]=\"alpha\")\n</>\n")]
+    [BothExecutionModes("f() { pushd -n beta >/dev/null; local DIRSTACK; }; DIRSTACK=temporary f",
+        "DIRSTACK=([0]=\"/\" [1]=\"alpha\")\n</>\n<beta>\n<alpha>\n")]
+    [BothExecutionModes("readonly DIRSTACK; pushd -n beta >/dev/null; f() { local DIRSTACK 2>/dev/null; }; f",
+        "DIRSTACK=([0]=\"/\" [1]=\"beta\" [2]=\"alpha\")\n</>\n<beta>\n<alpha>\n")]
+    public async Task LocalDirectoryStackDeclarationObservesTheSelectedBinding(
+        bool prepared, string command, string expected)
+    {
+        var script = $$"""
+            pushd -n alpha >/dev/null
+            {{command}}
+            listing=$(set)
+            while IFS= read -r line; do
+                case "$line" in DIRSTACK=*) printf '%s\n' "$line";; esac
+            done <<< "$listing"
+            printf '<%s>\n' "${DIRSTACK[@]}"
+            """;
+
+        await AssertDirectoryStackAsync(script, prepared, expected);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task DirectoryStackListingDistinguishesScalarElementAndWholeArrayWrites(bool prepared)
