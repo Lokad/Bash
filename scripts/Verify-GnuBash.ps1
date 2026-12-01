@@ -82,6 +82,24 @@ $referenceHash = if ($WslDistribution) {
 } else { (Get-FileHash -LiteralPath $ReferencePath -Algorithm SHA256).Hash.ToLowerInvariant() }
 if ($referenceHash -ne $reference[0].sha256) { throw 'GNU Bash hash differs from the pinned reference.' }
 
+function Remove-ReferenceDiagnosticPrefix([string]$Actual, [string]$Expected) {
+    $prefixes = [regex]::Matches($Actual, 'lokad-conformance: (?=line [1-9][0-9]*: )')
+    if ($prefixes.Count -eq 0) { return $Actual }
+    $output = [System.Text.StringBuilder]::new($Actual.Length)
+    $start = 0
+    foreach ($prefix in $prefixes) {
+        [void]$output.Append($Actual, $start, $prefix.Index - $start)
+        # A script can print the same text, including immediately before a Bash diagnostic.
+        if ($output.Length -le $Expected.Length - $prefix.Length -and
+            [string]::CompareOrdinal($Expected, $output.Length, $Actual, $prefix.Index, $prefix.Length) -eq 0) {
+            [void]$output.Append($prefix.Value)
+        }
+        $start = $prefix.Index + $prefix.Length
+    }
+    [void]$output.Append($Actual, $start, $Actual.Length - $start)
+    return $output.ToString()
+}
+
 function Get-ExpectedEntries($Sample) {
     $entries = [System.Collections.Generic.SortedDictionary[string, object]]::new([StringComparer]::Ordinal)
     function Read-EntryPath($Entry) {
@@ -173,8 +191,8 @@ $results = foreach ($sample in $catalog.cases) {
         }
         # Latin-1 maps every byte reversibly, including malformed UTF-8 diagnostic operands.
         $raw = [System.Text.Encoding]::Latin1.GetString([Convert]::FromHexString($actual.stderrHex))
-        # The diagnostic can follow script output on the same line.
-        $normalized = [regex]::Replace($raw, 'lokad-conformance: (?=line [1-9][0-9]*: )', '')
+        $expected = [System.Text.Encoding]::Latin1.GetString([Convert]::FromHexString($sample.stderrHex))
+        $normalized = Remove-ReferenceDiagnosticPrefix $raw $expected
         $comparedStderr = [Convert]::ToHexString([System.Text.Encoding]::Latin1.GetBytes($normalized)).ToLowerInvariant()
         $actual | Add-Member -NotePropertyName normalizedStderrHex -NotePropertyValue $comparedStderr
     }

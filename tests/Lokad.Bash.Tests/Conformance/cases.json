@@ -2157,6 +2157,36 @@
       "stderrNormalization": "bash-command-name"
     },
     {
+      "id": "test-keeps-diagnostic-prefix-in-operand",
+      "classification": "supported",
+      "reason": "",
+      "locale": "C",
+      "script": "test 'lokad-conformance: line 9: operand' -eq 1",
+      "scriptSha256": "3935860db9e07103ba13a78eaabb2e8b489e085cce0ae1d6617acf545d1b58df",
+      "stdinHex": "",
+      "files": [],
+      "exitCode": 2,
+      "stdoutHex": "",
+      "stderrHex": "6c696e6520313a20746573743a206c6f6b61642d636f6e666f726d616e63653a206c696e6520393a206f706572616e643a20696e74656765722065787072657373696f6e2065787065637465640a",
+      "fileEffects": [],
+      "stderrNormalization": "bash-command-name"
+    },
+    {
+      "id": "test-keeps-inline-stderr-diagnostic-prefix",
+      "classification": "supported",
+      "reason": "",
+      "locale": "C",
+      "script": "printf '%s' 'lokad-conformance: line 9: note ' >&2; test abc -eq 1",
+      "scriptSha256": "bcfdaaeaa95e8085d0f634aca2f432ee8c441619d6288dd18978d99de5bd2715",
+      "stdinHex": "",
+      "files": [],
+      "exitCode": 2,
+      "stdoutHex": "",
+      "stderrHex": "6c6f6b61642d636f6e666f726d616e63653a206c696e6520393a206e6f7465206c696e6520313a20746573743a206162633a20696e74656765722065787072657373696f6e2065787065637465640a",
+      "fileEffects": [],
+      "stderrNormalization": "bash-command-name"
+    },
+    {
       "id": "test-empty-integer",
       "classification": "supported",
       "reason": "",

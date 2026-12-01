@@ -107,7 +107,8 @@ each entry has a relative `path`, `kind` (`file` or `directory`) and, for files,
 `contentHex`. Declared `fileEffects` are still checked individually. Unexpected
 files and directories fail both managed and native verification. Each script and
 fixture has a content hash. Only the named
-GNU command-location diagnostic prefix may be normalized. Controls that explicitly
+GNU command-location diagnostic prefix may be normalized. Literal occurrences
+at their expected byte offsets are preserved. Controls that explicitly
 discard a diagnostic in-script test status and prior effects; separate diagnostic
 tests retain responsibility for the message and active descriptor.
 
