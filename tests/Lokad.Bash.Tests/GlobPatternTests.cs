@@ -9,6 +9,29 @@ namespace Lokad.Bash.Tests;
 
 public sealed class GlobPatternTests
 {
+    [Theory]
+    [InlineData("assets/dir")]
+    [InlineData("assets/🙂")]
+    public void LiteralLeadingQuotesNeedNoPathnameMask(string prefix)
+    {
+        var word = new ExpandedWord([
+            new ExpandedSegment(ShellValue.FromText(prefix), isGlobQuoted: true),
+            new ExpandedSegment(ShellValue.FromText("/"), isGlobQuoted: true),
+            new ExpandedSegment(ShellValue.Empty, isGlobQuoted: false),
+            new ExpandedSegment(ShellValue.FromText("[ab]*"), isGlobQuoted: false)]);
+        var governor = new MemoryGovernor(TestMemoryBudget.EvaluationBytes);
+        using var owner = governor.CreateScope();
+        var memory = new EvaluationMemory(owner);
+
+        Assert.True(GlobPattern.TryFromExpandedWord(word, memory, out var pattern));
+        Assert.Equal(prefix + "/[ab]*", pattern.Pattern);
+        Assert.Empty(pattern.GetMaskMemory(0..pattern.Pattern.Length).ToArray());
+        Assert.True(pattern.IsMatch(prefix + "/apple"));
+        Assert.False(pattern.IsMatch(prefix + "/cherry"));
+        memory.Finish(retainVariables: false);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Fact]
     public void AsciiPathnameMaskKeepsAlternatingQuoteRuns()
     {

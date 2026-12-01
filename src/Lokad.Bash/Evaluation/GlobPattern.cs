@@ -15,6 +15,7 @@ internal sealed class GlobPattern
 {
     private static readonly SearchValues<byte> PathnameMarkersUtf8 = SearchValues.Create("*?[]/"u8);
     private static readonly SearchValues<char> PathnameMarkers = SearchValues.Create("*?[]/");
+    private static readonly SearchValues<byte> LeadingQuoteMarkers = SearchValues.Create("*?[]\\"u8);
 
     private GlobPattern(
         string pattern,
@@ -34,7 +35,7 @@ internal sealed class GlobPattern
     internal ShellValue Original { get; }
 
     /// <summary>
-    /// Gets the per-character metadata indicating whether glob metacharacters are active.
+    /// Gets the activity of syntax-relevant characters.
     /// </summary>
     private GlobMask MetaMask { get; }
 
@@ -134,14 +135,35 @@ internal sealed class GlobPattern
             result = null;
             return false;
         }
-        var hasQuotedContent = false;
+        var needsMask = false;
+        var sawUnquotedContent = false;
+        ReadOnlySpan<byte> precedingQuote = default;
         for (var index = 0; index < word.Segments.Count; index++)
-            if (word.Segments[index].IsGlobQuoted && !word.Segments[index].Content.IsEmpty)
+        {
+            var segment = word.Segments[index];
+            var bytes = segment.Content.Bytes.Span;
+            if (bytes.IsEmpty)
+                continue;
+            if (!segment.IsGlobQuoted)
             {
-                hasQuotedContent = true;
+                // Keep exact quote ownership when quoted and unquoted bytes share a component.
+                if (!sawUnquotedContent && !precedingQuote.IsEmpty && precedingQuote[^1] != '/' && bytes[0] != '/')
+                {
+                    needsMask = true;
+                    break;
+                }
+                sawUnquotedContent = true;
+                continue;
+            }
+            // Before the first unquoted bytes, no bracket expression can reach into these literals.
+            if (sawUnquotedContent || bytes.ContainsAny(LeadingQuoteMarkers))
+            {
+                needsMask = true;
                 break;
             }
-        if (!hasQuotedContent)
+            precedingQuote = bytes;
+        }
+        if (!needsMask && (sawUnquotedContent || precedingQuote.IsEmpty))
         {
             result = new GlobPattern(pattern, GlobMask.AllActive, value);
             return true;

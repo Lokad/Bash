@@ -97,7 +97,9 @@ path so subsequent expansion sees the selected values even when it writes to
 their source array.
 
 Pathname expansion owns decoded pattern text and quote masks through the current
-match and its host queries. Once matching settles, the original joined bytes
+match and its host queries. Complete leading quoted components containing only
+literal bytes can use the shared all-active mask when later syntax is unquoted.
+Once matching settles, the original joined bytes
 remain charged through a literal fallback or a pending diagnostic. Matched and
 discarded patterns return that charge to the command workspace. Match output
 bytes are admitted before copying while the directory results are still live.
