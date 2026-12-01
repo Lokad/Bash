@@ -392,6 +392,9 @@ to a descendant or the next root. The handoff can return surplus prepaid
 allowance to the shared budget.
 Terminal matches retain their output spelling. The evaluator releases an
 unused lookup path before advancing through the remaining entries.
+One admitted spelling covers a run of consecutive literal dot components
+between listings. Candidates reuse the spelling while producing their own
+lookup and output paths.
 
 The operand batch creates the `GLOBIGNORE` filter at its first valid pathname
 match attempt. The filter owns its prepared rule storage and uses one reached

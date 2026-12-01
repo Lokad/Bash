@@ -128,14 +128,39 @@ internal sealed class GlobEvaluation
                 component = next;
                 hasNext = _pattern.TryReadPathComponent(ref cursor, out next);
             }
+            var name = text.AsMemory(component);
+            var dotComponent = name.Span is "." or "..";
+            var dotEnd = component.End.Value;
+            var dotLength = name.Length;
+            if (dotComponent)
+            {
+                // Consecutive dot components need no listing between them.
+                while (hasNext && text.AsSpan(next) is "." or "..")
+                {
+                    _cancellationToken.ThrowIfCancellationRequested();
+                    dotLength = checked(dotLength + 1 + (next.End.Value - next.Start.Value));
+                    dotEnd = next.End.Value;
+                    hasNext = _pattern.TryReadPathComponent(ref cursor, out next);
+                }
+            }
             var markDirectory = !hasNext && trailingSlash;
             var finalFilter = hasNext ? null : ignorePatterns;
 
             // Reaching dot components already required directory selection on the previous step.
-            var name = text.AsMemory(component);
-            if (name.Span is "." or "..")
+            if (dotComponent)
             {
                 var literal = name.Length == 1 ? "." : "..";
+                var combinedBytes = 0L;
+                if (dotLength != name.Length)
+                {
+                    combinedBytes = TextBytes(dotLength);
+                    _memory.Grow(combinedBytes);
+                    var spelling = text.AsMemory(component.Start.Value, dotEnd - component.Start.Value);
+                    literal = spelling.Length == dotLength
+                        ? spelling.ToString()
+                        : string.Create(dotLength, spelling,
+                            static (destination, source) => CopyWithoutRepeatedSlashes(source.Span, destination));
+                }
                 var kept = 0;
                 for (var index = 0; index < candidates.Count; index++)
                 {
@@ -158,6 +183,8 @@ internal sealed class GlobEvaluation
                 if (kept == 0)
                     return NoMatches();
                 candidates.RemoveRange(kept, candidates.Count - kept);
+                if (combinedBytes != 0)
+                    _memory.Resize(_memory.Bytes - combinedBytes);
                 _memory.TrimExcess();
             }
             else
@@ -405,16 +432,21 @@ internal sealed class GlobEvaluation
                 var (root, separator, prefix) = state;
                 root.CopyTo(destination);
                 separator.CopyTo(destination[root.Length..]);
-                var position = root.Length + separator.Length;
-                var previous = '\0';
-                foreach (var character in prefix.Span)
-                {
-                    if (character != '/' || previous != '/')
-                        destination[position++] = character;
-                    previous = character;
-                }
+                CopyWithoutRepeatedSlashes(prefix.Span, destination[(root.Length + separator.Length)..]);
             });
         return new Candidate(lookupPath, outputPath);
+    }
+
+    private static void CopyWithoutRepeatedSlashes(ReadOnlySpan<char> source, Span<char> destination)
+    {
+        var index = 0;
+        var previous = '\0';
+        foreach (var character in source)
+        {
+            if (character != '/' || previous != '/')
+                destination[index++] = character;
+            previous = character;
+        }
     }
 
     private string AppendPath(string prefix, string name, bool markDirectory)

@@ -1026,6 +1026,54 @@ public sealed class GlobPatternTests
         }
     }
 
+    [Fact]
+    public void DotComponentRunsKeepRawLookupsWithLinearPathAllocation()
+    {
+        var shortRun = Measure(64);
+        var longRun = Measure(256);
+        Assert.True(longRun <= 5 * shortRun,
+            $"Quadrupling the dot run grew allocation from {shortRun:N0} to {longRun:N0} bytes.");
+
+        static long Measure(int pairs)
+        {
+            var authored = "assets/*" + string.Concat(Enumerable.Repeat("/.//..", pairs)) + "/leaf";
+            var suffix = string.Concat(Enumerable.Repeat("/./..", pairs));
+            const string Initial = "/work/assets";
+            var terminal = Initial + "/child" + suffix;
+            var expected = "assets/child" + suffix + "/leaf";
+            DirectoryEntry[] directories = [new("child", FilePathKind.Directory)];
+            DirectoryEntry[] files = [new("leaf", FilePathKind.File)];
+            var requests = new List<string>(2);
+            var listing = new GlobListing(path =>
+            {
+                requests.Add(path);
+                return path == Initial ? directories : files;
+            });
+            Run();
+            return AllocationAssert.MeasureAllocatedBytes(Run, iterations: 1).Median;
+
+            void Run()
+            {
+                requests.Clear();
+                var governor = new MemoryGovernor(4 * 1024 * 1024);
+                using var owner = governor.CreateScope();
+                var memory = new EvaluationMemory(owner);
+                using var paths = new MemoryCapacity(owner, 0);
+                var word = new ExpandedWord([new ExpandedSegment(ShellValue.FromText(authored), false)]);
+                Assert.True(GlobPattern.TryFromExpandedWord(word, memory, out var pattern));
+                var glob = new GlobEvaluation(pattern, new ShellPath("/work"), paths, CancellationToken.None);
+                var completion = glob.EvaluateAsync(listing);
+
+                Assert.True(completion.IsCompletedSuccessfully);
+                Assert.Equal(expected, Assert.Single(completion.Result));
+                Assert.Equal([Initial, terminal], requests);
+                paths.Dispose();
+                memory.Finish(retainVariables: false);
+                Assert.Equal(0, governor.ReservedBytes);
+            }
+        }
+    }
+
     private sealed class CompletedListing(DirectoryEntry[] entries, Action onCompleted) : IReadOnlyList<DirectoryEntry>
     {
         public int Count => entries.Length;
