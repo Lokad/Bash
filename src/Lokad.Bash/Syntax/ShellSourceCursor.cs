@@ -587,9 +587,17 @@ internal sealed class ShellSourceCursor
                             }
                             else if (cached.Substitution is CommandSubstitutionSyntax.Legacy { RemovedLineContinuations: > 0 })
                             {
-                                var body = RemoveLineContinuations(context, source.Slice(first + 1, cursor.Position - first - 2));
-                                ProjectNested(first, first + 1, cursor.Position - 1, cursor.Position, "`"u8, "`"u8,
-                                    new SourceSpelling(body, null), body.AsSpan().Count((byte)'\n'));
+                                var body = source.Slice(first + 1, cursor.Position - first - 2);
+                                if (HasLineContinuationPair(body))
+                                {
+                                    var target = AppendBefore(first).Append((byte)'`');
+                                    var bodyOffset = target.Length;
+                                    ScanLexicalLayer(context, body, target, SeparatorScan.None, out _);
+                                    var lines = target.ToMemory().Span[bodyOffset..].Count((byte)'\n');
+                                    target.Append((byte)'`');
+                                    written = cursor.Position;
+                                    RecordLineChange(first, cursor.Position, lines);
+                                }
                             }
                         }
                         else if (expansion.Kind == ShellNestedExpansionKind.Arithmetic)

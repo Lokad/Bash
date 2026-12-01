@@ -800,6 +800,84 @@ public sealed class SourceMemoryLifetimeTests
     }
 
     [Theory]
+    [InlineData("plain", false)]
+    [InlineData("plain", true)]
+    [InlineData("single", false)]
+    [InlineData("single", true)]
+    [InlineData("double", false)]
+    [InlineData("double", true)]
+    [InlineData("escaped", false)]
+    [InlineData("escaped", true)]
+    [InlineData("buffered", false)]
+    [InlineData("buffered", true)]
+    public void MatchedPairWritesLegacyBodyToPublishedSpelling(string role, bool adjacent)
+    {
+        const string prefix = "prefix ";
+        const string opening = "`printf ";
+        const string suffix = "` suffix";
+        const string buffered = "buffered\n";
+        var word = new string('p', 4096);
+        var (authored, normalized) = role switch
+        {
+            "single" => ("'q\\\nr' " + word + "\\\ns", "'q\\\nr' " + word + "s"),
+            "double" => ("\"q" + word + "\\\nr\"", "\"q" + word + "r\""),
+            "escaped" => ("q\\\\\nr " + word + "\\\ns", "q\\\\\nr " + word + "s"),
+            "buffered" => (word + buffered + "\\\nq", word + buffered + "q"),
+            _ => (word, word)
+        };
+        var source = ShellSource.FromText(prefix + opening + authored + suffix);
+        var modified = role != "plain";
+        var governor = new MemoryGovernor(512 * 1024);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        var scan = new ShellScanContext { SyntaxMemory = syntax, RetainCaptureLookahead = true, ScriptInput = source };
+        if (role == "buffered")
+        {
+            var bodyStart = prefix.Length + opening.Length + word.Length;
+            scan.BeginHereDocumentReadAhead().Add(0, bodyStart, bodyStart + buffered.Length, 1, syntax);
+        }
+        var cursor = new ShellSourceCursor(source, prefix.Length, scan);
+        Assert.IsType<ShellNestedExpansionScan.Complete>(cursor.SkipNestedExpansion(BracedParameterRecognition.All));
+        var captureEnd = prefix.Length + opening.Length + authored.Length + 1;
+        Assert.Equal(captureEnd, cursor.Position);
+        Assert.True(scan.TryGetCommandSubstitution(source, prefix.Length, out var cached));
+        var legacy = Assert.IsType<CommandSubstitutionSyntax.Legacy>(cached.Substitution);
+        Assert.Equal(modified, legacy.RemovedLineContinuations > 0);
+        var admitted = syntax.Bytes;
+
+        SourceSpelling spelling;
+        if (adjacent)
+        {
+            using var workspace = new MemoryCapacity(owner, 0);
+            spelling = ShellSourceCursor.ReadAdjacentCaptureSpelling(scan, source, 0, source.Length,
+                workspace, prepareReplay: true, out var replay, out var changes, out var renderedLines);
+            Assert.Equal(normalized.Count(c => c == '\n'), renderedLines);
+            if (modified)
+            {
+                Assert.Equal(new SourceLineAdjustment(captureEnd, -1), Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<SourceLineAdjustment>>(changes)));
+                Assert.Equal(spelling.Source.Bytes, replay[..^1].Bytes);
+                Assert.Equal((byte)')', replay[^1]);
+            }
+            else
+            {
+                Assert.Null(changes);
+                Assert.True(replay.IsEmpty);
+            }
+        }
+        else
+            spelling = ShellSourceCursor.ReadNameWordSpelling(scan, source, doubleQuoted: false);
+
+        Assert.Null(spelling.Captures);
+        Assert.Equal(prefix + opening + normalized + suffix, spelling.Source.ToUtf8String());
+        Assert.Equal(!modified, source.TryGetViewOffset(spelling.Source, out _));
+        Assert.True(scan.TryGetCommandSubstitution(source, prefix.Length, out var reread));
+        Assert.Same(legacy, reread.Substitution);
+        Assert.Equal(modified ? SpellingBackingBytes(spelling.Source) : 0, syntax.Bytes - admitted);
+        syntax.ReleaseUnusedCapacity();
+        Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(false, 1)]
     [InlineData(false, 16)]
     [InlineData(true, 1)]
