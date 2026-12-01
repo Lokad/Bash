@@ -228,6 +228,55 @@ public sealed class EvaluationDirectoryStackTestsEndToEnd
             + $"<live:{stored}>\nDIRSTACK=([0]=\"/beta\" [1]=\"{stored}\" [2]=\"/\")\n");
     }
 
+    [Theory]
+    [BothExecutionModes(false)]
+    [BothExecutionModes(true)]
+    public async Task ChildNavigationKeepsTheSavedDirectoryStackUntilALiveRead(bool prepared, bool failListing)
+    {
+        const string script = """
+            show() {
+                while IFS= read -r line; do
+                    case "$line" in DIRSTACK=*) printf '%s:%s\n' "$1" "$line";; esac
+                done <<< "$2"
+            }
+            pushd /alpha >/dev/null
+            : "$DIRSTACK"
+            (
+                pushd /beta
+                printf '<child:%s:%s:%s>\n' "$?" "$PWD" "$OLDPWD"
+                dirs -p
+                show child-before "$(set)"
+                printf '<child-live:%s>\n' "${DIRSTACK[@]}"
+                show child-after "$(set)"
+            )
+            printf '<parent:%s:%s:%s>\n' "$?" "$PWD" "$OLDPWD"
+            show parent-before "$(set)"
+            printf '<parent-live:%s>\n' "${DIRSTACK[@]}"
+            """;
+        await using var host = EndToEndHarness.BuildTree(["/alpha", "/beta"], []);
+        var listingAttempts = 0;
+        host.BeforeAppend = (descriptor, content, _) =>
+        {
+            var isListing = descriptor == FileDescriptor.StdOut && content.Span.SequenceEqual("/beta /alpha /\n"u8);
+            if (isListing) listingAttempts++;
+            host.AppendError = isListing && failListing ? new OperationError("Listing refused\n") : null;
+        };
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal(1, listingAttempts);
+        Assert.Equal((failListing ? "" : "/beta /alpha /\n") + "<child:0:/beta:/alpha>\n/beta\n/alpha\n/\n"
+            + "child-before:DIRSTACK=([0]=\"/alpha\" [1]=\"/\")\n"
+            + "<child-live:/beta>\n<child-live:/alpha>\n<child-live:/>\n"
+            + "child-after:DIRSTACK=([0]=\"/beta\" [1]=\"/alpha\" [2]=\"/\")\n"
+            + "<parent:0:/alpha:/>\nparent-before:DIRSTACK=([0]=\"/alpha\" [1]=\"/\")\n"
+            + "<parent-live:/alpha>\n<parent-live:/>\n", host.StandardOutput.TextContent);
+        Assert.Equal(failListing ? "line 9: pushd: write error: Listing refused\n" : "", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     private static async Task AssertDirectoryStackAsync(string script, bool prepared, string expected)
     {
         var governor = new MemoryGovernor(TestMemoryBudget.DefaultBytes);
