@@ -318,13 +318,15 @@ public static class TextGlobMatcher
             }
             if (t == text.Length)
                 break;
-            if (p < pattern.Length && pattern.IsActive(p, '?') && (!pattern.Pathname || !text.IsSlash(t)))
+            var atom = p < pattern.Length ? pattern[p] : -1;
+            var activeSyntax = atom is '?' or '*' or '[' && pattern.HasActiveSyntax(p);
+            if (activeSyntax && atom == '?' && (!pattern.Pathname || !text.IsSlash(t)))
             {
                 p = pattern.Next(p);
                 t += text.Width(t);
                 continue;
             }
-            if (p < pattern.Length && pattern.IsActive(p, '*'))
+            if (activeSyntax && atom == '*')
             {
                 star = p;
                 p = pattern.Next(p);
@@ -359,7 +361,7 @@ public static class TextGlobMatcher
                 match = t;
                 continue;
             }
-            if (p < pattern.Length && pattern.IsActive(p, '['))
+            if (activeSyntax && atom == '[')
             {
                 var bracketEnd = p;
                 if (pattern.MatchBracket(ref bracketEnd, text[t], star >= 0, cancellationToken))
@@ -375,7 +377,7 @@ public static class TextGlobMatcher
                     continue;
                 }
             }
-            if (p < pattern.Length && pattern.MatchesLiteral(p, text[t]))
+            if (atom >= 0 && pattern.LiteralEquals(atom, text[t]))
             {
                 p = pattern.Next(p);
                 t += text.Width(t);
@@ -765,13 +767,10 @@ public static class TextGlobMatcher
             return _atoms.IsEmpty ? _source.Length - 1 - position : _atoms[_atoms.Length - 1 - position];
         }
         public int this[int position] => IsSearchStar(position) ? '*' : _source[Original(position)];
-        public bool MatchesLiteral(int position, int value)
-        {
-            var expected = this[position];
-            return expected == value || IgnoreAsciiCase && AsciiByte.ToLowerAscii(expected) == AsciiByte.ToLowerAscii(value);
-        }
-        public bool IsActive(int position, int value) => this[position] == value
-            && (IsSearchStar(position) || _mask[Original(position)] == GlobMask.Active);
+        public bool LiteralEquals(int expected, int value) => expected == value
+            || IgnoreAsciiCase && AsciiByte.ToLowerAscii(expected) == AsciiByte.ToLowerAscii(value);
+        public bool HasActiveSyntax(int position) => IsSearchStar(position) || _mask[Original(position)] == GlobMask.Active;
+        public bool IsActive(int position, int value) => this[position] == value && HasActiveSyntax(position);
         public int Next(int position) => Reverse || IsSearchStar(position) ? position + 1
             : position + _source.Width(Original(position));
         public bool MatchBracket(ref int position, int value, bool mayRetry, CancellationToken cancellationToken)

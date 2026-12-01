@@ -445,6 +445,43 @@ public sealed class PatternTraversalTests
         Assert.True(TextGlobMatcher.IsMatch("a*", in quoted, "a*"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TraversalsKeepQuotedAndIncompleteSyntaxLiteral(bool malformed)
+    {
+        byte[] atom = malformed ? [0xff] : "🙂"u8.ToArray();
+        byte[] final = malformed ? [0xfe] : "é"u8.ToArray();
+        byte[] bytes = [(byte)'A', .. atom, .. "[*?"u8];
+        byte[] activity = new byte[bytes.Length];
+        activity.AsSpan().Fill(GlobMask.Active);
+        activity[^2] = 0;
+        byte[] text = [(byte)'a', .. atom, .. "[*"u8, .. final];
+        byte[] prefixed = [(byte)'x', .. text];
+        var governor = new MemoryGovernor(4096);
+        var memory = new EvaluationMemory(governor);
+        try
+        {
+            var mask = new GlobMaskSpan(activity);
+            Assert.Equal(GlobMatchResult.Match, TextGlobMatcher.MatchUtf8(bytes, in mask, text,
+                requireEnd: true, malformed, ignoreAsciiCase: true, memory.Workspace, CancellationToken.None, out var length));
+            Assert.Equal(text.Length, length);
+
+            var pattern = ShellPattern.FromUnescaped(ShellValue.FromBytes(bytes), new GlobMask(activity),
+                memory, CancellationToken.None, ignoreAsciiCase: true);
+            Assert.True(pattern.TryFind(prefixed, malformed, CancellationToken.None, out var start, out length));
+            Assert.Equal(1, start);
+            Assert.Equal(text.Length, length);
+            Assert.True(pattern.TryMatchSuffix(prefixed, shortest: true, malformed, CancellationToken.None, out start));
+            Assert.Equal(1, start);
+
+            text[atom.Length + 2] = (byte)'x';
+            Assert.False(pattern.TryMatchPrefix(text, shortest: false, malformed, CancellationToken.None, out _));
+        }
+        finally { memory.Finish(retainVariables: false); }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Fact]
     public void SearchAndSuffixTraversalMatchExhaustiveCandidateSelection()
     {
