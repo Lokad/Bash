@@ -6882,6 +6882,16 @@ public sealed partial class Evaluation : IFileTester
     private async Task WriteRedirectionSpellingDiagnosticAsync(
         FileDescriptor descriptor, Word target, ShellValue detail, SyntaxDiagnosticPrefix prefix)
     {
+        // A single plain source part already holds the exact diagnostic spelling.
+        if (target.Parts is [SourceWordPart { Kind: WordPartKind.Unquoted, IsDoubleQuoted: false,
+                SpellingCaptures: null, EndsAtDecodedNul: false } source])
+        {
+            CheckCancellation();
+            await WriteDiagnosticAsync(descriptor, [source.Source.ToValue()], [detail], scope: null, prefix)
+                .ConfigureAwait(false);
+            return;
+        }
+
         using var diagnostic = new ByteMemoryBuilder(0, Memory.Budget);
         prefix.AppendTo(diagnostic);
         if (!FunctionDefinitionFormatter.TryAppendWordSource(target, diagnostic, Memory.Budget, _cancellationToken))

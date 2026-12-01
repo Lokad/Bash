@@ -105,6 +105,45 @@ public sealed class ExecutionLifetimeTests
         }
     }
 
+    [Fact]
+    public async Task PlainAmbiguousRedirectionAdmitsTheExactSpellingRecord()
+    {
+        var pattern = new string('p', 4096) + "*";
+        var script = $"shopt -s nullglob; : 2>err >{pattern}";
+        var state = new Eval(Parser.Parse(script));
+        var governor = new MemoryGovernor(128 * 1024);
+        using var owner = governor.CreateScope();
+        state.Memory.Budget = owner;
+        var descriptor = new FileDescriptor(9);
+
+        var open = Assert.IsType<OpenFileOperation>(await state.GetNextStep());
+        Assert.Equal("/err", open.Path.Path);
+        open.SetResult(FileOpenResult.Opened(descriptor, readSize: null));
+        var listing = Assert.IsType<ListDirectoryOperation>(await state.GetNextStep());
+        Assert.Equal("/", listing.Path.Path);
+        listing.SetResult(DirectoryListingResult.Success([]));
+
+        var write = Assert.IsType<WriteOperation>(await state.GetNextStep());
+        Assert.Equal(descriptor, write.FileDescriptor);
+        Assert.Equal($"line 1: {pattern}: ambiguous redirect\n", Utf8Text.Decode(write.Content));
+        Assert.True(MemoryMarshal.TryGetArray(write.Content, out var backing));
+        Assert.NotNull(backing.Array);
+        var length = write.Content.Length;
+        Assert.True(length == backing.Array.Length,
+            $"Expected exact diagnostic backing of {length:N0} bytes but observed {backing.Array.Length:N0}.");
+        var pending = governor.ReservedBytes;
+        write.SetResult(DescriptorWriteResult.Open);
+
+        var close = Assert.IsType<CloseDescriptorOperation>(await state.GetNextStep());
+        Assert.Equal(descriptor, close.Descriptor);
+        Assert.True(governor.ReservedBytes <= pending - length);
+        close.SetResult(null);
+        Assert.Null(await state.GetNextStep());
+        Assert.Equal(1, state.LastExitCode);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(9)]
