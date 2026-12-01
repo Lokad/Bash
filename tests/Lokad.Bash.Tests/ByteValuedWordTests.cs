@@ -188,14 +188,28 @@ public sealed class ByteValuedWordTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
-    [Fact]
-    public async Task PathnameGlobRejectsNonUtf8ThroughTheExpansionErrorPath()
+    [Theory]
+    [BothExecutionModes("printf '%s' $'\\377'*; printf after", 1, "",
+        "shell: pathname pattern must be valid UTF-8\n", false)]
+    [BothExecutionModes("printf '%s' $'\\377*'; printf after", 0, "FF2A6166746572", "", false)]
+    [BothExecutionModes("set -f; printf '%s' $'\\377'*; printf after", 0, "FF2A6166746572", "", false)]
+    [BothExecutionModes("printf '%s' l*; printf after", 0, "6C6561666166746572", "", true)]
+    public async Task PathnameUtf8ValidationDependsOnReachedExpansion(
+        bool prepared, string script, int expectedStatus, string expectedOutputHex, string expectedError, bool listsDirectory)
     {
-        var result = await EvaluationTestHelper.RunAsync("printf '%s' $'\\377'*; printf after");
+        await using var host = EndToEndHarness.BuildTree([("/leaf", "")]);
+        var lookups = new List<ShellPath>();
+        host.BeforeListDirectory = lookups.Add;
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
-        Assert.Equal(1, result.ExitCode);
-        Assert.Empty(result.StdOut);
-        Assert.Equal("shell: pathname pattern must be valid UTF-8\n", result.StdErr);
+        Assert.Equal(expectedStatus, status);
+        Assert.Equal(Convert.FromHexString(expectedOutputHex), host.StandardOutput.Content.ToArray());
+        Assert.Equal(expectedError, host.StandardError.TextContent);
+        ShellPath[] expectedLookups = listsDirectory ? [ShellPath.Root] : [];
+        Assert.Equal(expectedLookups, lookups);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
