@@ -115,8 +115,9 @@ Verification exports catalog, harness, interpreter and reference identity with
 runtime/OS/architecture, host counts, per-row results and completion status.
 Failed or partial evidence is unusable for measurement. The reusable gate checks
 exact row/lane coverage, recorded outcomes, environment, catalog and loaded binary
-hashes. Its negative controls reject partial reports, duplicate/missing rows,
-false skips and mismatched output. Output is digested as it
+hashes. Its negative controls reject partial reports, duplicate/missing rows
+and false skips. The outcome controls vary the exit status, stdout and stderr
+byte counts and digests, and file set independently. Output is digested as it
 is consumed; transcripts do not grow in memory. `smoke` executes one selected
 parse/public/prepared invocation and exports correctness and optional memory
 observations, without collecting timings.

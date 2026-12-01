@@ -24,12 +24,7 @@ internal static class GateChecks
         Rejected(report with { Results = duplicate });
         var skipped = report.Results.ToArray(); skipped[0] = skipped[0] with { Status = VerificationStatus.Skipped, Reason = "not qualified", Observation = null };
         Rejected(report with { Results = skipped });
-        var malformed = report.Results.ToArray(); malformed[0] = malformed[0] with
-        {
-            Observation = JsonSerializer.SerializeToElement(new ObservedResult(0, new ContentDigest(0, "changed"),
-                new ContentDigest(0, "changed"), new Dictionary<string, ContentDigest>(), new HostCounts(0, 0, 0, 0, 0, 0), 0), WorkloadCatalog.Json)
-        };
-        Rejected(report with { Results = malformed });
+        CheckOutcomes();
         CheckCaseSelection();
         var processPath = Path.Combine(directory, $"process-net{Environment.Version.Major}-verification.json");
         if (File.Exists(processPath))
@@ -60,6 +55,38 @@ internal static class GateChecks
             try { VerificationGate.Validate(report, changed, VerificationTransport.InProcess, probeExecutable: null, referenceCatalog: null); }
             catch (InvalidDataException error) when (error.Message == "Catalog changed after verification.") { return; }
             throw new InvalidOperationException("A changed catalog was accepted against an earlier verification report.");
+        }
+
+        void CheckOutcomes()
+        {
+            var rows = report.Results.ToArray();
+            var index = Array.FindIndex(rows, row => row.Status == VerificationStatus.Passed);
+            if (index < 0) throw new InvalidDataException("Gate controls require a verified workload.");
+            var row = rows[index];
+            var observed = row.Observation is JsonElement encoded
+                ? encoded.Deserialize<ObservedResult>(WorkloadCatalog.Json) : null;
+            if (observed == null) throw new InvalidDataException("Missing verified outcome for gate controls.");
+
+            RejectOutcome("exit status", observed with { ExitCode = observed.ExitCode ^ 1 });
+            RejectOutcome("stdout byte count", observed with { Stdout = observed.Stdout with { Bytes = observed.Stdout.Bytes + 1 } });
+            RejectOutcome("stdout digest", observed with { Stdout = ChangeDigest(observed.Stdout) });
+            RejectOutcome("stderr byte count", observed with { Stderr = observed.Stderr with { Bytes = observed.Stderr.Bytes + 1 } });
+            RejectOutcome("stderr digest", observed with { Stderr = ChangeDigest(observed.Stderr) });
+            // An empty pathname cannot name a fixture or file effect in a validated workload.
+            var files = new Dictionary<string, ContentDigest>(observed.Files) { [""] = observed.Stdout };
+            RejectOutcome("file set", observed with { Files = files });
+
+            void RejectOutcome(string field, ObservedResult changed)
+            {
+                rows[index] = row with { Observation = JsonSerializer.SerializeToElement(changed, WorkloadCatalog.Json) };
+                try { VerificationGate.Validate(report with { Results = rows }, catalog, VerificationTransport.InProcess,
+                    probeExecutable: null, referenceCatalog: null); }
+                catch (InvalidDataException error) when (error.Message.StartsWith(row.Id + ": ", StringComparison.Ordinal)) { return; }
+                throw new InvalidOperationException($"Verification accepted a changed {field}.");
+            }
+
+            static ContentDigest ChangeDigest(ContentDigest digest) =>
+                digest with { Sha256 = (digest.Sha256[0] == '0' ? '1' : '0') + digest.Sha256[1..] };
         }
 
         void CheckProbeResult()
