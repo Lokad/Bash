@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Reflection;
+using Lokad.Bash.Commands;
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Files;
 using Lokad.Bash.Memory;
@@ -130,6 +131,56 @@ public sealed class DescriptorOwnershipLifetimeTests
         Assert.Equal(4, host.Opened.Count);
         Assert.Equal(new[] { host.Opened[2], host.Opened[3], host.Opened[1], host.Opened[0] }, host.Closed);
         Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task HostedChildCloseSettlesItsOutputAndLeavesTheParentErrorStreamOpen()
+    {
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new PendingCloseHost { MemoryBudget = owner };
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var borrowed = await OpenAsync("/parent-errors");
+        var owned = await OpenAsync("/child-output");
+        var parent = new CommandInvocation("wrapper", [], ShellPath.Root, [], null, null, borrowed);
+        var child = parent.CreateChild("bash",
+            [ShellValue.FromText("-c"), ShellValue.FromText("exec 6>&1; printf child >&6; printf diagnostic >&2; exec 6>&-; exec 1>&- 2>&-")],
+            [], FileDescriptor.StdIn, owned, borrowed);
+
+        var running = host.RunCommandAsync(child, CommandLaunchFailureReporting.Host, deadline.Token);
+        try
+        {
+            await host.Entered.Task.WaitAsync(deadline.Token);
+            Assert.False(running.IsCompleted);
+            Assert.Equal(owned, host.ClosingHandle);
+            Assert.Empty(host.Closed);
+            Assert.Equal(2, host.OpenFileCount);
+            Assert.Equal("child", host.ReadFile("/child-output"));
+            Assert.Equal("diagnostic", host.ReadFile("/parent-errors"));
+        }
+        finally
+        {
+            host.Release.TrySetResult();
+            await running;
+        }
+
+        Assert.Equal(0, (await running).ShellExitCode);
+        Assert.Equal(owned, Assert.Single(host.Closed));
+        Assert.Equal(1, host.OpenFileCount);
+        Assert.True((await host.WriteAsync(borrowed, "parent"u8.ToArray(), deadline.Token)).CanAcceptMore);
+        Assert.Null(await host.CloseDescriptorAsync(borrowed));
+        Assert.Equal(new[] { owned, borrowed }, host.Closed);
+        Assert.Equal("diagnosticparent", host.ReadFile("/parent-errors"));
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+
+        async Task<FileDescriptor> OpenAsync(string path)
+        {
+            var opened = await ((IBashHost)host).OpenWritableFileAsync(new FilePathLookup(new ShellPath(path), FileLinkFollowing.Follow),
+                WritableFileOpenMode.WriteTruncate, FileCreationMode.CreateNew, FileWriteRetention.AllowInMemory, deadline.Token);
+            return Assert.IsType<FileDescriptor>(opened.FileDescriptor);
+        }
     }
 
     [Theory]
