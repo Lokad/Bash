@@ -666,6 +666,72 @@ public sealed class EvaluationGetoptsTestsEndToEnd
     }
 
     [Theory]
+    [BothExecutionModes("v=0; declare -n OPTERR=v; v=1; scan", "<0:?:2:unset:1>\n", "")]
+    [BothExecutionModes("v=0; declare -n OPTERR=v; OPTERR=1; scan", "<0:?:2:unset:1>\n", "")]
+    [BothExecutionModes("v=1; declare -n OPTERR=v; OPTERR=0 source ./part; scan",
+        "<0:?:2:unset:0>\n<0:?:2:unset:1>\n", "runner: illegal option -- x\nrunner: illegal option -- x\n")]
+    [BothExecutionModes("v=0; f() { local -n OPTERR=v; v=1; scan; }; f; scan",
+        "<0:?:2:unset:1>\n<0:?:2:unset:1>\n", "runner: illegal option -- x\n")]
+    [BothExecutionModes("getopts a OPTERR -a; OPTIND=1; scan",
+        "<0:?:2:unset:a>\n", "runner: illegal option -- x\n")]
+    [BothExecutionModes("v=1; declare -n OPTERR=v; declare +n OPTERR; scan",
+        "<0:?:2:unset:v>\n", "runner: illegal option -- x\n")]
+    public async Task GetoptsWarningsFollowThePresentedOptionErrorBinding(
+        bool prepared, string command, string output, string diagnostics)
+    {
+        var script = $$"""
+            BASH_ARGV0=runner
+            scan() {
+                OPTARG=old
+                getopts a picked -x
+                printf '<%s:%s:%s:%s:%s>\n' "$?" "$picked" "$OPTIND" "${OPTARG-unset}" "$OPTERR"
+                OPTIND=1
+            }
+            {{command}}
+            """;
+
+        var governor = new MemoryGovernor(TestMemoryBudget.DefaultBytes);
+        using var owner = governor.CreateScope();
+        await using var host = EndToEndHarness.BuildTree([], [("/part", "scan\n")]);
+        host.MemoryBudget = owner;
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Equal(diagnostics, host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HostedGetoptsWarningStateStartsAtTheDefault(bool prepared)
+    {
+        const string script = """
+            OPTERR=0 bash -c '
+                declare -p OPTERR
+                getopts a picked -x
+                printf "<%s:%s:%s>\n" "$?" "$picked" "$OPTIND"
+            ' child
+            """;
+
+        await using var host = new TestHost();
+        using var owner = host.MemoryBudget.CreateScope();
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("declare -x OPTERR=\"1\"\n<0:?:2>\n", host.StandardOutput.TextContent);
+        Assert.Equal("child: illegal option -- x\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Getopts_PreservesAnExplicitlyEmptyDiagnosticName(bool prepared)

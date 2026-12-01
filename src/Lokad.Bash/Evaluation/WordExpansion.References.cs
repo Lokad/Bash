@@ -112,10 +112,17 @@ internal static partial class WordExpansion
             AssignmentOperator operation, ShellValue command, DeclarationWrite declarationWrite) =>
             AssignValueAsync(scope, destination, sourceName, value, operation, command, declarationWrite, scope);
 
+        internal ValueTask<ShellValue?> AssignValueAsync(
+            ScopedEvaluation scope, Variables destination, BindingName sourceName, ShellValue value,
+            AssignmentOperator operation, ShellValue command, DeclarationWrite declarationWrite,
+            ScopedEvaluation valueScope) =>
+            AssignValueAsync(scope, destination, sourceName, value, operation, command, declarationWrite, valueScope,
+                preserveGetoptsDiagnostics: false);
+
         internal async ValueTask<ShellValue?> AssignValueAsync(
             ScopedEvaluation scope, Variables destination, BindingName sourceName, ShellValue value,
             AssignmentOperator operation, ShellValue command, DeclarationWrite declarationWrite,
-            ScopedEvaluation valueScope)
+            ScopedEvaluation valueScope, bool preserveGetoptsDiagnostics)
         {
             if (Name.IsEmpty)
                 return null;
@@ -148,6 +155,7 @@ internal static partial class WordExpansion
                 return null;
             value = prepared;
             var writeScope = scope with { Variables = destination, SelectorBindings = retained == null ? scope.SelectorBindings : null };
+            using var diagnostics = preserveGetoptsDiagnostics ? destination.PreserveGetoptsDiagnostics(Name) : default;
             if (!target.TryPublishValue(writeScope, sourceName, value, declarationWrite))
                 return null;
             if (retained != null)

@@ -62,6 +62,7 @@ public sealed partial class Variables
             _shellInvocationName = caller._shellInvocationName,
             SubshellLevel = caller.SubshellLevel,
             _getoptsCursor = caller._getoptsCursor,
+            _getoptsDiagnosticsEnabled = caller._getoptsDiagnosticsEnabled,
             _deferFieldSeparators = caller._deferFieldSeparators,
             _indexedIfs = caller._indexedIfs,
             UsesBashCallerOutput = caller.UsesBashCallerOutput,

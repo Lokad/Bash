@@ -185,6 +185,8 @@ public sealed partial class Variables
             state.RefreshGlobIgnore(TryGetExpansionValue(name, out var value) ? value : null, activatePrefix);
         else if (name == TraceDescriptorName && _shellState is { } traceState)
             traceState.PendingTraceDescriptor = TryGetExpansionValue(name, out var descriptor) ? descriptor : ShellValue.Empty;
+        else if (name == GetoptsDiagnosticsName)
+            RefreshGetoptsDiagnostics();
     }
 
     /// <summary>Allows a storage-only update without publishing a special-variable assignment.</summary>
@@ -441,6 +443,7 @@ public sealed partial class Variables
         var variables = new Variables();
         foreach (var entry in scalars)
             variables.StoreBinding(entry.Key, new ScalarSlot(entry.Value));
+        variables.RefreshGetoptsDiagnostics();
         variables.ReplacePositionalParameters(positionalParameters);
         return variables;
     }
@@ -481,6 +484,7 @@ public sealed partial class Variables
         clone._shellInvocationName = _shellInvocationName;
         clone.SubshellLevel = SubshellLevel;
         clone._getoptsCursor = _getoptsCursor;
+        clone._getoptsDiagnosticsEnabled = _getoptsDiagnosticsEnabled;
 
         return clone;
     }
@@ -615,6 +619,8 @@ public sealed partial class Variables
                     _saved._getoptsCursor = savedCursor;
                 _owner._getoptsCursor = prepared._getoptsCursor;
             }
+            else if (name == GetoptsDiagnosticsName)
+                _owner.RefreshGetoptsDiagnostics();
             _owner.SetAttribute(name, BindingAttributes.Temporary, true);
         }
 
@@ -832,6 +838,7 @@ public sealed partial class Variables
         public void Dispose()
         {
             var refreshGlobIgnore = Contains(GlobIgnoreName);
+            var refreshGetoptsDiagnostics = Contains(GetoptsDiagnosticsName);
             foreach (var name in _prefixes)
             {
                 var retained = _retainedNames.Contains(name);
@@ -852,6 +859,8 @@ public sealed partial class Variables
             _retainedNames.Clear();
             if (refreshGlobIgnore)
                 _owner.RefreshShellBinding(GlobIgnoreName);
+            if (refreshGetoptsDiagnostics)
+                _owner.RefreshGetoptsDiagnostics();
         }
     }
 

@@ -69,7 +69,8 @@ public sealed partial class Evaluation
             else if (variable.Name == ShellOptions.SetOptionsName)
                 setOptions = variable.Value;
             else if (variable.Name == BashVersionName
-                || variable.Name == global::Lokad.Bash.Evaluation.Variables.BashCommandName)
+                || variable.Name == global::Lokad.Bash.Evaluation.Variables.BashCommandName
+                || variable.Name == global::Lokad.Bash.Evaluation.Variables.GetoptsDiagnosticsName)
                 _vars.SetExported(variable.Name, true);
             else
                 SetExportedVariable(variable.Name, variable.Value);

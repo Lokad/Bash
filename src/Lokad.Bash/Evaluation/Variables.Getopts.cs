@@ -18,7 +18,9 @@ internal readonly record struct GetoptsCursor(int ArgumentIndex, int BundleIndex
 
 public sealed partial class Variables
 {
+    internal static readonly BindingName GetoptsDiagnosticsName = "OPTERR";
     private GetoptsCursor _getoptsCursor;
+    private bool _getoptsDiagnosticsEnabled = true;
 
     internal GetoptsCursor GetoptsPosition
     {
@@ -30,8 +32,34 @@ public sealed partial class Variables
         set => _getoptsCursor = value;
     }
 
-    internal bool GetoptsDiagnosticsEnabled =>
-        !TryGetExpansionValue("OPTERR", out var value) || value.IsEmpty || ReadDecimalPrefix(value) != 0;
+    internal bool GetoptsDiagnosticsEnabled => _getoptsDiagnosticsEnabled;
+
+    // Publication of OPTERR selects the setting. Writing a differently named
+    // referent changes its value without selecting a new diagnostic setting.
+    private void RefreshGetoptsDiagnostics() =>
+        _getoptsDiagnosticsEnabled =
+            !TryGetExpansionValue(GetoptsDiagnosticsName, out var value) || value.IsEmpty || ReadDecimalPrefix(value) != 0;
+
+    internal void RefreshGetoptsDiagnosticsAfterUnset(BindingName name)
+    {
+        if (name == GetoptsDiagnosticsName)
+            RefreshGetoptsDiagnostics();
+    }
+
+    internal GetoptsDiagnosticsPreservation PreserveGetoptsDiagnostics(BindingName name) =>
+        name == GetoptsDiagnosticsName ? new(this) : default;
+
+    internal readonly struct GetoptsDiagnosticsPreservation(Variables variables) : IDisposable
+    {
+        private readonly Variables? _variables = variables;
+        private readonly bool _enabled = variables._getoptsDiagnosticsEnabled;
+
+        public void Dispose()
+        {
+            if (_variables != null)
+                _variables._getoptsDiagnosticsEnabled = _enabled;
+        }
+    }
 
     // OPTARG removal in getopts unsets the name itself, including when it is a nameref.
     internal void ClearGetoptsArgument() => ClearBinding("OPTARG");

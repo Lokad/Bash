@@ -182,7 +182,10 @@ public sealed partial class Evaluation
             }
             // `unset OPTIND` also selects the index after removing a differently named referent.
             if (unsetName != removedName)
+            {
                 commandVars.ReselectGetoptsIndex(unsetName);
+                commandVars.RefreshGetoptsDiagnosticsAfterUnset(unsetName);
+            }
 
             if (!commandBinding && !ExposeUnsetPrefix(removedName))
             {
@@ -758,10 +761,16 @@ public sealed partial class Evaluation
         };
         if (value == null && kind == BuiltinAssignmentKind.Getopts && destination.IsIntegerBinding(target.Name))
             value = ShellValue.Empty;
-        var assigned = value is { } written
-            ? await target.AssignValueAsync(writeScope, destination, reference.Name, written, AssignmentOperator.Replace,
-                command, WordExpansion.DeclarationWrite.Ordinary).ConfigureAwait(false) is not null
-            : target.TryAssignUnassigned(destination, Memory);
+        bool assigned;
+        if (value is { } written)
+            assigned = await target.AssignValueAsync(writeScope, destination, reference.Name, written, AssignmentOperator.Replace,
+                command, WordExpansion.DeclarationWrite.Ordinary, writeScope, preserveGetoptsDiagnostics: kind == BuiltinAssignmentKind.Getopts)
+                .ConfigureAwait(false) is not null;
+        else
+        {
+            using var diagnostics = kind == BuiltinAssignmentKind.Getopts ? destination.PreserveGetoptsDiagnostics(target.Name) : default;
+            assigned = target.TryAssignUnassigned(destination, Memory);
+        }
         if (assigned && kind == BuiltinAssignmentKind.PrintfCount && !ReferenceEquals(destination, binding.Owner))
         {
             // Count writes are visible to later selectors, without replaying an element selector

@@ -3324,6 +3324,7 @@ public sealed partial class Evaluation : IFileTester
                         && rawReference is { Kind: VariableReferenceKind.Element, Subscript.IsEmpty: true };
                     if (clearsWholeNameref && (!operand.Value.HasValue || emptySelector))
                     {
+                        using var diagnostics = rawBinding.Owner.PreserveGetoptsDiagnostics(rawBinding.Name);
                         var preservesValue = rawBinding.Owner.IsBashCommandNameref(rawBinding.Name);
                         if (rawBinding.Owner.TryRemoveNamerefAttribute(rawBinding.Name) && !preservesValue)
                             rawBinding.Owner.TrySetResolvedScalar(rawBinding.Name, rawTarget, Memory);
@@ -3704,7 +3705,10 @@ public sealed partial class Evaluation : IFileTester
                         _ = targetVars.TryAssignResolvedArray(name, [], kind, initializeReadonly: false);
                     }
                     else if (!oldTarget.IsEmpty)
+                    {
+                        using var diagnostics = targetVars.PreserveGetoptsDiagnostics(name);
                         targetVars.TrySetResolvedScalar(name, oldTarget, Memory);
+                    }
                 }
                 var convertedReference = completesLocalNamerefArray;
                 if (options.Nameref && (!local || existingLocal)
@@ -4317,7 +4321,11 @@ public sealed partial class Evaluation : IFileTester
                         continue;
                     }
                     if (formerTarget.IsEmpty || local) targetVars.TryDeclareName(name);
-                    else targetVars.TrySetScalar(name, formerTarget);
+                    else
+                    {
+                        using var diagnostics = targetVars.PreserveGetoptsDiagnostics(name);
+                        targetVars.TrySetScalar(name, formerTarget);
+                    }
                 }
                 if (local && options.Nameref && operand.Value == null && prefixNames?.Contains(name) == true)
                     continue; // A valueless -n on a prefix does not create a function local.

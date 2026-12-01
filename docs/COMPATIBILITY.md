@@ -1943,14 +1943,20 @@ byte at a time, including bundled flags. A colon after an option byte requires a
 argument. The attached remainder or the next argument is assigned to `OPTARG`,
 including an empty argument. A leading colon selects silent errors. `OPTERR=0`
 suppresses diagnostics while retaining the normal error results.
+An `OPTERR` nameref selects the warning setting when declared or restored.
+Writes to the referent leave the selected setting in effect. Publishing a
+`getopts` result to `OPTERR` and clearing its nameref attribute also keep the
+selected setting.
+Fresh shell launches initialize `OPTERR` to 1 and retain its export attribute
+when the launch environment supplies it.
 A scan warning uses the current `$0` as its prefix, including an explicitly
 empty value. Unnamed input with no assigned `$0` uses `getopts`.
 A recognized raw option consumes any required argument before interpreting bytes
 `FD`, `FE` and `FF` as missing, unknown and end-of-options results respectively.
 An invalid option to the `getopts` builtin reports the reached source location
 on the error line. The usage line has no location.
-`getopts` reads the signed decimal prefix of the stored `OPTIND` and
-`OPTERR` values after skipping leading ASCII whitespace.
+Index and warning-state selection read the signed decimal prefix of the
+stored `OPTIND` and `OPTERR` values after skipping leading ASCII whitespace.
 An explicit `OPTIND=1` restarts the scan. A visible `OPTIND` can stay unchanged
 between bytes of a bundle. A call reaching `--` returns status 1 and advances
 past it. A later call can scan an option at that new position. An ordinary
