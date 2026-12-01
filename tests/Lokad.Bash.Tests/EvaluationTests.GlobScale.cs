@@ -40,24 +40,28 @@ public partial class EvaluationTests
         }
     }
 
-    [Fact]
-    public async Task GlobIgnoreSharesItsPreparedRulesBetweenFieldsInOneExpansion()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GlobIgnoreRetainsPreparedRulesUntilTheNextFieldSettles(bool cancel)
     {
         var basename = "item" + new string('x', 320);
         var emptyLookup = await ObserveNextLookupAsync([]);
         var ignoredEntry = await ObserveNextLookupAsync([new DirectoryEntry(basename + "*", FilePathKind.File)]);
 
         Assert.True(ignoredEntry.BetweenFields > emptyLookup.BetweenFields);
-        Assert.Equal(ignoredEntry.AtCommand, emptyLookup.AtCommand);
+        Assert.Equal(ignoredEntry.Settled, emptyLookup.Settled);
 
-        async Task<(long BetweenFields, long AtCommand)> ObserveNextLookupAsync(DirectoryEntry[] entries)
+        async Task<(long BetweenFields, long Settled)> ObserveNextLookupAsync(DirectoryEntry[] entries)
         {
             var script = $"GLOBIGNORE='{basename}\\*'\n"
                 + "shopt -s nullglob\nset -- plain 'item*' 'keep*'\ncmd $@";
             var state = new Eval(Parser.Parse(script));
             var budget = new MemoryGovernor(128 * 1024);
             using var owner = budget.CreateScope();
+            using var cancellation = new CancellationTokenSource();
             state.Memory.Budget = owner;
+            var running = state.EnsureRunning(cancellation.Token);
 
             var first = Assert.IsType<ListDirectoryOperation>(await NextStepAsync(state));
             Assert.Equal("/", first.Path.Path);
@@ -65,17 +69,34 @@ public partial class EvaluationTests
             var second = Assert.IsType<ListDirectoryOperation>(await NextStepAsync(state));
             Assert.Equal("/", second.Path.Path);
             var betweenFields = budget.ReservedBytes;
+            if (cancel)
+                cancellation.Cancel();
+            var completedWhilePending = running.IsCompleted;
+            var whilePending = budget.ReservedBytes;
             second.SetResult(DirectoryListingResult.Success([new DirectoryEntry("keep-item", FilePathKind.File)]));
 
-            var command = await NextCommandAsync(state, "cmd");
-            Assert.Equal(["plain", "keep-item"], command.Command.Arguments.Select(argument => argument.ToUtf8String()));
-            var atCommand = budget.ReservedBytes;
-            command.SetResult(new CommandExecutionResult.Completed(0));
-            Assert.Null(await NextStepAsync(state));
-            Assert.Equal(0, state.LastExitCode);
+            Assert.False(completedWhilePending);
+            Assert.Equal(betweenFields, whilePending);
+            long settled;
+            if (cancel)
+            {
+                var canceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
+                Assert.Equal(cancellation.Token, canceled.CancellationToken);
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => NextStepAsync(state));
+                settled = budget.ReservedBytes;
+            }
+            else
+            {
+                var command = await NextCommandAsync(state, "cmd");
+                Assert.Equal(["plain", "keep-item"], command.Command.Arguments.Select(argument => argument.ToUtf8String()));
+                settled = budget.ReservedBytes;
+                command.SetResult(new CommandExecutionResult.Completed(0));
+                Assert.Null(await NextStepAsync(state));
+                Assert.Equal(0, state.LastExitCode);
+            }
             owner.Dispose();
             Assert.Equal(0, budget.ReservedBytes);
-            return (betweenFields, atCommand);
+            return (betweenFields, settled);
         }
     }
 
