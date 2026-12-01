@@ -175,4 +175,50 @@ public sealed class NamedBracketAtomTests
         Assert.Equal(activeClose ? GlobMatchResult.NoMatch : GlobMatchResult.Match,
             TextGlobMatcher.MatchUtf8(bytes, in mask, bytes, true, CancellationToken.None, out _));
     }
+
+    [Theory]
+    [InlineData(4095, true)]
+    [InlineData(4096, true)]
+    [InlineData(4096, false)]
+    public void QuotedClosersAcrossBlocksPreserveUtf16AndUtf8BracketOffsets(int quotedCount, bool activeClose)
+    {
+        var quoted = new string(']', quotedCount);
+        var patternHead = activeClose ? "🙂[x]" : "🙂[x";
+        var subjectHead = activeClose ? "🙂x" : "🙂[x";
+        var subject = subjectHead + quoted;
+        var pattern = patternHead + quoted;
+        var textActivity = new byte[pattern.Length];
+        textActivity.AsSpan(0, patternHead.Length).Fill(GlobMask.Active);
+        var textMask = new GlobMaskSpan(textActivity);
+
+        Assert.True(TextGlobMatcher.IsMatch(pattern, in textMask, subject));
+        Assert.False(TextGlobMatcher.IsMatch(pattern, in textMask, subject + "z"));
+
+        var patternBytes = Encoding.UTF8.GetBytes(pattern);
+        var subjectBytes = Encoding.UTF8.GetBytes(subject);
+        var byteActivity = new byte[patternBytes.Length];
+        byteActivity.AsSpan(0, Encoding.UTF8.GetByteCount(patternHead)).Fill(GlobMask.Active);
+        var byteMask = new GlobMaskSpan(byteActivity);
+        Assert.Equal(GlobMatchResult.Match,
+            TextGlobMatcher.MatchUtf8(patternBytes, in byteMask, subjectBytes, true, CancellationToken.None, out var length));
+        Assert.Equal(subjectBytes.Length, length);
+    }
+
+    [Fact]
+    public void QuotedClosersAcrossBlocksPreserveMalformedByteBracketOffsets()
+    {
+        const int QuotedCount = 4096;
+        byte[] head = [0xff, .. "[x]"u8];
+        var pattern = new byte[head.Length + QuotedCount];
+        head.CopyTo(pattern, 0);
+        pattern.AsSpan(head.Length).Fill((byte)']');
+        byte[] subject = [0xff, (byte)'x', .. pattern.AsSpan(head.Length)];
+        var activity = new byte[pattern.Length];
+        activity.AsSpan(0, head.Length).Fill(GlobMask.Active);
+        var mask = new GlobMaskSpan(activity);
+
+        Assert.Equal(GlobMatchResult.Match,
+            TextGlobMatcher.MatchUtf8(pattern, in mask, subject, true, CancellationToken.None, out var length));
+        Assert.Equal(subject.Length, length);
+    }
 }

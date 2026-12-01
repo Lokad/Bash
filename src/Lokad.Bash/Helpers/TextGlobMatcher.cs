@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Numerics;
 using System.Text;
 using System.Threading;
@@ -651,16 +652,11 @@ public static class TextGlobMatcher
         public bool HasFollowingClose(GlobInput pattern, in GlobMaskSpan mask, int start, CancellationToken cancellationToken)
         {
             // Zero is unscanned, -1 is absent, and a positive value is offset plus one.
-            // Literal fallback can reach many '[' positions; scan their shared suffix once.
+            // Literal fallback can reach many '[' positions, which share the same last closing offset.
             if (_lastClosingBracket == 0)
             {
-                _lastClosingBracket = -1;
-                for (var index = 0; index < pattern.Length; index += pattern.Width(index))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (pattern[index] == ']' && mask[index] == GlobMask.Active)
-                        _lastClosingBracket = index + 1;
-                }
+                var last = pattern.FindLastActiveClosingBracket(in mask, cancellationToken);
+                _lastClosingBracket = last < 0 ? -1 : last + 1;
             }
             return _lastClosingBracket > start + 1;
         }
@@ -899,6 +895,38 @@ public static class TextGlobMatcher
                 position += length;
             }
             return -1;
+        }
+
+        public int FindLastActiveClosingBracket(in GlobMaskSpan mask, CancellationToken cancellationToken)
+        {
+            Debug.Assert(!_reverse);
+            // ASCII ']' occupies one byte or code unit at its original activity offset.
+            return _utf8 ? LastIndexOfActive(_bytes, (byte)']', in mask, cancellationToken)
+                : LastIndexOfActive(_text, ']', in mask, cancellationToken);
+
+            static int LastIndexOfActive<T>(ReadOnlySpan<T> contents, T bracket, in GlobMaskSpan mask,
+                CancellationToken cancellationToken) where T : IEquatable<T>
+            {
+                for (var end = contents.Length; end > 0;)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var start = Math.Max(0, end - GlobMask.SyntaxScanBlockBytes);
+                    var hit = contents[start..end].LastIndexOf(bracket);
+                    if (hit >= 0)
+                    {
+                        var index = start + hit;
+                        if (mask[index] == GlobMask.Active)
+                            return index;
+                        for (index--; index >= start; index--)
+                        {
+                            if (contents[index].Equals(bracket) && mask[index] == GlobMask.Active)
+                                return index;
+                        }
+                    }
+                    end = start;
+                }
+                return -1;
+            }
         }
 
         // Advance over pairs while keeping indices in the original UTF-16 mask coordinates.
