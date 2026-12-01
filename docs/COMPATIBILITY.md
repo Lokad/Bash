@@ -486,8 +486,9 @@ name `source`.
 
 A leading `--` ends option scanning. Invalid options and malformed indices
 in a reached lookup report usage and return 2. A leading `--help` requests
-help and returns 2 even with closed stdout. Output returns its selection
-status even if the write fails.
+help and returns 2 even with closed stdout. Frame output preserves the
+selection status if a write fails. A shell-closed stdout skips the row
+after frame selection.
 
 `cd` accepts at most one expanded directory field after leading options and
 an optional `--`. Word splitting and pathname expansion apply as for ordinary

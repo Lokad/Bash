@@ -634,6 +634,24 @@ public sealed class EvaluationFunctionTestsEndToEnd
         Assert.Empty(result.StdErr);
     }
 
+    [Theory]
+    [BothExecutionModes("FUNCNAME[1]=; caller 0 1>&-", 0)]
+    [BothExecutionModes("unset FUNCNAME; caller 0 1>&-", 1)]
+    public async Task CallerWithClosedStdoutStillSelectsAnIndexedFrame(bool prepared, string command, int status)
+    {
+        await using var host = new TestHost();
+        host.AddFile("/body", $"inner() {{ {command}; }}\nouter() {{ inner; }}\nouter\n");
+        const string script = "bash ./body";
+
+        var result = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(status, result);
+        Assert.True(host.StandardOutput.Content.IsEmpty);
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task CallerInterleavesSourceAndFunctionFramesUntilTheirInvocationsReturn()
     {

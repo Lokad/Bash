@@ -55,6 +55,17 @@ public sealed class ExecutionLifetimeTests
     }
 
     [Fact]
+    public async Task CallerOmitsTheRowWhenTheShellHasClosedStdout()
+    {
+        var name = new string('f', 257);
+        var state = new Eval(Parser.Parse($"{name}() {{ caller 1>&-; }}; {name}"));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        Assert.Null(await state.GetNextStep(deadline.Token));
+        Assert.Equal(0, state.LastExitCode);
+    }
+
+    [Fact]
     public Task CancelledExpansionDiagnosticStaysChargedUntilTheHostSettles()
     {
         var subject = "${" + new string('x', 4096) + " name}";

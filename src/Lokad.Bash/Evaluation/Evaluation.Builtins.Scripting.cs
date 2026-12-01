@@ -58,23 +58,30 @@ public sealed partial class Evaluation
         if (index >= count - 1)
             return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
 
-        var line = ShellValue.FromByte((byte)'0');
+        var lineIndex = (int)Math.Max(0, index);
+        var callerIndex = lineIndex + 1;
         ShellValue? name = null;
+        if (bashOutput && index >= 0)
+        {
+            if (names == null || !names.TryReadCallerName(IndexedArrayIndex.FromUnsigned((uint)callerIndex), out var function))
+                return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+            name = function;
+        }
+
+        var stdout = GetStdOutDescriptor();
+        if (stdout.IsClosed)
+        {
+            // The selected frame determines the status independently of its output.
+            CheckCancellation();
+            await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
+            CheckCancellation();
+            return await FinalizeResultAsync(EvaluationResult.FromExitCode(0), negated).ConfigureAwait(false);
+        }
+
+        var line = bashOutput ? variables.GetCallerEntry(lineIndex, CallerArrayKind.Line) : ShellValue.FromByte((byte)'0');
         ShellValue? source = null;
         if (bashOutput)
-        {
-            line = variables.GetCallerEntry((int)Math.Max(0, index), CallerArrayKind.Line);
-            if (index < 0)
-                source = count > 1 ? variables.GetCallerEntry(1, CallerArrayKind.Source) : MissingCallerSource;
-            else
-            {
-                var caller = (int)index + 1;
-                if (names == null || !names.TryReadCallerName(IndexedArrayIndex.FromUnsigned((uint)caller), out var function))
-                    return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
-                name = function;
-                source = variables.GetCallerEntry(caller, CallerArrayKind.Source);
-            }
-        }
+            source = count > 1 ? variables.GetCallerEntry(callerIndex, CallerArrayKind.Source) : MissingCallerSource;
         else
             name = variables.GetCallerEntry((int)(index + 1), CallerArrayKind.FunctionName);
 
@@ -92,7 +99,7 @@ public sealed partial class Evaluation
         if (source is { } sourceName)
             output.Append((byte)' ').Append(sourceName.Bytes);
         output.Append((byte)'\n');
-        await ExecuteWriteAsync(GetStdOutDescriptor(), output.ToMemory()).ConfigureAwait(false);
+        await ExecuteWriteAsync(stdout, output.ToMemory()).ConfigureAwait(false);
         return await FinalizeResultAsync(EvaluationResult.FromExitCode(0), negated).ConfigureAwait(false);
 
         async Task<EvaluationResult> ReportUsageAsync(ShellValue operand, string reason)
