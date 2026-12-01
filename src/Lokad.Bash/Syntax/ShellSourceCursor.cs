@@ -352,19 +352,35 @@ internal sealed class ShellSourceCursor
         if (!HasLineContinuationPair(source))
             return source;
         var context = new ShellScanContext { SyntaxMemory = syntaxMemory, LegacyOrigin = origin };
-        return ScanLexicalLayer(context, source, normalize: true, SeparatorScan.None, out _);
+        return ReadLexicalLayer(context, source, normalize: true, SeparatorScan.None, out _);
     }
 
     /// <summary>Normalizes a scanned payload without rebuilding its nested lookahead syntax.</summary>
     internal static ShellSource RemoveLineContinuations(ShellScanContext context, ShellSource source) =>
-        ScanLexicalLayer(context, source, normalize: HasLineContinuationPair(source), SeparatorScan.None, out _);
+        ReadLexicalLayer(context, source, normalize: HasLineContinuationPair(source), SeparatorScan.None, out _);
 
-    internal static ShellSource PrepareExpansionSource(ShellScanContext context, ShellSource source, ref int renderedLineAdjustment)
+    internal static ShellSource PrepareExpansionSource(ShellScanContext context, ShellSource source, ref int renderedLineAdjustment) =>
+        RemoveLineContinuations(context, RenderExpansionDocuments(context, source, ref renderedLineAdjustment));
+
+    /// <summary>Appends normalized spelling to the caller's payload builder.</summary>
+    internal static void AppendExpansionSource(ShellScanContext context, ShellSource source, ByteMemoryBuilder output,
+        ref int renderedLineAdjustment)
+    {
+        if (source.IsEmpty)
+            return;
+        var expanded = RenderExpansionDocuments(context, source, ref renderedLineAdjustment);
+        if (HasLineContinuationPair(expanded))
+            ScanLexicalLayer(context, expanded, output, SeparatorScan.None, out _);
+        else
+            output.Append(expanded.AsSpan());
+    }
+
+    private static ShellSource RenderExpansionDocuments(ShellScanContext context, ShellSource source, ref int renderedLineAdjustment)
     {
         var expanded = FunctionDefinitionFormatter.RenderReadAheadCaptures(source, context);
         if (!expanded.Bytes.Equals(source.Bytes))
             renderedLineAdjustment += source.AsSpan().Count((byte)'\n') - expanded.AsSpan().Count((byte)'\n');
-        return RemoveLineContinuations(context, expanded);
+        return expanded;
     }
 
     /// <summary>Preserves the matched-pair spelling of an adjacent capture, including its final connector.</summary>
@@ -610,32 +626,44 @@ internal sealed class ShellSourceCursor
     /// <summary>Finds separators while normalizing a loop header on its original source backing.</summary>
     internal static ShellSource ReadArithmeticForHeader(ShellScanContext context, ShellSource source,
         out ArithmeticForSeparators separators) =>
-        ScanLexicalLayer(context, source, normalize: HasLineContinuationPair(source), SeparatorScan.Validate, out separators);
+        ReadLexicalLayer(context, source, normalize: HasLineContinuationPair(source), SeparatorScan.Validate, out separators);
 
     /// <summary>Finds clause boundaries in the spelling supplied to a caller-created AST.</summary>
     internal static ArithmeticForSeparators FindArithmeticForSeparators(ShellSource source)
     {
-        ScanLexicalLayer(new ShellScanContext(), source, normalize: false, SeparatorScan.FirstTwo, out var separators);
+        ScanLexicalLayer(new ShellScanContext(), source, result: null, SeparatorScan.FirstTwo, out var separators);
         return separators;
     }
 
     private static bool HasLineContinuationPair(ShellSource source) => source.AsSpan().IndexOf("\\\n"u8) >= 0;
 
-    private static ShellSource ScanLexicalLayer(ShellScanContext context, ShellSource source,
+    private static ShellSource ReadLexicalLayer(ShellScanContext context, ShellSource source,
         bool normalize, SeparatorScan separatorScan, out ArithmeticForSeparators separators)
+    {
+        using var result = normalize ? context.CreateByteBuilder(source.Length) : null;
+        ScanLexicalLayer(context, source, result, separatorScan, out separators);
+        return result == null ? source : ShellSource.FromBytes(result.ToMemory());
+    }
+
+    private static void ScanLexicalLayer(ShellScanContext context, ShellSource source,
+        ByteMemoryBuilder? result, SeparatorScan separatorScan, out ArithmeticForSeparators separators)
     {
         separators = default;
         var findSeparators = separatorScan != SeparatorScan.None && source.AsSpan().Contains((byte)';');
-        if (!normalize && !findSeparators)
-            return source;
+        if (result == null && !findSeparators)
+            return;
 
-        var result = normalize ? context.CreateByteBuilder(source.Length) : null;
+        var outputStart = result?.Length ?? 0;
+        var written = 0;
         var cursor = new ShellSourceCursor(source, 0, context);
         while (!cursor.IsAtEnd)
         {
             var start = cursor.Position;
-            if (normalize && cursor.TrySkipLineContinuations())
+            if (result != null && cursor.TrySkipLineContinuations())
+            {
+                Replace(result, start, cursor.Position, []);
                 continue;
+            }
 
             var precedingQuote = cursor._quote;
             if (!cursor.TryConsumeQuoteOrEscape())
@@ -643,7 +671,8 @@ internal sealed class ShellSourceCursor
                 var nested = cursor.SkipNestedExpansion(BracedParameterRecognition.All);
                 if (nested is ShellNestedExpansionScan.Complete { Kind: ShellNestedExpansionKind.ShellIdentity })
                 {
-                    result?.Append("$$"u8);
+                    if (result != null)
+                        Replace(result, start, cursor.Position, "$$"u8);
                     continue;
                 }
                 if (nested is not ShellNestedExpansionScan.Complete)
@@ -660,7 +689,7 @@ internal sealed class ShellSourceCursor
             }
             if (findSeparators && !separators.HasExtra && !cursor.IsQuoted && source[start] == (byte)';')
             {
-                var offset = result?.Length ?? start;
+                var offset = result == null ? start : result.Length - outputStart + start - written;
                 separators = separators.First == null ? separators with { First = offset }
                     : separators.Second == null ? separators with { Second = offset }
                     : separators with { HasExtra = true };
@@ -672,11 +701,15 @@ internal sealed class ShellSourceCursor
                 continue;
             }
             if (precedingQuote == ShellQuoteKind.None && cursor._quote == ShellQuoteKind.AnsiC)
-                result.Append("$'"u8);
-            else
-                result.Append(source.AsSpan(start, cursor.Position - start));
+                Replace(result, start, cursor.Position, "$'"u8);
         }
-        return result == null ? source : ShellSource.FromBytes(result.ToMemory());
+        result?.Append(source.AsSpan()[written..]);
+
+        void Replace(ByteMemoryBuilder output, int start, int end, ReadOnlySpan<byte> spelling)
+        {
+            output.Append(source.AsSpan(written, start - written)).Append(spelling);
+            written = end;
+        }
     }
 
     private enum SeparatorScan { None, FirstTwo, Validate }

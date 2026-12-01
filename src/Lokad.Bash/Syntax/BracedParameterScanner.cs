@@ -736,11 +736,11 @@ internal static class BracedParameterScanner
                 : ByteMemoryBuilder.CreateUnaccounted(0);
             foreach (var edit in _edits)
             {
-                AppendSource(output, context, source.Slice(start, edit.Start - start), ref adjustment);
+                ShellSourceCursor.AppendExpansionSource(context, source.Slice(start, edit.Start - start), output, ref adjustment);
                 if (edit.Capture is { } capture)
                 {
                     var offset = output.Length;
-                    AppendSource(output, context, source.Slice(edit.Start, edit.End - edit.Start), ref adjustment);
+                    ShellSourceCursor.AppendExpansionSource(context, source.Slice(edit.Start, edit.End - edit.Start), output, ref adjustment);
                     if (retainCaptures)
                         KeepCapture(payloadMemory, offset, output.Length - offset, capture, edit.DocumentRead);
                 }
@@ -759,15 +759,9 @@ internal static class BracedParameterScanner
                 start = edit.End;
             }
             if (!EndsAtDecodedNul)
-                AppendSource(output, context, source.Slice(start, end - start), ref adjustment);
+                ShellSourceCursor.AppendExpansionSource(context, source.Slice(start, end - start), output, ref adjustment);
             _payloadUsesWorkspace = EditedPayloadMemory == null && output.Length != 0;
             return ShellSource.FromBytes(output.ToCompactMemory(payloadMemory));
-
-            static void AppendSource(ByteMemoryBuilder output, ShellScanContext context, ShellSource source, ref int adjustment)
-            {
-                if (!source.IsEmpty)
-                    output.Append(ShellSourceCursor.PrepareExpansionSource(context, source, ref adjustment).AsSpan());
-            }
         }
 
         private void KeepCapture(MemoryCapacity? memory, int offset, int length, CommandSubstitutionSyntax capture,

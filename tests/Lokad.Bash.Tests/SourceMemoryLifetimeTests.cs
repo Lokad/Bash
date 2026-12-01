@@ -18,6 +18,39 @@ public sealed class SourceMemoryLifetimeTests
     private const string SelectorCapture = "$(read -r item <<I\n1\nI\nprintf '%s' \"$item\")";
 
     [Theory]
+    [InlineData("pre\\\nfix", "item:-prefix", false)]
+    [InlineData("pre\\\nfix$'tail'", "item:-prefix'tail'", true)]
+    [InlineData("$'tail'pre\\\nfix", "item:-'tail'prefix", true)]
+    public void ParameterContinuationFragmentsWriteToTheirFinalBacking(string operand, string expected, bool edited)
+    {
+        var source = ShellSource.FromText("${item:-" + operand + "}");
+        var governor = new MemoryGovernor(64 * 1024);
+        using var owner = governor.CreateScope();
+        using var syntax = new MemoryCapacity(owner, 0);
+        var scan = new ShellScanContext { SyntaxMemory = syntax };
+
+        var status = BracedParameterScanner.ScanWithPayload(scan, source, 0, editedPayloadMemory: null,
+            out var end, out _, out var spelling, out var adjustment, out var error, out _, trackRenderedLines: true,
+            BracedParameterScanner.LexicalQuotes.Unquoted, resolveLateSubscripts: false, projectNameArithmetic: false,
+            out var hasEdits, out _, out var workspace);
+        using (workspace)
+        {
+            Assert.Equal(BracedParameterScanStatus.Found, status);
+            Assert.Equal(source.Length - 1, end);
+            Assert.Equal(0, adjustment);
+            Assert.Null(error);
+            Assert.Equal(edited, hasEdits);
+            Assert.Equal(expected, spelling.Source.ToUtf8String());
+            Assert.True(MemoryMarshal.TryGetArray(spelling.Source.Bytes, out var array));
+            var capacity = Assert.IsType<byte[]>(array.Array).Length;
+            Assert.Equal(edited ? 0 : capacity, syntax.Bytes);
+            Assert.Equal(edited ? MemoryCapacity.ArrayBackingBytes<byte>(capacity) : 0, workspace.RetainedBytes);
+        }
+        syntax.ReleaseUnusedCapacity();
+        Assert.Equal(syntax.Bytes, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData("", "")]
     [InlineData("$(( ", " ))")]
     [InlineData("$[ ", " ]")]
