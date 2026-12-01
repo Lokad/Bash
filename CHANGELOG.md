@@ -186,6 +186,9 @@
 
 - Support bundled flags, required option arguments, and silent error handling in
   `getopts`. Track `OPTIND` across calls and set or unset `OPTARG` for each result.
+- Preserve the selected `OPTERR` warning setting across nameref target writes
+  and forks. Initialize `OPTERR` and `OPTIND` to 1 in fresh hosted shells,
+  retaining their export attributes when supplied by the launch environment.
 
 - Support `read -a array` to replace an indexed array with all fields from
   one logical record.

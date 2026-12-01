@@ -143,6 +143,10 @@ storage and are restored with the same function-local lifetime as other bindings
 Explicit writes to `OPTIND` update the scan even when the visible value is
 unchanged. Function-local bindings restore the saved cursor, and child evaluations
 advance their own cursor. The scanner retains only indexes and an offset.
+The same variable owner keeps the warning setting selected by `OPTERR` binding
+publication or restoration. Forks copy that setting. Fresh hosted shells start
+with `OPTIND=1` and `OPTERR=1`, and import only the export attribute for these
+two names.
 
 `mapfile` and `readarray` validate the target before reading. They collect
 bounded batches from the default or explicitly selected input descriptor.
