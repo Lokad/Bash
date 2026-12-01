@@ -406,17 +406,25 @@ public sealed class ReadTargetBindingTests
     }
 
     [Theory]
-    [InlineData(false, "written")]
-    [InlineData(false, "refused")]
-    [InlineData(false, "cancelled")]
-    [InlineData(true, "written")]
-    [InlineData(true, "refused")]
-    [InlineData(true, "cancelled")]
-    public async Task ReadReturnsUnusedDecodedFieldsBeforeALaterTargetDiagnostic(bool readOnly, string settlement)
+    [InlineData("invalid", "written")]
+    [InlineData("invalid", "refused")]
+    [InlineData("invalid", "cancelled")]
+    [InlineData("readonly", "written")]
+    [InlineData("readonly", "refused")]
+    [InlineData("readonly", "cancelled")]
+    [InlineData("nameref", "written")]
+    [InlineData("nameref", "refused")]
+    [InlineData("nameref", "cancelled")]
+    public async Task ReadReturnsUnusedDecodedFieldsBeforeALaterTargetDiagnostic(string target, string settlement)
     {
         // Both inputs use the same record workspace. Only the escaped field needs decoded backing.
         var unused = new string('x', 8191);
-        var selected = readOnly ? "skip " : "";
+        var (setup, operands, selected) = target switch
+        {
+            "readonly" => ("readonly locked=old; ", "first locked later", "skip "),
+            "nameref" => ("declare -n link; ", "first link later", "bad\\-name "),
+            _ => ("", "first bad-name later", ""),
+        };
         var plain = await MeasureAsync("keep " + selected + unused + " later\0\nnext\n");
         var escaped = await MeasureAsync("keep " + selected + "\\" + unused + " later\nnext\n");
 
@@ -429,8 +437,9 @@ public sealed class ReadTargetBindingTests
             using var cancellation = new CancellationTokenSource();
             await using var host = new MockFileSystem { MemoryBudget = governor };
             host.SetStandardInput(input);
-            var script = readOnly ? "readonly locked=old; read first locked later; status=$?; read tail"
-                : "read first bad-name later; status=$?; read tail";
+            var script = $"{setup}read {operands}; status=$?; read tail";
+            if (target == "nameref")
+                script += "; referent_state=${link-unset}";
             var state = new Eval(Parser.Parse(script));
             state.Memory.Budget = owner;
             var completion = state.EnsureRunning(cancellation.Token);
@@ -439,7 +448,7 @@ public sealed class ReadTargetBindingTests
             await ShellOperationDispatcher.DispatchAsync(read, host, CancellationToken.None);
             var diagnostic = Assert.IsType<WriteOperation>(await state.GetNextStep());
             Assert.Equal(FileDescriptor.StdErr, diagnostic.FileDescriptor);
-            if (readOnly)
+            if (target == "readonly")
             {
                 Assert.True(diagnostic.Content.Span.SequenceEqual("line 1: locked: readonly variable\n"u8));
                 Assert.Equal(ShellValue.FromText("old"), state.Variables["locked"]);
@@ -471,6 +480,8 @@ public sealed class ReadTargetBindingTests
                 await completion;
                 Assert.Equal(ShellValue.FromText("next"), state.Variables["tail"]);
                 Assert.Equal(0, state.LastExitCode);
+                if (target == "nameref")
+                    Assert.Equal(ShellValue.FromText("unset"), state.Variables["referent_state"]);
             }
 
             owner.Dispose();

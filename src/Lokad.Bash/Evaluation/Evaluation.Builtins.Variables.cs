@@ -744,13 +744,7 @@ public sealed partial class Evaluation
         }
         if (recreatesBinding ? destination.IsReadonlyBinding(target.Name) : destination.IsReadonly(target.Name))
         {
-            // A readonly target ends read's field assignment. Previously assigned values have their own admission.
-            if (pendingReadFields is { } pending)
-            {
-                pending.Fields.Clear();
-                pending.Fields.Capacity = 0;
-                pending.Allowance.Dispose();
-            }
+            RetirePendingReadFields(pendingReadFields);
             var readonlyName = projected && (sourceKind != VariableReferenceKind.Name
                 || kind == BuiltinAssignmentKind.PrintfCount && target is WordExpansion.ResolvedVariableReference.Indexed { IsWholeBindingRead: true })
                 ? sourceName : target.Name;
@@ -766,7 +760,10 @@ public sealed partial class Evaluation
         if (failure != NamerefAssignmentFailure.None)
         {
             if (failure == NamerefAssignmentFailure.InvalidTarget && kind != BuiltinAssignmentKind.Getopts)
+            {
+                RetirePendingReadFields(pendingReadFields);
                 await ReportInvalidAssignmentIdentifierAsync(command, value.GetValueOrDefault(), scope).ConfigureAwait(false);
+            }
             return kind == BuiltinAssignmentKind.Directory ? BuiltinAssignmentResult.NoWrite : BuiltinAssignmentResult.Failed;
         }
         var writeScope = scope with
@@ -809,6 +806,17 @@ public sealed partial class Evaluation
             }
         }
         return assigned ? BuiltinAssignmentResult.Assigned : BuiltinAssignmentResult.Failed;
+
+        static void RetirePendingReadFields((List<ShellValue> Fields, MemoryCapacity Allowance)? pendingReadFields)
+        {
+            // RetainField already admits the selected value and any earlier assignments.
+            if (pendingReadFields is { } pending)
+            {
+                pending.Fields.Clear();
+                pending.Fields.Capacity = 0;
+                pending.Allowance.Dispose();
+            }
+        }
 
         Variables SelectCallerOwner(BindingName name) => persistentOutputs?.Contains(name) == true
             ? persistentOutputs.SavedVariables : scope.Variables;

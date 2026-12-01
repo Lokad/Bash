@@ -181,10 +181,12 @@ It shares the field scanner with scalar `read` and publishes all split fields
 in one admitted replacement. Array destinations follow whole-name namerefs.
 Temporary command bindings remain in effect during the array assignment.
 
-A scalar `read` assigns fields in target order. Once a later invalid or
-readonly target ends assignment, unused decoded fields release their scratch
-allowance before the diagnostic write. Values already published retain their
-binding allowance and the next read starts at the next record.
+A scalar `read` assigns fields in target order. A later invalid target,
+readonly binding, or invalid nameref initializer can end assignment. Unused
+decoded fields release their scratch allowance before the diagnostic write.
+The selected initializer stays admitted through that write. Values already
+published retain their binding allowance and the next read starts at the
+next record.
 
 Function-call prefixes retain temporary-binding provenance through nested calls.
 A first local declaration inherits a visible temporary value; a prefix on the
