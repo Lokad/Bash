@@ -121,6 +121,12 @@ input profile. The option scanner consumes the text and prompt and resumes at
 the next field. Reads use the same descriptor and assignment rules, with no
 line editing, prompt output or terminal echo changes.
 
+A reached `read -t` reports an invalid option with status 2. The destination
+and input position are preserved. `TMOUT` is an ordinary shell variable.
+Bash's `-t 0` needs a nonconsuming readiness result that distinguishes EOF
+from an open channel waiting for input. The host byte-read contract reports
+bytes, EOF or failure and can wait for a positive minimum.
+
 `$(<file)` and its backtick form read a single input-file redirection on
 descriptor zero. If the capture begins with input-redirection syntax and its
 final command unit consists of one such redirection, it expands and reads the
