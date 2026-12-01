@@ -100,6 +100,30 @@ public sealed class FunctionDefinitionOutputTests
     }
 
     [Fact]
+    public void SequenceOfPipelinesRendersWithoutTemporaryStepArrays()
+    {
+        const int PipelineCount = 64;
+        const int Repeats = 4;
+        const string Pipeline = "printf x | cat";
+        var body = string.Concat(Enumerable.Repeat(Pipeline + "\n", PipelineCount));
+        var definition = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse("f() {\n" + body + "}\n").Commands));
+        var governor = new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes);
+        using var output = new ByteMemoryBuilder(0, governor);
+
+        Render();
+        var rows = string.Concat(Enumerable.Repeat("    " + Pipeline + ";\n", PipelineCount - 1));
+        Assert.Equal("f () \n{ \n" + rows + "    " + Pipeline + "\n}\n", Utf8Text.Decode(output.ToMemory()));
+        AllocationAssert.SustainedReuse(Render, Repeats, maximumBytes: Repeats * 30_000);
+        Assert.Equal(output.Capacity, governor.ReservedBytes);
+
+        void Render()
+        {
+            output.Truncate(0);
+            Assert.True(FunctionDefinitionFormatter.TryAppend(definition, output));
+        }
+    }
+
+    [Fact]
     public void WideForHeadersReuseRendererWorkspace()
     {
         const int WordCount = 256;

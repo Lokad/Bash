@@ -659,7 +659,7 @@ internal static class FunctionDefinitionFormatter
                             }
                             break;
                         case ListCommand list:
-                            Push(new Step.Command(list.Left, indent), list.Operator == ListOperator.Sequence
+                            PushThreeSteps(new Step.Command(list.Left, indent), list.Operator == ListOperator.Sequence
                                     ? display || inlineSource || capture || importValidation
                                         ? new Step.CommandSeparator(list.HasNewlineConnector, list.SeparatorSource, indent,
                                             list.Left is ListCommand or PipelineCommand or TimedCommand { Inner: PipelineCommand })
@@ -713,7 +713,7 @@ internal static class FunctionDefinitionFormatter
                             break;
                         case PipelineCommand pipeline:
                             if (pipeline.Negated && !Append("! ")) return false;
-                            Push(new Step.Command(pipeline.Left, indent), new Step.Pipe(pipeline.Operator),
+                            PushThreeSteps(new Step.Command(pipeline.Left, indent), new Step.Pipe(pipeline.Operator),
                                 new Step.Command(pipeline.Right, indent));
                             break;
                         case IfCommand conditional:
@@ -1139,6 +1139,14 @@ internal static class FunctionDefinitionFormatter
         {
             PrepareWork(steps.Length);
             for (var index = steps.Length - 1; index >= 0; index--) work.Push(steps[index]);
+        }
+
+        void PushThreeSteps(Step first, Step second, Step third)
+        {
+            PrepareWork(3);
+            work.Push(third);
+            work.Push(second);
+            work.Push(first);
         }
 
         void PushStep(Step step)
