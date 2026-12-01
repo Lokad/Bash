@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
@@ -78,7 +79,7 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
             if (_literalIndex is { } index)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                return index.GetAlternateLookup<ReadOnlySpan<byte>>().ContainsKey(subject);
+                return index.GetAlternateLookup<LiteralLookup>().ContainsKey(new LiteralLookup(subject, cancellationToken));
             }
             if (_literalPrefix is not { } prefix)
                 return false;
@@ -122,7 +123,7 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
         owner.ReleaseUnusedCapacityOnPublication();
         _literalPrefix = literals;
         _patterns = patterns;
-        if (!ignoreAsciiCase && literals is { Count: >= MinimumIndexedTerms })
+        if (literals is { Count: >= MinimumIndexedTerms })
             _wideSearchesRemaining = WideSearchesBeforeIndexing;
         _prepared = true;
 
@@ -169,7 +170,8 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
         if (!owner.TryResize(checked(existing + 128)))
             return;
 
-        var index = new Dictionary<ReadOnlyMemory<byte>, byte>(LiteralComparer.Instance);
+        var comparer = ignoreAsciiCase ? new LiteralComparer(true, cancellationToken) : LiteralComparer.Ordinal;
+        var index = new Dictionary<ReadOnlyMemory<byte>, byte>(comparer);
         if (!owner.TryPrepareDictionaryCapacity(index, bytesPerEntry: 40, minimumCapacity: prefix.Count))
         {
             owner.Resize(existing);
@@ -193,25 +195,50 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
         _literalIndex = index;
     }
 
-    private sealed class LiteralComparer : IEqualityComparer<ReadOnlyMemory<byte>>,
-        IAlternateEqualityComparer<ReadOnlySpan<byte>, ReadOnlyMemory<byte>>
+    private readonly ref struct LiteralLookup(ReadOnlySpan<byte> bytes, CancellationToken cancellationToken)
     {
-        public static LiteralComparer Instance { get; } = new();
+        public readonly ReadOnlySpan<byte> Bytes = bytes;
+        public readonly CancellationToken CancellationToken = cancellationToken;
+    }
 
-        public ReadOnlyMemory<byte> Create(ReadOnlySpan<byte> alternate) => alternate.ToArray();
+    private sealed class LiteralComparer(bool ignoreAsciiCase, CancellationToken preparationToken) :
+        IEqualityComparer<ReadOnlyMemory<byte>>, IAlternateEqualityComparer<LiteralLookup, ReadOnlyMemory<byte>>
+    {
+        public static LiteralComparer Ordinal { get; } = new(false, CancellationToken.None);
 
-        public bool Equals(ReadOnlySpan<byte> alternate, ReadOnlyMemory<byte> value) =>
-            alternate.SequenceEqual(value.Span);
+        public ReadOnlyMemory<byte> Create(LiteralLookup alternate) => alternate.Bytes.ToArray();
+
+        public bool Equals(LiteralLookup alternate, ReadOnlyMemory<byte> value) => ignoreAsciiCase
+            ? AsciiByte.EqualsIgnoringAsciiCase(alternate.Bytes, value.Span, alternate.CancellationToken)
+            : alternate.Bytes.SequenceEqual(value.Span);
 
         public bool Equals(ReadOnlyMemory<byte> left, ReadOnlyMemory<byte> right) =>
-            Equals(left.Span, right);
+            Equals(new LiteralLookup(left.Span, preparationToken), right);
 
-        public int GetHashCode(ReadOnlyMemory<byte> value) => GetHashCode(value.Span);
+        public int GetHashCode(ReadOnlyMemory<byte> value) => GetHashCode(new LiteralLookup(value.Span, preparationToken));
 
-        public int GetHashCode(ReadOnlySpan<byte> value)
+        public int GetHashCode(LiteralLookup lookup)
         {
             var hash = new HashCode();
-            hash.AddBytes(value);
+            if (!ignoreAsciiCase)
+            {
+                hash.AddBytes(lookup.Bytes);
+                return hash.ToHashCode();
+            }
+
+            Span<byte> folded = stackalloc byte[256];
+            var remaining = lookup.Bytes;
+            while (!remaining.IsEmpty)
+            {
+                lookup.CancellationToken.ThrowIfCancellationRequested();
+                var block = remaining[..Math.Min(remaining.Length, folded.Length)];
+                Ascii.ToLower(block, folded, out var written);
+                // High bytes remain verbatim. ASCII letters after them still fold.
+                for (var index = written; index < block.Length; index++)
+                    folded[index] = AsciiByte.ToLowerAscii(block[index]);
+                hash.AddBytes(folded[..block.Length]);
+                remaining = remaining[block.Length..];
+            }
             return hash.ToHashCode();
         }
     }
