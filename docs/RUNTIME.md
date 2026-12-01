@@ -371,9 +371,14 @@ The pathname matcher returns only matched paths. On a miss the expansion
 publisher uses the original byte value for literal fallback, drops the field
 under `nullglob`, or publishes a command-unit error under `failglob`.
 The active `GLOBIGNORE` snapshot follows committed variable transitions.
-Fresh environment imports leave this snapshot empty. Pathname expansion
-prepares the ignore patterns on demand, shares bracket decisions across
-final path spellings, and sorts only the surviving paths.
+Fresh environment imports leave this snapshot empty. An expanded operand
+batch captures the selected ignore value, its prepared ranges and its
+case option. The first valid pathname match attempt creates the filter.
+The filter prepares rules on the first candidate that needs them, shares
+them across the batch and retires before a terminal expansion diagnostic.
+Exact rules at the start of the list can use an optional index. Wildcard
+rules keep their authored order and reuse bracket decisions. Pathname
+expansion sorts only the surviving paths.
 Case-insensitive pathname and shell-word patterns share the glob traversal.
 Literal parameter replacement folds into scratch once per reached subject
 and uses its original byte offsets for publication. Wildcard matching folds

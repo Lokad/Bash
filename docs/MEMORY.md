@@ -386,10 +386,22 @@ Pathname component ranges borrow the admitted pattern and quote mask. The comman
 admits the lookup and output forms of the literal prefix before creating them.
 Pathname expansion admits both candidate lists and their path strings and reuses
 list backing across components. A reached link lookup keeps its path admitted
-through settlement. Terminal matches retain their output spelling. The evaluator
-releases an unused lookup path before advancing through the remaining entries.
-`GLOBIGNORE` uses one reached path's UTF-8 scratch before admitting the
-candidate to the result list. Long spellings reuse an admitted buffer.
+through settlement. A completed root releases the allowance it owns for its
+lookup and output paths after the listing and link checks, before handing off
+to a descendant or the next root. The handoff can return surplus prepaid
+allowance to the shared budget.
+Terminal matches retain their output spelling. The evaluator releases an
+unused lookup path before advancing through the remaining entries.
+
+The operand batch creates the `GLOBIGNORE` filter at its first valid pathname
+match attempt. The filter owns its prepared rule storage and uses one reached
+path's UTF-8 scratch before admitting the candidate to the result list. Long
+spellings reuse an admitted buffer. A literal index admits its backing while the
+original literal list is live. Publication releases the list's backing and unused
+decoded terms. If the optional admission is refused, the list stays available
+for matching. The filter releases its allowance before a terminal diagnostic and
+on normal or exceptional batch exit.
+
 Sorting admits and orders the final path array directly. The sorted paths retain
 their allowance until the caller finishes encoding them.
 
