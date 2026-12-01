@@ -406,6 +406,68 @@ public sealed class ReadTargetBindingTests
     }
 
     [Theory]
+    [InlineData("written")]
+    [InlineData("refused")]
+    [InlineData("cancelled")]
+    public async Task ReadReturnsUnusedDecodedFieldsBeforeALaterInvalidTargetDiagnostic(string settlement)
+    {
+        // Both inputs use the same record workspace. Only the escaped field needs decoded backing.
+        var unused = new string('x', 8191);
+        var plain = await MeasureAsync("keep " + unused + " later\0\nnext\n");
+        var escaped = await MeasureAsync("keep \\" + unused + " later\nnext\n");
+
+        Assert.True(plain == escaped, $"The pending diagnostic held {plain} bytes for plain input and {escaped} for escaped input.");
+
+        async Task<long> MeasureAsync(string input)
+        {
+            var governor = new MemoryGovernor(TestMemoryBudget.EvaluationBytes);
+            using var owner = governor.CreateScope();
+            using var cancellation = new CancellationTokenSource();
+            await using var host = new MockFileSystem { MemoryBudget = governor };
+            host.SetStandardInput(input);
+            var state = new Eval(Parser.Parse("read first bad-name later; status=$?; read tail"));
+            state.Memory.Budget = owner;
+            var completion = state.EnsureRunning(cancellation.Token);
+
+            var read = Assert.IsType<ReadLineOperation>(await state.GetNextStep());
+            await ShellOperationDispatcher.DispatchAsync(read, host, CancellationToken.None);
+            var diagnostic = Assert.IsType<WriteOperation>(await state.GetNextStep());
+            Assert.Equal(FileDescriptor.StdErr, diagnostic.FileDescriptor);
+            Assert.True(diagnostic.Content.Span.SequenceEqual("line 1: read: `bad-name': not a valid identifier\n"u8));
+            Assert.Equal(ShellValue.FromText("keep"), state.Variables["first"]);
+            Assert.False(state.Variables.ContainsKey("later"));
+            var pending = governor.ReservedBytes;
+
+            if (settlement == "cancelled")
+            {
+                cancellation.Cancel();
+                var endedEarly = await Task.WhenAny(completion, Task.Delay(50)) == completion;
+                var afterCancellation = governor.ReservedBytes;
+                diagnostic.SetResult(DescriptorWriteResult.Open);
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion);
+                Assert.False(endedEarly);
+                Assert.Equal(pending, afterCancellation);
+                Assert.False(state.Variables.ContainsKey("status"));
+            }
+            else
+            {
+                diagnostic.SetResult(settlement == "refused" ? DescriptorWriteResult.WriteFailure : DescriptorWriteResult.Open);
+                var next = Assert.IsType<ReadLineOperation>(await state.GetNextStep());
+                Assert.Equal(ShellValue.FromText("1"), state.Variables["status"]);
+                await ShellOperationDispatcher.DispatchAsync(next, host, CancellationToken.None);
+                Assert.Null(await state.GetNextStep());
+                await completion;
+                Assert.Equal(ShellValue.FromText("next"), state.Variables["tail"]);
+                Assert.Equal(0, state.LastExitCode);
+            }
+
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return pending;
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ReadDelimitedKeepsTheBufferOwnerThroughThePendingBorrow(bool cancel)

@@ -213,7 +213,12 @@ public sealed partial class Evaluation
                 CheckCancellation();
                 var reference = firstReference;
                 if (index != 0 && !TryParseTarget(words[argumentIndex + index], out reference))
+                {
+                    // The diagnostic uses the target operand. No further input fields can be assigned.
+                    fields = null;
+                    fieldMemory.Dispose();
                     return await InvalidTargetAsync(words[argumentIndex + index]).ConfigureAwait(false);
+                }
                 var field = fields != null && index < fields.Count ? fields[index] : ShellValue.Empty;
                 if (fields == null && index == 0)
                     field = ReadFieldSplitter.DecodeField(input.Content, input.FieldBackslashMode, fieldMemory, _cancellationToken);
