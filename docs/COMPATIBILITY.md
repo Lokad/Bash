@@ -1947,8 +1947,9 @@ An `OPTERR` nameref selects the warning setting when declared or restored.
 Writes to the referent leave the selected setting in effect. Publishing a
 `getopts` result to `OPTERR` and clearing its nameref attribute also keep the
 selected setting.
-Fresh shell launches initialize `OPTERR` to 1 and retain its export attribute
-when the launch environment supplies it.
+Fresh shell launches initialize `OPTERR` and `OPTIND` to 1. Each retains its
+export attribute when supplied by the launch environment. The first
+`getopts` scan starts at the first argument.
 A scan warning uses the current `$0` as its prefix, including an explicitly
 empty value. Unnamed input with no assigned `$0` uses `getopts`.
 A recognized raw option consumes any required argument before interpreting bytes

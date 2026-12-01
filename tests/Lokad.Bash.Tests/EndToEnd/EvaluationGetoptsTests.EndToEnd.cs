@@ -734,6 +734,44 @@ public sealed class EvaluationGetoptsTestsEndToEnd
     }
 
     [Theory]
+    [BothExecutionModes(false, "OPTIND=3", "OPTIND=2", "ix", "3")]
+    [BothExecutionModes(true, "export OPTIND=2", "", "ix", "2")]
+    [BothExecutionModes(true, "unset OPTIND", "", "i", "unset")]
+    public async Task HostedGetoptsIndexStartsAtTheFirstArgument(
+        bool prepared, bool namedFile, string setup, string prefix, string attributes, string parentIndex)
+    {
+        const string child = """
+            declare -p OPTIND
+            printf '<args:%s:%s:%s:%s>\n' "$#" "$1" "$2" "$3"
+            getopts abc picked
+            printf '<scan:%s:%s:%s>\n' "$?" "$picked" "$OPTIND"
+            """;
+        var invocation = namedFile ? "bash ./child" : $"bash -c {ShellArgumentEscaping.EscapeArgument(child)} child";
+        var script = $$"""
+            set -- parent spare
+            {{setup}}
+            {{prefix}} {{invocation}} -ab -c 'two words'
+            printf '<parent:%s:%s:%s:%s:%s>\n' "$?" "${OPTIND-unset}" "$#" "$1" "$2"
+            """;
+
+        var governor = new MemoryGovernor(TestMemoryBudget.DefaultBytes);
+        using var owner = governor.CreateScope();
+        await using var host = EndToEndHarness.BuildTree([], [("/child", child)]);
+        host.MemoryBudget = owner;
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal($"declare -{attributes} OPTIND=\"1\"\n<args:3:-ab:-c:two words>\n<scan:0:a:1>\n"
+            + $"<parent:0:{parentIndex}:2:parent:spare>\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Getopts_PreservesAnExplicitlyEmptyDiagnosticName(bool prepared)

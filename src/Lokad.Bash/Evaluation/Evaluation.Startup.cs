@@ -70,7 +70,8 @@ public sealed partial class Evaluation
                 setOptions = variable.Value;
             else if (variable.Name == BashVersionName
                 || variable.Name == global::Lokad.Bash.Evaluation.Variables.BashCommandName
-                || variable.Name == global::Lokad.Bash.Evaluation.Variables.GetoptsDiagnosticsName)
+                || variable.Name == global::Lokad.Bash.Evaluation.Variables.GetoptsDiagnosticsName
+                || variable.Name == "OPTIND")
                 _vars.SetExported(variable.Name, true);
             else
                 SetExportedVariable(variable.Name, variable.Value);
