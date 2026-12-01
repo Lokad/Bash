@@ -710,18 +710,21 @@ internal sealed partial class EvaluationState
 
     internal void SortFunctionImports(BashCommandInheritance.ImportEntry[] entries, EvaluationMemory memory)
     {
+        const int StackKeyLimit = 32;
+        // Keep the existing transient admission before constructing and sorting the keys.
         using var scratch = memory.Budget.Reserve(MemoryCapacity.ArrayBackingBytes<(uint, long)>(entries.Length));
-        var order = new (uint Bucket, long Chain)[entries.Length];
+        Span<(uint Bucket, long Chain)> order = entries.Length <= StackKeyLimit
+            ? stackalloc (uint, long)[entries.Length] : new (uint, long)[entries.Length];
         var index = 0;
         // The export payload was built in this same slot order.
         if (_exportedFunctionBlocks.Count == 1)
-            FillOrder(_exportedFunctionBlocks.Min);
+            FillOrder(_exportedFunctionBlocks.Min, order);
         else
             foreach (var block in _exportedFunctionBlocks)
-                FillOrder(block);
-        Array.Sort(order, entries);
+                FillOrder(block, order);
+        order.Sort(entries.AsSpan());
 
-        void FillOrder(int block)
+        void FillOrder(int block, Span<(uint Bucket, long Chain)> keys)
         {
             var first = block * FunctionSlotsPerBlock;
             var mask = _functionSlotMasks[block].Exported;
@@ -733,7 +736,7 @@ internal sealed partial class EvaluationState
                     hash = unchecked((hash * 16777619u) ^ (uint)(sbyte)value);
 
                 var rank = _functionSlots[slot].InsertionRank;
-                order[index++] = (hash & (_functionBucketCount - 1), _oddFunctionRehash ? rank : -rank);
+                keys[index++] = (hash & (_functionBucketCount - 1), _oddFunctionRehash ? rank : -rank);
             }
         }
     }

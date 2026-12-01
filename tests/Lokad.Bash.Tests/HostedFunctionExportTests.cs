@@ -113,6 +113,52 @@ public sealed class HostedFunctionExportTests
         finally { state.ReleaseFunctions(); }
     }
 
+    [Fact]
+    public void SmallImportSortUsesOnlyTheExistingReservationAllocation()
+    {
+        const int iterations = 32;
+        var script = Parser.Parse(":");
+        var state = new EvaluationState(script, ShellPath.Root, inheritedDescriptorTable: null);
+        var setup = new EvaluationMemory(new MemoryGovernor(1024 * 1024));
+        var scratchBytes = MemoryCapacity.ArrayBackingBytes<(uint, long)>(2);
+        var budget = new MemoryGovernor(scratchBytes);
+        var memory = new EvaluationMemory(budget);
+        var first = new FunctionName(ShellValue.FromText("probe0"), FunctionNameSyntax.Plain);
+        var second = new FunctionName(ShellValue.FromText("probe145"), FunctionNameSyntax.Plain);
+        var entries = new BashCommandInheritance.ImportEntry[2];
+        try
+        {
+            state.SetFunctionBinding(new FunctionBinding(new FunctionDefinition(first, script.Commands[0]),
+                FunctionAttributes.Exported, sourceMemory: null, setup));
+            state.SetFunctionBinding(new FunctionBinding(new FunctionDefinition(second, script.Commands[0]),
+                FunctionAttributes.Exported, sourceMemory: null, setup));
+
+            Sort();
+            Assert.Equal(scratchBytes, budget.PeakBytes);
+            Assert.Equal(new BashCommandInheritance.ImportEntry(1, null), entries[0]);
+            Assert.Equal(new BashCommandInheritance.ImportEntry(0, first), entries[1]);
+            var (_, reserveOnly, _) = AllocationAssert.MeasureAllocatedBytes(() =>
+            {
+                using var reservation = budget.Reserve(scratchBytes);
+            }, iterations);
+            AllocationAssert.SustainedReuse(Sort, iterations, reserveOnly);
+            Assert.Equal(0, budget.ReservedBytes);
+        }
+        finally
+        {
+            state.ReleaseFunctions();
+            setup.Finish(retainVariables: false);
+            memory.Finish(retainVariables: false);
+        }
+
+        void Sort()
+        {
+            entries[0] = new(0, first);
+            entries[1] = new(1, null);
+            state.SortFunctionImports(entries, memory);
+        }
+    }
+
     [Theory]
     [BothExecutionModes("", "", "bash", false)]
     [BothExecutionModes("((1)); ", "", "bash", false)]
