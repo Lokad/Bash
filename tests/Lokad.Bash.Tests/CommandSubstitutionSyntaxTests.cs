@@ -634,6 +634,40 @@ public sealed class CommandSubstitutionSyntaxTests
         Assert.Equal(1, legacy.RemovedLineContinuations);
     }
 
+    [Fact]
+    public void LegacyScannerKeepsPhysicalEscapesAtBufferedBodyBoundaries()
+    {
+        const string preceding = "prefix\n";
+        const string firstRun = "`left\\";
+        const string firstBody = "`hidden\n";
+        const string middleRun = "middle\\";
+        const string secondBody = "\n";
+        const string lastRun = "last`";
+        const string capture = firstRun + firstBody + middleRun + secondBody + lastRun;
+        var source = ShellSource.FromText(preceding + capture + "\ntail");
+        var context = new ShellScanContext { ScriptInput = source };
+        var reader = context.BeginHereDocumentReadAhead();
+        var firstStart = preceding.Length + firstRun.Length;
+        reader.Add(0, firstStart, firstStart + firstBody.Length, 1, memory: null);
+        var secondStart = firstStart + firstBody.Length + middleRun.Length;
+        reader.Add(0, secondStart, secondStart + secondBody.Length, 1, memory: null);
+
+        var clipped = source.Slice(preceding.Length, firstRun.Length + 2);
+        Assert.Equal(ShellScanStatus.Incomplete, CommandSubstitutionScanner.ScanParsed(
+            context, clipped, 0, doubleQuoted: false, out var unfinished, out var rejected, out _));
+        Assert.Equal(0, unfinished);
+        Assert.Null(rejected);
+
+        var view = source.Slice(preceding.Length, capture.Length);
+        Assert.Equal(ShellScanStatus.Complete, CommandSubstitutionScanner.ScanParsed(
+            context, view, 0, doubleQuoted: false, out var end, out var syntax, out _));
+        var legacy = Assert.IsType<CommandSubstitutionSyntax.Legacy>(syntax);
+        Assert.Equal(view.Length - 1, end);
+        Assert.Equal(firstRun + middleRun + lastRun, legacy.Spelling.ToUtf8String());
+        Assert.Equal("left`middlelast", legacy.Source.ToUtf8String());
+        Assert.Equal(1, legacy.RemovedLineContinuations);
+    }
+
     private static CommandSubstitutionSyntax.Legacy ReadBackticks(ShellSource source)
     {
         var context = new ShellScanContext { LegacyOrigin = LegacySubstitutionOrigin.Script };

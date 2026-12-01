@@ -249,31 +249,33 @@ internal static class CommandSubstitutionScanner
             var readAhead = context.HereDocumentReadAhead;
             var position = substitutionStart + 1;
             var runStart = position;
+            var body = FindNextBody();
             var removedLineContinuations = 0;
             var decodedQuoteMode = LegacyQuoteMode.NoEscapedQuote;
             while (position < input.Length)
             {
-                var current = input[position];
-                if (readAhead == null)
+                if (position >= body.Start.Value)
                 {
-                    if (current is not ((byte)'`' or (byte)'\\'))
-                    {
-                        var offset = input[(position + 1)..].IndexOfAny((byte)'`', (byte)'\\');
-                        if (offset < 0)
-                            break;
-                        position += offset + 1;
-                        current = input[position];
-                    }
-                }
-                else
-                {
-                    var nextPosition = readAhead.SkipBodies(source, position);
-                    if (nextPosition != position)
+                    if (position < body.End.Value)
                     {
                         AppendRun();
-                        runStart = position = nextPosition;
+                        runStart = position = body.End.Value;
+                    }
+                    body = FindNextBody();
+                    continue;
+                }
+
+                var current = input[position];
+                if (current is not ((byte)'`' or (byte)'\\'))
+                {
+                    var offset = input[(position + 1)..body.Start.Value].IndexOfAny((byte)'`', (byte)'\\');
+                    if (offset < 0)
+                    {
+                        position = body.Start.Value;
                         continue;
                     }
+                    position += offset + 1;
+                    current = input[position];
                 }
 
                 if (current == (byte)'`')
@@ -295,6 +297,7 @@ internal static class CommandSubstitutionScanner
 
                 if (current == (byte)'\\' && position + 1 < input.Length)
                 {
+                    // Legacy escapes take the following physical byte, even at a buffered body boundary.
                     var next = input[position + 1];
                     if (next == (byte)'"')
                         decodedQuoteMode = quoteMode;
@@ -315,6 +318,8 @@ internal static class CommandSubstitutionScanner
             }
 
             return ShellScanStatus.Incomplete;
+
+            Range FindNextBody() => readAhead?.FindNextBody(source, position) ?? (source.Length..source.Length);
 
             ByteMemoryBuilder AppendRun()
             {

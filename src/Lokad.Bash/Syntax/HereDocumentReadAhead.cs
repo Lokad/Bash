@@ -76,6 +76,22 @@ internal sealed class HereDocumentReadAhead(ShellSource source)
         return Math.Min(view.Length, SkipBodies(offset + position) - offset);
     }
 
+    /// <summary>Finds the next buffered body intersecting this view at or after the given position.</summary>
+    internal Range FindNextBody(ShellSource view, int position)
+    {
+        if (_bodies.Count != 0 && source.TryGetViewOffset(view, out var offset))
+        {
+            var first = FindFirstBodyEndingAfter(offset + position);
+            if (first < _bodies.Count && _bodies[first].Start.Value < offset + view.Length)
+            {
+                var body = _bodies[first];
+                return Math.Max(0, body.Start.Value - offset)..Math.Min(view.Length, body.End.Value - offset);
+            }
+        }
+
+        return view.Length..view.Length;
+    }
+
     internal ShellSource CopyWithoutBodies(ShellSource view, ShellScanContext context)
     {
         if (_bodies.Count == 0 || !source.TryGetViewOffset(view, out var offset))
