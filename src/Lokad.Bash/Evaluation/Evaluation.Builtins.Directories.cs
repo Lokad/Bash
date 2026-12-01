@@ -402,6 +402,11 @@ public sealed partial class Evaluation
             var variable = selection == DirectoryOperandKind.Home ? "HOME" : "OLDPWD";
             if (!variables.TryGetExpansionValue(variable, out destination))
             {
+                if (kind == DirectoryChangeKind.SwapDirectories)
+                {
+                    CheckCancellation();
+                    _state.ApplyDirectoryLookup(kind, _state.CurrentDirectory, succeeded: false, Memory);
+                }
                 await ReportBuiltinDiagnosticAsync(ShellValue.FromText(DirectoryCommandName(kind)),
                     variable + " not set", context).ConfigureAwait(false);
                 return EvaluationResult.FromExitCode(1);
@@ -419,19 +424,15 @@ public sealed partial class Evaluation
             searchAlternatives: selection == DirectoryOperandKind.Explicit).ConfigureAwait(false);
     }
 
-    private async Task<EvaluationResult> ChangeToSavedDirectoryAsync(
+    private Task<EvaluationResult> ChangeToSavedDirectoryAsync(
         DirectoryChangeKind kind, EvaluationState.DirectoryStackEntry entry,
         Variables variables, Variables.CommandBindings? bindings, EvaluationContext context)
     {
         if (entry.Path is { } path)
-            return await ExecuteDirectoryChangeAsync(kind, path, path.Path, variables, bindings, context, default)
-                .ConfigureAwait(false);
+            return ExecuteDirectoryChangeAsync(kind, path, path.Path, variables, bindings, context, default);
 
-        var target = await DecodeExpandedValueAsync(entry.DeferredPath).ConfigureAwait(false);
-        if (HasPendingExpansionError)
-            return EvaluationResult.FromExitCode(1);
-        return await ExecuteDirectoryChangeAsync(kind, target, variables, bindings, context, default,
-            searchAlternatives: target != "-").ConfigureAwait(false);
+        var operand = entry.DeferredPath;
+        return ChangeToDirectoryOperandAsync(kind, operand, ClassifyDirectoryOperand(operand), variables, bindings, context);
     }
 
     private async Task<EvaluationResult> ExecuteDirectoryChangeAsync(
@@ -445,8 +446,7 @@ public sealed partial class Evaluation
             && await TryChangeThroughCdPathAsync(cdPath.Bytes).ConfigureAwait(false) is { } searched)
             return searched;
 
-        var resolved = target.Length != 0 || kind is DirectoryChangeKind.ChangeDirectory or DirectoryChangeKind.PushDirectory
-            ? await ResolveDirectoryCandidateAsync(target, Memory.Workspace).ConfigureAwait(false) : null;
+        var resolved = await ResolveDirectoryCandidateAsync(target, Memory.Workspace).ConfigureAwait(false);
         ShellValue? alternateSpelling = null;
         if (searchAlternatives && _state.HasOption(ShellOption.CdableVariables)
             && (resolved == null || !IsDirectory(resolved.Value.Lookup))
@@ -627,13 +627,12 @@ public sealed partial class Evaluation
                 GetBuiltinDiagnosticPrefix(context)).ConfigureAwait(false);
         if (oldResult is BuiltinAssignmentResult.Failed or BuiltinAssignmentResult.Readonly
             || pwdResult is BuiltinAssignmentResult.Failed or BuiltinAssignmentResult.Readonly
-            || kind == DirectoryChangeKind.PushDirectory && announced.IsError)
+            || announced.IsError)
             return EvaluationResult.FromExitCode(1);
         _state.CompleteDirectoryChange(kind, previous, Memory);
         if (kind != DirectoryChangeKind.ChangeDirectory)
             await WriteDirectoryStackAsync(DirectoryCommandName(kind), variables, context).ConfigureAwait(false);
-        var exitCode = announced.IsError ? 1 : 0;
-        return EvaluationResult.FromExitCode(exitCode);
+        return EvaluationResult.FromExitCode(0);
 
         // Bash's readonly assignment exit precedes builtin/redirection restoration.
         // It follows the enabled option even when the command's status is tested.

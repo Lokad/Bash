@@ -241,6 +241,43 @@ public sealed class EvaluationDirectoryStackTestsEndToEnd
     }
 
     [Theory]
+    [InlineData("DIRSTACK[1]=-; pushd", "/alpha", "/alpha\n/alpha /beta /\n0|/alpha|/beta\n/alpha /beta /\n", "")]
+    [InlineData("DIRSTACK[1]=-; popd", "/alpha", "/alpha\n/alpha /\n0|/alpha|/beta\n/alpha /\n", "")]
+    [InlineData("DIRSTACK[2]=-; pushd +2", "/alpha", "/alpha\n/alpha /beta /alpha\n0|/alpha|/beta\n/alpha /beta /alpha\n", "")]
+    [InlineData("DIRSTACK[1]=''; pushd", "/beta", "/beta /beta /\n0|/beta|/beta\n/beta /beta /\n", "")]
+    [InlineData("DIRSTACK[1]=''; popd", "/beta", "/beta /\n0|/beta|/beta\n/beta /\n", "")]
+    [InlineData("unset OLDPWD; DIRSTACK[1]=-; pushd", "", "1|/beta|\n/beta /beta /\n", "line 3: pushd: OLDPWD not set\n")]
+    [InlineData("DIRSTACK[1]=-; pushd 1>&-", "/alpha", "1|/alpha|/beta\n/alpha /beta /\n", "line 3: pushd: write error: Bad file descriptor\n")]
+    [InlineData("DIRSTACK[1]=-; popd 1>&-", "/alpha", "1|/alpha|/beta\n/alpha - /\n", "line 3: popd: write error: Bad file descriptor\n")]
+    public async Task SavedDashAndEmptyEntriesFollowNavigationRules(
+        string command, string lookup, string expected, string error)
+    {
+        var budget = new MemoryGovernor(TestMemoryBudget.DefaultBytes);
+        using var owner = budget.CreateScope();
+        await using var host = EndToEndHarness.BuildTree(["/alpha", "/beta", "/beta/-"], []);
+        host.MemoryBudget = owner;
+        var lookups = new List<string>();
+        host.BeforeGetPathInfo = path => lookups.Add(path.Path);
+        var source = $"""
+            pushd /alpha >/dev/null
+            pushd /beta >/dev/null
+            {command}
+            printf '%s|%s|%s\n' "$?" "$PWD" "$OLDPWD"
+            dirs -l
+            """;
+
+        var result = await host.RunAsync(source, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Equal(error, host.StandardError.TextContent);
+        Assert.Equal(lookup.Length == 0 ? ["/alpha", "/beta"] : new[] { "/alpha", "/beta", lookup }, lookups);
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData("popd '' +1", "/beta /alpha\n0|/beta|/alpha\n/beta /alpha\n", false)]
     [InlineData("popd +1 ''", "/beta /\n0|/beta|/alpha\n/beta /\n", false)]
     [InlineData("popd +7 +1", "/beta /\n0|/beta|/alpha\n/beta /\n", false)]

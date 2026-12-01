@@ -448,7 +448,10 @@ A navigation operand of `-` in `pushd` selects and announces OLDPWD.
 If that announcement fails, the changed directory and its bookkeeping survive
 and the saved stack keeps its existing entries. An empty path revalidates the
 current directory. A directory stored by `pushd -n dir` retains its supplied bytes
-until a later navigation resolves the path through the host.
+until a later navigation resolves the path through the host. A reached saved
+`-` uses and announces OLDPWD, and a reached empty target revalidates the
+current directory. A pop whose OLDPWD announcement fails keeps its saved
+entry and retains the changed directory and directory variables.
 `DIRSTACK` exposes the current directory and saved entries as an indexed array.
 Index zero follows the active directory independently of `PWD`. Saved entries
 keep their byte spelling, including relative paths. Writing an existing saved
