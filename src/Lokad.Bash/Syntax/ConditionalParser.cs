@@ -620,9 +620,35 @@ internal sealed class ConditionalParser : IDisposable
         {
             _position = end;
             var word = _source.Slice(start, wordEnd - start);
-            var descriptor = end < _source.Length && _source[end] is (byte)'<' or (byte)'>'
-                && IsDescriptorNumber(word.AsSpan());
-            return new(descriptor ? TokenKind.DescriptorNumber : TokenKind.Word, word, start);
+            var kind = TokenKind.Word;
+            if (end < _source.Length && _source[end] is (byte)'<' or (byte)'>')
+            {
+                if (IsDescriptorNumber(word.AsSpan()))
+                    kind = TokenKind.DescriptorNumber;
+                else if (IsDescriptorVariable(word))
+                    kind = TokenKind.DescriptorVariable;
+            }
+            return new(kind, word, start);
+        }
+
+        bool IsDescriptorVariable(ShellSource word)
+        {
+            var bytes = word.AsSpan();
+            if (bytes.Length < 3 || bytes[0] != (byte)'{')
+                return false;
+            var nameStart = ShellSourceCursor.SkipLineContinuations(bytes, 1);
+            var end = ShellSourceCursor.ReadIdentifierEnd(bytes, nameStart);
+            if (end == nameStart || end == bytes.Length)
+                return false;
+            if (bytes[end] == (byte)'[')
+            {
+                if (!ArraySubscriptScanner.TryScan(_context, word, end, out var close)
+                    || ShellSourceCursor.SkipLineContinuations(bytes, end + 1) == close)
+                    return false;
+                end = ShellSourceCursor.SkipLineContinuations(bytes, close + 1);
+            }
+            return end < bytes.Length && bytes[end] == (byte)'}'
+                && ShellSourceCursor.SkipLineContinuations(bytes, end + 1) == bytes.Length;
         }
 
         static bool IsDescriptorNumber(ReadOnlySpan<byte> source)
@@ -753,17 +779,29 @@ internal sealed class ConditionalParser : IDisposable
         var peeksPastToken = token.Kind is TokenKind.InvalidWithLookahead or TokenKind.Open or TokenKind.Order
             || token.Kind == TokenKind.Close && !_reader.IsCommandSubstitution;
         var readPosition = peeksPastToken ? ShellSourceCursor.SkipLineContinuations(_source.AsSpan(), tokenEnd) : tokenEnd;
+        if (token.Kind is TokenKind.DescriptorNumber or TokenKind.DescriptorVariable)
+        {
+            // The angle operator's lookahead can cross a physical continuation.
+            var afterAngle = ShellSourceCursor.SkipLineContinuations(_source.AsSpan(), tokenEnd + 1);
+            if (afterAngle > tokenEnd + 1)
+                readPosition = afterAngle;
+        }
         var physicalLine = _source.GetPhysicalLine(readPosition, out var lineStart);
         var argument = token.Kind switch
         {
             TokenKind.Newline or TokenKind.End => UnexpectedSyntax.NewlineToken,
-            TokenKind.Word or TokenKind.DescriptorNumber => default,
+            TokenKind.Word or TokenKind.DescriptorNumber or TokenKind.DescriptorVariable => default,
             // An empty term followed by the closing delimiter has only the near-token diagnostic.
             TokenKind.EndCommand when error == ConditionalReaderError.Term => default,
             _ => token.Source
         };
         if (error == ConditionalReaderError.Term && argument.IsEmpty)
-            error = ConditionalReaderError.None;
+            error = token.Kind switch
+            {
+                TokenKind.DescriptorNumber => ConditionalReaderError.DescriptorNumberTerm,
+                TokenKind.DescriptorVariable => ConditionalReaderError.DescriptorVariableTerm,
+                _ => ConditionalReaderError.None
+            };
         var reasonLine = _reader.GetLine(error is ConditionalReaderError.GroupClose or ConditionalReaderError.Expression
             ? reasonPosition : readPosition);
         _failure = new ParserFailure(new SyntaxError(message, token.Offset), ParserFailureKind.Grammar)
@@ -943,6 +981,9 @@ internal sealed class ConditionalParser : IDisposable
     private readonly record struct SpellingEdit(int Start, int End, SourceSpelling Spelling, CommandSubstitutionSyntax? Capture,
         SpellingEditKind Kind);
 
-    private enum TokenKind { End, Word, And, Or, Open, Close, Order, DescriptorNumber, EndCommand, Newline, Invalid, InvalidWithLookahead }
+    private enum TokenKind
+    {
+        End, Word, And, Or, Open, Close, Order, DescriptorNumber, DescriptorVariable, EndCommand, Newline, Invalid, InvalidWithLookahead
+    }
     private sealed record Token(TokenKind Kind, ShellSource Source, int Offset);
 }

@@ -761,11 +761,8 @@ internal static class BracedParameterScanner
         var index = ShellSourceCursor.SkipLineContinuations(text, start);
         if (index < text.Length && text[index] == (byte)'!')
             index = ShellSourceCursor.SkipLineContinuations(text, index + 1);
-        if (index == text.Length || !VariableNames.IsNameStart((char)text[index]))
-            return start;
-        do { index = ShellSourceCursor.SkipLineContinuations(text, index + 1); }
-        while (index < text.Length && VariableNames.IsNamePart((char)text[index]));
-        return index;
+        var end = ShellSourceCursor.ReadIdentifierEnd(text, index);
+        return end == index ? start : end;
     }
 }
 

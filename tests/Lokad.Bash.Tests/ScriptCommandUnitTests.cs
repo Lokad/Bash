@@ -1680,6 +1680,30 @@ public sealed class ScriptCommandUnitTests
     }
 
     [Theory]
+    [InlineData("123<z", 284, "123<")]
+    [InlineData("123<\\\nz", 284, "z")]
+    [InlineData("{f\\\nd}>z", 283, "d}>")]
+    [InlineData("{fd[$(printf mark >unreached; printf 0)]}<z", 283, "0)]}<")]
+    public async Task ConditionalDescriptorTokenKeepsTheTermReasonAndCursor(string expression, int token, string near)
+    {
+        var unit = $"[[ {expression} ]]";
+        var script = "printf before\n" + unit + "\nprintf after\n";
+        Assert.False(Parser.TryParse(script, out _, out _));
+        var governor = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = governor };
+
+        var result = await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal("before", host.StandardOutput.TextContent);
+        Assert.Equal($"unexpected token {token} in conditional command\nsyntax error near `{near}'\n"
+            + $"`{unit[(unit.LastIndexOf('\n') + 1)..]}'\n", host.StandardError.TextContent);
+        Assert.False(host.FileExists("/unreached"));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData("[[ a wrong $(printf hidden) ]] >untouched\n",
         "input: line 2: conditional binary operator expected\ninput: line 2: syntax error near `wrong'\n"
         + "input: line 2: `[[ a wrong $(printf hidden) ]] >untouched'\n")]
@@ -1744,6 +1768,12 @@ public sealed class ScriptCommandUnitTests
         "input: line 4: unexpected EOF while looking for matching `)'\n"
         + "input: line 6: unexpected argument to conditional binary operator\n"
         + "input: line 3: expected `)'\ninput: line 2: expected `)'\n")]
+    [InlineData("[[ (\n {fd}<z ) ]]\n",
+        "input: line 3: unexpected token 283 in conditional command\ninput: line 2: expected `)'\n"
+        + "input: line 3: syntax error near `{fd}<'\ninput: line 3: ` {fd}<z ) ]]'\n")]
+    [InlineData("[[ -n {fd}<z ]]\n",
+        "input: line 2: unexpected argument to conditional unary operator\n"
+        + "input: line 2: syntax error near `{fd}<'\ninput: line 2: `[[ -n {fd}<z ]]'\n")]
     public async Task SourcedConditionalDiagnosticsUseTheLineForEachReaderMessage(string unit, string diagnostic)
     {
         var memory = new MemoryGovernor(256 * 1024);

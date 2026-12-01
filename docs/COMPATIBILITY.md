@@ -1699,6 +1699,9 @@ conditional structure, including an empty `[[ ]]`, is a syntax error.
 Unquoted `<` and `>` are order operators in `[[`. Quoting or escaping them
 keeps them as operand bytes. A plain decimal within the descriptor range
 directly before either operator has descriptor syntax and is rejected there.
+The same boundary rejects an adjacent `{name}` or `{name[selector]}` with a
+valid descriptor-variable spelling. The conditional reader uses the reached
+grammar role for its error and the physical line for its source excerpt.
 In a conditional pattern operand, a non-space first IFS byte makes
 unquoted direct `$@` and `${array[@]}` fields literal. Sliced and projected
 `@` fields omit empty elements in that form. With empty IFS, unquoted

@@ -7052,6 +7052,9 @@ public sealed partial class Evaluation : IFileTester
             ConditionalReaderError.Expression when hasArgument => "'\n"u8,
             ConditionalReaderError.Expression => "syntax error in conditional expression\n"u8,
             ConditionalReaderError.Term => "' in conditional command\n"u8,
+            // The pinned Bash parsers report their lexer token numbers in the term position.
+            ConditionalReaderError.DescriptorNumberTerm => "unexpected token 284 in conditional command\n"u8,
+            ConditionalReaderError.DescriptorVariableTerm => "unexpected token 283 in conditional command\n"u8,
             _ => ReadOnlySpan<byte>.Empty
         };
         // Operator lookahead can reach EOF between physical lines, leaving no text to quote.

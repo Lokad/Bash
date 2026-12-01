@@ -110,6 +110,17 @@ internal sealed class ShellSourceCursor
         return position;
     }
 
+    /// <summary>Reads an identifier from its first byte, retaining physical continuation offsets.</summary>
+    internal static int ReadIdentifierEnd(ReadOnlySpan<byte> source, int start)
+    {
+        if (start == source.Length || !VariableNames.IsNameStart((char)source[start]))
+            return start;
+        var index = start;
+        do { index = SkipLineContinuations(source, index + 1); }
+        while (index < source.Length && VariableNames.IsNamePart((char)source[index]));
+        return index;
+    }
+
     /// <summary>Finds the last braced or dollar-quote spelling that could require a quote-mode reread.</summary>
     /// <remarks>Keep dollar quotes because decoding their bytes can introduce expansion syntax.</remarks>
     internal static int FindLastExtendedQuoteMarker(ReadOnlySpan<byte> source, CancellationToken cancellationToken)

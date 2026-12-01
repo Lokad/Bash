@@ -69,7 +69,10 @@ internal sealed record UnexpectedSyntax(ShellSource Token, ShellSource Line, int
 internal readonly record struct CompoundItemReadDiagnostic(Word Item, int EndLine,
     ShellSource DeclarationPrefix, int PrefixEndLine, SubstitutionSyntaxFailure CaptureFailure);
 
-internal enum ConditionalReaderError { None, UnaryOperand, BinaryOperand, BinaryOperator, Term, GroupClose, Expression, MissingCloser }
+internal enum ConditionalReaderError
+{
+    None, UnaryOperand, BinaryOperand, BinaryOperator, Term, GroupClose, Expression, MissingCloser, DescriptorNumberTerm, DescriptorVariableTerm
+}
 
 /// <summary>The primary grammar diagnostic and then any enclosing groups, in reader order.</summary>
 internal readonly record struct ConditionalReadDiagnostic(ConditionalReaderError Error, int ReasonLine)
