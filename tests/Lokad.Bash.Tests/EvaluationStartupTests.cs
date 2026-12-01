@@ -578,6 +578,53 @@ public sealed class EvaluationStartupTests
         Assert.Equal(0, evaluation.RetainedFunctionMemoryBytes);
     }
 
+    [Theory]
+    [InlineData(32 * 1024, true)]
+    [InlineData(1024 * 1024, false)]
+    public async Task InheritedStartupRefundsStagedDefinitionsWhenLaterAdmissionFails(int allowance, bool refuse)
+    {
+        var first = System.Text.Encoding.ASCII.GetBytes("first(){ : '" + new string('a', 4096) + "'; printf first; }");
+        var second = System.Text.Encoding.ASCII.GetBytes("second(){ : '" + new string('b', 64 * 1024) + "'; printf second; }");
+        var afterStaging = await RunAsync([new(first), new(second)]);
+        if (refuse)
+            Assert.Equal(await RunAsync([new(second)]), afterStaging);
+
+        async Task<long> RunAsync(IReadOnlyList<ExportedFunction> functions)
+        {
+            var invocation = new CommandInvocation("bash", [], ShellPath.Root, [], null, null, null) { Functions = functions };
+            var evaluation = ShellEvaluationStartup.CreateInherited(invocation,
+                Parser.Parse("printf started; first; second; unset -f first second"), ShellValue.FromText("bash"), []);
+            var governor = new MemoryGovernor(allowance);
+            using var owner = governor.CreateScope();
+            await using var host = new MockFileSystem { MemoryBudget = owner };
+            long retained;
+            try
+            {
+                var engine = new Engine();
+                if (refuse)
+                {
+                    await Assert.ThrowsAsync<MemoryBudgetExceededException>(
+                        () => engine.RunAsync(evaluation, host, owner, CancellationToken.None));
+                    Assert.Empty(host.GetOutputBytes(FileDescriptor.StdOut));
+                    Assert.Equal(0, evaluation.RetainedFunctionMemoryBytes);
+                }
+                else
+                {
+                    var result = await engine.RunAsync(evaluation, host, owner, CancellationToken.None);
+                    Assert.Equal(0, result.ExitCode);
+                    Assert.Equal("startedfirstsecond"u8.ToArray(), host.GetOutputBytes(FileDescriptor.StdOut));
+                }
+                Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
+                Assert.Equal(0, host.OpenFileCount);
+                retained = governor.ReservedBytes;
+            }
+            finally { evaluation.ReleaseFunctions(); }
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return retained;
+        }
+    }
+
     [Fact]
     public async Task DirectStartupUsesItsOwnStateAndStandardDescriptors()
     {
