@@ -83,6 +83,44 @@ public partial class EvaluationTests
     }
 
     [Fact]
+    public async Task MixedBracketTestReturnsEachPathAllowanceBeforeTheNextLookup()
+    {
+        var shortPath = await MeasureLookupsAsync("first");
+        var longPath = await MeasureLookupsAsync(new string('f', 240));
+
+        var firstLookupWidthCharge = longPath.First - shortPath.First;
+        var secondLookupWidthCharge = longPath.Second - shortPath.Second;
+        Assert.True(firstLookupWidthCharge > 0);
+        Assert.True(firstLookupWidthCharge > secondLookupWidthCharge,
+            $"First-path width added {firstLookupWidthCharge} bytes at the first lookup and "
+            + $"{secondLookupWidthCharge} bytes at the second lookup.");
+
+        static async Task<(long First, long Second)> MeasureLookupsAsync(string firstPath)
+        {
+            var state = new Eval(Parser.Parse($"a=([3]=present); i=3; [ -e {firstPath} -a -v 'a[i++]' -a -e last ]"));
+            var budget = new MemoryGovernor(512 * 1024);
+            using var owner = budget.CreateScope();
+            state.Memory.Budget = owner;
+
+            var first = await NextPathKindsAsync(state);
+            Assert.Equal("/" + firstPath, Assert.Single(first.Paths).Path);
+            Assert.Equal(ShellValue.FromText("3"), state.Variables["i"]);
+            var firstBytes = budget.ReservedBytes;
+            first.SetResult([PathKindResult(FilePathKind.File)]);
+
+            var second = await NextPathKindsAsync(state);
+            Assert.Equal("/last", Assert.Single(second.Paths).Path);
+            Assert.Equal(ShellValue.FromText("4"), state.Variables["i"]);
+            var secondBytes = budget.ReservedBytes;
+            second.SetResult([PathKindResult(FilePathKind.File)]);
+
+            Assert.Null(await NextStepAsync(state));
+            Assert.Equal(0, state.LastExitCode);
+            return (firstBytes, secondBytes);
+        }
+    }
+
+    [Fact]
     public async Task ConstantGroupsKeepBothFileLookupsAndTheVariableSelector()
     {
         var state = new Eval(Parser.Parse("a=(present); i=0; "
