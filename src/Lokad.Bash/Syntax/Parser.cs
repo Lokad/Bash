@@ -1429,7 +1429,8 @@ public static class Parser
         if (tokenizer.TryRecordUnexpectedDescriptorPrefix(message, opening))
             return null;
 
-        if (tokenizer.TryReadFunctionBodyArrayOpener(opening, out var assignment, out var initializer))
+        var firstWordEnd = opening.Source.End.Value;
+        if (tokenizer.TryReadFunctionBodyArrayOpener(ref opening, out var assignment, out var initializer))
         {
             var items = ReadCompoundArrayValues(tokenizer, initializer.Source.Start.Value, declaration: false);
             if (tokenizer.Error != null || tokenizer.QuotedEndOfInputFailure != null)
@@ -1439,6 +1440,8 @@ public static class Parser
             tokenizer.RecordUnexpectedFunctionBodyArray(
                 message, new AssignmentWord(assignment.Target, items, assignment.Operator), suffix);
         }
+        else if (opening.Source.End.Value > firstWordEnd)
+            tokenizer.RecordUnexpectedFunctionBodyWord(message, opening);
         else
             tokenizer.RecordUnexpectedToken(message, opening, tokenizer.Position);
         return null;

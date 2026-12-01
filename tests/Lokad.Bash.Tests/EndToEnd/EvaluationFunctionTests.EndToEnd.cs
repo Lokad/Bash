@@ -151,6 +151,44 @@ public sealed class EvaluationFunctionTestsEndToEnd
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData("a[1 + 2]", "a[1 + 2]")]
+    [InlineData("a[1 + 2]=value", "a[1 + 2]=value")]
+    [InlineData("a[1 + 2]=", "a[1 + 2]=")]
+    [InlineData("a[1 + 2][3 + 4]", "a[1 + 2][3")]
+    [InlineData("a[1 + $(printf 2 >out)]=value", "a[1 + $(printf 2 > out)]=value")]
+    [InlineData("a[1\t+\t2]=value", "$'a[1\\t+\\t2]=value'")]
+    public async Task RejectedIndexedFunctionBodyReportsTheCompleteWord(string word, string token)
+    {
+        var definition = $"f() {word} (printf wrong)";
+        var script = $"printf before >before\n{definition}\nprintf later";
+        Assert.Throws<SyntaxException>(() => Parser.Parse(script));
+
+        await using var host = new TestHost();
+        var result = await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Empty(host.StandardOutput.Content.ToArray());
+        Assert.Equal($"syntax error near unexpected token `{token}'\n`{definition}'\n", host.StandardError.TextContent);
+        Assert.Equal("before", host.ReadFile("/before"));
+        Assert.False(host.FileExists("/out"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task SourcedRejectedIndexedBodyReportsThePhysicalSuffixLine()
+    {
+        await using var host = new TestHost();
+        host.AddFile("/input", "f() a[1 + \\\n2]=value (printf wrong)\n");
+        var result = await host.RunAsync("source ./input\nprintf 'status:%s' \"$?\"", CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("status:2", host.StandardOutput.TextContent);
+        Assert.Equal("./input: line 2: syntax error near unexpected token `a[1 + 2]=value'\n"
+            + "./input: line 2: `2]=value (printf wrong)'\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task SourcedRejectedArrayBodyUsesThePhysicalCloserLine()
     {
