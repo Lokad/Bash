@@ -1801,6 +1801,54 @@ public sealed class ScriptCommandUnitTests
     }
 
     [Theory]
+    [InlineData("[[ a =~ (", ") ]]")]
+    [InlineData("value=$( [[ a =~ (", ") ]] && printf late )")]
+    [InlineData("value=\"$( [[ a == a || a =~ (", ") ]] )\"")]
+    public async Task ConditionalRegexGroupRejectsTheRemainingCloseBeforeEvaluatingTheCapture(string prefix, string suffix)
+    {
+        var unit = prefix + "$(case a in a) printf mark >reached; printf a;; esac)" + suffix;
+        var script = "printf before\n" + unit + "\nprintf after\n";
+        Assert.False(Parser.TryParse(script, out _, out _));
+        var memory = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = memory };
+
+        var result = await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal("before", host.StandardOutput.TextContent);
+        Assert.Equal("syntax error in conditional expression: unexpected token `)'\n"
+            + $"syntax error near `esac))'\n`{unit}'\n", host.StandardError.TextContent);
+        Assert.False(host.FileExists("/reached"));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Theory]
+    [BothExecutionModes("($(case a in (a) printf mark >reached; printf a;; esac))")]
+    [BothExecutionModes("(\"$(case a in a) printf mark >reached; printf a;; esac)\")")]
+    [BothExecutionModes("$(case a in a) printf mark >reached; printf a;; esac)")]
+    public async Task ConditionalRegexPreservesCapturesWithBalancedOrProtectedCaseArmSpelling(bool prepared, string pattern)
+    {
+        var script = $"[[ a =~ {pattern} ]] && printf '%s' \"${{BASH_REMATCH[0]}}\"\n";
+        var memory = new MemoryGovernor(256 * 1024);
+        await using var host = new TestHost { MemoryBudget = memory };
+
+        RunResult result;
+        using (var owner = memory.CreateScope())
+            result = prepared
+                ? await new Engine().RunAsync(new global::Lokad.Bash.Evaluation.Evaluation(Parser.Parse(script)),
+                    host, owner, CancellationToken.None)
+                : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("a", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal("mark", host.ReadFile("/reached"));
+        Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData("printf '%s' 'open\n", '\'', 2, "Unterminated single-quoted string.", 0)]
     [InlineData("printf '%s' $\\\n'open\n", '\'', 3, "Unterminated single-quoted string.", 0)]
     [InlineData("printf '%s' $\\\n\"open\n", '"', 3, "Unterminated double-quoted string.", 0)]

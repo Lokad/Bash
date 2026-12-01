@@ -528,6 +528,13 @@ internal sealed class ConditionalParser : IDisposable
                     && span[preceding..].SequenceEqual("\\\n"u8);
                 continue;
             }
+            // The regex group balances its spelling before the word reader parses
+            // unquoted expansions inside it. Quotes and backticks hide their contents.
+            if (parentheses > 0 && !wasQuoted && span[preceding] != (byte)'`')
+            {
+                cursor.Advance();
+                continue;
+            }
             var nested = cursor.SkipNestedExpansion(BracedParameterRecognition.All);
             if (_reader != null && nested is ShellNestedExpansionScan.Incomplete { Kind: ShellNestedExpansionKind.Command }
                 && span[preceding] == (byte)'`')

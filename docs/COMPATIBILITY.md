@@ -1708,9 +1708,14 @@ operators alongside the expansion stay active.
 Token-start comments apply inside `[[` and end only at LF. Delimiter-looking bytes
 inside balanced regex groups remain operand data, including unquoted spaces,
 LF and `#`. Shell quoting and escapes govern parenthesis balancing even within
-a regex bracket expression. At the top level of a regex word, unquoted `|` is
-alternation data and `&&` ends the word and resumes conditional parsing. An
-empty regex word before `&&` or a conditional `)` uses the .NET regex profile.
+a regex bracket expression. An active regex group balances the unquoted
+spelling of nested expansions before reading their syntax. An unquoted
+command substitution in the group can use the optional opening parenthesis
+of each `case` arm to keep its delimiters paired. Quoting the capture also
+protects its delimiters from the group reader. At the top level of a regex
+word, unquoted `|` is alternation data and `&&` ends the word and resumes
+conditional parsing. An empty regex word before `&&` or a conditional `)`
+uses the .NET regex profile.
 At EOF an unfinished regex group reports its outer opening line, then the
 rejected binary operand at the reader's end line. Unfinished operand quotes
 report their own delimiter.
