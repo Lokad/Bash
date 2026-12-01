@@ -168,13 +168,19 @@ public sealed class MemoryCapacity : IDisposable
     }
 
     internal bool TryPrepareDictionaryCapacity<TKey, TValue>(Dictionary<TKey, TValue> dictionary, long bytesPerEntry)
+        where TKey : notnull =>
+        TryPrepareDictionaryCapacity(dictionary, bytesPerEntry, minimumCapacity: 3);
+
+    /// <summary>Admits the next replacement, with a caller-provided minimum when growth is needed.</summary>
+    internal bool TryPrepareDictionaryCapacity<TKey, TValue>(Dictionary<TKey, TValue> dictionary, long bytesPerEntry,
+        int minimumCapacity)
         where TKey : notnull
     {
         var previous = dictionary.EnsureCapacity(0);
         if (dictionary.Count < previous)
             return true;
 
-        var (target, replacement) = IndexGrowth(previous, bytesPerEntry, minimumCapacity: 3);
+        var (target, replacement) = IndexGrowth(previous, bytesPerEntry, minimumCapacity);
         if (!TryResize(checked(Bytes + replacement)))
             return false;
         var capacity = dictionary.EnsureCapacity(target);

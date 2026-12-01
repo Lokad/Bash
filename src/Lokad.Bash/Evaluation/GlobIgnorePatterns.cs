@@ -11,7 +11,15 @@ namespace Lokad.Bash.Evaluation;
 /// <summary>Prepares the active ignore list once for the candidate paths in an expansion.</summary>
 internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase, EvaluationMemory memory) : IDisposable
 {
+    private const int MinimumIndexedTerms = 32;
+    private const int WideSearchesBeforeIndexing = 64;
+    private const int IndexingDisabled = -1;
+
     private MemoryCapacity? _owner;
+    private List<ReadOnlyMemory<byte>>? _literalPrefix;
+    private Dictionary<ReadOnlyMemory<byte>, byte>? _literalIndex;
+    private int _wideSearchesRemaining = IndexingDisabled;
+    private bool _prepared;
     private List<TextGlobMatcher.Utf8PathMatcher>? _patterns;
     private ByteMemoryBuilder? _longPath;
     internal IReadOnlyList<Range>? PreparedRanges { get; init; }
@@ -40,8 +48,9 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
         if (path.AsSpan(path.LastIndexOf('/') + 1) is "." or "..")
             return true;
 
-        var patterns = _patterns ??= PreparePatterns(cancellationToken);
-        if (patterns.Count == 0)
+        if (!_prepared)
+            PreparePatterns(cancellationToken);
+        if (_patterns is null && _literalPrefix is null && _literalIndex is null)
             return false;
 
         // Valid UTF-16 takes at most three UTF-8 bytes per code unit. Short paths
@@ -52,10 +61,37 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
         Span<byte> bytes = length <= ByteMemoryBuilder.DefaultCapacity
             ? stackalloc byte[length] : LongPathBuffer(length);
         bytes = bytes[..Utf8Text.StrictUtf8.GetBytes(path, bytes)];
-        foreach (ref var pattern in CollectionsMarshal.AsSpan(patterns))
+        if (MatchesLiteralPrefix(bytes))
+            return true;
+        foreach (ref var pattern in CollectionsMarshal.AsSpan(_patterns))
             if (pattern.Matches(bytes, cancellationToken))
                 return true;
         return false;
+
+        bool MatchesLiteralPrefix(ReadOnlySpan<byte> subject)
+        {
+            if (_wideSearchesRemaining == 0 && _literalPrefix is { } pending)
+            {
+                _wideSearchesRemaining = IndexingDisabled;
+                IndexLiteralPrefix(pending, cancellationToken);
+            }
+            if (_literalIndex is { } index)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return index.GetAlternateLookup<ReadOnlySpan<byte>>().ContainsKey(subject);
+            }
+            if (_literalPrefix is not { } prefix)
+                return false;
+
+            var literals = CollectionsMarshal.AsSpan(prefix);
+            var term = 0;
+            while (term < literals.Length && !TextGlobMatcher.MatchesLiteralPath(
+                       literals[term].Span, subject, ignoreAsciiCase, cancellationToken))
+                term++;
+            if (_wideSearchesRemaining > 0 && term >= literals.Length / 2)
+                _wideSearchesRemaining--;
+            return term < literals.Length;
+        }
 
         Span<byte> LongPathBuffer(int length)
         {
@@ -65,11 +101,12 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
         }
     }
 
-    private List<TextGlobMatcher.Utf8PathMatcher> PreparePatterns(CancellationToken cancellationToken)
+    private void PreparePatterns(CancellationToken cancellationToken)
     {
         var owner = _owner ??= new MemoryCapacity(memory.Budget, 0);
         memory.Charge(owner, 128);
-        List<TextGlobMatcher.Utf8PathMatcher> patterns = [];
+        List<ReadOnlyMemory<byte>>? literals = null;
+        List<TextGlobMatcher.Utf8PathMatcher>? patterns = null;
         if (PreparedRanges is { } ranges)
         {
             foreach (var range in ranges)
@@ -82,14 +119,20 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
             while (groups.TryReadPattern(ref cursor, cancellationToken, out var range))
                 AddPattern(range);
         }
-        return patterns;
+        owner.ReleaseUnusedCapacityOnPublication();
+        _literalPrefix = literals;
+        _patterns = patterns;
+        if (!ignoreAsciiCase && literals is { Count: >= MinimumIndexedTerms })
+            _wideSearchesRemaining = WideSearchesBeforeIndexing;
+        _prepared = true;
 
         void AddPattern(Range range)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var beforeDecoding = owner.Bytes;
-            if (!GlobMask.AllActive.TryUnescape(ShellValue.FromBytes(value.Bytes[range]), memory, owner,
-                    cancellationToken, out var pattern, out var mask))
+            var spelling = value.Bytes[range];
+            if (!GlobMask.AllActive.TryUnescapeAndClassify(ShellValue.FromBytes(spelling), memory, owner,
+                    cancellationToken, out var pattern, out var mask, out var literal))
             {
                 if (owner.Bytes != beforeDecoding)
                 {
@@ -99,8 +142,77 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
                 return;
             }
 
+            if (literal && !ReferenceEquals(mask, GlobMask.AllActive))
+            {
+                mask = GlobMask.AllActive;
+                owner.Resize(owner.Bytes - GlobMask.DecodedArrayBytes(spelling.Length));
+            }
+            // Only the leading literal run can be searched without changing which wildcard rules are reached.
+            if (literal && patterns is null)
+            {
+                var leading = literals ??= [];
+                memory.PrepareListCapacity(owner, leading, 1);
+                leading.Add(pattern.Bytes);
+                return;
+            }
+            patterns ??= [];
             memory.PrepareListCapacity(owner, patterns, 1);
-            patterns.Add(new TextGlobMatcher.Utf8PathMatcher(pattern.Bytes, mask, owner, ignoreAsciiCase, cancellationToken));
+            patterns.Add(new TextGlobMatcher.Utf8PathMatcher(pattern.Bytes, mask, owner, ignoreAsciiCase, literal));
+        }
+    }
+
+    private void IndexLiteralPrefix(List<ReadOnlyMemory<byte>> prefix, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var owner = _owner ?? throw new InvalidOperationException("The prepared filter has no owner.");
+        var existing = owner.Bytes;
+        if (!owner.TryResize(checked(existing + 128)))
+            return;
+
+        var index = new Dictionary<ReadOnlyMemory<byte>, byte>(LiteralComparer.Instance);
+        if (!owner.TryPrepareDictionaryCapacity(index, bytesPerEntry: 40, minimumCapacity: prefix.Count))
+        {
+            owner.Resize(existing);
+            owner.ReleaseUnusedCapacityOnPublication();
+            return;
+        }
+        var released = MemoryCapacity.ArrayBackingBytes<ReadOnlyMemory<byte>>(prefix.Capacity);
+        foreach (var literal in prefix)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // Only decoded terms own bytes. A duplicate borrowed slice refers to the original value.
+            if (!index.TryAdd(literal, 0) && !value.Bytes.Span.Overlaps(literal.Span)
+                && MemoryMarshal.TryGetArray(literal, out var backing) && backing.Array is { } decoded)
+                released = checked(released + GlobMask.DecodedArrayBytes(decoded.Length));
+        }
+        prefix.Clear();
+        prefix.Capacity = 0;
+        _literalPrefix = null;
+        owner.Resize(owner.Bytes - released);
+        owner.ReleaseUnusedCapacityOnPublication();
+        _literalIndex = index;
+    }
+
+    private sealed class LiteralComparer : IEqualityComparer<ReadOnlyMemory<byte>>,
+        IAlternateEqualityComparer<ReadOnlySpan<byte>, ReadOnlyMemory<byte>>
+    {
+        public static LiteralComparer Instance { get; } = new();
+
+        public ReadOnlyMemory<byte> Create(ReadOnlySpan<byte> alternate) => alternate.ToArray();
+
+        public bool Equals(ReadOnlySpan<byte> alternate, ReadOnlyMemory<byte> value) =>
+            alternate.SequenceEqual(value.Span);
+
+        public bool Equals(ReadOnlyMemory<byte> left, ReadOnlyMemory<byte> right) =>
+            Equals(left.Span, right);
+
+        public int GetHashCode(ReadOnlyMemory<byte> value) => GetHashCode(value.Span);
+
+        public int GetHashCode(ReadOnlySpan<byte> value)
+        {
+            var hash = new HashCode();
+            hash.AddBytes(value);
+            return hash.ToHashCode();
         }
     }
 
@@ -280,6 +392,10 @@ internal sealed class GlobIgnorePatterns(ShellValue value, bool ignoreAsciiCase,
     public void Dispose()
     {
         _patterns = null;
+        _literalPrefix = null;
+        _literalIndex = null;
+        _prepared = false;
+        _wideSearchesRemaining = IndexingDisabled;
         _longPath?.Dispose();
         _owner?.Dispose();
     }

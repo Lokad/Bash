@@ -608,6 +608,116 @@ public sealed class GlobPatternTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GlobIgnorePreservesRuleOrderThroughLiteralIndexAdmission(bool indexFits)
+    {
+        var governor = new MemoryGovernor(128 * 1024);
+        var counted = new CountingMemoryBudget(governor);
+        using var scope = counted.CreateScope();
+        var memory = new EvaluationMemory(scope);
+        var terms = Enumerable.Range(0, 255).Select(index => $"fixture/term-{index:D3}").ToList();
+        terms.AddRange(["fixture/leading", "fixture/[abcdefghijklmnopqrstuvwxyz]*", "fixture/after"]);
+        using (var ignore = new GlobIgnorePatterns(ShellValue.FromText(string.Join(':', terms)), false, memory))
+        {
+            for (var index = 0; index < 64; index++)
+                Assert.False(ignore.Excludes("elsewhere/missing", CancellationToken.None));
+
+            var before = governor.ReservedBytes;
+            using (var held = indexFits ? null : scope.Reserve(governor.LimitBytes - 2 * before))
+            {
+                var calls = counted.AdmissionCalls;
+                Assert.False(ignore.Excludes("elsewhere/missing", CancellationToken.None));
+                Assert.True(counted.AdmissionCalls > calls);
+                var after = governor.ReservedBytes - (held?.Bytes ?? 0);
+                if (indexFits)
+                    Assert.True(after > before);
+                else
+                    Assert.Equal(before, after);
+                calls = counted.AdmissionCalls;
+                Assert.False(ignore.Excludes("elsewhere/second-miss", CancellationToken.None));
+                Assert.Equal(calls, counted.AdmissionCalls);
+            }
+
+            var beforeWildcard = governor.ReservedBytes;
+            for (var index = 0; index < 2; index++)
+                Assert.True(ignore.Excludes("fixture/leading", CancellationToken.None));
+            Assert.Equal(beforeWildcard, governor.ReservedBytes);
+            for (var index = 0; index < 2; index++)
+                Assert.True(ignore.Excludes("fixture/after", CancellationToken.None));
+            // The authored wildcard precedes the final literal and prepares its bracket on the second visit.
+            Assert.True(governor.ReservedBytes > beforeWildcard);
+            Assert.False(ignore.Excludes("fixture/AFTER", CancellationToken.None));
+        }
+        memory.Finish(retainVariables: false);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void GlobIgnoreRefundsDecodedDuplicatesWhenPublishingTheLiteralIndex()
+    {
+        const string Path = "fixture/[tag]";
+        const string Spelling = @"fixture/\[tag\]";
+        var shorter = Observe(Spelling);
+        var longer = Observe(string.Concat(Path.Select(character => "\\" + character)));
+        Assert.True(longer.Before > shorter.Before);
+        Assert.Equal(shorter.After, longer.After);
+
+        static (long Before, long After) Observe(string duplicate)
+        {
+            var governor = new MemoryGovernor(128 * 1024);
+            using var scope = governor.CreateScope();
+            var memory = new EvaluationMemory(scope);
+            var terms = Enumerable.Range(0, 31).Select(index => $"fixture/term-{index:D2}").ToList();
+            terms.AddRange([Spelling, duplicate]);
+            long before, after;
+            using (var ignore = new GlobIgnorePatterns(ShellValue.FromText(string.Join(':', terms)), false, memory))
+            {
+                for (var index = 0; index < 64; index++)
+                    Assert.False(ignore.Excludes("elsewhere/missing", CancellationToken.None));
+                before = governor.ReservedBytes;
+                Assert.True(ignore.Excludes(Path, CancellationToken.None));
+                after = governor.ReservedBytes;
+                Assert.False(ignore.Excludes("fixture/tag", CancellationToken.None));
+            }
+            memory.Finish(retainVariables: false);
+            Assert.Equal(0, governor.ReservedBytes);
+            return (before, after);
+        }
+    }
+
+    [Fact]
+    public void GlobIgnoreRefundsTheIndexWhenCanceledAfterBackingAdmission()
+    {
+        var governor = new MemoryGovernor(128 * 1024);
+        var counted = new CountingMemoryBudget(governor);
+        using var scope = counted.CreateScope();
+        using var cancellation = new CancellationTokenSource();
+        var memory = new EvaluationMemory(scope);
+        var terms = Enumerable.Range(0, 256).Select(index => $"fixture/term-{index:D3}");
+        using (var ignore = new GlobIgnorePatterns(ShellValue.FromText(string.Join(':', terms)), false, memory))
+        {
+            for (var index = 0; index < 64; index++)
+                Assert.False(ignore.Excludes("elsewhere/missing", CancellationToken.None));
+
+            var prepared = governor.ReservedBytes;
+            counted.AdmissionSucceeded += CancelAfterBackingAdmission;
+            Assert.ThrowsAny<OperationCanceledException>(
+                () => ignore.Excludes("elsewhere/missing", cancellation.Token));
+            counted.AdmissionSucceeded -= CancelAfterBackingAdmission;
+            Assert.True(governor.ReservedBytes > prepared);
+
+            void CancelAfterBackingAdmission()
+            {
+                if (governor.ReservedBytes > 2 * prepared)
+                    cancellation.Cancel();
+            }
+        }
+        memory.Finish(retainVariables: false);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Fact]
     public void GlobIgnoreReturnsDecodedBackingForAnIncompleteEntry()
     {

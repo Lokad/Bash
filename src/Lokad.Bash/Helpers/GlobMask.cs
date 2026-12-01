@@ -40,7 +40,12 @@ public sealed class GlobMask(ReadOnlyMemory<byte> mask)
 
     /// <summary>Reuses the syntax-free prefix for escape decoding and wildcard classification.</summary>
     internal bool TryUnescapeAndClassify(ShellValue value, EvaluationMemory memory, CancellationToken cancellationToken,
-        out ShellValue unescaped, out GlobMask unescapedMask, out bool literal)
+        out ShellValue unescaped, out GlobMask unescapedMask, out bool literal) =>
+        TryUnescapeAndClassify(value, memory, memory.Workspace, cancellationToken, out unescaped, out unescapedMask, out literal);
+
+    /// <summary>Classifies escaped spelling and admits any decoded storage under the supplied owner.</summary>
+    internal bool TryUnescapeAndClassify(ShellValue value, EvaluationMemory memory, MemoryCapacity owner,
+        CancellationToken cancellationToken, out ShellValue unescaped, out GlobMask unescapedMask, out bool literal)
     {
         var bytes = value.Bytes.Span;
         var activity = AsSpan();
@@ -56,12 +61,14 @@ public sealed class GlobMask(ReadOnlyMemory<byte> mask)
         var wildcardBeforeEscape = bytes[firstSyntax] != (byte)'\\';
         var firstEscape = wildcardBeforeEscape
             ? activity.IndexOfActiveByte(bytes, EscapeBytes, firstSyntax + 1, cancellationToken) : firstSyntax;
-        var complete = TryUnescapeAt(value, firstEscape, memory, memory.Workspace, cancellationToken,
+        var complete = TryUnescapeAt(value, firstEscape, memory, owner, cancellationToken,
             out unescaped, out unescapedMask);
         // Decoding preserves both bytes and activity before the first escape.
         literal = !wildcardBeforeEscape && unescapedMask.AsSpan().IsLiteral(unescaped.Bytes.Span, firstEscape, cancellationToken);
         return complete;
     }
+
+    internal static long DecodedArrayBytes(int spellingLength) => 4L * spellingLength;
 
     private bool TryUnescapeAt(ShellValue value, int firstEscape, EvaluationMemory memory, MemoryCapacity owner,
         CancellationToken cancellationToken, out ShellValue unescaped, out GlobMask unescapedMask)
@@ -77,7 +84,7 @@ public sealed class GlobMask(ReadOnlyMemory<byte> mask)
         var decodeEnd = FindDecodeEnd(bytes, firstEscape, cancellationToken);
         var decoding = bytes[..decodeEnd];
         var activityMask = AsSpan();
-        memory.Charge(owner, checked(4L * (2L * bytes.Length)));
+        memory.Charge(owner, 2 * DecodedArrayBytes(bytes.Length));
         var content = new byte[bytes.Length];
         var activity = new byte[bytes.Length];
         bytes[..firstEscape].CopyTo(content);

@@ -219,29 +219,33 @@ public static class TextGlobMatcher
 
     /// <summary>Matches a prepared path pattern against valid UTF-8 subjects and reuses bracket decisions.</summary>
     internal struct Utf8PathMatcher(
-        ReadOnlyMemory<byte> pattern, GlobMask mask, MemoryCapacity memory, bool ignoreAsciiCase, CancellationToken cancellationToken)
+        ReadOnlyMemory<byte> pattern, GlobMask mask, MemoryCapacity memory, bool ignoreAsciiCase, bool literal)
     {
         private enum PatternKind : byte { Literal, Scalar, Byte }
 
-        private readonly PatternKind _kind = mask.AsSpan().IsLiteral(pattern.Span, cancellationToken)
+        private readonly PatternKind _kind = literal
             ? PatternKind.Literal : System.Text.Unicode.Utf8.IsValid(pattern.Span) ? PatternKind.Scalar : PatternKind.Byte;
         private PatternBrackets _brackets;
 
         public bool Matches(ReadOnlySpan<byte> subject, CancellationToken cancellationToken)
         {
             if (_kind == PatternKind.Literal)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                return ignoreAsciiCase
-                    ? AsciiByte.EqualsIgnoringAsciiCase(pattern.Span, subject, cancellationToken)
-                    : pattern.Span.SequenceEqual(subject);
-            }
+                return MatchesLiteralPath(pattern.Span, subject, ignoreAsciiCase, cancellationToken);
 
             var byteCharacters = _kind == PatternKind.Byte;
             return MatchRepeated(new GlobInput(pattern.Span, byteCharacters, reverse: false), mask.AsSpan(),
                 new GlobInput(subject, byteCharacters, reverse: false), memory, ignoreAsciiCase, pathname: true, ref _brackets,
                 cancellationToken);
         }
+    }
+
+    internal static bool MatchesLiteralPath(ReadOnlySpan<byte> pattern, ReadOnlySpan<byte> subject,
+        bool ignoreAsciiCase, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return ignoreAsciiCase
+            ? AsciiByte.EqualsIgnoringAsciiCase(pattern, subject, cancellationToken)
+            : pattern.SequenceEqual(subject);
     }
 
     private static bool MatchRepeated(GlobInput pattern, GlobMaskSpan mask, GlobInput text, MemoryCapacity memory,
