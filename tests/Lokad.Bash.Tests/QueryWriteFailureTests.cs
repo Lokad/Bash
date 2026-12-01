@@ -368,6 +368,37 @@ public sealed class QueryWriteFailureTests
         }
     }
 
+    [Theory]
+    [BothExecutionModes(false)]
+    [BothExecutionModes(true)]
+    public async Task RejectedQueryDiagnosticKeepsResolutionStatusAndLaterRecords(bool prepared, bool merged)
+    {
+        var script = "command -V printf missing : absent" + (merged ? " 2>&1" : "");
+        var host = new TestOperationVisitor([])
+        {
+            CommandLookupResults = [new CommandLookupResult.Missing(), new CommandLookupResult.Missing()],
+            RecordAppends = true
+        };
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(DescriptorWriteResult.Failure(new OperationError("diagnostic refused\n")));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+
+        var result = prepared
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, CancellationToken.None)
+            : await BashScript.RunAsync(host, script, EvaluationOptions.Default, CancellationToken.None);
+
+        var error = merged ? FileDescriptor.StdOut : FileDescriptor.StdErr;
+        Assert.Equal(new[]
+        {
+            (FileDescriptor.StdOut, "printf is a shell builtin\n"),
+            (error, "line 1: command: missing: not found\n"),
+            (FileDescriptor.StdOut, ": is a shell builtin\n"),
+            (error, "line 1: command: absent: not found\n")
+        }, host.Appends.Select(write => (write.Descriptor, Encoding.UTF8.GetString(write.Content))));
+        Assert.Equal(0, result.ExitCode);
+    }
+
     [Fact]
     public async Task QueryRunAdmissionFollowsChannelChangesAtEqualOperandWidth()
     {
