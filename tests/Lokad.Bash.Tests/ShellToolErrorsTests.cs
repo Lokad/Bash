@@ -9,16 +9,19 @@ public sealed class ShellToolErrorsTests
 {
     private static readonly OperationError Detail = new("sample ☃ detail\r\n");
 
-    public static TheoryData<DescriptorWriteResult, int> WriteOutcomes => new()
-    {
-        { DescriptorWriteResult.Open, 0 },
-        { DescriptorWriteResult.Closed, 0 },
-        { DescriptorWriteResult.WriteFailure, 1 },
-    };
+    [Fact]
+    public Task PathDiagnosticOwnsExactBufferThroughSuccessfulWrite() =>
+        AssertPathDiagnosticWriteSettlementAsync(DescriptorWriteResult.Open, 0);
 
-    [Theory]
-    [MemberData(nameof(WriteOutcomes))]
-    public async Task PathDiagnosticOwnsExactBufferUntilWriteSettles(DescriptorWriteResult result, int expectedStatus)
+    [Fact]
+    public Task PathDiagnosticOwnsExactBufferThroughReaderClosure() =>
+        AssertPathDiagnosticWriteSettlementAsync(DescriptorWriteResult.Closed, 0);
+
+    [Fact]
+    public Task PathDiagnosticOwnsExactBufferThroughWriteFailure() =>
+        AssertPathDiagnosticWriteSettlementAsync(DescriptorWriteResult.WriteFailure, 1);
+
+    private static async Task AssertPathDiagnosticWriteSettlementAsync(DescriptorWriteResult result, int expectedStatus)
     {
         var path = SamplePath();
         byte[] expected = [.. "tøol: "u8, .. path, .. ": sample ☃ detail\r\n"u8];
