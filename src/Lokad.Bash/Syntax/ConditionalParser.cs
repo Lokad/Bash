@@ -625,30 +625,10 @@ internal sealed class ConditionalParser : IDisposable
             {
                 if (IsDescriptorNumber(word.AsSpan()))
                     kind = TokenKind.DescriptorNumber;
-                else if (IsDescriptorVariable(word))
+                else if (VariableReference.TrySplitDescriptorTarget(_context, word, out _, out _))
                     kind = TokenKind.DescriptorVariable;
             }
             return new(kind, word, start);
-        }
-
-        bool IsDescriptorVariable(ShellSource word)
-        {
-            var bytes = word.AsSpan();
-            if (bytes.Length < 3 || bytes[0] != (byte)'{')
-                return false;
-            var nameStart = ShellSourceCursor.SkipLineContinuations(bytes, 1);
-            var end = ShellSourceCursor.ReadIdentifierEnd(bytes, nameStart);
-            if (end == nameStart || end == bytes.Length)
-                return false;
-            if (bytes[end] == (byte)'[')
-            {
-                if (!ArraySubscriptScanner.TryScan(_context, word, end, out var close)
-                    || ShellSourceCursor.SkipLineContinuations(bytes, end + 1) == close)
-                    return false;
-                end = ShellSourceCursor.SkipLineContinuations(bytes, close + 1);
-            }
-            return end < bytes.Length && bytes[end] == (byte)'}'
-                && ShellSourceCursor.SkipLineContinuations(bytes, end + 1) == bytes.Length;
         }
 
         static bool IsDescriptorNumber(ReadOnlySpan<byte> source)

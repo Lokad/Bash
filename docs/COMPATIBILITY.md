@@ -11,9 +11,11 @@ The runtime supports deterministic, non-interactive shell workflows:
   An adjacent unquoted decimal in the nonnegative Int32 range selects the
   descriptor. A larger number remains an ordinary word. Simple commands use
   the operator's default descriptor in that case.
-  Adjacent unquoted `{name}` supports file open modes, duplication/moves and
-  here-inputs; variable closes follow ordinary command restoration. External
-  command allocations and selector effects do not change caller bindings.
+  Adjacent `{name}` and `{name[selector]}` support file open modes,
+  duplication, moves and here-inputs. The braces and name are unquoted.
+  The selector keeps its quoting until the array kind is known. Variable closes
+  follow ordinary command restoration. External command allocations and
+  selector effects do not change caller bindings.
   A subshell expands its trailing redirections in its own scope, including
   binding changes made by the operands and allocated descriptor variables.
   If expansion leaves no command name, leading assignments still apply in

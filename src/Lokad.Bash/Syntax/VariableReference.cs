@@ -24,6 +24,32 @@ internal readonly record struct VariableReference
 
     public bool IsAggregate => Kind is VariableReferenceKind.At or VariableReferenceKind.Star;
 
+    /// <summary>Recognizes the unquoted name and optional selector inside a descriptor prefix.</summary>
+    internal static bool TrySplitDescriptorTarget(ShellScanContext context, ShellSource word,
+        out ShellSource name, out ShellSource? subscript)
+    {
+        name = default;
+        subscript = null;
+        var bytes = word.AsSpan();
+        if (bytes.Length < 3 || bytes[0] != (byte)'{')
+            return false;
+        var start = ShellSourceCursor.SkipLineContinuations(bytes, 1);
+        var end = ShellSourceCursor.ReadIdentifierEnd(bytes, start);
+        if (end == start || end == bytes.Length)
+            return false;
+        name = word.Slice(start, end - start);
+        if (bytes[end] == (byte)'[')
+        {
+            if (!ArraySubscriptScanner.TryScan(context, word, end, out var close)
+                || ShellSourceCursor.SkipLineContinuations(bytes, end + 1) == close)
+                return false;
+            subscript = word.Slice(end + 1, close - end - 1);
+            end = ShellSourceCursor.SkipLineContinuations(bytes, close + 1);
+        }
+        return end < bytes.Length && bytes[end] == (byte)'}'
+            && ShellSourceCursor.SkipLineContinuations(bytes, end + 1) == bytes.Length;
+    }
+
     /// <summary>Creates a reference to an already selected binding, including literal local names.</summary>
     public static VariableReference ForName(BindingName name) => new(name, VariableReferenceKind.Name, ShellSource.Empty);
 

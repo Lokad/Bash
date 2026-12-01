@@ -85,7 +85,8 @@ internal sealed class HereDocumentReader
             _completed.Add(redirection, new Redirection(redirection.Kind, redirection.FileDescriptor,
                 new Word([WordPart.FromSource(kind, content, tokenizer.ScanContext.SyntaxMemory)]), redirection.VariableName, redirection.Target)
             {
-                DelimiterSyntax = redirection.DelimiterSyntax
+                DelimiterSyntax = redirection.DelimiterSyntax,
+                DescriptorSubscript = redirection.DescriptorSubscript
             });
         }
         return true;

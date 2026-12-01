@@ -652,6 +652,80 @@ cat /out".Replace("\r\n", "\n", StringComparison.Ordinal);
         Assert.Equal("data\n", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
     }
 
+    [Theory]
+    [BothExecutionModes]
+    public async Task DescriptorArraySelectorsRunOnceAfterTheOpenOperand(bool prepared)
+    {
+        const string script = "i=1; fd=(); exec {fd[i++]}>out$((i+=2))\n" +
+            "printf 'open:%s:' \"$i\"; printf data >&\"${fd[3]}\"\n" +
+            "i=3; exec {fd[i++]}>&-; printf 'close:%s:' \"$i\"\n" +
+            "printf ignored >&\"${fd[3]}\"; printf done\n";
+        await using var host = new TestHost();
+        var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal("open:4:close:4:done", host.StandardOutput.TextContent);
+        Assert.Equal("line 4: \"${fd[3]}\": Bad file descriptor\n", host.StandardError.TextContent);
+        Assert.Equal("data", host.ReadFile("/out3"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [BothExecutionModes("\"some key]\"")]
+    [BothExecutionModes("$(printf 'some key]')")]
+    public async Task CompoundDescriptorArrayTargetRetainsAssociativeSelectorBytes(bool prepared, string selector)
+    {
+        var script = "declare -A fd\n" +
+            "{ printf data >&\"${fd[\"some key]\"]}\"; } {fd[" + selector + "]}>out\n" +
+            "exec {fd[\"some key]\"]}>&-; printf done\n";
+        await using var host = new TestHost();
+        var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal("done", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal("data", host.ReadFile("/out"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [BothExecutionModes]
+    public async Task CompletedHereDocumentPublishesAnArrayDescriptorInItsSubshell(bool prepared)
+    {
+        const string script = "fd=(); (\n" +
+            "  exec {fd[2]}<<EOF\nmarker\nEOF\n" +
+            "  IFS= read -r line <&\"${fd[2]}\"; printf '%s:' \"$line\"\n" +
+            "); [[ -v fd[2] ]] || printf isolated\n";
+        await using var host = new TestHost();
+        var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal("marker:isolated", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [BothExecutionModes("fd=()", ">out", "cannot assign fd to variable")]
+    [BothExecutionModes("declare -A fd; fd[@]=10", ">&-", "ambiguous redirect")]
+    public async Task DescriptorArrayAggregatesCannotSelectASingleHandle(
+        bool prepared, string setup, string operation, string diagnostic)
+    {
+        var script = setup + "\n: {fd[@]}" + operation + "\nprintf '%s' \"$?\"\n";
+        await using var host = new TestHost();
+        var exitCode = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal("1", host.StandardOutput.TextContent);
+        Assert.Equal("line 2: fd[@]: bad array subscript\nline 2: fd[@]: " + diagnostic + "\n",
+            host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task Evaluation_Redirection_OpenAndClosedFilesAreNonterminal()
     {

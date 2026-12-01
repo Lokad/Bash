@@ -587,6 +587,11 @@ public sealed partial class Evaluation
     {
         var sourceName = reference.Name;
         var sourceKind = reference.Kind;
+        if (kind == BuiltinAssignmentKind.Descriptor && reference.IsAggregate)
+        {
+            await ReportBuiltinDiagnosticAsync(command, "bad array subscript", scope.Context).ConfigureAwait(false);
+            return BuiltinAssignmentResult.Failed;
+        }
         var resolved = scope.Variables.TryResolveBinding(sourceName, selectOwner: null, out var reached);
         var namedCycle = sourceKind == VariableReferenceKind.Name && !resolved;
         var circular = namedCycle && scope.Context.TryResolveCircularBinding(reference.Name, scope.Variables, out _);

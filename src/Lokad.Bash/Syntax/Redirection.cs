@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Lokad.Bash.Evaluation;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
 
@@ -91,6 +92,17 @@ public sealed class Redirection
     };
 
     internal HereDocumentDelimiterSyntax? DelimiterSyntax { get; init; }
+
+    /// <summary>Retains the selector bytes until the receiving array kind is available.</summary>
+    internal ShellSource? DescriptorSubscript { get; init; }
+
+    internal VariableReference DescriptorVariable => DescriptorSubscript is { } subscript
+        ? VariableReference.ForElement(VariableName, subscript)
+        : VariableReference.ForName(VariableName);
+
+    internal ShellValue GetDescriptorVariableSpelling(EvaluationMemory memory) => DescriptorSubscript.HasValue
+        ? DescriptorVariable.ToValue(memory)
+        : ShellValue.FromText(VariableName);
 
     /// <summary>Source-final move syntax is prepared once; expanded digits followed by '-' remain ordinary words.</summary>
     internal bool MovesDescriptor { get; }

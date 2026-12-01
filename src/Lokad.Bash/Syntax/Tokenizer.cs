@@ -669,6 +669,18 @@ internal sealed class Tokenizer
     internal bool AreAdjacent(Token left, Token right) =>
         ShellSourceCursor.SkipLineContinuations(_input.AsSpan(), left.Source.End.Value) == right.Source.Start.Value;
 
+    /// <summary>Reads a descriptor variable from its source spelling, including quoted selector bytes.</summary>
+    internal bool TryReadDescriptorTarget(Token token, out ShellSource name, out ShellSource? subscript)
+    {
+        if (!VariableReference.TrySplitDescriptorTarget(_scanContext, _input[token.Source], out name, out subscript))
+            return false;
+        if (subscript is { } selector)
+            subscript = ShellSourceCursor.RemoveLineContinuations(_scanContext,
+                FunctionDefinitionFormatter.RenderReadAheadCaptures(selector, _scanContext));
+        name = ShellSourceCursor.RemoveLineContinuations(_scanContext, name);
+        return true;
+    }
+
     /// <summary>Tests the logical boundary immediately after a consumed token.</summary>
     internal bool IsAtWordBoundary() =>
         _pushback.Count == 0 && IsWordBoundary(_input.AsSpan(), Position);

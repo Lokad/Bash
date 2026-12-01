@@ -96,7 +96,7 @@ internal sealed class RedirectionEvaluation
             }
             if (allocate && redirection.Kind is RedirectionKind.CloseInput or RedirectionKind.CloseOutput)
             {
-                if (await CloseVariableAsync(scope, redirection.VariableName).ConfigureAwait(false)
+                if (await CloseVariableAsync(scope, redirection).ConfigureAwait(false)
                     == RedirectionOutcome.Failure) return;
                 continue;
             }
@@ -148,7 +148,7 @@ internal sealed class RedirectionEvaluation
                     throw new NotSupportedException($"Redirection kind '{redirection.Kind}' is not supported in this evaluation stage.");
             }
             if (allocate && !scope.Effects.HasPendingExpansionError)
-                await BindAllocatedDescriptorAsync(scope, redirection.VariableName,
+                await BindAllocatedDescriptorAsync(scope, redirection,
                     targetDescriptor, _descriptorTable.ResolveBinding(targetDescriptor), previouslyTouched, persistAllocations).ConfigureAwait(false);
         }
     }
@@ -237,7 +237,7 @@ internal sealed class RedirectionEvaluation
         if (sourceWord == "-" || move && fieldCount != 1)
         {
             if (allocate)
-                return await CloseVariableAsync(scope, redirection.VariableName).ConfigureAwait(false);
+                return await CloseVariableAsync(scope, redirection).ConfigureAwait(false);
             SetDescriptor(scope, targetDescriptor, DescriptorBinding.Closed);
             return RedirectionOutcome.Success;
         }
@@ -303,7 +303,7 @@ internal sealed class RedirectionEvaluation
         else if (move)
             SetDescriptor(scope, sourceDescriptor, DescriptorBinding.Closed);
         if (allocate)
-            await BindAllocatedDescriptorAsync(scope, redirection.VariableName,
+            await BindAllocatedDescriptorAsync(scope, redirection,
                 targetDescriptor, sourceBinding, previouslyTouched, (persistence & RedirectionPersistence.Allocations) != 0)
                 .ConfigureAwait(false);
         return RedirectionOutcome.Success;
@@ -383,15 +383,15 @@ internal sealed class RedirectionEvaluation
     /// <summary>Publishes one selected variable output and persists the acquired alias through restoration boundaries.</summary>
     private async Task BindAllocatedDescriptorAsync(
         ScopedEvaluation scope,
-        string variableName,
+        Redirection redirection,
         LogicalDescriptor number,
         DescriptorBinding binding,
         bool previouslyTouched,
         bool persistAllocations)
     {
         var value = ShellValue.FromInteger(number.Number);
-        var name = ShellValue.FromText(variableName);
-        var assignment = await scope.Effects.AssignBuiltinAsync(VariableReference.ForName(variableName), value,
+        var name = redirection.GetDescriptorVariableSpelling(scope.Effects.Memory);
+        var assignment = await scope.Effects.AssignBuiltinAsync(redirection.DescriptorVariable, value,
             scope, scope.SelectorBindings,
             Evaluation.BuiltinAssignmentKind.Descriptor, name,
             scope.ExpansionWriteTarget).ConfigureAwait(false);
@@ -418,26 +418,32 @@ internal sealed class RedirectionEvaluation
 
     /// <summary>Closes the current value of a descriptor variable without assigning to it.</summary>
     private async Task<RedirectionOutcome> CloseVariableAsync(
-        ScopedEvaluation scope, string variableName)
+        ScopedEvaluation scope, Redirection redirection)
     {
-        var reference = await WordExpansion.ResolveReadReferenceAsync(VariableReference.ForName(variableName), scope)
-            .ConfigureAwait(false);
+        var variable = redirection.DescriptorVariable;
+        if (variable.IsAggregate)
+        {
+            var name = redirection.GetDescriptorVariableSpelling(scope.Effects.Memory);
+            await scope.Effects.ReportBuiltinDiagnosticAsync([name], [ShellValue.FromText("bad array subscript")], scope.Context)
+                .ConfigureAwait(false);
+            return await RejectVariableAsync(name).ConfigureAwait(false);
+        }
+        var reference = await WordExpansion.ResolveReadReferenceAsync(variable, scope).ConfigureAwait(false);
         if (scope.Effects.HasPendingExpansionError) return RedirectionOutcome.Failure;
         if (reference == null || !reference.TryRead(scope.Variables, out var value) || value.IsEmpty)
-            return await RejectVariableAsync().ConfigureAwait(false);
+            return await RejectVariableAsync(redirection.GetDescriptorVariableSpelling(scope.Effects.Memory)).ConfigureAwait(false);
         // Bash converts a stored, nonempty value to signed decimal and then Int32.
         // A failed numeric conversion supplies zero; a negative Int32 is rejected.
         _ = Integers.TryParseNumber(value.Bytes.Span.Trim(" \t\r\n\v\f"u8), out var parsed);
         var number = unchecked((int)parsed);
         if (number < 0)
-            return await RejectVariableAsync().ConfigureAwait(false);
+            return await RejectVariableAsync(redirection.GetDescriptorVariableSpelling(scope.Effects.Memory)).ConfigureAwait(false);
         SetDescriptor(scope, new LogicalDescriptor(number), DescriptorBinding.Closed);
         return RedirectionOutcome.Success;
 
-        async Task<RedirectionOutcome> RejectVariableAsync()
+        async Task<RedirectionOutcome> RejectVariableAsync(ShellValue name)
         {
-            await scope.Effects.ReportAmbiguousRedirectAsync(_descriptorTable, ShellValue.FromText(variableName), scope)
-                .ConfigureAwait(false);
+            await scope.Effects.ReportAmbiguousRedirectAsync(_descriptorTable, name, scope).ConfigureAwait(false);
             return RedirectionOutcome.Failure;
         }
     }
