@@ -5970,56 +5970,66 @@ public sealed partial class Evaluation : IFileTester
 
     private Task AppendOperandValuesAsync(Word word, ScopedEvaluation scope, List<ShellValue> operands, MemoryCapacity backingOwner)
     {
-        return AwaitWordExpansionAsync(AppendAsync());
+        if (!scope.CanExpand)
+            return Task.CompletedTask;
 
-        async Task<bool> AppendAsync()
+        // A frozen, non-globbing field already owns its bytes through syntax.
+        if (GetLiteralWithoutGlob(word)?.Segments is [var segment])
         {
-            if (!scope.CanExpand)
-                return true;
+            CheckCancellation();
+            Memory.PrepareListCapacity(backingOwner, operands, 1);
+            operands.Add(segment.Content);
+            return Task.CompletedTask;
+        }
 
-            if (WordExpansion.TryGetStandaloneQuotedAt(word, out var braced)
-                && (!braced || !FieldSeparators.FromVariables(scope.Variables).UsesQuoteBytesInAggregateJoin(scope.Variables)))
+        return AwaitWordExpansionAsync(AppendDynamicOperandValuesAsync(word, scope, operands, backingOwner));
+    }
+
+    private async Task<bool> AppendDynamicOperandValuesAsync(
+        Word word, ScopedEvaluation scope, List<ShellValue> operands, MemoryCapacity backingOwner)
+    {
+        if (WordExpansion.TryGetStandaloneQuotedAt(word, out var braced)
+            && (!braced || !FieldSeparators.FromVariables(scope.Variables).UsesQuoteBytesInAggregateJoin(scope.Variables)))
+        {
+            CheckCancellation();
+            var arguments = scope.Variables.PositionalParameters;
+            var count = arguments.Count;
+            Memory.PrepareListCapacity(backingOwner, operands, count);
+            var frame = Memory.ActiveCommand;
+            if (!ReferenceEquals(frame?.ExpandingForItemList, operands))
+                frame = null;
+            long positionalBytes = 0;
+            for (var index = 0; index < count; index++)
             {
                 CheckCancellation();
-                var arguments = scope.Variables.PositionalParameters;
-                var count = arguments.Count;
-                Memory.PrepareListCapacity(backingOwner, operands, count);
-                var frame = Memory.ActiveCommand;
-                if (!ReferenceEquals(frame?.ExpandingForItemList, operands))
-                    frame = null;
-                long positionalBytes = 0;
-                for (var index = 0; index < count; index++)
+                var value = arguments[index];
+                if (value.IsEmpty)
                 {
-                    CheckCancellation();
-                    var value = arguments[index];
-                    if (value.IsEmpty)
-                    {
-                        operands.Add(ShellValue.Empty);
-                        continue;
-                    }
-
-                    // A later operand or loop body can replace the positional frame.
-                    var compact = value.TryGetCompactArrayCapacity(out var capacity);
-                    var valueBytes = MemoryCapacity.ArrayBackingBytes<byte>(compact ? capacity : value.Bytes.Length);
-                    Memory.Charge(valueBytes);
-                    positionalBytes += valueBytes;
-                    if (!compact)
-                        value = ShellValue.FromBytes(value.Bytes.ToArray());
-                    operands.Add(value);
+                    operands.Add(ShellValue.Empty);
+                    continue;
                 }
-                if (frame != null)
-                    frame.ExpandingForItemValueBytes += positionalBytes;
-                return true;
-            }
 
-            var expanded = word.LiteralFields;
-            if (expanded == null)
-                expanded = await WordExpansion.ExpandToWordsAsync(word, scope).ConfigureAwait(false);
-            else
-                CheckCancellation();
-            return await AppendExpandedWordsAsync(expanded, operands, backingOwner, scope, static value => value)
-                .ConfigureAwait(false);
+                // A later operand or loop body can replace the positional frame.
+                var compact = value.TryGetCompactArrayCapacity(out var capacity);
+                var valueBytes = MemoryCapacity.ArrayBackingBytes<byte>(compact ? capacity : value.Bytes.Length);
+                Memory.Charge(valueBytes);
+                positionalBytes += valueBytes;
+                if (!compact)
+                    value = ShellValue.FromBytes(value.Bytes.ToArray());
+                operands.Add(value);
+            }
+            if (frame != null)
+                frame.ExpandingForItemValueBytes += positionalBytes;
+            return true;
         }
+
+        var expanded = word.LiteralFields;
+        if (expanded == null)
+            expanded = await WordExpansion.ExpandToWordsAsync(word, scope).ConfigureAwait(false);
+        else
+            CheckCancellation();
+        return await AppendExpandedWordsAsync(expanded, operands, backingOwner, scope, static value => value)
+            .ConfigureAwait(false);
     }
 
     private void AddOperand<T>(List<T> operands, T value)
