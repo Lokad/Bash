@@ -35,11 +35,25 @@ public sealed partial class Evaluation
             return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
 
         List<ShellValue>? items = new();
-        foreach (var word in forCommand.Items)
+        var frame = Memory.ActiveCommand;
+        if (frame != null)
+            frame.ExpandingForItemList = items;
+        try
         {
-            await AppendOperandValuesAsync(word, scope, items).ConfigureAwait(false);
-            if (_state.HasPendingExpansionError)
-                return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+            foreach (var word in forCommand.Items)
+            {
+                await AppendOperandValuesAsync(word, scope, items).ConfigureAwait(false);
+                if (_state.HasPendingExpansionError)
+                    return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            if (frame != null)
+            {
+                frame.ExpandingForItemList = null;
+                frame.ExpandingForItemPositionalBytes = 0;
+            }
         }
 
         var loopContext = scope.Context.WithLoopDepth(scope.Context.LoopDepth + 1);
@@ -109,9 +123,9 @@ public sealed partial class Evaluation
                 return;
 
             // The selected value survives independently of the list's backing.
-            var backingBytes = MemoryCapacity.ArrayBackingBytes<ShellValue>(items.Capacity);
+            var capacity = items.Capacity;
             items = null;
-            workspace.Resize(workspace.Bytes - backingBytes);
+            RefundForItemBacking(workspace, capacity, positionalBytes: 0);
             workspace.TrimExcess();
         }
 
@@ -123,4 +137,22 @@ public sealed partial class Evaluation
                 .ConfigureAwait(false);
         }
     }
+
+    private void RetireStagedForItemsAfterExpansionFailure()
+    {
+        if (Memory.ActiveCommand is not { ExpandingForItemList: { Capacity: > 0 } items } command)
+            return;
+
+        // The staged sequence has no consumer. The active operand and published values keep their charges.
+        var capacity = items.Capacity;
+        items.Clear();
+        items.Capacity = 0;
+        var workspace = Memory.Workspace;
+        RefundForItemBacking(workspace, capacity, command.ExpandingForItemPositionalBytes);
+        workspace.TrimExcessAtHandoff();
+        command.ExpandingForItemPositionalBytes = 0;
+    }
+
+    private static void RefundForItemBacking(MemoryCapacity workspace, int capacity, long positionalBytes) =>
+        workspace.Resize(workspace.Bytes - MemoryCapacity.ArrayBackingBytes<ShellValue>(capacity) - positionalBytes);
 }

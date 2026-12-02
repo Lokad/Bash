@@ -5974,6 +5974,10 @@ public sealed partial class Evaluation : IFileTester
                 var arguments = scope.Variables.PositionalParameters;
                 var count = arguments.Count;
                 Memory.PrepareListCapacity(backingOwner, operands, count);
+                var frame = Memory.ActiveCommand;
+                if (!ReferenceEquals(frame?.ExpandingForItemList, operands))
+                    frame = null;
+                long positionalBytes = 0;
                 for (var index = 0; index < count; index++)
                 {
                     CheckCancellation();
@@ -5986,11 +5990,15 @@ public sealed partial class Evaluation : IFileTester
 
                     // A later operand or loop body can replace the positional frame.
                     var compact = value.TryGetCompactArrayCapacity(out var capacity);
-                    Memory.Charge(MemoryCapacity.ArrayBackingBytes<byte>(compact ? capacity : value.Bytes.Length));
+                    var valueBytes = MemoryCapacity.ArrayBackingBytes<byte>(compact ? capacity : value.Bytes.Length);
+                    Memory.Charge(valueBytes);
+                    positionalBytes += valueBytes;
                     if (!compact)
                         value = ShellValue.FromBytes(value.Bytes.ToArray());
                     operands.Add(value);
                 }
+                if (frame != null)
+                    frame.ExpandingForItemPositionalBytes += positionalBytes;
                 return true;
             }
 
@@ -6557,6 +6565,8 @@ public sealed partial class Evaluation : IFileTester
         var failure = GetUnitExpansionFailure(kind, scope);
         // Expansion publishes its failure before the reader selects the shell's exit status.
         SetScopedExpansionFailure(failure, scope);
+        if (failure.IsTerminalParameterFailure)
+            RetireStagedForItemsAfterExpansionFailure();
         _state.LastExitCode = failure.ExitCode;
         if (!scope.InTracePrefix || kind != ExpansionFailureKind.Arithmetic)
             PublishExpansionPipelineStatus(1, scope);

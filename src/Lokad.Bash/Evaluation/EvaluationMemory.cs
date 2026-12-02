@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 using System.Threading;
 using Lokad.Bash.Memory;
@@ -156,11 +157,15 @@ internal sealed class EvaluationMemory
         internal ScopedEvaluation Scope => scope;
         internal EvaluationState.GlobIgnorePrefix? PreparedGlobIgnorePrefix { get; set; }
         internal bool ExpandingGlobIgnorePrefix { get; set; }
+        internal List<ShellValue>? ExpandingForItemList { get; set; }
+        internal long ExpandingForItemPositionalBytes { get; set; }
         internal CaptureDocumentReads DocumentReads => _documentReads ??= new CaptureDocumentReads(owner.Budget);
 
         internal void PrepareRetainedStorage(long bytes)
         {
-            var required = checked(baseline + RetainedBytes(scope) + bytes);
+            var staged = ExpandingForItemList is { } items
+                ? MemoryCapacity.ArrayBackingBytes<ShellValue>(items.Capacity) + ExpandingForItemPositionalBytes : 0;
+            var required = checked(baseline + RetainedBytes(scope) + staged + bytes);
             if (required > owner._memory.Bytes)
                 owner.Charge(required - owner._memory.Bytes);
         }
