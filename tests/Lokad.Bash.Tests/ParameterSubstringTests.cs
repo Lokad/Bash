@@ -82,6 +82,20 @@ public sealed class ParameterSubstringTests
     }
 
     [Fact]
+    public async Task PlainSliceAndLengthPrecedeNestedFallbackInTheSameWord()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            value=abcdef
+            unset missing
+            printf '<%s>\n' "${value:1:3}${#value}${missing:-$(printf reached >&2; printf tail)}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<bcd6tail>\n", result.StdOut);
+        Assert.Equal("reached", result.StdErr);
+    }
+
+    [Fact]
     public async Task UnquotedStarSliceInADeclarationUsesSpacesWithEmptyIfs()
     {
         var result = await EvaluationTestHelper.RunAsync("""

@@ -21,6 +21,24 @@ internal static class BracedParameterScanner
         startIndex >= 0
         && ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), startIndex, "${", out _);
 
+    /// <summary>Recognizes a short physical expansion whose closing brace needs no nested scan.</summary>
+    internal static bool TryScanPlainExpansion(ShellSource text, int startIndex, out int endIndex, out ShellSource payload)
+    {
+        endIndex = default;
+        payload = default;
+        var spelling = text.AsSpan()[startIndex..];
+        if (!spelling.StartsWith("${"u8))
+            return false;
+        var leading = spelling.Slice(2, Math.Min(64, spelling.Length - 2));
+        var boundary = leading.IndexOfAny(PlainExpansionBoundaries);
+        if (boundary < 0 || leading[boundary] != (byte)'}')
+            return false;
+        var payloadStart = startIndex + 2;
+        endIndex = payloadStart + boundary;
+        payload = text.Slice(payloadStart, boundary);
+        return true;
+    }
+
     /// <summary>Scans a complete braced expansion and returns its inclusive closing brace.</summary>
     public static bool TryScan(
         ShellSource text,
@@ -261,20 +279,15 @@ internal static class BracedParameterScanner
         try
         {
             _ = ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), startIndex, "${", out var payloadStart);
-            if (phase == ScanPhase.Expansion && payloadStart == startIndex + 2
+            if (phase == ScanPhase.Expansion
                 && context.LegacyOrigin != LegacySubstitutionOrigin.HereDocument && context.HereDocumentReadAhead == null
-                && !context.HasCommandSubstitutionLookahead)
+                && !context.HasCommandSubstitutionLookahead
+                && TryScanPlainExpansion(text, startIndex, out var plainEnd, out var plainPayload))
             {
-                // A short payload with no quoting, selector or nested expansion ends at its first brace.
-                var leading = text.AsSpan(payloadStart, Math.Min(64, text.Length - payloadStart));
-                var boundary = leading.IndexOfAny(PlainExpansionBoundaries);
-                if (boundary >= 0 && leading[boundary] == (byte)'}')
-                {
-                    endIndex = payloadStart + boundary;
-                    if (capturePayload)
-                        payload = text.Slice(payloadStart, boundary);
-                    return BracedParameterScanStatus.Found;
-                }
+                endIndex = plainEnd;
+                if (capturePayload)
+                    payload = plainPayload;
+                return BracedParameterScanStatus.Found;
             }
             var start = ShellSourceCursor.SkipLineContinuations(text.AsSpan(), payloadStart);
             var lengthForm = start < text.Length && text[start] == (byte)'#';

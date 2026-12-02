@@ -1427,6 +1427,22 @@ internal static partial class WordExpansion
 
             if (BracedParameterScanner.HasPrefix(content, index))
             {
+                if (parameterScan == null && reader == SegmentReader.Word
+                    && quoteContext != ExpansionQuoteContext.HereDocument
+                    && scope.ExpansionOrigin != LegacySubstitutionOrigin.HereDocument
+                    && BracedParameterScanner.TryScanPlainExpansion(content, index, out var plainEnd, out var plainPayload))
+                {
+                    var extendedQuotesDisabled = syntax?.ExtendedQuotesDisabled
+                        ?? ExpansionDisablesExtendedQuotes(scope, extendedQuotesDisabledAtRead: false);
+                    await ExpandBracedParameterAsync(plainPayload, scanContext: null, extendedQuotesDisabled,
+                            scope with { PreserveCommandSubstitutionSpelling = false }, output, allowWordSplitting,
+                            globQuoted, quoteContext, inheritAssignmentTildes, content, originalWord, ParameterClosure.Closed,
+                            deferredDocumentEcho: default, selectorDelimiters: null)
+                        .ConfigureAwait(false);
+                    index = plainEnd;
+                    continue;
+                }
+
                 if (parameterScan == null)
                 {
                     parameterScan = quoteContext == ExpansionQuoteContext.HereDocument
@@ -1557,6 +1573,7 @@ internal static partial class WordExpansion
                 await ExpandBracedParameterAsync(
                         payload,
                         parameterScan,
+                        parameterScan.ExtendedQuotesDisabled,
                         scope with { PreserveCommandSubstitutionSpelling = false },
                         output,
                         allowWordSplitting,

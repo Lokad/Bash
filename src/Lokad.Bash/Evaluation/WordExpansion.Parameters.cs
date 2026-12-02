@@ -95,7 +95,8 @@ internal static partial class WordExpansion
 
     private static async Task ExpandBracedParameterAsync(
         ShellSource content,
-        ShellScanContext scanContext,
+        ShellScanContext? scanContext,
+        bool extendedQuotesDisabledAtRead,
         ScopedEvaluation scope,
         ExpandedWordBuilder output,
         bool allowWordSplitting,
@@ -152,7 +153,7 @@ internal static partial class WordExpansion
         if (selectorDelimiters != null && parsed.Modifier == ParameterModifier.None)
             await EchoSelectorDelimitersAsync(2).ConfigureAwait(false);
         if (!deferredDocumentEcho.IsEmpty && scope.Effects.CanEchoCaptureSource)
-            await EchoScannedCaptureDocumentsAsync(deferredDocumentEcho, scanContext, scope).ConfigureAwait(false);
+            await EchoScannedCaptureDocumentsAsync(deferredDocumentEcho, GetScanContext(), scope).ConfigureAwait(false);
         // A reached value operator extracts and validates the selected array element again.
         if (selectorDelimiters != null && parsed.Modifier == ParameterModifier.None && parameter.IsSet
             && (removesPattern || projectsWithPattern
@@ -214,7 +215,7 @@ internal static partial class WordExpansion
                 var nameLength = parsed.Name.Length + (parsed.Modifier == ParameterModifier.Indirect ? 1 : 0);
                 MarkAggregateStarSplit();
                 await ExpandSubstringAsync(parsed.Word, content[..nameLength].ToValue(), parameter, scope, output,
-                        allowWordSplitting, globQuoted, quoteContext, arithmeticPurpose, starSplit, scanContext.ExtendedQuotesDisabled,
+                        allowWordSplitting, globQuoted, quoteContext, arithmeticPurpose, starSplit, extendedQuotesDisabledAtRead,
                         parsed.Modifier == ParameterModifier.Indirect)
                     .ConfigureAwait(false);
                 return;
@@ -280,7 +281,7 @@ internal static partial class WordExpansion
                         _ => ExpansionPurpose.Assignment,
                     };
                     var operand = await ExpandOperatorWordAsync(
-                            parsed.Word, scanContext, scope, quoteContext, assignmentPurpose,
+                            parsed.Word, GetScanContext(), scope, quoteContext, assignmentPurpose,
                             ImplicitEmptyPolicy.Preserve, TildeExpansion.AssignDefault,
                             quoteContext == ExpansionQuoteContext.HereDocument ? output : null)
                         .ConfigureAwait(false);
@@ -424,7 +425,7 @@ internal static partial class WordExpansion
                 }
 
                 var operand = await ExpandOperatorWordAsync(
-                        parsed.Word, scanContext, scope, ExpansionQuoteContext.Unquoted, ExpansionPurpose.Scalar,
+                        parsed.Word, GetScanContext(), scope, ExpansionQuoteContext.Unquoted, ExpansionPurpose.Scalar,
                         ImplicitEmptyPolicy.Preserve, TildeExpansion.Leading, enclosingWord: null)
                     .ConfigureAwait(false);
                 if (!scope.CanExpand)
@@ -508,7 +509,7 @@ internal static partial class WordExpansion
                 ExpandedWordBuilder.HereDocumentOperand? boundary =
                     scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument && !output.IsParameterOperand
                     ? output.BeginHereDocumentOperand() : null;
-                await ExpandHereDocumentOperandAsync(parsed.Word, scanContext, scope, output)
+                await ExpandHereDocumentOperandAsync(parsed.Word, GetScanContext(), scope, output)
                     .ConfigureAwait(false);
                 if (boundary is { } selected && scope.CanExpand)
                     output.EndHereDocumentOperand(selected);
@@ -532,12 +533,21 @@ internal static partial class WordExpansion
                 _ => ImplicitEmptyPolicy.Remove,
             };
             var operand = await ExpandOperatorWordAsync(
-                    parsed.Word, scanContext, scope, quoteContext, purpose,
+                    parsed.Word, GetScanContext(), scope, quoteContext, purpose,
                     emptyPolicy, assignmentTildes ? TildeExpansion.Assignment : TildeExpansion.Leading,
                     enclosingWord: output)
                 .ConfigureAwait(false);
             if (scope.CanExpand)
                 output.AppendSelectedOperand(operand, allowWordSplitting, globQuoted, quoteContext);
+        }
+
+        ShellScanContext GetScanContext()
+        {
+            if (scanContext != null)
+                return scanContext;
+            scanContext = CreateExpansionScanContext(scope);
+            scanContext.ExtendedQuotesDisabled = extendedQuotesDisabledAtRead;
+            return scanContext;
         }
 
         BracedParameterExpression ParseBracedParameterExpression(ShellSource content)
@@ -662,7 +672,7 @@ internal static partial class WordExpansion
                     var source = segment[span];
                     for (var next = 0; next < source.Length;)
                     {
-                        var position = FunctionDefinitionFormatter.FindNextCapture(source, scanContext, next, readAheadOnly: false,
+                        var position = FunctionDefinitionFormatter.FindNextCapture(source, GetScanContext(), next, readAheadOnly: false,
                             scope.Effects.CancellationToken, out var capture);
                         if (position < 0)
                             break;
@@ -1349,12 +1359,12 @@ internal static partial class WordExpansion
             }
 
             var budget = scope.Effects.Memory.Budget;
-            using var rendered = renderCaptures && scanContext.HasCommandSubstitutionLookahead
+            using var rendered = renderCaptures && scanContext?.HasCommandSubstitutionLookahead == true
                 ? new ByteMemoryBuilder(0, budget) : null;
             var spelling = content.ToValue();
             if (rendered != null)
             {
-                if (!FunctionDefinitionFormatter.TryAppendSourceWithCaptures(content, scanContext, rendered,
+                if (!FunctionDefinitionFormatter.TryAppendSourceWithCaptures(content, GetScanContext(), rendered,
                         budget, scope.Effects.CancellationToken))
                     throw new ByteMemoryBuilder.LimitExceededException();
                 spelling = ShellValue.FromBytes(rendered.ToMemory());
@@ -1824,7 +1834,7 @@ internal static partial class WordExpansion
 
             Task<ExpandedWordBuilder?> ExpandOperandWordAsync(
                 ShellSource source, ExpansionPurpose purpose, ImplicitEmptyPolicy emptyPolicy) =>
-                ExpandOperatorWordAsync(source, scanContext, scope, ExpansionQuoteContext.Unquoted,
+                ExpandOperatorWordAsync(source, GetScanContext(), scope, ExpansionQuoteContext.Unquoted,
                     purpose, emptyPolicy, TildeExpansion.Leading, enclosingWord: null);
 
             ParameterOperand JoinOperandFields(IReadOnlyList<ExpandedWord> fields)
@@ -1847,7 +1857,7 @@ internal static partial class WordExpansion
             using var spelling = new ByteMemoryBuilder(0, budget);
             var cancellationToken = scope.Effects.CancellationToken;
             var written = wholeWord == null
-                ? FunctionDefinitionFormatter.TryAppendSourceWithCaptures(segment, scanContext, spelling, budget, cancellationToken)
+                ? FunctionDefinitionFormatter.TryAppendSourceWithCaptures(segment, GetScanContext(), spelling, budget, cancellationToken)
                 : FunctionDefinitionFormatter.TryAppendWordSource(wholeWord, spelling, budget, cancellationToken, scanContext);
             if (!written)
                 throw new ByteMemoryBuilder.LimitExceededException();
