@@ -1190,13 +1190,13 @@ internal static partial class WordExpansion
                 ? captured : (SourceWordPart.ArithmeticExpansion?)null;
             var arithmeticEnd = prepared?.End ?? -1;
             var expression = ShellSource.Empty;
-            var arithmeticStatus = ShellScanStatus.Complete;
+            var arithmeticStatus = prepared.HasValue ? ShellScanStatus.Complete : ShellScanStatus.NotFound;
             ParserFailure? arithmeticError = null;
             var invalidQuotedBracket = prepared is { Operand: null, Bracketed: true };
             var missingReachedParenthesis = prepared is { Operand: null, Bracketed: false, Subshell: null };
             var reachedSubshell = prepared?.Subshell;
             var bracketed = prepared?.Bracketed ?? false;
-            if (!prepared.HasValue)
+            if (!prepared.HasValue && ArithmeticExpansionScanner.HasPrefix(content, index))
             {
                 var context = quoteContext == ExpansionQuoteContext.HereDocument
                     ? CreateHereDocumentScanContext()
@@ -1293,7 +1293,7 @@ internal static partial class WordExpansion
             CommandSubstitutionSyntax? script = null;
             ParserFailure? commandError = null;
             var endIndex = index;
-            var commandStatus = arithmeticStatus == ShellScanStatus.NotFound
+            var commandStatus = arithmeticStatus == ShellScanStatus.NotFound && CommandSubstitutionScanner.HasPrefix(content, index)
                 ? ScanCommandSubstitution(content, index, scope, reader == SegmentReader.TracePrefix,
                     out script, out endIndex, out commandError)
                 : ShellScanStatus.NotFound;
