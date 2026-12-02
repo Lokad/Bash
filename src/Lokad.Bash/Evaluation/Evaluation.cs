@@ -1726,7 +1726,8 @@ public sealed partial class Evaluation : IFileTester
                     if (reportsLevel)
                         await ReportReplacementShellLevelAsync(adjustment.Diagnostic, stderr, scope.Context).ConfigureAwait(false);
                     if (redirectionTarget is { } target)
-                        await ApplyRedirectionLevelAsync(target, adjustment.Value, adjustment.Diagnostic.ReadonlyName.IsEmpty)
+                        await ApplyRedirectionLevelAsync(redirectionExpansionScope, target,
+                                adjustment.Value, adjustment.Diagnostic.ReadonlyName.IsEmpty)
                             .ConfigureAwait(false);
                 }
                 else if (reportsLevel)
@@ -1821,19 +1822,19 @@ public sealed partial class Evaluation : IFileTester
         static bool UsesScopedTemporaryBindings(BuiltinKind kind) => kind is BuiltinKind.Eval or BuiltinKind.Source
             or BuiltinKind.Unset or BuiltinKind.Read or BuiltinKind.Mapfile;
 
-        async ValueTask ApplyRedirectionLevelAsync(VariableReference target, ShellValue value, bool writable)
+        async ValueTask ApplyRedirectionLevelAsync(ScopedEvaluation expansionScope, VariableReference target, ShellValue value, bool writable)
         {
-            var variables = redirectionExpansionScope.Variables;
+            var variables = expansionScope.Variables;
             if (writable)
             {
                 if (target.Kind == VariableReferenceKind.Name)
                     variables.SetResolvedValuePreservingArray(target.Name, value, Memory);
                 else
                 {
-                    var element = await WordExpansion.ResolveBuiltinReferenceAsync(target, redirectionExpansionScope, variables, variables)
+                    var element = await WordExpansion.ResolveBuiltinReferenceAsync(target, expansionScope, variables, variables)
                         .ConfigureAwait(false);
                     if (element == null || await element.AssignValueAsync(
-                            redirectionExpansionScope, target.Name, value, AssignmentOperator.Replace).ConfigureAwait(false) == null)
+                            expansionScope, target.Name, value, AssignmentOperator.Replace).ConfigureAwait(false) == null)
                         return;
                 }
             }
