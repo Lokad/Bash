@@ -94,6 +94,48 @@ public sealed class DirectoryBookkeepingTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Fact]
+    public async Task PreviousDirectoryLookupFailureRetiresTheUnusedAnnouncement()
+    {
+        var path = string.Concat(Enumerable.Repeat("/" + new string('p', 31), 64));
+        var state = new Eval(Parser.Parse("PWD=/\ncd -\nstatus=$?\n"));
+        var saved = ShellValue.FromText(path);
+        state.SetVariable("OLDPWD", saved);
+        var governor = new MemoryGovernor(512 * 1024);
+        using var owner = governor.CreateScope();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        state.Memory.Budget = owner;
+
+        var lookup = Assert.IsType<PathInfosOperation>(await state.GetNextStep(deadline.Token));
+        Assert.Equal(path, Assert.Single(lookup.Paths).Path);
+        var whileLooking = governor.ReservedBytes - state.Memory.Workspace.Bytes;
+        lookup.SetResult([FilePathResolutionResult.Success(FilePathInfo.FromKind(FilePathKind.Missing))]);
+
+        var report = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
+        Assert.Equal(FileDescriptor.StdErr, report.FileDescriptor);
+        Assert.Equal("line 2: cd: " + path + ": No such file or directory\n",
+            System.Text.Encoding.UTF8.GetString(report.Content.Span));
+        Assert.Equal("/", state.CurrentDirectory.Path);
+        Assert.Equal(ShellValue.FromText("/"), state.Variables["PWD"]);
+        Assert.True(state.Variables["OLDPWD"].Bytes.Equals(saved.Bytes));
+        Assert.False(state.Variables.ContainsKey("status"));
+        var diagnosticBytes = report.Content.Length;
+        var whileReporting = governor.ReservedBytes - state.Memory.Workspace.Bytes;
+        report.SetResult(DescriptorWriteResult.Open);
+
+        Assert.Null(await state.GetNextStep(deadline.Token));
+        Assert.Equal(ShellValue.FromText("1"), state.Variables["status"]);
+        Assert.Equal(0, state.LastExitCode);
+        Assert.Equal("/", state.CurrentDirectory.Path);
+        Assert.Equal(ShellValue.FromText("/"), state.Variables["PWD"]);
+        Assert.True(state.Variables["OLDPWD"].Bytes.Equals(saved.Bytes));
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+        Assert.Equal(saved.Bytes.Length + 1, whileLooking);
+        Assert.Equal(diagnosticBytes, whileReporting);
+    }
+
+
     public static IEnumerable<object[]> DirectoryPrefixWrites()
     {
         foreach (var prepared in new[] { false, true })
