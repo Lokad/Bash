@@ -981,6 +981,32 @@ public sealed class PatternTraversalTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void SuffixBracketNearTheStartOfAWidePatternKeepsBothMatchBounds(bool byteCharacters)
+    {
+        var governor = new MemoryGovernor(128 * 1024);
+        var memory = new EvaluationMemory(governor);
+        var suffix = new string('t', 4096) + "é";
+        var value = ShellValue.FromText("*[[:digit:]]" + suffix);
+        var pattern = ShellPattern.FromUnescaped(value, GlobMask.AllActive, memory, CancellationToken.None);
+        var matching = Encoding.UTF8.GetBytes("prefix5" + suffix);
+        var nonmatching = Encoding.UTF8.GetBytes("prefixx" + suffix);
+
+        Assert.True(pattern.TryMatchSuffix(matching, shortest: true, byteCharacters, CancellationToken.None, out var start));
+        Assert.Equal("prefix".Length, start);
+        var retained = governor.ReservedBytes;
+        Assert.True(pattern.TryMatchSuffix(matching, shortest: false, byteCharacters, CancellationToken.None, out start));
+        Assert.Equal(0, start);
+        Assert.False(pattern.TryMatchSuffix(nonmatching, shortest: true, byteCharacters, CancellationToken.None, out start));
+        Assert.Equal(-1, start);
+        Assert.Equal(retained, governor.ReservedBytes);
+
+        memory.Finish(retainVariables: false);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void RefusalOrCancellationBeforeAtomAllocationRefundsTheOwner(bool cancel)
     {
         using var cancellation = new CancellationTokenSource();

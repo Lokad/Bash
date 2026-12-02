@@ -165,7 +165,7 @@ public static class TextGlobMatcher
             if (mask[position] == GlobMask.Active && input[position] == '[')
             {
                 var members = new BracketMembership(-1, default, ignoreAsciiCase: false);
-                _ = TryReadBracket(input, in mask, ref end, ref members, ref scan, cancellationToken);
+                _ = TryReadBracket(input, in mask, ref end, ref members, ref scan, cancellationToken, closingBracketKnown: false);
             }
             return end == position ? position + input.Width(position) : end;
         }
@@ -188,7 +188,7 @@ public static class TextGlobMatcher
             }
 
             var members = new BracketMembership(-1, default, ignoreAsciiCase: false);
-            if (!TryReadBracket(input, in mask, ref position, ref members, ref scan, cancellationToken))
+            if (!TryReadBracket(input, in mask, ref position, ref members, ref scan, cancellationToken, closingBracketKnown: false))
                 return true;
         }
         return false;
@@ -441,9 +441,10 @@ public static class TextGlobMatcher
 
     // A valid but nonmatching class must not fall back to matching its opening bracket literally.
     private static bool TryReadBracket(GlobInput pattern, in GlobMaskSpan mask, ref int position,
-        scoped ref BracketMembership members, ref BracketScan scan, CancellationToken cancellationToken)
+        scoped ref BracketMembership members, ref BracketScan scan, CancellationToken cancellationToken,
+        bool closingBracketKnown)
     {
-        if (!scan.HasFollowingClose(pattern, in mask, position, cancellationToken))
+        if (!closingBracketKnown && !scan.HasFollowingClose(pattern, in mask, position, cancellationToken))
             return false;
         var start = position;
         position++;
@@ -793,7 +794,9 @@ public static class TextGlobMatcher
             }
             var end = original;
             var members = new BracketMembership(value, default, IgnoreAsciiCase) { Pathname = Pathname };
-            if (!TryReadBracket(_source, in _mask, ref end, ref members, ref Brackets.Scan, cancellationToken))
+            // The reverse atom table already establishes that this bracket closes.
+            if (!TryReadBracket(_source, in _mask, ref end, ref members, ref Brackets.Scan, cancellationToken,
+                    closingBracketKnown: Reverse))
                 return false;
 
             var endPosition = Reverse ? position + 1 : end + (Search ? 1 : 0);
@@ -822,7 +825,8 @@ public static class TextGlobMatcher
                 cancellationToken.ThrowIfCancellationRequested();
                 var ranges = new ulong[rangeCount];
                 var members = new BracketMembership(-1, ranges, IgnoreAsciiCase) { Pathname = Pathname };
-                _ = TryReadBracket(_source, in _mask, ref original, ref members, ref Brackets.Scan, cancellationToken);
+                _ = TryReadBracket(_source, in _mask, ref original, ref members, ref Brackets.Scan, cancellationToken,
+                    closingBracketKnown: true);
                 ranges.AsSpan().Sort();
                 var used = 0;
                 // Disjoint intervals allow membership queries even when source ranges overlap.
