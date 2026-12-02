@@ -548,6 +548,91 @@ public sealed class QueryWriteFailureTests
     }
 
     [Theory]
+    [InlineData("written")]
+    [InlineData("reported")]
+    [InlineData("refused")]
+    [InlineData("cancelled")]
+    public async Task TypeRetiresItsQueryBeforeReportingAWriteFailure(string settlement)
+    {
+        var narrow = await ObserveAsync(16);
+        var wide = await ObserveAsync(8192);
+
+        Assert.True(wide.OutputBytes > narrow.OutputBytes);
+        Assert.True(narrow.ReportBytes == wide.ReportBytes && narrow.FinalBorrowBytes == 0 && wide.FinalBorrowBytes == 0,
+            $"The final report held {narrow.ReportBytes} bytes after the short query and {wide.ReportBytes} after the long query. "
+            + $"Function-borrow reservations were {narrow.FinalBorrowBytes} and {wide.FinalBorrowBytes} bytes.");
+
+        async Task<(long OutputBytes, long FinalBorrowBytes, long? ReportBytes)> ObserveAsync(int width)
+        {
+            var state = new Eval(Parser.Parse("f(){ :; }; type f missing probe; status=$?"));
+            var governor = new MemoryGovernor(512 * 1024);
+            using var owner = governor.CreateScope();
+            using var cancellation = new CancellationTokenSource();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var budget = new QueryBudget(owner, Eval.EstimateCommandQueryResolutionBytes(3));
+            state.Memory.Budget = budget;
+            var completion = state.EnsureRunning(cancellation.Token);
+
+            var lookup = Assert.IsType<ResolveCommandsOperation>(await state.GetNextStep(deadline.Token));
+            Assert.Equal(new[] { "missing", "probe" }, lookup.CommandNames);
+            var path = "/sample/" + new string('x', width);
+            lookup.SetResult([new CommandLookupResult.Missing(), new CommandLookupResult.Found(path)]);
+            var reservation = Assert.IsAssignableFrom<IMemoryReservation>(budget.Resolution);
+
+            var function = await NextWriteAsync(FileDescriptor.StdOut, "f is a function\nf () \n{ \n    :\n}\n");
+            Assert.True(reservation.Bytes > 0);
+            function.SetResult(DescriptorWriteResult.Open);
+
+            var missing = await NextWriteAsync(FileDescriptor.StdErr, "line 1: type: missing: not found\n");
+            missing.SetResult(DescriptorWriteResult.Open);
+
+            var output = await NextWriteAsync(FileDescriptor.StdOut, $"probe is {path}\n");
+            var outputBytes = governor.ReservedBytes;
+            Assert.True(reservation.Bytes > 0);
+            output.SetResult(settlement == "written" ? DescriptorWriteResult.Open : DescriptorWriteResult.WriteFailure);
+            long? reportBytes = null;
+            var finalBorrowBytes = 0L;
+            if (settlement != "written")
+            {
+                var report = await NextWriteAsync(FileDescriptor.StdErr, "line 1: type: write error: Bad file descriptor\n");
+                reportBytes = governor.ReservedBytes;
+                finalBorrowBytes = reservation.Bytes;
+                if (settlement == "cancelled")
+                {
+                    cancellation.Cancel();
+                    var endedEarly = await Task.WhenAny(completion, Task.Delay(50)) == completion;
+                    var pending = governor.ReservedBytes;
+                    report.SetResult(DescriptorWriteResult.Open);
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion);
+                    Assert.False(endedEarly);
+                    Assert.Equal(reportBytes.Value, pending);
+                    Assert.False(state.Variables.ContainsKey("status"));
+                }
+                else
+                    report.SetResult(settlement == "refused" ? DescriptorWriteResult.WriteFailure : DescriptorWriteResult.Open);
+            }
+            if (settlement != "cancelled")
+            {
+                Assert.Null(await state.GetNextStep(deadline.Token));
+                await completion;
+                Assert.Equal(ShellValue.FromInteger(1), state.Variables["status"]);
+            }
+            Assert.Equal(0, reservation.Bytes);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return (outputBytes, finalBorrowBytes, reportBytes);
+
+            async Task<WriteOperation> NextWriteAsync(FileDescriptor descriptor, string expected)
+            {
+                var write = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
+                Assert.Equal(descriptor, write.FileDescriptor);
+                Assert.Equal(expected, Encoding.UTF8.GetString(write.Content.Span));
+                return write;
+            }
+        }
+    }
+
+    [Theory]
     [InlineData("type", 1)]
     [InlineData("type", 2)]
     [InlineData("type -a", 1)]

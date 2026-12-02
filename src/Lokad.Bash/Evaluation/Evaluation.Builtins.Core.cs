@@ -441,8 +441,17 @@ public sealed partial class Evaluation
                     startOffset = endOffset;
                 }
                 if (builtin == BuiltinKind.Type && !errorClosed && appendResult.IsError)
+                {
+                    // The ordered query writes settled. The terminal report needs only the error and source prefix.
+                    content = default;
+                    output.Dispose();
+                    earlierRunEnds = null;
+                    runMemory?.Dispose();
+                    ReleaseFunctionOwners();
+                    resolutionMemory.Dispose();
                     await ReportBuiltinWriteFailureAsync(builtinName, appendResult, sourcePrefix ?? GetBuiltinDiagnosticPrefix(context))
                         .ConfigureAwait(false);
+                }
                 // Unlike type, command -v/-V report resolution success even when stdout cannot be written.
                 return builtin == BuiltinKind.Command || !appendResult.IsError ? queryExitCode : 1;
             }
@@ -559,11 +568,15 @@ public sealed partial class Evaluation
                 return lastFunction = new CommandQueryResolution.Function(binding);
             }
         }
-        finally
+        finally { ReleaseFunctionOwners(); }
+
+        void ReleaseFunctionOwners()
         {
-            if (functionOwners != null)
-                foreach (var owner in functionOwners)
-                    owner.Release();
+            if (functionOwners is not { } owners)
+                return;
+            functionOwners = null;
+            foreach (var owner in owners)
+                owner.Release();
         }
     }
 

@@ -186,6 +186,8 @@ only after the registry accepts them.
 Command queries build their output before writing. Output on one channel
 keeps its end offset inline. Channel changes admit an ordered list of the
 earlier offsets through the last write.
+Once the ordered writes settle, `type` releases their backing, offsets and
+function borrows before issuing a separate report for a failed stdout write.
 `read` field splitting with up to five ASCII IFS bytes searches borrowed record
 spans directly. It skips protected bytes when interpreting escapes and skips
 building an IFS membership index.
