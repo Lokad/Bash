@@ -6463,6 +6463,7 @@ public sealed partial class Evaluation : IFileTester
             var status = _state.LastExitCode is { } previous && previous != 0 ? previous : 1;
             SetFatalExpansionError(new ExpansionFailure(ExpansionFailureKind.ArrayRead, status)
                 { UseInheritedPipelineExitAction = !scope.AfterPipelineExitReset && UsesInheritedPipelineExitAction(scope) });
+            RetireStagedForItemsAfterExpansionFailure(scope);
         }
         else if (length)
             return ReportParameterExpansionFailureAsync(subject, message, scope, ExpansionFailureKind.Arithmetic);
@@ -6565,8 +6566,6 @@ public sealed partial class Evaluation : IFileTester
         var failure = GetUnitExpansionFailure(kind, scope);
         // Expansion publishes its failure before the reader selects the shell's exit status.
         SetScopedExpansionFailure(failure, scope);
-        if (failure.IsTerminalParameterFailure || failure.Kind == ExpansionFailureKind.PathnameNoMatch)
-            RetireStagedForItemsAfterExpansionFailure();
         _state.LastExitCode = failure.ExitCode;
         if (!scope.InTracePrefix || kind != ExpansionFailureKind.Arithmetic)
             PublishExpansionPipelineStatus(1, scope);
@@ -6598,6 +6597,7 @@ public sealed partial class Evaluation : IFileTester
                 UnwindsLoadedReader = scope.InNestedCommandUnits && (!_state.ErrexitEnabled || failure.ExitsCommandString)
             };
         SetFatalExpansionError(failure);
+        RetireStagedForItemsAfterExpansionFailure(scope);
     }
 
     private Task WriteExpansionFailureDiagnosticAsync(ReadOnlySpan<ShellValue> subject, ReadOnlySpan<ShellValue> message,
@@ -6663,6 +6663,7 @@ public sealed partial class Evaluation : IFileTester
         }
         SetFatalExpansionError(new ExpansionFailure(ExpansionFailureKind.ParameterDefaultAssignment, exitCode)
             { CanResumeUntestedUnit = canResume });
+        RetireStagedForItemsAfterExpansionFailure(scope);
         // Publish in the reached bindings before a function can restore its locals.
         // An in-process loaded reader publishes its own status after unwinding.
         if (canResume && (!loadedUnits || _state.ForkKind != null))

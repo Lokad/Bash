@@ -138,9 +138,10 @@ public sealed partial class Evaluation
         }
     }
 
-    private void RetireStagedForItemsAfterExpansionFailure()
+    private void RetireStagedForItemsAfterExpansionFailure(ScopedEvaluation scope)
     {
-        if (Memory.ActiveCommand is not { ExpandingForItemList: { Capacity: > 0 } items } command)
+        // Prompt expansion can restore its temporary failure and resume the enclosing operand.
+        if (scope.InTracePrefix || Memory.ActiveCommand is not { ExpandingForItemList: { Capacity: > 0 } items } command)
             return;
 
         // The staged sequence has no consumer. The active operand and published values keep their charges.

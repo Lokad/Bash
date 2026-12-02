@@ -70,6 +70,62 @@ public sealed class ForItemExpansionLifetimeTests
         Assert.Contains("printf '<%s>' after", result.StdErr);
     }
 
+    [Theory]
+    [InlineData("", "\"$((counter=7,1/0))\"", "counter=7,1/0: division by 0 (error token is \"0\")", "7", 1)]
+    [InlineData("sample=abc\n", "\"${sample:counter=7,1/0}\"", "sample: counter=7,1/0: division by 0 (error token is \"0\")", "7", 1)]
+    [InlineData("readonly locked\n", "\"${locked:=value}\"", "locked: readonly variable", "0", 2)]
+    [InlineData("values=(one)\nset -e\n", "\"${values[-2]}\"", "values: bad array subscript", "0", 1)]
+    public async Task PublishedSelectionFailureRetiresStagedItemsBeforeTheDiagnostic(
+        string setup, string failingItem, string diagnostic, string counter, int exitCode)
+    {
+        var before = await ObserveAsync(failingItem + " \"$@\"");
+        var after = await ObserveAsync("\"$@\" " + failingItem);
+        Assert.Equal(before.Logical, after.Logical);
+        Assert.InRange(after.Reserved - before.Reserved, -512, 512);
+
+        async Task<(long Logical, long Reserved)> ObserveAsync(string items)
+        {
+            var state = new Eval(Parser.Parse("earlier=kept\ncounter=0\n" + setup
+                + "for item in " + items + "; do body=run; done\n"));
+            var value = ShellValue.FromText(new string('p', 64));
+            state.ReplacePositionalParameters(Enumerable.Repeat(value, 128).ToArray());
+            var governor = new MemoryGovernor(512 * 1024);
+            using var owner = governor.CreateScope();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            state.Memory.Budget = owner;
+
+            var report = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
+            Assert.Equal(FileDescriptor.StdErr, report.FileDescriptor);
+            var line = 3 + setup.Count(character => character == '\n');
+            Assert.Equal($"line {line}: {diagnostic}\n", ShellValue.FromBytes(report.Content).ToUtf8String());
+            Assert.Equal(ShellValue.FromText("kept"), state.Variables["earlier"]);
+            Assert.Equal(ShellValue.FromText(counter), state.Variables["counter"]);
+            Assert.False(state.Variables.ContainsKey("item"));
+            Assert.False(state.Variables.ContainsKey("body"));
+            var pending = (state.Memory.Workspace.Bytes, governor.ReservedBytes);
+            report.SetResult(DescriptorWriteResult.Open);
+            Assert.Null(await state.GetNextStep(deadline.Token));
+            Assert.Equal(exitCode, state.LastExitCode);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return pending;
+        }
+    }
+
+    [Theory]
+    [InlineData("prompt='${missing_value:?prompt}'", "\"${prompt@P}\"", "${missing_value:?prompt}", "missing_value: prompt")]
+    [InlineData("values=(one)", "\"${values[-2]}\"", "", "values: bad array subscript")]
+    public async Task ARecoveredDiagnosticPreservesPreviouslyStagedItems(
+        string setup, string middle, string value, string diagnostic)
+    {
+        var result = await EvaluationTestHelper.RunAsync(setup + "\n"
+            + "for item in before " + middle + " after; do printf '<%s>' \"$item\"; done\n");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal($"<before><{value}><after>", result.StdOut);
+        Assert.Equal($"line 2: {diagnostic}\n", result.StdErr);
+    }
+
     [Fact]
     public async Task FailglobKeepsStagedItemsForTheLookupAndRetiresThemBeforeStderr()
     {
