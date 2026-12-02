@@ -343,4 +343,45 @@ public sealed class EvaluationHelpTestsEndToEnd
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HelpRetiresTheTopicOutputBeforeItsWriteError(bool refuseDiagnostic)
+    {
+        const int ShortCount = 8;
+        const int LongCount = 512;
+        const string Record = "true - Return success.\n";
+        var shortRefund = await ObserveAsync(ShortCount);
+        var longRefund = await ObserveAsync(LongCount);
+        Assert.True(longRefund - shortRefund >= (LongCount - ShortCount) * Record.Length,
+            $"The short help output returned {shortRefund} bytes and the long output returned {longRefund} bytes before stderr.");
+
+        async Task<long> ObserveAsync(int count)
+        {
+            var source = "help -d" + string.Concat(Enumerable.Repeat(" true", count));
+            var evaluation = new Eval(Parser.Parse(source));
+            var governor = new MemoryGovernor(128 * 1024);
+            using var owner = governor.CreateScope();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            evaluation.Memory.Budget = owner;
+
+            var output = Assert.IsType<WriteOperation>(await evaluation.GetNextStep(deadline.Token));
+            Assert.Equal(FileDescriptor.StdOut, output.FileDescriptor);
+            Assert.Equal(string.Concat(Enumerable.Repeat(Record, count)), System.Text.Encoding.UTF8.GetString(output.Content.Span));
+            var whileWriting = governor.ReservedBytes;
+            output.SetResult(DescriptorWriteResult.WriteFailure);
+
+            var report = Assert.IsType<WriteOperation>(await evaluation.GetNextStep(deadline.Token));
+            Assert.Equal(FileDescriptor.StdErr, report.FileDescriptor);
+            Assert.True(report.Content.Span.SequenceEqual("line 1: help: write error: Bad file descriptor\n"u8));
+            var whileReporting = governor.ReservedBytes;
+            report.SetResult(refuseDiagnostic ? DescriptorWriteResult.WriteFailure : DescriptorWriteResult.Open);
+            Assert.Null(await evaluation.GetNextStep(deadline.Token));
+            Assert.Equal(1, evaluation.LastExitCode);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return whileWriting - whileReporting;
+        }
+    }
 }

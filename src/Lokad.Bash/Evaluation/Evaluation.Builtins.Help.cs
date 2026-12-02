@@ -140,7 +140,9 @@ public sealed partial class Evaluation
         }
         else
         {
-            var result = await WriteBuiltinOutputAsync(command, output.ToMemory(), sourcePrefix).ConfigureAwait(false);
+            var result = await ExecuteWriteAsync(GetStdOutDescriptor(), output.ToMemory()).ConfigureAwait(false);
+            output.Dispose();
+            await ReportBuiltinWriteFailureAsync(command, result, sourcePrefix).ConfigureAwait(false);
             status = result.IsError ? 1 : 0;
         }
         return await FinalizeResultAsync(EvaluationResult.FromExitCode(status), negated).ConfigureAwait(false);

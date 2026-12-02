@@ -209,6 +209,8 @@ Function listing records admit the complete name and attribute line in one
 buffer growth. Each row's output charge stays live through write settlement.
 An operand-free declaration listing retires its last row and sorted name
 snapshot before reporting a terminal stdout write failure.
+Matched `help` topics release their rendered output after stdout settles,
+before a separate write-error diagnostic.
 
 Do not recover by retrying, waiting, spilling, switching to streaming, evicting caches
 or dropping optional storage. Failed allocation releases unused admission. Refusal
