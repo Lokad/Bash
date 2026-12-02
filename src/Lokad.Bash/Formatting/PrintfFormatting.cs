@@ -19,6 +19,25 @@ public static partial class PrintfFormatting
     private static readonly Encoding Utf8 = new UTF8Encoding(
         encoderShouldEmitUTF8Identifier: false,
         throwOnInvalidBytes: false);
+    private const int MaximumOutputBytes = ByteMemoryBuilder.MaxMemoryBuilderBytes - 1;
+
+    /// <summary>Recognizes an unmodified string conversion whose result can borrow the input through a write.</summary>
+    internal static bool TryBorrowStringOutput(ShellValue format, IReadOnlyList<ShellValue> arguments,
+        int firstArgument, out ReadOnlyMemory<byte> output)
+    {
+        output = default;
+        var remaining = arguments.Count - firstArgument;
+        if (remaining > 1 || !format.Bytes.Span.SequenceEqual("%s"u8))
+            return false;
+        if (remaining == 0)
+            return true;
+
+        var bytes = arguments[firstArgument].Bytes;
+        if (bytes.Length > MaximumOutputBytes)
+            return false;
+        output = bytes;
+        return true;
+    }
 
     /// <summary>
     /// Formats arguments without applying the variable assignments produced by <c>%n</c>.
@@ -248,8 +267,6 @@ public static partial class PrintfFormatting
         CancellationToken cancellationToken)
     {
         private readonly ReadOnlyMemory<byte> _format = formatValue.Bytes;
-
-        private const int MaximumOutputBytes = ByteMemoryBuilder.MaxMemoryBuilderBytes - 1;
 
         private readonly OutputBuffer _output = new(
             0, MaximumOutputBytes, MaximumOutputBytes,

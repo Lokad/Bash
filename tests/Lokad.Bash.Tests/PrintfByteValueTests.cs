@@ -9,6 +9,25 @@ namespace Lokad.Bash.Tests;
 
 public sealed class PrintfByteValueTests
 {
+    [Fact]
+    public async Task SingleStringConversionBorrowsThePreparedArgumentThroughWrite()
+    {
+        var script = Parser.Parse("printf '%s' $'\\377\\r'\n");
+        var command = Assert.IsType<SimpleCommand>(Assert.Single(script.Commands));
+        var fields = command.Words[2].LiteralFields;
+        Assert.NotNull(fields);
+        var argument = Assert.Single(Assert.Single(fields).Segments).Content.Bytes;
+        var evaluation = new Evaluation.Evaluation(script);
+
+        var write = Assert.IsType<WriteOperation>(await evaluation.GetNextStep());
+
+        Assert.True(write.Content.Equals(argument));
+        Assert.Equal(new byte[] { 0xff, 0x0d }, write.Content.ToArray());
+        write.SetResult(DescriptorWriteResult.Open);
+        Assert.Null(await evaluation.GetNextStep());
+        Assert.Equal(0, evaluation.LastExitCode);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

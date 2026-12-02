@@ -76,13 +76,21 @@ public sealed partial class Evaluation
         var format = operands[operandIndex++];
         var scope = new ScopedEvaluation(this, targetVars, context) { SelectorBindings = bindings };
         using var diagnostics = new BuiltinDiagnosticScope(this);
-        IMemoryScope? outputMemory = Memory.Budget.CreateScope();
+        ReadOnlyMemory<byte> borrowedOutput = default;
+        var borrowsOutput = !outputReference.HasValue
+            && PrintfFormatting.TryBorrowStringOutput(format, operands, operandIndex, out borrowedOutput);
+        IMemoryScope? outputMemory = borrowsOutput ? null : Memory.Budget.CreateScope();
         IMemoryReservation? truncatedMemory = null;
         try
         {
-            var result = await PrintfFormatting.EvaluateAsync(format, operands, operandIndex, Options.Timestamp,
-                outputReference.HasValue, outputMemory, AssignCountAsync,
-                GetStdErrDescriptor().IsClosed ? null : ReportDiagnosticAsync, _cancellationToken).ConfigureAwait(false);
+            if (borrowsOutput)
+                _cancellationToken.ThrowIfCancellationRequested();
+            // Expanded operands remain alive until the host settles the write.
+            var result = outputMemory == null
+                ? (Output: borrowedOutput, ExitCode: 0, DiscardedSuffix: false)
+                : await PrintfFormatting.EvaluateAsync(format, operands, operandIndex, Options.Timestamp,
+                    outputReference.HasValue, outputMemory, AssignCountAsync,
+                    GetStdErrDescriptor().IsClosed ? null : ReportDiagnosticAsync, _cancellationToken).ConfigureAwait(false);
             var exitCode = result.ExitCode;
 
             if (outputReference is { } destination && !HasPendingExpansionError && diagnostics.Result.CanAcceptMore)
@@ -95,7 +103,7 @@ public sealed partial class Evaluation
                 {
                     // Keep the retained value independent of spare formatting capacity.
                     value = ShellValue.FromBytes(ScopedMemory.Copy(value.Bytes, Memory.Budget, out truncatedMemory));
-                    outputMemory.Dispose();
+                    outputMemory?.Dispose();
                 }
                 var assignment = await AssignBuiltinAsync(destination, value,
                     scope, bindings, BuiltinAssignmentKind.Value, ShellValue.FromText("printf"), expansionWriteTarget: null,
@@ -111,7 +119,7 @@ public sealed partial class Evaluation
                 {
                     // Stdout has settled; the diagnostic only uses the host's write result.
                     result.Output = default;
-                    outputMemory.Dispose();
+                    outputMemory?.Dispose();
                     outputMemory = null;
                     await ReportBuiltinWriteFailureAsync(ShellValue.FromText("printf"), write, GetBuiltinDiagnosticPrefix(context))
                         .ConfigureAwait(false);
