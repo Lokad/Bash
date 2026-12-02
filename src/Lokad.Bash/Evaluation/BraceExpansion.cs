@@ -165,17 +165,18 @@ internal static class BraceExpansion
     internal static IReadOnlyList<Word>? ExpandAlternatives(Word word, EvaluationMemory memory, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!word.Parts.Any(static part => part is SourceWordPart source && CanScan(source)
-            && source.Source.AsSpan().Contains((byte)'{')))
-            return null;
-        return ExpandAlternatives(word, memory, cancellationToken, rereadWord: false);
+        for (var index = 0; index < word.Parts.Count; index++)
+            if (word.Parts[index] is SourceWordPart source && CanScan(source) && source.Source.AsSpan().Contains((byte)'{'))
+                return ExpandAlternatives(word, memory, cancellationToken, rereadWord: false, partWithOpeningBrace: index);
+        return null;
     }
 
     private static IReadOnlyList<Word>? ExpandAlternatives(Word word, EvaluationMemory memory,
-        CancellationToken cancellationToken, bool rereadWord)
+        CancellationToken cancellationToken, bool rereadWord, int partWithOpeningBrace)
     {
         using var scratch = new MemoryCapacity(memory.Budget, 0);
-        var braces = Scan(word.Parts, scratch, cancellationToken, keepLiteralGroups: false, renderedQuotes: rereadWord);
+        var braces = Scan(word.Parts, scratch, cancellationToken, keepLiteralGroups: false,
+            renderedQuotes: rereadWord, partWithOpeningBrace);
         if (braces.Count == 0)
             return null;
 
@@ -226,7 +227,7 @@ internal static class BraceExpansion
             var source = ShellSource.FromBytes(spelling.DetachSnapshot());
             var extendedQuotesDisabled = word.Parts.Any(static part => part is SourceWordPart { ExtendedQuotesDisabled: true });
             var projected = new Word([new SourceWordPart(WordPartKind.Unquoted, source, memory.Workspace, extendedQuotesDisabled)]);
-            return ExpandAlternatives(projected, memory, cancellationToken, rereadWord: true);
+            return ExpandAlternatives(projected, memory, cancellationToken, rereadWord: true, partWithOpeningBrace: -1);
         }
         var total = Count(wholeWord);
         if (total >= Array.MaxLength)
@@ -501,10 +502,10 @@ internal static class BraceExpansion
         || source.Kind == WordPartKind.DoubleQuoted && source.Source.AsSpan().Contains((byte)'"');
 
     private static List<Brace> Scan(IReadOnlyList<WordPart> parts, MemoryCapacity scratch, CancellationToken cancellationToken,
-        bool keepLiteralGroups) => Scan(parts, scratch, cancellationToken, keepLiteralGroups, renderedQuotes: false);
+        bool keepLiteralGroups) => Scan(parts, scratch, cancellationToken, keepLiteralGroups, renderedQuotes: false, partWithOpeningBrace: -1);
 
     private static List<Brace> Scan(IReadOnlyList<WordPart> parts, MemoryCapacity scratch, CancellationToken cancellationToken,
-        bool keepLiteralGroups, bool renderedQuotes)
+        bool keepLiteralGroups, bool renderedQuotes, int partWithOpeningBrace)
     {
         const int BraceBytes = 192;
         var braces = new List<Brace>();
@@ -517,7 +518,8 @@ internal static class BraceExpansion
             cancellationToken.ThrowIfCancellationRequested();
             var part = parts[partIndex];
             var rawOffset = 0;
-            if (part is not SourceWordPart wordPart || !CanScan(wordPart))
+            var alreadyScreened = partIndex == partWithOpeningBrace;
+            if (part is not SourceWordPart wordPart || !alreadyScreened && !CanScan(wordPart))
             {
                 if (open.Count != 0 && part.Kind != WordPartKind.Escaped)
                 {
@@ -529,7 +531,7 @@ internal static class BraceExpansion
 
             var source = wordPart.Source;
             var bytes = source.AsSpan();
-            if (bytes.IndexOfAny("{},."u8) < 0)
+            if (!alreadyScreened && bytes.IndexOfAny("{},."u8) < 0)
                 continue;
             var quotedPart = part.Kind == WordPartKind.DoubleQuoted;
             context.ExtendedQuotesDisabled = wordPart.ExtendedQuotesDisabled;

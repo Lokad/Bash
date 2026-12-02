@@ -563,6 +563,28 @@ public sealed class EvaluationBraceExpansionTests
     }
 
     [Fact]
+    public void BraceScanExpandsTheFirstEligiblePartAfterQuotedBraces()
+    {
+        var prefix = WordPart.FromText(WordPartKind.DoubleQuoted, "{literal}");
+        var run = new string('p', 8192);
+        var word = new Word([prefix, WordPart.FromText(WordPartKind.Unquoted, run + "{a,b}")]);
+        var governor = new MemoryGovernor(128 * 1024);
+        var memory = new EvaluationMemory(governor);
+
+        var expanded = BraceExpansion.Expand(word, memory, CancellationToken.None);
+
+        Assert.Collection(expanded, first => Check(first, "a"), second => Check(second, "b"));
+        memory.Finish(retainVariables: false);
+        Assert.Equal(0, governor.ReservedBytes);
+
+        void Check(Word result, string suffix)
+        {
+            Assert.Same(prefix, result.Parts[0]);
+            Assert.Equal(run + suffix, string.Concat(result.Parts.Skip(1).Select(part => part.GetUtf8Text())));
+        }
+    }
+
+    [Fact]
     public void ProtectedBraceWordKeepsItsSourceWithoutRenderingIt()
     {
         var word = new Word([WordPart.FromText(WordPartKind.DoubleQuoted,
