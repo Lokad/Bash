@@ -155,14 +155,12 @@ public static partial class PrintfFormatting
     private enum OutputRetention { All, BeforeNul }
 
     /// <summary>Bounds the logical output and retains the bytes selected for publication.</summary>
-    private sealed class OutputBuffer(
-        int capacity, int maximumLength, int retainedLimit, OutputRetention retention, IMemoryBudget budget)
-        : IByteMemoryWriter, IDisposable
+    private sealed class OutputBuffer(ByteMemoryBuilder bytes) : IByteMemoryWriter, IDisposable
     {
-        private readonly ByteMemoryBuilder _bytes = new(Math.Min(capacity, retainedLimit), budget);
-        private int _maximumLength = maximumLength;
-        private int _retainedLimit = retainedLimit;
-        private OutputRetention _retention = retention;
+        private readonly ByteMemoryBuilder _bytes = bytes;
+        private int _maximumLength;
+        private int _retainedLimit;
+        private OutputRetention _retention;
         private int _discarded;
 
         public int Length => _bytes.Length + _discarded;
@@ -246,8 +244,14 @@ public static partial class PrintfFormatting
             _discarded = 0;
         }
 
+        public void Begin(int lengthLimit, OutputRetention mode, IMemoryBudget budget)
+        {
+            _bytes.BindEmpty(budget);
+            Reset(lengthLimit, lengthLimit, mode);
+        }
+
         public ReadOnlyMemory<byte> DetachSnapshot() => _bytes.DetachSnapshot();
-        public void Dispose() => _bytes.Dispose();
+        public void Dispose() => _bytes.Unbind();
     }
 
     private sealed class CallbackFormatter(ShellValue format, IReadOnlyList<ShellValue> arguments,
@@ -266,7 +270,7 @@ public static partial class PrintfFormatting
     internal abstract partial class Formatter
     {
         private FormatInput _input;
-        private OutputBuffer Output => _input.Output;
+        private OutputBuffer Output { get; } = new(ByteMemoryBuilder.CreateUnaccounted(0));
         private List<Diagnostic>? _pendingDiagnostics;
         private MemoryCapacity? _diagnosticMemory;
         private OutputBuffer? _temporaryOutput;
@@ -290,10 +294,9 @@ public static partial class PrintfFormatting
             bool allowAssignments, bool assignOutput, IMemoryBudget memoryBudget, bool hasDiagnosticSink,
             CancellationToken cancellationToken)
         {
-            var output = new OutputBuffer(0, MaximumOutputBytes, MaximumOutputBytes,
-                assignOutput ? OutputRetention.BeforeNul : OutputRetention.All, memoryBudget);
+            Output.Begin(MaximumOutputBytes, assignOutput ? OutputRetention.BeforeNul : OutputRetention.All, memoryBudget);
             _input = new FormatInput(format.Bytes, arguments, timestamp, allowAssignments, assignOutput, memoryBudget,
-                hasDiagnosticSink, cancellationToken, output);
+                hasDiagnosticSink, cancellationToken);
             _argumentIndex = firstArgument;
         }
 
@@ -313,7 +316,7 @@ public static partial class PrintfFormatting
 
         private readonly record struct FormatInput(ReadOnlyMemory<byte> Format, IReadOnlyList<ShellValue> Arguments,
             DateTimeOffset Timestamp, bool AllowAssignments, bool AssignOutput, IMemoryBudget MemoryBudget,
-            bool HasDiagnosticSink, CancellationToken CancellationToken, OutputBuffer Output);
+            bool HasDiagnosticSink, CancellationToken CancellationToken);
 
         /// <summary>Publishes a reached count assignment. Returning false stops conversion.</summary>
         protected abstract ValueTask<bool> AssignCountAsync(PrintfVariableAssignment assignment);
@@ -427,11 +430,9 @@ public static partial class PrintfFormatting
         {
             var retention = _input.AssignOutput ? OutputRetention.BeforeNul : OutputRetention.All;
             var retainedLimit = Output.IsDiscarding ? 0 : Math.Min(maximumLength, outputPrecision ?? maximumLength);
-            if (_temporaryOutput == null)
-                _temporaryOutput = new OutputBuffer(
-                    Math.Clamp(requestedCapacity, 16, 4096), maximumLength, retainedLimit, retention, _input.MemoryBudget);
-            else
-                _temporaryOutput.Reset(maximumLength, retainedLimit, retention);
+            _temporaryOutput ??= new OutputBuffer(new ByteMemoryBuilder(
+                Math.Min(Math.Clamp(requestedCapacity, 16, 4096), retainedLimit), _input.MemoryBudget));
+            _temporaryOutput.Reset(maximumLength, retainedLimit, retention);
             return _temporaryOutput;
         }
 

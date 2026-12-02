@@ -11,7 +11,7 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
     public const int DefaultCapacity = 256;
 
     private IMemoryReservation? _reservation;
-    private readonly IMemoryBudget? _memoryBudget;
+    private IMemoryBudget? _memoryBudget;
     private readonly MemoryCapacity? _prepaidMemory;
     private readonly bool _ownsPrepaidBacking;
     private readonly int _expectedLength;
@@ -74,6 +74,23 @@ public sealed class ByteMemoryBuilder : IDisposable, IByteMemoryWriter
         _length = 0;
         _reservation?.Dispose();
         _reservation = null;
+    }
+
+    /// <summary>Assigns a new output owner to an empty, unbound builder.</summary>
+    internal void BindEmpty(IMemoryBudget memoryBudget)
+    {
+        if (_buffer.Length != 0 || _reservation != null || _memoryBudget != null || _prepaidMemory != null)
+            throw new InvalidOperationException("The byte buffer already has an owner or backing storage.");
+
+        _reservation = memoryBudget.Reserve(0);
+        _memoryBudget = memoryBudget;
+    }
+
+    /// <summary>Releases unpublished storage and forgets the invocation's owner.</summary>
+    internal void Unbind()
+    {
+        Dispose();
+        _memoryBudget = null;
     }
 
     private long PrepaidBackingBytes(int capacity) =>

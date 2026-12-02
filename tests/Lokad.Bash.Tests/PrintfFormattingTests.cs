@@ -69,6 +69,49 @@ public sealed class PrintfFormattingTests : IDisposable
     }
 
     [Fact]
+    public async Task ReusedFormatterOutputKeepsEachSnapshotWithItsOwner()
+    {
+        var formatter = new ReusableFormatter();
+        var memory = new MemoryGovernor(32);
+        using var firstOwner = memory.CreateScope();
+        var first = await formatter.FormatAsync("first\\0suffix", assignOutput: true, firstOwner);
+        Assert.Equal(0, first.ExitCode);
+        Assert.True(first.DiscardedSuffix);
+        Assert.Equal("first", Text(first.Output));
+
+        using (var secondOwner = memory.CreateScope())
+        {
+            var second = await formatter.FormatAsync("second\\0tail", assignOutput: false, secondOwner);
+            Assert.Equal(0, second.ExitCode);
+            Assert.False(second.DiscardedSuffix);
+            Assert.Equal("second\0tail", Text(second.Output));
+            Assert.Equal("first", Text(first.Output));
+            Assert.Equal(32, memory.ReservedBytes);
+        }
+
+        Assert.Equal(16, memory.ReservedBytes);
+        firstOwner.Dispose();
+        Assert.Equal(0, memory.ReservedBytes);
+    }
+
+    private sealed class ReusableFormatter : PrintfFormatting.Formatter
+    {
+        public ValueTask<(ReadOnlyMemory<byte> Output, int ExitCode, bool DiscardedSuffix)> FormatAsync(
+            string format, bool assignOutput, IMemoryScope owner)
+        {
+            BeginFormat(ShellValue.FromText(format), [], 0, DateTimeOffset.UnixEpoch, allowAssignments: false,
+                assignOutput, owner, hasDiagnosticSink: false, CancellationToken.None);
+            return RunAsync();
+        }
+
+        protected override ValueTask<bool> AssignCountAsync(PrintfVariableAssignment assignment) =>
+            throw new InvalidOperationException("Unexpected count assignment");
+
+        protected override ValueTask<bool> ReportDiagnosticAsync(PrintfFormatting.Diagnostic diagnostic) =>
+            throw new InvalidOperationException("Unexpected diagnostic");
+    }
+
+    [Fact]
     public void FloatingPointWorkspaceRefusalIsAShellFormattingFailure()
     {
         var memory = new Lokad.Bash.Memory.MemoryGovernor(64 * 1024);
