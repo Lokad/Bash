@@ -14,6 +14,7 @@ public sealed class EvaluationEnvironmentTestsEndToEnd
     [InlineData("export -n probe=ok", "ok", "", "unset")]
     [InlineData("readonly probe", "unset", "rx", "unset")]
     [InlineData("probe=ok; set +a; probe=again", "again", "x", "again")]
+    [InlineData("set +a; probe=old; set -a; for probe in ok; do :; done", "ok", "x", "ok")]
     public async Task AllexportPublishesReachedScalarAssignmentsAndDeclarations(
         string write, string value, string attributes, string child)
     {

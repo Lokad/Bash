@@ -16,6 +16,39 @@ public sealed class ForItemValueLifetimeTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void ReplacingAForScalarUpdatesItsOwnedValueEstimate(bool borrowed)
+    {
+        var caller = Variables.CreateEmpty();
+        var governor = new MemoryGovernor(512 * 1024);
+        using var owner = governor.CreateScope();
+        var memory = new EvaluationMemory(owner);
+        BindingName name = "sample";
+        var original = ShellValue.FromText("caller");
+        Assert.True(caller.TrySetScalar(name, original));
+        var variables = borrowed ? Variables.CreateCommandScope(caller, memory, CancellationToken.None)
+            : caller;
+
+        var first = ShellValue.FromBytes(new byte[] { 0xff, (byte)'a' });
+        Assert.Equal(ForAssignmentResult.Assigned,
+            variables.AssignForIteration(name, first, memory, integerEvaluated: false));
+        Assert.True(variables.Scalars[name].Bytes.Equals(first.Bytes));
+        var initialBytes = variables.EstimatedMemoryBytes;
+        var initialWorkspace = memory.Workspace.Bytes;
+
+        Assert.Equal(ForAssignmentResult.Assigned,
+            variables.AssignForIteration(name, ShellValue.Empty, memory, integerEvaluated: false));
+        Assert.Equal(ShellValue.Empty, variables.Scalars[name]);
+        Assert.Equal(initialBytes - Variables.EstimateValueBytes(first), variables.EstimatedMemoryBytes);
+        Assert.Equal(initialWorkspace, memory.Workspace.Bytes);
+        if (borrowed)
+            Assert.True(caller.Scalars[name].Bytes.Equals(original.Bytes));
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task JoinedItemsRetireTheirCopyBeforeAReachedDiagnostic(bool readOnly)
     {
         var borrowed = await ObserveAsync(Repeat("\"$2\""), [], 0, readOnly);

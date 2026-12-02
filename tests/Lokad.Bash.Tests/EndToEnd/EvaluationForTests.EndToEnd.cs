@@ -83,6 +83,20 @@ public sealed class EvaluationForTestsEndToEnd
         Assert.Empty(result.StdErr);
     }
 
+    [Theory]
+    [InlineData("IFS=:; value=left,right; for IFS in ,; do set -- $value; printf '<%s:%s:%s>' \"$#\" \"$1\" \"$2\"; done",
+        "<2:left:right>")]
+    [InlineData("set -- -ab; getopts ab option; printf '<%s>' \"$option\"; for OPTIND in 1; "
+        + "do getopts ab option; printf '<%s>' \"$option\"; getopts ab option; printf '<%s>' \"$option\"; done",
+        "<a><a><b>")]
+    public async Task IterationPublishesLiveScalarShellState(string script, string expected)
+    {
+        var result = await EvaluationTestHelper.RunAsync(script);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
     [Fact]
     public async Task Evaluation_ForCommand_RebindsNamerefWithoutMutatingItsTarget()
     {

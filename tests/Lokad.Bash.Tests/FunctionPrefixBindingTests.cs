@@ -138,7 +138,12 @@ public sealed partial class FunctionPrefixBindingTests
         Assert.Equal(outerLocals.SavedMemoryBytes + innerLocals.SavedMemoryBytes, total.Bytes);
 
         // A global write can reach an outer saved store while the inner frame is active.
-        Assert.True(outerSaved.TrySetScalar("x", ShellValue.FromText(new string('x', 4096))));
+        var savedBefore = total.Bytes;
+        var replacement = ShellValue.FromText(new string('x', 4096));
+        Assert.Equal(ForAssignmentResult.Assigned,
+            outerSaved.AssignForIteration("x", replacement, state.Memory, integerEvaluated: false));
+        Assert.Equal(savedBefore + Variables.EstimateValueBytes(replacement)
+            - Variables.EstimateValueBytes(ShellValue.FromText("hidden")), total.Bytes);
         Assert.Equal(outerLocals.SavedMemoryBytes + innerLocals.SavedMemoryBytes, total.Bytes);
         var context = new Eval.EvaluationContext(0, inner, Eval.ReturnTargetKind.Function);
         var (_, fork) = context.Fork(variables, directoryStack: null, state.Memory, CancellationToken.None, insideLoadedReader: false);

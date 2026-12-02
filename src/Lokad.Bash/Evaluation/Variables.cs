@@ -266,11 +266,13 @@ public sealed partial class Variables
     internal readonly struct BindingMemoryChange(Variables owner, BindingName name) : IDisposable
     {
         private readonly long _before = owner.EstimateOwnedBindingBytes(name);
-        public void Dispose()
-        {
-            owner._bindingBytes = checked(owner._bindingBytes + owner.EstimateOwnedBindingBytes(name) - _before);
-            owner._savedLocalBindings?.RefreshSavedMemory();
-        }
+        public void Dispose() => owner.UpdateBindingMemory(_before, owner.EstimateOwnedBindingBytes(name));
+    }
+
+    private void UpdateBindingMemory(long previous, long current)
+    {
+        _bindingBytes = checked(_bindingBytes + current - previous);
+        _savedLocalBindings?.RefreshSavedMemory();
     }
 
     internal IReadOnlyDictionary<BindingName, ShellValue> Scalars { get; }
@@ -1636,6 +1638,12 @@ public sealed partial class Variables
         AssignmentOperator? prefixOperator, bool export)
     {
         TryGetBinding(resolved, out var slot);
+        return SetAssignedScalar(resolved, value, memory, prefixOperator, export, slot);
+    }
+
+    private ShellValue SetAssignedScalar(BindingName resolved, ShellValue value, EvaluationMemory? memory,
+        AssignmentOperator? prefixOperator, bool export, VariableSlot? slot)
+    {
         if (prefixOperator.HasValue && slot is LineNumberSlot or ShellStateSlot or UnassignedSlot { RestoresShellIdentity: true })
         {
             ReplaceValue(resolved, new ScalarSlot(value));
@@ -1667,8 +1675,18 @@ public sealed partial class Variables
         {
             if (export && (scalar.Attributes & BindingAttributes.Exported) == 0)
                 StoreBinding(resolved, scalar, scalar.Attributes | BindingAttributes.Exported);
-            using (TrackBindingMemory(resolved))
+            if (scalar.GetType() == typeof(ScalarSlot))
+            {
+                // The plain scalar setter keeps the selected slot and name in place.
+                var previous = EstimateValueBytes(scalar.Value);
                 scalar.Value = value;
+                UpdateBindingMemory(previous, EstimateValueBytes(value));
+            }
+            else
+            {
+                using (TrackBindingMemory(resolved))
+                    scalar.Value = value;
+            }
             ResetGetoptsPosition(resolved);
             UpdateFieldSeparatorBinding(resolved);
             RefreshShellBinding(resolved);
@@ -2465,7 +2483,10 @@ public sealed partial class Variables
                 return ForAssignmentResult.Readonly;
             if (!integerEvaluated && (attributes & BindingAttributes.Integer) != 0 && !UsesDirectShellStateAssignment(slot))
                 return ForAssignmentResult.NeedsIntegerEvaluation;
-            SetResolvedValuePreservingArray(name, item, memory, slot, exportArray: AllexportEnabled);
+            if (slot is ScalarSlot && _commandSource == null)
+                SetAssignedScalar(name, item, memory, prefixOperator: null, export: AllexportEnabled, slot);
+            else
+                SetResolvedValuePreservingArray(name, item, memory, slot, exportArray: AllexportEnabled);
         }
 
         return ForAssignmentResult.Assigned;
