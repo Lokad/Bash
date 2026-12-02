@@ -211,6 +211,8 @@ An operand-free declaration listing retires its last row and sorted name
 snapshot before reporting a terminal stdout write failure.
 Matched `help` topics release their rendered output after stdout settles,
 before a separate write-error diagnostic.
+Directory stack listings release the temporary rendered array at that same
+handoff. The directory entries retain their own storage.
 
 Do not recover by retrying, waiting, spilling, switching to streaming, evicting caches
 or dropping optional storage. Failed allocation releases unused admission. Refusal

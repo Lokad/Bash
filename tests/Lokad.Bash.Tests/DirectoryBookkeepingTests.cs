@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Lokad.Bash.Evaluation;
+using Lokad.Bash.Files;
 using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
 using Lokad.Bash.Tests.EndToEnd;
@@ -9,6 +10,39 @@ namespace Lokad.Bash.Tests;
 
 public sealed class DirectoryBookkeepingTests
 {
+    [Theory]
+    [InlineData(16)]
+    [InlineData(8192)]
+    public async Task DirectoryListingRetiresTheResponseBeforeWritingItsError(int pathWidth)
+    {
+        var path = new ShellPath("/" + new string('x', pathWidth));
+        var options = EvaluationOptions.Default with { CurrentDirectory = path };
+        var evaluation = new Eval(Parser.Parse("dirs -l"), options: options);
+        var governor = new MemoryGovernor(128 * 1024);
+        using var owner = governor.CreateScope();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        evaluation.Memory.Budget = owner;
+
+        var output = Assert.IsType<WriteOperation>(await evaluation.GetNextStep(deadline.Token));
+        Assert.Equal(FileDescriptor.StdOut, output.FileDescriptor);
+        Assert.Equal(path.Path + "\n", System.Text.Encoding.UTF8.GetString(output.Content.Span));
+        var expectedBacking = MemoryCapacity.ArrayBackingBytes<byte>(output.Content.Length);
+        var whileWriting = evaluation.Memory.Workspace.Bytes;
+        output.SetResult(DescriptorWriteResult.WriteFailure);
+
+        var report = Assert.IsType<WriteOperation>(await evaluation.GetNextStep(deadline.Token));
+        Assert.Equal(FileDescriptor.StdErr, report.FileDescriptor);
+        Assert.True(report.Content.Span.SequenceEqual("line 1: dirs: write error: Bad file descriptor\n"u8));
+        var whileReporting = evaluation.Memory.Workspace.Bytes;
+        report.SetResult(DescriptorWriteResult.Open);
+        Assert.Null(await evaluation.GetNextStep(deadline.Token));
+        Assert.Equal(1, evaluation.LastExitCode);
+        Assert.Equal(path, evaluation.CurrentDirectory);
+        Assert.Equal(expectedBacking, whileWriting - whileReporting);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     public static IEnumerable<object[]> DirectoryPrefixWrites()
     {
         foreach (var prepared in new[] { false, true })

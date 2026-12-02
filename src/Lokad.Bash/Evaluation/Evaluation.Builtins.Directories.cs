@@ -646,24 +646,33 @@ public sealed partial class Evaluation
         return WriteDirectoryStackAsync(commandName, null, DirectoryStackLayout.Compact, home, context);
     }
 
-    private Task<DescriptorWriteResult> WriteDirectoryStackAsync(
+    private async Task<DescriptorWriteResult> WriteDirectoryStackAsync(
         string commandName, int? index, DirectoryStackLayout layout, ShellValue home, EvaluationContext context)
     {
         var command = ShellValue.FromText(commandName);
         var prefix = GetBuiltinDiagnosticPrefix(context);
-        if (GetStdOutDescriptor().IsClosed)
-            return ReportClosedOutputAsync(command, prefix);
-
-        var content = _state.FormatDirectoryStack(index, layout, home, Memory, _cancellationToken);
-        return WriteBuiltinOutputAsync(command, content, prefix);
-
-        async Task<DescriptorWriteResult> ReportClosedOutputAsync(ShellValue name, SyntaxDiagnosticPrefix sourcePrefix)
+        var stdout = GetStdOutDescriptor();
+        DescriptorWriteResult result;
+        if (stdout.IsClosed)
         {
             CheckCancellation();
-            var failure = DescriptorWriteResult.WriteFailure;
-            await ReportBuiltinWriteFailureAsync(name, failure, sourcePrefix).ConfigureAwait(false);
-            return failure;
+            result = DescriptorWriteResult.WriteFailure;
         }
+        else
+        {
+            var content = _state.FormatDirectoryStack(index, layout, home, Memory, _cancellationToken);
+            result = await ExecuteWriteAsync(stdout, content).ConfigureAwait(false);
+            if (result.IsError)
+            {
+                var backing = MemoryCapacity.ArrayBackingBytes<byte>(content.Length);
+                content = default;
+                var workspace = Memory.Workspace;
+                workspace.Resize(workspace.Bytes - backing);
+                workspace.TrimExcessAtHandoff();
+            }
+        }
+        await ReportBuiltinWriteFailureAsync(command, result, prefix).ConfigureAwait(false);
+        return result;
     }
 
     private static string DirectoryCommandName(DirectoryChangeKind kind) => kind switch

@@ -1501,7 +1501,7 @@ internal sealed partial class EvaluationState
         if (bytes >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
             throw new ByteMemoryBuilder.LimitExceededException();
 
-        memory.Charge(checked(32 + bytes));
+        memory.Charge(MemoryCapacity.ArrayBackingBytes<byte>((int)bytes));
         var output = new byte[(int)bytes];
         var offset = 0;
         for (var index = start; index < end; index++)
