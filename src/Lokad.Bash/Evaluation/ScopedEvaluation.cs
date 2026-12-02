@@ -1,4 +1,6 @@
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using Lokad.Bash.Syntax;
 
 namespace Lokad.Bash.Evaluation;
@@ -310,10 +312,39 @@ internal readonly record struct PipelineExitBoundary(int RedirectionDepth, int? 
 }
 
 /// <summary>Shares one pump across a numeric expression and its nested selectors.</summary>
-internal sealed record ArithmeticContext(int Depth)
+internal sealed class ArithmeticContext
 {
-    public ArithmeticWorkQueue Work { get; } = new();
-    internal bool IsIntegerPromotion { get; init; }
-    internal bool ReadThroughElement { get; init; }
-    internal ArithmeticOperand? StoredExpression { get; init; }
+    private readonly ArithmeticContext? _root;
+    private ArithmeticWorkQueue? _work;
+
+    internal ArithmeticContext(bool isIntegerPromotion, ArithmeticOperand? storedExpression)
+    {
+        Depth = 1;
+        IsIntegerPromotion = isIntegerPromotion;
+        StoredExpression = storedExpression;
+    }
+
+    private ArithmeticContext(ArithmeticContext parent, int depth, bool readThroughElement, ArithmeticOperand? storedExpression)
+    {
+        _root = parent._root ?? parent;
+        Depth = depth;
+        IsIntegerPromotion = parent.IsIntegerPromotion;
+        ReadThroughElement = readThroughElement;
+        StoredExpression = storedExpression;
+    }
+
+    internal int Depth { get; }
+    internal bool IsIntegerPromotion { get; }
+    internal bool ReadThroughElement { get; }
+    internal ArithmeticOperand? StoredExpression { get; }
+
+    internal ArithmeticWorkQueue Work => LazyInitializer.EnsureInitialized(ref (_root ?? this)._work);
+
+    internal ValueTask<long?> RunAsync(ValueTask<long?> evaluation) =>
+        evaluation.IsCompleted ? evaluation : Work.RunAsync(evaluation);
+
+    internal ArithmeticContext EnterNested(ArithmeticOperand? storedExpression) =>
+        new(this, Depth + 1, ReadThroughElement, storedExpression);
+
+    internal ArithmeticContext ThroughElement() => new(this, Depth, readThroughElement: true, StoredExpression);
 }

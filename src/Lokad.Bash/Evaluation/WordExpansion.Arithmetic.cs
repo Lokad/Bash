@@ -231,12 +231,8 @@ internal static partial class WordExpansion
         if (scope.Arithmetic is { } parent)
             return EnqueueNestedAsync(expression, scope, failureMode, assignOutput, command, parent);
 
-        var root = new ArithmeticContext(1)
-        {
-            IsIntegerPromotion = failureMode == ArithmeticFailureMode.Promotion,
-            StoredExpression = expression.IsStoredValue ? expression : null,
-        };
-        return root.Work.RunAsync(EvaluateCoreAsync(expression, scope with { Arithmetic = root }, failureMode, assignOutput, command));
+        var root = new ArithmeticContext(failureMode == ArithmeticFailureMode.Promotion, expression.IsStoredValue ? expression : null);
+        return root.RunAsync(EvaluateCoreAsync(expression, scope with { Arithmetic = root }, failureMode, assignOutput, command));
 
         static ValueTask<long?> EnqueueNestedAsync(ArithmeticOperand expression, ScopedEvaluation scope,
             ArithmeticFailureMode failureMode, ArithmeticOutputAssignment? assignOutput, ShellValue command, ArithmeticContext parent)
@@ -256,7 +252,7 @@ internal static partial class WordExpansion
                     return ReportLimitAsync(recursionError);
                 }
 
-                var context = parent with { Depth = parent.Depth + 1, StoredExpression = storedExpression };
+                var context = parent.EnterNested(storedExpression);
                 return EvaluateCoreAsync(expression, scope with { Arithmetic = context }, failureMode, assignOutput, command);
             }
 
@@ -377,7 +373,7 @@ internal static partial class WordExpansion
                     _scope.Effects.Memory.Charge(checked(256L + 4L * stored.Bytes.Length));
                     var nestedScope = selected.Syntax.Kind != VariableReferenceKind.Name
                         && _scope.Arithmetic is { IsIntegerPromotion: true, ReadThroughElement: false } active
-                        ? _scope with { Arithmetic = active with { ReadThroughElement = true } } : _scope;
+                        ? _scope with { Arithmetic = active.ThroughElement() } : _scope;
                     var nested = await EvaluateArithmeticAsync(ArithmeticOperand.FromStoredValue(stored),
                         nestedScope, _failureMode, _assignOutput, _command).ConfigureAwait(false);
                     if (nested is not { } number)

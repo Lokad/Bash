@@ -14,6 +14,19 @@ public sealed class ArithmeticWorkQueueTests
     }
 
     [Fact]
+    public async Task ElementProjectionCanOpenTheRootPump()
+    {
+        var root = new ArithmeticContext(isIntegerPromotion: true, storedExpression: null);
+        var element = root.ThroughElement();
+        var nested = element.EnterNested(storedExpression: null);
+
+        var evaluation = nested.Work.Enqueue(() => ValueTask.FromResult<long?>(17));
+
+        Assert.False(evaluation.IsCompleted);
+        Assert.Equal(17, await root.RunAsync(evaluation).AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
     public async Task ResumedRootCanQueueItsFirstNestedOperand()
     {
         var work = new ArithmeticWorkQueue();
