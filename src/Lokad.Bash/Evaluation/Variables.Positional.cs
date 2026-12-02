@@ -114,16 +114,20 @@ public sealed partial class Variables
             if (count == 0)
                 return;
 
+            if (count == Count)
+            {
+                // No retained entries need individual clearing when the frame drops its array.
+                _values = [];
+                _head = 0;
+                _valueBytes = 0;
+                return;
+            }
+
             var end = _head + count;
             while (_head < end)
             {
                 _valueBytes -= EstimateValueBytes(_values[_head]);
                 _values[_head++] = ShellValue.Empty;
-            }
-            if (_head == _values.Length)
-            {
-                _values = [];
-                _head = 0;
             }
         }
 

@@ -69,6 +69,27 @@ public sealed class PositionalParameterTests
     }
 
     [Fact]
+    public void FullShiftRetiresTheActiveFrameWithoutReplacingItsLiveView()
+    {
+        var variables = Variables.CreateEmpty();
+        var malformed = ShellValue.FromByte(0xff);
+        variables.PositionalParameters = [ShellValue.FromText("first"), malformed, ShellValue.FromText("last")];
+        Assert.True(variables.TryShiftPositionalParameters(1));
+        var clone = variables.Clone();
+        var view = variables.PositionalParameters;
+        using var reader = view.GetEnumerator();
+        Assert.True(reader.MoveNext());
+        Assert.Equal(malformed, reader.Current);
+        Assert.True(variables.PositionalMemoryBytes > 0);
+
+        Assert.True(variables.TryShiftPositionalParameters(view.Count));
+        Assert.False(reader.MoveNext());
+        Assert.Empty(view);
+        Assert.Equal(0, variables.PositionalMemoryBytes);
+        Assert.Equal(new[] { malformed, ShellValue.FromText("last") }, clone.PositionalParameters);
+    }
+
+    [Fact]
     public void RefusedCallerArgumentSnapshotLeavesBothViewsPendingForARetry()
     {
         var variables = Variables.CreateEmpty();
