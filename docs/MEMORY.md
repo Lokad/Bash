@@ -251,10 +251,12 @@ The list backing retires after selecting the final item or before reporting
 a rejected readonly or nameref loop assignment. The selected value keeps
 its own backing through any diagnostic that uses it.
 Case selection holds its expanded subject across reached alternatives and any
-body chain that resumes matching. Each alternative keeps its expanded words and
-quote metadata through comparison, then reuses the same command workspace for
-the next alternative. Case alternatives and conditional `==` and `!=` compare
-each expanded pattern once without retaining a prepared matcher. Pattern
+body chain that resumes matching. A joined subject with multiple fields releases
+its preparation scratch before expanding the first pattern. Each alternative
+keeps its expanded words and quote metadata through comparison, then reuses the
+same command workspace for the next alternative. Case alternatives and
+conditional `==` and `!=` compare each expanded pattern once without retaining
+a prepared matcher. Pattern
 scratch retires before a case body runs. When matching
 will resume, compact subject backing keeps its charge and the expansion scratch
 retires before the first body. The subject retires before the final body chain

@@ -23,16 +23,20 @@ public sealed partial class Evaluation
                     return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
             }
             _state.SelectBashCommand(caseCommand, scope.Context.SourceMemory);
-            var subject = ExpandedWord.JoinValuesWithSpaces(
-                await AwaitWordExpansionAsync(WordExpansion.ExpandWithoutBraceAsync(
-                    caseCommand.Subject, scope, allowWordSplitting: false, ExpansionPurpose.CaseSubject, TildeExpansion.Argument))
-                    .ConfigureAwait(false), Memory);
+            var fields = await AwaitWordExpansionAsync(WordExpansion.ExpandWithoutBraceAsync(
+                caseCommand.Subject, scope, allowWordSplitting: false, ExpansionPurpose.CaseSubject, TildeExpansion.Argument))
+                .ConfigureAwait(false);
             if (_state.HasPendingExpansionError)
                 return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+            var subject = ExpandedWord.JoinValuesWithSpaces(fields, Memory);
+
+            // Joining multiple fields allocates an exact array. Pattern expansion only needs that array.
+            var subjectScratchRetired = fields.Count > 1;
+            if (subjectScratchRetired)
+                subjectMemory.ResetWorkspace(MemoryCapacity.ArrayBackingBytes<byte>(subject.Bytes.Length));
 
             var items = caseCommand.Items;
             var result = EvaluationResult.FromExitCode(0);
-            var subjectScratchRetired = false;
             for (var index = 0; index < items.Count;)
             {
                 index = await FindMatchAsync(subject, index).ConfigureAwait(false);
