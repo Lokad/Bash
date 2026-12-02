@@ -4,6 +4,27 @@ namespace Lokad.Bash.Tests;
 
 public sealed class PrintfCountBindingTests
 {
+    [Fact]
+    public async Task NamedOutputUsesTheBindingAfterCountSelectorEffects()
+    {
+        var result = await EndToEndHarness.RunScriptAsync("""
+            store() { printf -v value '%s%n' "$1" count; }
+            value=old
+            count=0
+            store new
+            printf '<%s:%s>' "$value" "$count"
+            declare -A counted
+            unset count
+            declare -n count='counted[${value[2]:=keep}]'
+            store next
+            printf '<%s:%s:%s>' "${value[0]}" "${value[2]}" "${counted[keep]}"
+            """, EndToEndHarness.BuildTree([]));
+
+        Assert.Equal("<new:3><next:keep:4>", result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
     // Bash 5.2.37, LC_ALL=C: count writes update both the caller and later selector reads.
     [Theory]
     [InlineData("i=9; i=0 printf -v 'a[i]' 'abc%n' i; printf '<%s>' \"$i\" \"${!a[@]}\" \"${a[@]}\"", "<3><3><abc>")]
