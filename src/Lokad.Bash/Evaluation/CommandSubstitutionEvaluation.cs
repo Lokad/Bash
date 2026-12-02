@@ -17,7 +17,7 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
         SourceMemory? parsedMemory = null;
         try
         {
-            ParsedScript parsed;
+            ParsedScript? parsed;
             SimpleCommand? finalInput;
             bool readInCaller;
             try
@@ -137,8 +137,11 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
             {
                 var warningLine = script is CommandSubstitutionSyntax.Deferred { ReadWarnings: not null }
                     ? scope.Context.Coordinates.HereDocumentWarningLine : 0;
-                var nested = Evaluation.CreateCommandSubstitution(scope, parsed, pipe.Write, warningLine, finalInput,
+                Evaluation? nested = Evaluation.CreateCommandSubstitution(scope, parsed, pipe.Write, warningLine, finalInput,
                     script as CommandSubstitutionSyntax.Parsed);
+                // Only the child uses this syntax from here through settlement.
+                parsed = null;
+                finalInput = null;
                 CapturedEvaluationResult result;
                 Exception? captureFailure = null;
                 try
@@ -164,6 +167,11 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
                     if (captureFailure == null && refusal != null)
                         ExceptionDispatchInfo.Capture(refusal).Throw();
                 }
+
+                // The child and its cleanup have settled. The captured bytes have a separate owner.
+                nested = null;
+                parsedMemory?.Release();
+                parsedMemory = null;
 
                 // Normalization admits the surviving bytes to the caller before the read owner ends.
                 output = CommandSubstitutionResult.FromCapture(result.Output.GetContentOrThrow(), result.ExitCode, outer.Memory);

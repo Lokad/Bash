@@ -243,6 +243,82 @@ public sealed class CommandSubstitutionCaptureTests
         }
     }
 
+    [Fact]
+    public async Task DeferredCaptureRetiresItsSyntaxBeforeClosingTheReader()
+    {
+        var compact = await ObservePendingCloseAsync(1);
+        var wide = await ObservePendingCloseAsync(64);
+        Assert.Equal(compact, wide);
+
+        static async Task<long> ObservePendingCloseAsync(int repetitions)
+        {
+            var governor = new MemoryGovernor(512 * 1024);
+            using var budget = governor.CreateScope();
+            var savedSource = new SourceMemory(budget.CreateScope());
+            try
+            {
+                var scanner = new ShellScanContext { SyntaxMemory = savedSource.SyntaxMemory };
+                var saved = Parser.Parse("saved() { kept=outer; }"u8.ToArray(), scanner);
+                var later = Parser.Parse("capture_status=$?\nsaved"u8.ToArray(), scanner);
+                var retainedSourceBytes = savedSource.SyntaxMemory.Bytes;
+                var captureBody = "inner() { printf '%s' sample; }; inner; "
+                    + string.Concat(Enumerable.Repeat(":; ", repetitions)) + "exit 7";
+                var deferred = new Word([WordPart.FromText(WordPartKind.CommandSubstitutionQuoted, captureBody)]);
+                var assignment = new SimpleCommand(
+                    [new AssignmentWord(ShellSource.FromText("captured"), deferred, AssignmentOperator.Replace)],
+                    [], [], SimpleCommand.NoDeclarationAssignments);
+                var script = new ParsedScript([.. saved.Commands, assignment, .. later.Commands]);
+                var state = new Eval(script, EvaluationDescriptorSetup.Standard, publishNextStep: null, onComplete: null,
+                    EvaluationOptions.Default, budget, savedSource);
+                try
+                {
+                    var closing = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var settle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var host = QueueCapture("sample\n"u8.ToArray(), pipe: true, settle.Task);
+                    host.EnqueueAppendResult(DescriptorWriteResult.Open);
+                    host.BeforeDescriptorClose = descriptor =>
+                    {
+                        if (descriptor == new FileDescriptor(10))
+                            closing.SetResult(governor.ReservedBytes);
+                    };
+
+                    var execution = new Engine().RunAsync(state, host, budget, CancellationToken.None);
+                    long pending;
+                    try
+                    {
+                        pending = await closing.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                        Assert.False(execution.IsCompleted);
+                        Assert.False(state.Variables.ContainsKey("captured"));
+                        Assert.Equal(retainedSourceBytes, savedSource.SyntaxMemory.Bytes);
+                    }
+                    finally
+                    {
+                        settle.SetResult();
+                        await execution;
+                    }
+
+                    var childWrite = Assert.Single(host.Appends);
+                    Assert.Equal(new FileDescriptor(11), childWrite.Descriptor);
+                    Assert.Equal("sample"u8.ToArray(), childWrite.Content);
+                    Assert.Equal(ShellValue.FromText("sample"), state.Variables["captured"]);
+                    Assert.Equal(ShellValue.FromText("7"), state.Variables["capture_status"]);
+                    Assert.Equal(ShellValue.FromText("outer"), state.Variables["kept"]);
+                    Assert.Equal(0, state.LastExitCode);
+                    Assert.Equal([new FileDescriptor(11), new FileDescriptor(10)], host.ClosedDescriptors);
+                    Assert.Empty(state.GetDescriptorsForCleanup());
+                    return pending;
+                }
+                finally { state.ReleaseFunctions(); }
+            }
+            finally
+            {
+                savedSource.Release();
+                budget.Dispose();
+                Assert.Equal(0, governor.ReservedBytes);
+            }
+        }
+    }
+
     private static TestOperationVisitor QueueCapture(byte[] content, bool pipe, Task finalClose)
     {
         var host = new TestOperationVisitor(pipe ? [7] : []) { RecordAppends = true };
