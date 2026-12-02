@@ -766,6 +766,9 @@ internal sealed class Tokenizer
     /// <summary>One lexical queue spans pipelines, lists and compound-command redirections.</summary>
     internal HereDocumentReader? HereDocuments { get; set; }
 
+    /// <summary>Whether this reader is parsing commands inside a case arm.</summary>
+    internal bool InCaseArm { get; set; }
+
     internal bool HasPendingHereDocumentRegion(Token boundary) => HereDocuments is { HasPending: true }
         || _scanContext.HereDocumentReadAhead?.GetBufferedLineAdvance(_input, boundary.Source.Start.Value) > 0;
 

@@ -1208,7 +1208,9 @@ public static class Parser
                     break;
                 }
 
-                if (tokenizer.TryGetOperandWord(token, out var itemToken))
+                // A plain esac immediately after in also closes an open case in Bash.
+                var closesCase = explicitItems == null && tokenizer.InCaseArm && IsKeyword(token, KeywordEsac);
+                if (!closesCase && tokenizer.TryGetOperandWord(token, out var itemToken))
                 {
                     (explicitItems ??= new List<Word>()).Add(itemToken.Word);
                     tokenizer.NextTokenCore();
@@ -1348,7 +1350,7 @@ public static class Parser
             }
             tokenizer.NextTokenCore();
 
-            var (body, trailingTerminator) = ParseListWithTerminatorInfo(tokenizer, null, [KeywordEsac], TokenKind.CaseTerminator);
+            var (body, trailingTerminator) = ParseArmBody();
             var endToken = tokenizer.PeekTokenCore();
             if (endToken.Kind == TokenKind.CaseTerminator)
                 tokenizer.NextTokenCore();
@@ -1371,6 +1373,20 @@ public static class Parser
         if (!TryConsumeKeyword(tokenizer, KeywordEsac, "esac"))
             return null;
         return new CaseCommand(subject, items is null ? Array.Empty<CaseItem>() : items);
+
+        (ICommand? Body, bool TrailingTerminator) ParseArmBody()
+        {
+            var inCaseArm = tokenizer.InCaseArm;
+            tokenizer.InCaseArm = true;
+            try
+            {
+                return ParseListWithTerminatorInfo(tokenizer, null, [KeywordEsac], TokenKind.CaseTerminator);
+            }
+            finally
+            {
+                tokenizer.InCaseArm = inCaseArm;
+            }
+        }
     }
 
     /// <summary>

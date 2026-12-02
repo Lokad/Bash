@@ -1,11 +1,62 @@
 using Lokad.Bash.Tests.EndToEnd;
 using Lokad.Bash.Files;
 using Lokad.Bash.Helpers;
+using Lokad.Bash.Syntax;
 using Lokad.Bash.Tree;
 namespace Lokad.Bash.Tests.EndToEnd;
 
 public sealed class EvaluationForTestsEndToEnd
 {
+    private const string CaseForListStart = "case x in x) for k in ";
+    private const string CaseForListEnd = "; do printf '<%s>' \"$k\"; : >body; done ;; esac";
+
+    [Fact]
+    public async Task OpenCaseRejectsEsacAsTheFirstForItemBeforeExecution()
+    {
+        var unit = CaseForListStart + "esac" + CaseForListEnd;
+        var script = "printf prior >before\n" + unit + "\n: >after";
+        Assert.Throws<SyntaxException>(() => Parser.Parse(script));
+
+        await using var host = new TestHost();
+        var result = await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Empty(host.StandardOutput.TextContent);
+        Assert.Equal($"syntax error near unexpected token `esac'\n`{unit}'\n", host.StandardError.TextContent);
+        Assert.Equal("prior", host.ReadFile("/before"));
+        Assert.False(await EndToEndHarness.FileExistsAsync(host, "/body"));
+        Assert.False(await EndToEndHarness.FileExistsAsync(host, "/after"));
+    }
+
+    [Theory]
+    [BothExecutionModes("esac", 2, "")]
+    [BothExecutionModes("esac next", 2, "")]
+    [BothExecutionModes("\"esac\"", 0, "<esac>")]
+    [BothExecutionModes("e\\sac", 0, "<esac>")]
+    [BothExecutionModes("next esac", 0, "<next><esac>")]
+    public async Task EvalReadsTheFirstForItemInTheOpenCase(
+        bool prepared, string words, int evalStatus, string bodyOutput)
+    {
+        var unit = CaseForListStart + words + CaseForListEnd;
+        var script = "printf prior >before\neval '" + unit.Replace("'", "'\"'\"'", StringComparison.Ordinal)
+            + "'\nprintf '[%s]' \"$?\"; : >after";
+        var expectedError = evalStatus == 0 ? "" :
+            $"eval: line 2: syntax error near unexpected token `esac'\neval: line 2: `{unit}'\n";
+
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal(bodyOutput + $"[{evalStatus}]", host.StandardOutput.TextContent);
+        Assert.Equal(expectedError, host.StandardError.TextContent);
+        Assert.Equal("prior", host.ReadFile("/before"));
+        Assert.Equal(evalStatus == 0, await EndToEndHarness.FileExistsAsync(host, "/body"));
+        Assert.True(await EndToEndHarness.FileExistsAsync(host, "/after"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Fact]
     public async Task BraceBodyRedirectionWrapsAllIterations()
     {
