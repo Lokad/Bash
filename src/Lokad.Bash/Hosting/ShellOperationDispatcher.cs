@@ -16,6 +16,10 @@ namespace Lokad.Bash;
 /// </summary>
 internal static class ShellOperationDispatcher
 {
+    internal static ValueTask<DescriptorWriteResult> WriteAsync(
+        IBashHost host, FileDescriptor descriptor, ReadOnlyMemory<byte> content, CancellationToken cancellationToken) =>
+        host.WriteAsync(descriptor, content, cancellationToken);
+
     public static Task DispatchAsync(
         EvaluationOperation operation,
         IBashHost host,
@@ -27,7 +31,7 @@ internal static class ShellOperationDispatcher
         return operation switch
         {
             WriteOperation append => append.UseResult(state, static (request, state) =>
-                state.Host.WriteAsync(request.FileDescriptor, request.Content, state.CancellationToken)),
+                WriteAsync(state.Host, request.FileDescriptor, request.Content, state.CancellationToken)),
             CloseDescriptorOperation close => CloseAsync(close, host),
             CreatePipeOperation pipe => pipe.UseResult(state, static (request, state) =>
                 state.Host.CreatePipeAsync(lifetimeToken: state.CancellationToken, state.CancellationToken)),

@@ -574,6 +574,22 @@ public class EngineTests
         Assert.Contains(new FileDescriptor(10), visitor.ClosedDescriptors);
     }
 
+    [Fact]
+    public async Task HostedWriteKeepsTheOriginalFailureThroughRedirectionCleanup()
+    {
+        var state = new Eval(Parser.Parse("printf '%s' output >/out"));
+        var primary = new IOException("write failed");
+        var visitor = new TestOperationVisitor([]) { BeforeAppend = (_, _) => throw primary };
+        visitor.EnqueueOpenFileDescriptor(9);
+        visitor.EnqueueCloseDescriptorException(new IOException("close failed"));
+
+        var failure = await Assert.ThrowsAsync<IOException>(() => new Engine().RunAsync(state, visitor));
+
+        Assert.Same(primary, failure);
+        Assert.Equal([new FileDescriptor(9)], visitor.ClosedDescriptors);
+        Assert.Empty(state.GetDescriptorsForCleanup());
+    }
+
     [Theory]
     [InlineData(": >/out")]
     [InlineData("{ :; } >/out")]

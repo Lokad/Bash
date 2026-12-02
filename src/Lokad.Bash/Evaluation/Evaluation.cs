@@ -397,6 +397,16 @@ public sealed partial class Evaluation : IFileTester
     /// </summary>
     internal Task Completion => _running ?? Task.CompletedTask;
 
+    /// <summary>Lets a driving engine consume writes without publishing a request to its own step loop.</summary>
+    internal Func<FileDescriptor, ReadOnlyMemory<byte>, ValueTask<DescriptorWriteResult>>? EngineWrite { get; set; }
+
+    private Func<FileDescriptor, ReadOnlyMemory<byte>, ValueTask<DescriptorWriteResult>>? SelectEngineWriter()
+    {
+        if (_pipelineOperationTarget is { } stage)
+            return stage.SelectEngineWriter();
+        return _forwardNextStep == null ? EngineWrite : null;
+    }
+
     /// <summary>
     /// Gets descriptors that still require host-side cleanup.
     /// </summary>
@@ -7565,9 +7575,15 @@ public sealed partial class Evaluation : IFileTester
         CheckCancellation();
         await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
         // Keep the buffer and descriptor borrowed until the host finishes the write.
-        var result = destination is { } descriptor
-            ? await WriteOperation.AsTask(PublishOperation, descriptor, content).ConfigureAwait(false)
-            : DescriptorWriteResult.WriteFailure;
+        if (destination is not { } descriptor)
+        {
+            CheckCancellation();
+            return DescriptorWriteResult.WriteFailure;
+        }
+        var writer = SelectEngineWriter();
+        var result = writer != null
+            ? await writer(descriptor, content).ConfigureAwait(false)
+            : await WriteOperation.AsTask(PublishOperation, descriptor, content).ConfigureAwait(false);
         CheckCancellation();
         return result;
     }

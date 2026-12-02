@@ -2,6 +2,7 @@ using System;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Lokad.Bash.Files;
 using Lokad.Bash.Memory;
 using Lokad.Bash.Evaluation;
 
@@ -69,6 +70,9 @@ public sealed class Engine
         }
 
         Exception? runFailure = null;
+        var drivesFreshEvaluation = !state.HasStarted;
+        if (drivesFreshEvaluation)
+            state.EngineWrite = WriteAsync;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -94,10 +98,29 @@ public sealed class Engine
         }
         catch (Exception ex)
         {
-            runFailure = ex;
-            reportFailure?.Invoke(ex);
+            RecordFailure(ex);
             if (state.HasStarted)
                 await DrainCleanupAsync().ConfigureAwait(false);
+        }
+
+        async ValueTask<DescriptorWriteResult> WriteAsync(FileDescriptor descriptor, ReadOnlyMemory<byte> content)
+        {
+            try
+            {
+                return await ShellOperationDispatcher.WriteAsync(actualVisitor, descriptor, content, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not MemoryBudgetExceededException)
+            {
+                RecordFailure(exception);
+                throw;
+            }
+        }
+
+        void RecordFailure(Exception exception)
+        {
+            if (Interlocked.CompareExchange(ref runFailure, exception, null) == null)
+                reportFailure?.Invoke(exception);
         }
 
         async Task DrainCleanupAsync()
@@ -135,11 +158,12 @@ public sealed class Engine
         }
         catch (Exception ex)
         {
-            if (runFailure == null)
-            {
-                runFailure = ex;
-                reportFailure?.Invoke(ex);
-            }
+            RecordFailure(ex);
+        }
+        finally
+        {
+            if (drivesFreshEvaluation)
+                state.EngineWrite = null;
         }
 
         var cleanupFailure = await TryCleanupDescriptorsAsync().ConfigureAwait(false);
