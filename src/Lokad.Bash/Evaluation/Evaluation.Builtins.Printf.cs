@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Lokad.Bash.Files;
 using Lokad.Bash.Formatting;
@@ -14,6 +15,7 @@ public sealed partial class Evaluation
     /// Formats printf output, applying count writes before selecting the final -v destination.
     /// </summary>
     /// <returns>The finalized evaluation result.</returns>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<EvaluationResult> EvaluateBuiltinPrintfAsync(
         IReadOnlyList<ShellValue> operands,
         Variables targetVars,

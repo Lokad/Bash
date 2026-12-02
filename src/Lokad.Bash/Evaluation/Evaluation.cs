@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -1430,6 +1431,7 @@ public sealed partial class Evaluation : IFileTester
     /// <summary>
     /// Evaluates a simple command, including assignments, builtins, functions, and external invocations.
     /// </summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<EvaluationResult> EvaluateSimpleCommandAsync(
         SimpleCommand simpleCommand,
         ScopedEvaluation scope)
@@ -1902,6 +1904,7 @@ public sealed partial class Evaluation : IFileTester
             return result;
         }
 
+        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
         async ValueTask<EvaluationResult> ExecuteWithRedirectionsAsync()
         {
             // Exit only the child; the pending error still prevents invoking the command.

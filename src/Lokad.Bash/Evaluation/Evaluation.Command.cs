@@ -22,6 +22,8 @@ public sealed partial class Evaluation
         EvaluateCommandAsync(command, scope, negated, deferExpressionStatus: false,
             authoredReader: null, readerUnit: -1, renderedReader: null);
 
+    // Each entered command has one awaiting consumer.
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<EvaluationResult> EvaluateCommandAsync(
         ICommand command,
         ScopedEvaluation scope,
@@ -173,6 +175,7 @@ public sealed partial class Evaluation
             status.ExitCode != 0 && _state.ErrexitEnabled && !scope.Context.ErrexitIgnored && !status.TestedStatus;
     }
 
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<EvaluationResult> EvaluateCommandCoreAsync(
         ICommand command,
         ScopedEvaluation scope,
