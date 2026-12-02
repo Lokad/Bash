@@ -673,6 +673,9 @@ public static partial class ArithmeticEvaluation
         private IEnumerable<ParseStep>? TryParseBinary(ArithmeticPrecedence minimum)
         {
             var initial = TryParseUnary();
+            // A reached unary operand at end of input has no binary tail to resume.
+            if (IsAtEnd)
+                return initial;
             if (initial == null && (!_parsed.Success || !TryPeekBinary(this, out var token) || token.Precedence < minimum))
                 return null;
             return Parse(this, minimum, initial);
@@ -746,7 +749,7 @@ public static partial class ArithmeticEvaluation
         {
             // The first operand after a rewind already has an identifier token.
             if (_referenceLookahead.HasValue)
-                return Parse(this);
+                return PrepareReference();
 
             ReadOnlySpan<byte> token;
             ArithmeticTokenKind kind;
@@ -767,9 +770,27 @@ public static partial class ArithmeticEvaluation
                 _parsed = valid ? new ParseResult(true, number) : default;
                 return valid ? PrepareTrailingReference() : null;
             }
-            return Parse(this);
+            return kind == ArithmeticTokenKind.Identifier ? PrepareReference() : ParsePrefix(this);
 
-            static IEnumerable<ParseStep> Parse(Parser<TTarget> parser)
+            IEnumerable<ParseStep>? PrepareReference()
+            {
+                if (!TryParseReference(out var identifier))
+                {
+                    Error ??= CreateError(ArithmeticErrorKind.OperandExpected, CurrentTokenStart());
+                    _parsed = default;
+                    return null;
+                }
+
+                var postfix = TryMatch("++"u8) || TryMatch("--"u8);
+                var trailing = postfix ? null : PrepareTrailingReference();
+                if (Error == null)
+                    return ReadReference(this, identifier, postfix, trailing);
+
+                _parsed = default;
+                return null;
+            }
+
+            static IEnumerable<ParseStep> ParsePrefix(Parser<TTarget> parser)
             {
                 var prefixStart = parser._index;
                 var previousToken = parser._lastTokenStart;
@@ -878,16 +899,13 @@ public static partial class ArithmeticEvaluation
                     yield break;
                 }
 
-                if (!parser.TryParseReference(out var identifier))
-                {
-                    parser.Error ??= parser.CreateError(ArithmeticErrorKind.OperandExpected, parser.CurrentTokenStart());
-                    parser._parsed = default;
-                    yield break;
-                }
-                var postfix = parser.TryMatch("++"u8) || parser.TryMatch("--"u8);
-                var trailingReference = postfix ? null : parser.PrepareTrailingReference();
-                if (parser.Error != null)
-                    yield break;
+                parser.Error ??= parser.CreateError(ArithmeticErrorKind.OperandExpected, parser.CurrentTokenStart());
+                parser._parsed = default;
+            }
+
+            static IEnumerable<ParseStep> ReadReference(Parser<TTarget> parser, ArithmeticReference identifier, bool postfix,
+                IEnumerable<ParseStep>? trailingReference)
+            {
                 ArithmeticBinding<TTarget>.Bound? selected = null;
                 if (!parser.IsSuppressed)
                 {
