@@ -408,7 +408,10 @@ internal struct RedirectionState
         if (CurrentTable?.References(descriptor) == true)
             return true;
 
-        return _frames.Any(frame => frame.Table?.References(descriptor) == true);
+        foreach (var frame in _frames)
+            if (frame.Table?.References(descriptor) == true)
+                return true;
+        return false;
     }
 
     /// <summary>

@@ -58,6 +58,38 @@ public sealed class RedirectionStateTests
     }
 
     [Fact]
+    public void ReferenceQueriesTraverseSavedMappingsWithoutAllocating()
+    {
+        var olderHandle = new FileDescriptor(40);
+        var newerHandle = new FileDescriptor(41);
+        var missingHandle = new FileDescriptor(42);
+        var nearestHandle = new FileDescriptor(43);
+        var older = new DescriptorTable();
+        older.Set(LogicalDescriptor.StdOut, olderHandle);
+        var newer = new DescriptorTable();
+        newer.Set(LogicalDescriptor.StdOut, newerHandle);
+        var nearest = new DescriptorTable();
+        nearest.Set(LogicalDescriptor.StdOut, nearestHandle);
+        var state = new RedirectionState(older);
+        state.Push(nearest, new DescriptorHandleOwner(), new HashSet<LogicalDescriptor>(), memory: null);
+        state.Push(newer, new DescriptorHandleOwner(), new HashSet<LogicalDescriptor>(), memory: null);
+        var olderReferenced = false;
+        var allExpected = false;
+
+        AllocationAssert.SustainedReuse(CheckReferences, iterations: 256, maximumBytes: 0);
+        Assert.True(olderReferenced);
+        Assert.True(allExpected);
+
+        void CheckReferences()
+        {
+            olderReferenced = state.References(olderHandle);
+            allExpected = state.References(newerHandle)
+                && state.References(nearestHandle)
+                && !state.References(missingHandle);
+        }
+    }
+
+    [Fact]
     public void ReceivingOwnershipRefusalPrecedesPersistentMapPublication()
     {
         var original = new FileDescriptor(40);
