@@ -262,12 +262,13 @@ public static partial class ArithmeticEvaluation
 
     internal abstract class Parser<TTarget>
     {
-        private readonly ArithmeticOperand _operand;
-        private readonly ShellValue _expression;
+        private static readonly ArithmeticOperand EmptyOperand = ArithmeticOperand.FromValue(ShellValue.Empty);
+        private ArithmeticOperand _operand = EmptyOperand;
+        private ShellValue _expression;
         private ReadOnlySpan<byte> Span => _expression.Bytes.Span;
-        private readonly CancellationToken _cancellationToken;
-        private readonly MemoryCapacity? _memory;
-        private readonly Variables? _literalAssociativeVariables;
+        private CancellationToken _cancellationToken;
+        private MemoryCapacity? _memory;
+        private Variables? _literalAssociativeVariables;
         private int _index;
         private int _lastTokenStart;
         private int _leadingNumberLength;
@@ -283,17 +284,48 @@ public static partial class ArithmeticEvaluation
         private ArithmeticBinding<TTarget>.Bound? _writeBinding;
         private long _requestedValue;
 
+        protected Parser() { }
+
         protected Parser(
             ArithmeticOperand expression,
             MemoryCapacity? memory,
             CancellationToken cancellationToken,
-            Variables? literalAssociativeVariables)
+            Variables? literalAssociativeVariables) =>
+            BeginParse(expression, memory, cancellationToken, literalAssociativeVariables);
+
+        /// <summary>Installs the operand and its live owners for one parse.</summary>
+        protected void BeginParse(ArithmeticOperand expression, MemoryCapacity? memory,
+            CancellationToken cancellationToken, Variables? literalAssociativeVariables)
         {
             _operand = expression;
             _expression = expression.Value;
             _cancellationToken = cancellationToken;
             _memory = memory;
             _literalAssociativeVariables = literalAssociativeVariables;
+        }
+
+        /// <summary>Releases the previous operand after its grammar frames and effects settle.</summary>
+        protected void ClearParse()
+        {
+            _operand = EmptyOperand;
+            _expression = default;
+            _cancellationToken = default;
+            _memory = null;
+            _literalAssociativeVariables = null;
+            _index = 0;
+            _lastTokenStart = 0;
+            _leadingNumberLength = 0;
+            _suppressedEvaluation = 0;
+            _nestedParseDepth = 0;
+            _referenceLookahead = null;
+            _parsed = default;
+            _bound = null;
+            _nextProduction = null;
+            _requestedReference = default;
+            _requestedUse = default;
+            _writeBinding = null;
+            _requestedValue = 0;
+            Error = null;
         }
 
         /// <summary>Selects a reached binding and reads its value for read operands.</summary>

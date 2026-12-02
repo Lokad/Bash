@@ -60,6 +60,26 @@ public sealed class ArithmeticSyntaxReuseTests
     }
 
     [Fact]
+    public async Task SettledArithmeticParsersClearErrorAndNestedBindingState()
+    {
+        var source = """
+            expression='values[1] + 3'
+            values=(4 7)
+            (( values[0] / 0 ))
+            printf '%s\n' "$?" "$((expression + 1))" "$((++values[0]))" "$((values[1]))"
+            (( 8 / 0 ))
+            printf '%s\n' "$?" "$((2))"
+            """;
+        await using var host = new TestHost();
+
+        var result = await host.RunAsync(source, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("1\n11\n5\n7\n1\n2\n", host.StandardOutput.TextContent);
+        Assert.Equal(2, host.StandardError.TextContent.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+    }
+
+    [Fact]
     public void ReachedSelectorsBorrowCaptureSyntaxOnlyFromItsOwnOperand()
     {
         var word = Tokenizer.ReadExpansionWord(ShellSource.FromText("$(( items[$(printf 0)] + $(printf 2) ))"),

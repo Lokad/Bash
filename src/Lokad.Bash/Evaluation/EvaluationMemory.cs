@@ -23,6 +23,7 @@ internal sealed class EvaluationMemory
     private Command? _command;
     private SettledCommands _settledCommands;
     private int _settledCommandCount;
+    private WordExpansion.ArithmeticParserCache? _arithmeticParsers;
     private long _retainedBytes;
     private long? _initialRetainedBytes;
     private bool _refused;
@@ -31,6 +32,7 @@ internal sealed class EvaluationMemory
     internal MemoryCapacity Workspace => _memory;
     internal CancellationToken CancellationToken => _command?.CancellationToken ?? CancellationToken.None;
     internal Command? ActiveCommand => _command;
+    internal WordExpansion.ArithmeticParserCache ArithmeticParsers => _arithmeticParsers ??= new();
 
     public EvaluationMemory(IMemoryBudget budget)
     {
@@ -127,6 +129,7 @@ internal sealed class EvaluationMemory
     {
         _settledCommands = default;
         _settledCommandCount = 0;
+        _arithmeticParsers = null;
         if (retainVariables)
             _memory.DetachReservation();
         else
