@@ -45,7 +45,7 @@ public sealed partial class Evaluation
                     "printf", negated).ConfigureAwait(false);
 
             if (optionBytes.Span[1] != (byte)'v')
-                return await FinishInvalidInvocationAsync(WriteInvalidShortOptionUnlessStderrClosedAsync(
+                return await FinishInvalidInvocationAsync(this, negated, WriteInvalidShortOptionUnlessStderrClosedAsync(
                     ShellValue.FromText("printf"), ShellValue.FromText("-"), optionBytes.Slice(1, 1), BuiltinKind.Printf,
                     "printf", GetBuiltinDiagnosticPrefix(context)))
                     .ConfigureAwait(false);
@@ -57,14 +57,14 @@ public sealed partial class Evaluation
             {
                 operandIndex++;
                 if (operandIndex >= operands.Count)
-                    return await ReportUsageAsync(missingDestination: true).ConfigureAwait(false);
+                    return await ReportUsageAsync(this, context, negated, missingDestination: true).ConfigureAwait(false);
                 outputVariable = operands[operandIndex];
             }
 
             if (!VariableReference.TryParseBuiltinOperand(ShellSource.FromBytes(outputVariable.Bytes), Memory.Workspace,
                     AssocExpandOnceEnabled ? targetVars : null, out var reference)
                 || reference.Kind != VariableReferenceKind.Name && reference.Subscript.IsEmpty)
-                return await FinishInvalidInvocationAsync(
+                return await FinishInvalidInvocationAsync(this, negated,
                     WriteInvalidIdentifierDiagnosticAsync(ShellValue.FromText("printf"), outputVariable,
                         scope: null, ClosedStderrHandling.Discard, GetBuiltinDiagnosticPrefix(context))).ConfigureAwait(false);
 
@@ -73,7 +73,7 @@ public sealed partial class Evaluation
         }
 
         if (operandIndex >= operands.Count)
-            return await ReportUsageAsync(missingDestination: false).ConfigureAwait(false);
+            return await ReportUsageAsync(this, context, negated, missingDestination: false).ConfigureAwait(false);
 
         var format = operands[operandIndex++];
         var scope = new ScopedEvaluation(this, targetVars, context) { SelectorBindings = bindings };
@@ -90,9 +90,8 @@ public sealed partial class Evaluation
             // Expanded operands remain alive until the host settles the write.
             var result = outputMemory == null
                 ? (Output: borrowedOutput, ExitCode: 0, DiscardedSuffix: false)
-                : await PrintfFormatting.EvaluateAsync(format, operands, operandIndex, Options.Timestamp,
-                    outputReference.HasValue, outputMemory, AssignCountAsync,
-                    GetStdErrDescriptor().IsClosed ? null : ReportDiagnosticAsync, _cancellationToken).ConfigureAwait(false);
+                : await FormatAsync(this, format, operands, operandIndex, outputReference.HasValue, outputMemory,
+                    scope, diagnostics).ConfigureAwait(false);
             var exitCode = result.ExitCode;
 
             if (outputReference is { } destination && !HasPendingExpansionError && diagnostics.Result.CanAcceptMore)
@@ -140,33 +139,46 @@ public sealed partial class Evaluation
             truncatedMemory?.Dispose();
         }
 
-        async ValueTask<bool> AssignCountAsync(PrintfVariableAssignment assignment)
+        static ValueTask<(ReadOnlyMemory<byte> Output, int ExitCode, bool DiscardedSuffix)> FormatAsync(
+            Evaluation evaluation, ShellValue format, IReadOnlyList<ShellValue> operands, int firstArgument,
+            bool assignOutput, IMemoryScope outputMemory, ScopedEvaluation scope, BuiltinDiagnosticScope diagnostics)
         {
-            // A rejected binding is recoverable for %n; an expansion failure stops later conversions.
-            await AssignBuiltinAsync(VariableReference.ForName(assignment.Name), ShellValue.FromInteger(assignment.Count),
-                scope, bindings, BuiltinAssignmentKind.PrintfCount, ShellValue.FromText("printf"), expansionWriteTarget: null).ConfigureAwait(false);
-            return !HasPendingExpansionError && diagnostics.Result.CanAcceptMore;
+            return PrintfFormatting.EvaluateAsync(format, operands, firstArgument, evaluation.Options.Timestamp,
+                assignOutput, outputMemory, AssignCountAsync,
+                evaluation.GetStdErrDescriptor().IsClosed ? null : ReportDiagnosticAsync, evaluation._cancellationToken);
+
+            async ValueTask<bool> AssignCountAsync(PrintfVariableAssignment assignment)
+            {
+                // A rejected binding is recoverable for %n; an expansion failure stops later conversions.
+                await evaluation.AssignBuiltinAsync(VariableReference.ForName(assignment.Name), ShellValue.FromInteger(assignment.Count),
+                    scope, scope.SelectorBindings, BuiltinAssignmentKind.PrintfCount, ShellValue.FromText("printf"),
+                    expansionWriteTarget: null).ConfigureAwait(false);
+                return !evaluation.HasPendingExpansionError && diagnostics.Result.CanAcceptMore;
+            }
+
+            async ValueTask<bool> ReportDiagnosticAsync(PrintfFormatting.Diagnostic diagnostic)
+            {
+                var prefix = diagnostic == PrintfFormatting.Diagnostic.MemoryRefusal
+                    ? default : GetBuiltinDiagnosticPrefix(scope.Context);
+                await evaluation.WriteDiagnosticAsync([ShellValue.FromText("printf")],
+                    [ShellValue.FromText(diagnostic.Prefix), diagnostic.Operand, ShellValue.FromText(diagnostic.Suffix)],
+                    diagnostics, ClosedStderrHandling.AttemptWrite, prefix).ConfigureAwait(false);
+                return diagnostics.Result.CanAcceptMore;
+            }
         }
 
-        async ValueTask<bool> ReportDiagnosticAsync(PrintfFormatting.Diagnostic diagnostic)
-        {
-            var prefix = diagnostic == PrintfFormatting.Diagnostic.MemoryRefusal ? default : GetBuiltinDiagnosticPrefix(context);
-            await WriteDiagnosticAsync([ShellValue.FromText("printf")],
-                [ShellValue.FromText(diagnostic.Prefix), diagnostic.Operand, ShellValue.FromText(diagnostic.Suffix)],
-                diagnostics, ClosedStderrHandling.AttemptWrite, prefix)
-                .ConfigureAwait(false);
-            return diagnostics.Result.CanAcceptMore;
-        }
-
-        Task<EvaluationResult> ReportUsageAsync(bool missingDestination) => FinishInvalidInvocationAsync(
-            WriteDiagnosticUnlessStderrClosedAsync([ShellValue.FromText("printf")],
+        static Task<EvaluationResult> ReportUsageAsync(Evaluation evaluation, EvaluationContext context,
+            bool negated, bool missingDestination) => FinishInvalidInvocationAsync(evaluation, negated,
+            evaluation.WriteDiagnosticUnlessStderrClosedAsync([ShellValue.FromText("printf")],
                 [ShellValue.FromText(missingDestination ? "-v: option requires an argument\nprintf: " + Usage() : Usage())],
                 scope: null, missingDestination ? GetBuiltinDiagnosticPrefix(context) : default));
 
-        async Task<EvaluationResult> FinishInvalidInvocationAsync(Task<DescriptorWriteResult> diagnostic)
+        static async Task<EvaluationResult> FinishInvalidInvocationAsync(Evaluation evaluation, bool negated,
+            Task<DescriptorWriteResult> diagnostic)
         {
             var result = await diagnostic.ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(result.IsError ? 1 : 2), negated).ConfigureAwait(false);
+            return await evaluation.FinalizeResultAsync(EvaluationResult.FromExitCode(result.IsError ? 1 : 2), negated)
+                .ConfigureAwait(false);
         }
 
     }
