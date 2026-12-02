@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using Lokad.Bash;
 using Lokad.Bash.Commands;
@@ -82,12 +83,15 @@ internal static class PackageConsumer
             Check(pipelineGovernor.ReservedBytes == 0, "Pipeline host output ownership was not released.");
         }
         Check(governor.ReservedBytes == 0, "Host output ownership was not released.");
+        var assembly = typeof(BashScript).Assembly;
+        using var assemblyFile = File.OpenRead(assembly.Location);
         Console.WriteLine(JsonSerializer.Serialize(new
         {
             passed = true,
             runtimeMajor = Environment.Version.Major,
             runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
-            assembly = typeof(BashScript).Assembly.GetName().Version?.ToString(),
+            assembly = assembly.GetName().Version?.ToString(),
+            loadedAssemblySha256 = Convert.ToHexStringLower(SHA256.HashData(assemblyFile)),
             checks = new[] { "public-invocation", "host-byte-arguments", "prepared-reuse", "byte-output",
                 "lazy-command-units", "errexit-exit-trap", "cancellation", "memory-refund", "public-utf8-matcher",
                 "source-memory-admission", "long-pipeline-containment" },

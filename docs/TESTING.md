@@ -66,10 +66,12 @@ tests both target frameworks and packs on Windows and Linux. A focused test run
 is useful during an edit; release qualification requires the complete boundary
 being claimed. `scripts/Test-NuGetPackage.ps1` restores the public consumer in
 `validation/PackageConsumer.cs` from the produced NuGet file, using an isolated
-local feed/cache without a project reference. It rejects runtime dependencies,
-checks loaded assembly hashes and exports runtime/package/source hashes and
-individual probe names. Its `-OutputDirectory` accepts an absolute path or a
-path relative to the checkout, defaulting to `artifacts/package-validation`.
+local feed/cache without a project reference. It rejects runtime dependencies
+and compares the file hash from the consumer's loaded `BashScript` assembly
+with the matching NuGet entry. The report includes the runtime identity,
+assembly, package and consumer-source hashes, and individual probe names.
+Its `-OutputDirectory` accepts an absolute path or a path relative to the
+checkout, defaulting to `artifacts/package-validation`.
 CI executes it on both operating systems and runtimes.
 The probe checks public invocation, prepared reuse, byte arguments/output, lazy
 command units, errexit/EXIT, cancellation, memory refunds and matcher migration.

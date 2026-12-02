@@ -83,11 +83,10 @@ $results = foreach ($framework in @('net10.0', 'net11.0')) {
     if ($result.runtimeMajor -ne ([Version]$framework.Substring(3)).Major) {
         throw 'Consumer ran on a different major runtime.'
     }
-    $assembly = Join-Path $runDirectory "bin/Release/$framework/Lokad.Bash.dll"
-    if ((Get-FileHash -LiteralPath $assembly -Algorithm SHA256).Hash.ToLowerInvariant() -ne $assemblyHashes[$framework]) {
-        throw 'Consumer loaded a different runtime assembly.'
+    if ($result.loadedAssemblySha256 -cne $assemblyHashes[$framework]) {
+        throw "Consumer did not report the packaged $framework assembly hash."
     }
-    [pscustomobject]@{ framework = $framework; assemblySha256 = $assemblyHashes[$framework]; result = $result }
+    [pscustomobject]@{ framework = $framework; assemblySha256 = $result.loadedAssemblySha256; result = $result }
 }
 $manifest = [ordered]@{
     schemaVersion = 1
