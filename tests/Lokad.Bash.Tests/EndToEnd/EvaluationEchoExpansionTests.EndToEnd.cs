@@ -446,6 +446,23 @@ public sealed class EvaluationEchoExpansionTestsEndToEnd
     }
 
     [Fact]
+    public async Task QuotedNameKeepsOneFieldAcrossLaterOperandEffects()
+    {
+        const string script = """
+            value='one two*'
+            printf '<%s>|<%s>|<%s>\n' "$value" "$unset_value" "$((value=2))"
+            printf '<%s>\n' "$value"
+            value=before
+            for item in "$value" "$((value=3))"; do printf '<%s>' "$item"; done
+            """;
+        var result = await EvaluationTestHelper.RunAsync(script);
+
+        Assert.Equal("<one two*>|<>|<2>\n<2>\n<before><3>", result.StdOut);
+        Assert.Equal(string.Empty, result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [Fact]
     public async Task Evaluation_EchoBuiltin_ExpandsBraceList()
     {
         // This test verifies that brace list expansion enumerates alternatives.

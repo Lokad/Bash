@@ -6031,31 +6031,30 @@ public sealed partial class Evaluation : IFileTester
             var arguments = scope.Variables.PositionalParameters;
             var count = arguments.Count;
             Memory.PrepareListCapacity(backingOwner, operands, count);
-            var frame = Memory.ActiveCommand;
-            if (!ReferenceEquals(frame?.ExpandingForItemList, operands))
-                frame = null;
             long positionalBytes = 0;
             for (var index = 0; index < count; index++)
             {
                 CheckCancellation();
-                var value = arguments[index];
-                if (value.IsEmpty)
-                {
-                    operands.Add(ShellValue.Empty);
-                    continue;
-                }
-
-                // A later operand or loop body can replace the positional frame.
-                var compact = value.TryGetCompactArrayCapacity(out var capacity);
-                var valueBytes = MemoryCapacity.ArrayBackingBytes<byte>(compact ? capacity : value.Bytes.Length);
-                Memory.Charge(valueBytes);
+                operands.Add(RetainOperandValue(arguments[index], out var valueBytes));
                 positionalBytes += valueBytes;
-                if (!compact)
-                    value = ShellValue.FromBytes(value.Bytes.ToArray());
-                operands.Add(value);
             }
-            if (frame != null)
-                frame.ExpandingForItemValueBytes += positionalBytes;
+            RecordForItemValueBytes(operands, positionalBytes);
+            return true;
+        }
+
+        if (WordExpansion.TryGetStandaloneQuotedName(word, out var name))
+        {
+            var selection = await WordExpansion.ReadStandaloneQuotedNameAsync(word, name, scope).ConfigureAwait(false);
+            if (selection is not { } reached)
+                return false;
+            if (reached.Aggregate is { } fields)
+                return await AppendExpandedWordsAsync(fields, operands, backingOwner, scope, static value => value)
+                    .ConfigureAwait(false);
+
+            CheckCancellation();
+            Memory.PrepareListCapacity(backingOwner, operands, 1);
+            operands.Add(RetainOperandValue(reached.Value, out var valueBytes));
+            RecordForItemValueBytes(operands, valueBytes);
             return true;
         }
 
@@ -6066,6 +6065,25 @@ public sealed partial class Evaluation : IFileTester
             CheckCancellation();
         return await AppendExpandedWordsAsync(expanded, operands, backingOwner, scope, static value => value)
             .ConfigureAwait(false);
+    }
+
+    private ShellValue RetainOperandValue(ShellValue value, out long valueBytes)
+    {
+        valueBytes = 0;
+        if (value.IsEmpty)
+            return ShellValue.Empty;
+
+        // A later operand can replace the binding or positional frame that supplied this value.
+        var compact = value.TryGetCompactArrayCapacity(out var capacity);
+        valueBytes = MemoryCapacity.ArrayBackingBytes<byte>(compact ? capacity : value.Bytes.Length);
+        Memory.Charge(valueBytes);
+        return compact ? value : ShellValue.FromBytes(value.Bytes.ToArray());
+    }
+
+    private void RecordForItemValueBytes(List<ShellValue> operands, long valueBytes)
+    {
+        if (Memory.ActiveCommand is { } frame && ReferenceEquals(frame.ExpandingForItemList, operands))
+            frame.ExpandingForItemValueBytes += valueBytes;
     }
 
     private void AddOperand<T>(List<T> operands, T value)

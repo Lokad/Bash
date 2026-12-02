@@ -31,6 +31,45 @@ internal static partial class WordExpansion
         return braced || spelling.SequenceEqual("$@"u8);
     }
 
+    internal static bool TryGetStandaloneQuotedName(Word word, out ShellSource name)
+    {
+        if (word.Parts is [SourceWordPart { Kind: WordPartKind.DoubleQuoted, EndsAtDecodedNul: false,
+                ParameterSubscriptFailure: ParameterSubscriptFailure.None, SpellingCaptures: null } part]
+            && part.Source.AsSpan() is [(byte)'$', .. var identifier]
+            && VariableNames.IsValidVariableName(identifier))
+        {
+            name = part.Source[1..];
+            return true;
+        }
+
+        name = default;
+        return false;
+    }
+
+    /// <summary>Reads one quoted parameter for an operand consumer that needs only the field values.</summary>
+    internal static async ValueTask<(ShellValue Value, IReadOnlyList<ExpandedWord>? Aggregate)?> ReadStandaloneQuotedNameAsync(
+        Word word, ShellSource name, ScopedEvaluation scope)
+    {
+        var cancellation = scope.Effects.CancellationToken;
+        cancellation.ThrowIfCancellationRequested();
+        if (scope.ExpansionWord == null)
+            scope = scope with { ExpansionWord = word };
+        var selection = await ReadShortParameterAsync(name, scope, hereDocument: false).ConfigureAwait(false);
+        if (selection is not { } reached || !scope.CanExpand)
+            return null;
+        var (value, aggregate) = reached;
+        if (aggregate == null)
+            return (value, null);
+
+        var builder = new ExpandedWordBuilder(scope.Variables, scope.Effects.Memory, ExpansionPurpose.Normal,
+            ImplicitEmptyPolicy.Preserve, cancellation);
+        builder.BeginDoubleQuote();
+        AppendShortParameterAggregate(aggregate, builder, allowWordSplitting: false, globQuoted: true,
+            ExpansionQuoteContext.DoubleQuoted);
+        builder.EndDoubleQuote();
+        return (ShellValue.Empty, builder.Build());
+    }
+
     internal static Task<ShellValue> ExpandAssignmentValueAsync(Word word, ScopedEvaluation scope) =>
         ExpandUnsplitValueAsync(word, scope, ExpansionPurpose.Assignment, TildeExpansion.Assignment);
 
@@ -1596,25 +1635,15 @@ internal static partial class WordExpansion
                 }
 
                 var name = content.Slice(nameStart, nameEnd - nameStart);
-                var target = await ResolveReferenceAsync(VariableReference.ForName(name.ToUtf8String()), ReferenceUse.ShortRead,
-                    scope, ExpansionPurpose.ArithmeticSource).ConfigureAwait(false);
-                if (target is ResolvedVariableReference.AggregateNameref aggregate)
-                {
-                    var fields = ReadAggregateNamerefFields(aggregate);
-                    AppendParameterFields(fields.Kind, fields.SelectedFields, output, allowWordSplitting, globQuoted,
-                        quoteContext, PositionalStarSplit.Default, AtFieldSource.Array, preserveQuotedEmpty: true);
-                    index = nameEnd - 1;
-                    continue;
-                }
-                var selectedValue = ShellValue.Empty;
-                var isSet = target != null && target.TryRead(scope.Variables, out selectedValue);
-                if (!isSet && scope.CanExpand && scope.Effects.NounsetEnabled)
-                {
-                    await scope.Effects.ReportUnboundParameterAsync([name.ToValue()], scope,
-                        quoteContext == ExpansionQuoteContext.HereDocument).ConfigureAwait(false);
+                var selection = await ReadShortParameterAsync(name, scope,
+                    quoteContext == ExpansionQuoteContext.HereDocument).ConfigureAwait(false);
+                if (selection is not { } reached)
                     return null;
-                }
-                output.AppendExpansion(selectedValue, allowWordSplitting, globQuoted);
+                var (selectedValue, aggregate) = reached;
+                if (aggregate == null)
+                    output.AppendExpansion(selectedValue, allowWordSplitting, globQuoted);
+                else
+                    AppendShortParameterAggregate(aggregate, output, allowWordSplitting, globQuoted, quoteContext);
                 index = nameEnd - 1;
                 continue;
             }
@@ -1710,6 +1739,32 @@ internal static partial class WordExpansion
     }
 
     /// <summary>Expands an arithmetic operand once, preserving its writes and first failure.</summary>
+    private static async ValueTask<(ShellValue Value, ResolvedVariableReference.AggregateNameref? Aggregate)?> ReadShortParameterAsync(
+        ShellSource name, ScopedEvaluation scope, bool hereDocument)
+    {
+        var target = await ResolveReferenceAsync(VariableReference.ForName(name.ToUtf8String()), ReferenceUse.ShortRead,
+            scope, ExpansionPurpose.ArithmeticSource).ConfigureAwait(false);
+        if (target is ResolvedVariableReference.AggregateNameref aggregate)
+            return (ShellValue.Empty, aggregate);
+
+        var value = ShellValue.Empty;
+        var isSet = target != null && target.TryRead(scope.Variables, out value);
+        if (!isSet && scope.CanExpand && scope.Effects.NounsetEnabled)
+        {
+            await scope.Effects.ReportUnboundParameterAsync([name.ToValue()], scope, hereDocument).ConfigureAwait(false);
+            return null;
+        }
+        return (value, null);
+    }
+
+    private static void AppendShortParameterAggregate(ResolvedVariableReference.AggregateNameref aggregate,
+        ExpandedWordBuilder output, bool allowWordSplitting, bool globQuoted, ExpansionQuoteContext quoteContext)
+    {
+        var fields = ReadAggregateNamerefFields(aggregate);
+        AppendParameterFields(fields.Kind, fields.SelectedFields, output, allowWordSplitting, globQuoted,
+            quoteContext, PositionalStarSplit.Default, AtFieldSource.Array, preserveQuotedEmpty: true);
+    }
+
     private static Task<long?> ExpandArithmeticOperandAsync(
         ShellSource expression, ScopedEvaluation scope, ExpansionPurpose purpose, ShellValue command,
         ShellScanContext? scanContext) =>
