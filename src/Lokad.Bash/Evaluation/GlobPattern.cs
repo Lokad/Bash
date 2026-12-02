@@ -187,20 +187,34 @@ internal sealed class GlobPattern
             return true;
         }
 
-        var segmentIndex = 0;
-        var segmentEnd = word.Segments[0].Content.Bytes.Length;
+        var utf8 = value.Bytes.Span;
         var byteOffset = 0;
+        var segmentEnd = 0;
         var textOffset = 0;
-        foreach (var rune in pattern.EnumerateRunes())
+        for (var index = 0; index < word.Segments.Count; index++)
         {
-            while (byteOffset >= segmentEnd)
-                segmentEnd += word.Segments[++segmentIndex].Content.Bytes.Length;
+            var segment = word.Segments[index];
+            segmentEnd += segment.Content.Bytes.Length;
+            if (byteOffset >= segmentEnd)
+                continue;
 
-            // Active glob syntax is ASCII; multibyte characters cannot introduce an operator.
-            var maskValue = word.Segments[segmentIndex].IsGlobQuoted ? (byte)0 : GlobMask.Active;
-            maskBytes.AsSpan(textOffset, rune.Utf16SequenceLength).Fill(maskValue);
-            textOffset += rune.Utf16SequenceLength;
-            byteOffset += rune.Utf8SequenceLength;
+            // A split scalar belongs to the segment containing its first byte.
+            var end = segmentEnd;
+            while (end < utf8.Length && (utf8[end] & 0xc0) == 0x80)
+                end++;
+            // One-scalar segments can use the validated lead byte without counting a span.
+            var length = (end - byteOffset) switch
+            {
+                1 => 1,
+                2 when utf8[byteOffset] >= 0xc0 => 1,
+                3 when utf8[byteOffset] >= 0xe0 => 1,
+                4 when utf8[byteOffset] >= 0xf0 => 2,
+                _ => Utf8Text.StrictUtf8.GetCharCount(utf8[byteOffset..end]),
+            };
+            if (!segment.IsGlobQuoted)
+                maskBytes.AsSpan(textOffset, length).Fill(GlobMask.Active);
+            textOffset += length;
+            byteOffset = end;
         }
 
         result = new GlobPattern(pattern, new GlobMask(maskBytes), value);

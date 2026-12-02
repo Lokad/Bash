@@ -81,6 +81,31 @@ public sealed class GlobPatternTests
     }
 
     [Fact]
+    public void PathnameMaskSkipsSegmentsContainingOnlyContinuationBytes()
+    {
+        var word = new ExpandedWord([
+            new ExpandedSegment(ShellValue.FromText("dir/"), isGlobQuoted: false),
+            new ExpandedSegment(ShellValue.FromByte(0xf0), isGlobQuoted: true),
+            new ExpandedSegment(ShellValue.Empty, isGlobQuoted: false),
+            new ExpandedSegment(ShellValue.FromByte(0x9f), isGlobQuoted: false),
+            new ExpandedSegment(ShellValue.FromByte(0x99), isGlobQuoted: true),
+            new ExpandedSegment(ShellValue.FromBytes(new byte[] { 0x82, (byte)'*' }), isGlobQuoted: false),
+            new ExpandedSegment(ShellValue.FromText("é?"), isGlobQuoted: true)]);
+        var governor = new MemoryGovernor(TestMemoryBudget.EvaluationBytes);
+        var memory = new EvaluationMemory(governor);
+
+        Assert.True(GlobPattern.TryFromExpandedWord(word, memory, out var pattern));
+        Assert.Equal("dir/🙂*é?", pattern.Pattern);
+        var active = GlobMask.Active;
+        Assert.Equal([active, active, active, active, 0, 0, active, 0, 0],
+            pattern.GetMaskMemory(0..pattern.Pattern.Length).ToArray());
+        Assert.True(pattern.IsMatch("dir/🙂tailé?"));
+        Assert.False(pattern.IsMatch("dir/🙂tailéx"));
+        memory.Finish(retainVariables: false);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
     public void TryFromExpandedWordRejectsNonUtf8()
     {
         var word = new ExpandedWord([new ExpandedSegment(ShellValue.FromBytes(new byte[] { 0xff }), false)]);
