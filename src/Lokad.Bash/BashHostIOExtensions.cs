@@ -61,20 +61,43 @@ public static class BashHostIOExtensions
     /// <summary>Lists one directory without requesting metadata, snapshots or recursive read-ahead.</summary>
     public static Task<DirectoryListingResult> ListDirectoryAsync(
         this IBashHost host, FilePathLookup path, CancellationToken cancellationToken) =>
-        host.ListDirectoryAsync(path, DirectoryMetadataRequest.None, DirectorySnapshotRequest.None, DirectoryAccessPattern.SingleDirectory, cancellationToken);
+        host.ListDirectoryAsync(path, scope: null, cancellationToken);
+
+    internal static Task<DirectoryListingResult> ListDirectoryAsync(
+        this IBashHost host, FilePathLookup path, ICommandFileLookupScope? scope, CancellationToken cancellationToken) =>
+        ListDirectoryAsync(host, path, DirectoryMetadataRequest.None, DirectorySnapshotRequest.None,
+            DirectoryAccessPattern.SingleDirectory, scope, cancellationToken);
 
     /// <summary>Lists one directory with explicit metadata, snapshot and read-ahead requests.</summary>
-    public static async Task<DirectoryListingResult> ListDirectoryAsync(
+    public static Task<DirectoryListingResult> ListDirectoryAsync(
         this IBashHost host, FilePathLookup path, DirectoryMetadataRequest metadata, DirectorySnapshotRequest snapshots,
         DirectoryAccessPattern accessPattern, CancellationToken cancellationToken) =>
-        (await host.ListDirectoriesAsync([path], metadata, snapshots, accessPattern, cancellationToken).ConfigureAwait(false))[0];
+        ListDirectoryAsync(host, path, metadata, snapshots, accessPattern, scope: null, cancellationToken);
+
+    private static async Task<DirectoryListingResult> ListDirectoryAsync(
+        IBashHost host, FilePathLookup path, DirectoryMetadataRequest metadata, DirectorySnapshotRequest snapshots,
+        DirectoryAccessPattern accessPattern, ICommandFileLookupScope? scope, CancellationToken cancellationToken)
+    {
+        var paths = new[] { path };
+        var results = scope != null
+            ? scope.ListDirectoriesAsync(paths, metadata, snapshots, accessPattern, cancellationToken)
+            : host.ListDirectoriesAsync(paths, metadata, snapshots, accessPattern, cancellationToken);
+        return (await results.ConfigureAwait(false))[0];
+    }
 
     /// <summary>Captures one content version and retains its path information through the host's batched operation.</summary>
-    public static async Task<FilePathResolutionResult> ResolveFileAsync(
-        this IBashHost host, FilePathLookup path, CancellationToken cancellationToken)
+    public static Task<FilePathResolutionResult> ResolveFileAsync(
+        this IBashHost host, FilePathLookup path, CancellationToken cancellationToken) =>
+        ResolveFileAsync(host, path, scope: null, cancellationToken);
+
+    private static async Task<FilePathResolutionResult> ResolveFileAsync(
+        IBashHost host, FilePathLookup path, ICommandFileLookupScope? scope, CancellationToken cancellationToken)
     {
-        var result = (await host.ResolvePathsAsync([path], FilePathInfoRequest.KindOnly, FileSnapshotRequest.Capture, cancellationToken)
-            .ConfigureAwait(false))[0];
+        var paths = new[] { path };
+        var results = scope != null
+            ? scope.ResolvePathsAsync(paths, FilePathInfoRequest.KindOnly, FileSnapshotRequest.Capture, cancellationToken)
+            : host.ResolvePathsAsync(paths, FilePathInfoRequest.KindOnly, FileSnapshotRequest.Capture, cancellationToken);
+        var result = (await results.ConfigureAwait(false))[0];
         if (result.File == null)
             throw new InvalidOperationException("The host did not return the requested snapshot result.");
         return result;
@@ -92,13 +115,18 @@ public static class BashHostIOExtensions
 
     /// <summary>Opens a discovery result, resolving the path only when no result was supplied.</summary>
     /// <remarks>Capture and open failures are reported without retrying the path against a different version.</remarks>
-    public static async Task<FileOpenResult> OpenFileAsync(
-        this IBashHost host, FilePathLookup path, FileSnapshotResult? captured, CancellationToken cancellationToken)
+    public static Task<FileOpenResult> OpenFileAsync(
+        this IBashHost host, FilePathLookup path, FileSnapshotResult? captured, CancellationToken cancellationToken) =>
+        host.OpenFileAsync(path, captured, scope: null, cancellationToken);
+
+    internal static async Task<FileOpenResult> OpenFileAsync(
+        this IBashHost host, FilePathLookup path, FileSnapshotResult? captured, ICommandFileLookupScope? scope,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            captured ??= (await host.ResolveFileAsync(path, cancellationToken).ConfigureAwait(false)).File;
+            captured ??= (await ResolveFileAsync(host, path, scope, cancellationToken).ConfigureAwait(false)).File;
             cancellationToken.ThrowIfCancellationRequested();
             return captured?.Snapshot is { } snapshot
                 ? await host.OpenReadAsync(snapshot, FileReadOpenMode.Deferred, cancellationToken).ConfigureAwait(false)

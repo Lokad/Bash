@@ -36,13 +36,14 @@ internal static class ShellOperationDispatcher
             TerminalStatusesOperation terminals => terminals.UseResult(state, static (request, state) =>
                 state.Host.GetTerminalStatusesAsync(request.Descriptors, state.CancellationToken)),
             PathInfosOperation paths => paths.UseResult(state, static (request, state) =>
-                state.Host.ResolvePathsAsync(request.Paths, request.Request, FileSnapshotRequest.None, state.CancellationToken)),
+                GetFileLookupScope(request.FileLookups, state.Host) is { } scope
+                    ? scope.ResolvePathsAsync(request.Paths, request.Request, FileSnapshotRequest.None, state.CancellationToken)
+                    : state.Host.ResolvePathsAsync(request.Paths, request.Request, FileSnapshotRequest.None, state.CancellationToken)),
             ListDirectoryOperation directory => directory.UseResult(state, static (request, state) =>
-                state.Host.ListDirectoryAsync(request.Path, state.CancellationToken)),
+                state.Host.ListDirectoryAsync(request.Path, GetFileLookupScope(request.FileLookups, state.Host), state.CancellationToken)),
             OpenFileOperation file => file.UseResult(state, static (request, state) =>
-                request.Mode == FileOpenMode.Read
-                    ? state.Host.OpenFileAsync(request.Path, state.CancellationToken)
-                    : state.Host.OpenWritableFileAsync(request.Path, request.Mode.ToWritable(), FileCreationMode.OpenOrCreate, FileWriteRetention.AllowInMemory, state.CancellationToken)),
+                OpenFileAsync(request, state.Host, state.CancellationToken)),
+            CloseCommandFileLookupScope lookups => lookups.UseResult(lookups.Scope, static (_, scope) => CloseFileLookupScopeAsync(scope)),
             ReadLineOperation read => HandleReadLimitAsync(read.UseResult(state, static (request, state) =>
                 request.SourceDestination is { } sourceDestination
                     ? DescriptorReader.ReadSourceAsync((state.Host, request.FileDescriptor),
@@ -79,6 +80,41 @@ internal static class ShellOperationDispatcher
                 new ValueTask<ShellTimingSnapshot>(host.Timing.Read())),
             _ => throw new InvalidOperationException($"Unsupported evaluation operation: {operation.GetType().Name}.")
         };
+
+        static ICommandFileLookupScope? GetFileLookupScope(CommandFileLookupFrame? frame, IBashHost host)
+        {
+            if (frame is { Initialized: false })
+            {
+                frame.Initialized = true;
+                frame.Scope = host.BeginCommandFileLookups();
+            }
+            return frame?.Scope;
+        }
+
+        static async ValueTask<ExceptionDispatchInfo?> CloseFileLookupScopeAsync(ICommandFileLookupScope scope)
+        {
+            try
+            {
+                await scope.DisposeAsync().ConfigureAwait(false);
+                return null;
+            }
+            catch (Exception failure)
+            {
+                // Return cleanup failure to the evaluator so its earlier failure stays primary.
+                return ExceptionDispatchInfo.Capture(failure);
+            }
+        }
+
+        static Task<FileOpenResult> OpenFileAsync(OpenFileOperation request, IBashHost host, CancellationToken cancellationToken)
+        {
+            var scope = GetFileLookupScope(request.FileLookups, host);
+            if (request.Mode == FileOpenMode.Read)
+                return host.OpenFileAsync(request.Path, captured: null, scope, cancellationToken);
+            var mode = request.Mode.ToWritable();
+            return scope != null
+                ? scope.OpenWritableFileAsync(request.Path, mode, FileCreationMode.OpenOrCreate, FileWriteRetention.AllowInMemory, cancellationToken)
+                : host.OpenWritableFileAsync(request.Path, mode, FileCreationMode.OpenOrCreate, FileWriteRetention.AllowInMemory, cancellationToken);
+        }
 
         static async ValueTask<DescriptorWriteResult> CopySubstitutionInputAsync(
             CopySubstitutionInputOperation request, IBashHost host, CancellationToken cancellationToken)

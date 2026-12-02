@@ -86,14 +86,19 @@ public sealed class PathInfosOperation(
 {
     public IReadOnlyList<FilePathLookup> Paths { get; } = paths;
     public FilePathInfoRequest Request { get; } = request;
+    internal CommandFileLookupFrame? FileLookups { get; private init; }
 
     public static Task<IReadOnlyList<FilePathResolutionResult>> AsTask(
         Action<EvaluationOperation> use,
         IReadOnlyList<FilePathLookup> paths,
-        FilePathInfoRequest request)
+        FilePathInfoRequest request) => AsTask(use, paths, request, fileLookups: null);
+
+    internal static Task<IReadOnlyList<FilePathResolutionResult>> AsTask(
+        Action<EvaluationOperation> use, IReadOnlyList<FilePathLookup> paths, FilePathInfoRequest request,
+        CommandFileLookupFrame? fileLookups)
     {
         var tcs = new TaskCompletionSource<IReadOnlyList<FilePathResolutionResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
-        use(new PathInfosOperation(tcs, paths, request));
+        use(new PathInfosOperation(tcs, paths, request) { FileLookups = fileLookups });
         return tcs.Task;
     }
 }
@@ -104,13 +109,17 @@ public sealed class ListDirectoryOperation(
     FilePathLookup path) : EvaluationOperation<DirectoryListingResult>(tcs)
 {
     public FilePathLookup Path { get; } = path;
+    internal CommandFileLookupFrame? FileLookups { get; private init; }
 
     public static Task<DirectoryListingResult> AsTask(
         Action<EvaluationOperation> use,
-        FilePathLookup path)
+        FilePathLookup path) => AsTask(use, path, fileLookups: null);
+
+    internal static Task<DirectoryListingResult> AsTask(
+        Action<EvaluationOperation> use, FilePathLookup path, CommandFileLookupFrame? fileLookups)
     {
         var tcs = new TaskCompletionSource<DirectoryListingResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        use(new ListDirectoryOperation(tcs, path));
+        use(new ListDirectoryOperation(tcs, path) { FileLookups = fileLookups });
         return tcs.Task;
     }
 }
@@ -125,14 +134,18 @@ public sealed class OpenFileOperation(
     public FilePathLookup Path { get; } = path;
 
     public FileOpenMode Mode { get; } = mode;
+    internal CommandFileLookupFrame? FileLookups { get; private init; }
 
     public static Task<FileOpenResult> AsTask(
         Action<EvaluationOperation> use,
         FilePathLookup path,
-        FileOpenMode mode)
+        FileOpenMode mode) => AsTask(use, path, mode, fileLookups: null);
+
+    internal static Task<FileOpenResult> AsTask(
+        Action<EvaluationOperation> use, FilePathLookup path, FileOpenMode mode, CommandFileLookupFrame? fileLookups)
     {
         var tcs = new TaskCompletionSource<FileOpenResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        use(new OpenFileOperation(tcs, path, mode));
+        use(new OpenFileOperation(tcs, path, mode) { FileLookups = fileLookups });
         return tcs.Task;
     }
 }

@@ -30,6 +30,12 @@ malformed UTF-8 remain data until an operation requires validated text.
   updates, descriptor I/O, pipes, timing and memory admission. It may also
   supply a monitored execution context. Scope that context to its descriptors
   and keep it through cleanup.
+- `BeginCommandFileLookups` lets a host share filesystem lookup work within
+  one simple command. The engine starts the scope at the first lookup,
+  including lookups during argument and redirection expansion, and awaits
+  disposal after command settlement. Nested commands and pipeline stages get
+  independent scopes. Returned listings, snapshots and descriptors keep their
+  usual contracts after the scope closes.
 - Resolve each requested command in order. An expected lookup failure belongs
   to that operand, and a successful lookup leaves launch as a separate outcome.
   Use the invocation's working directory for relative paths independently of

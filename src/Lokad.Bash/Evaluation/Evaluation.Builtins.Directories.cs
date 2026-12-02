@@ -577,7 +577,7 @@ public sealed partial class Evaluation
     {
         CheckCancellation();
         var result = await PathInfosOperation.AsTask(PublishOperation,
-            [new FilePathLookup(target, FileLinkFollowing.Follow)], FilePathInfoRequest.KindOnly).ConfigureAwait(false);
+            [new FilePathLookup(target, FileLinkFollowing.Follow)], FilePathInfoRequest.KindOnly, GetFileLookupFrame()).ConfigureAwait(false);
         CheckCancellation();
         return result[0];
     }

@@ -31,6 +31,16 @@ public interface IBashHost
     /// </summary>
     ShellExecutionContext? Execution { get; }
 
+    /// <summary>Optionally scopes filesystem lookups to a single simple command.</summary>
+    /// <remarks>
+    /// The engine calls this at the first filesystem lookup dispatched by the evaluator for
+    /// the command, including during argument or redirection expansion. Return a fresh scope or
+    /// null to use the ordinary host methods. Perform cancellable work in the scope's operations.
+    /// The engine awaits disposal after the command settles, including on failure or cancellation.
+    /// Independent commands can overlap, including nested commands and concurrent pipeline stages.
+    /// </remarks>
+    ICommandFileLookupScope? BeginCommandFileLookups() => null;
+
     /// <summary>
     /// Resolves command names using the host's command registry or search path.
     /// </summary>

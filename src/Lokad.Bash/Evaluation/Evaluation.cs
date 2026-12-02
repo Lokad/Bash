@@ -353,7 +353,7 @@ public sealed partial class Evaluation : IFileTester
             return false;
         // The candidate owns the pathname while the host resolves it.
         var lookup = new FilePathLookup(raw, _state.CurrentDirectory, FileLinkFollowing.Follow);
-        var results = await PathInfosOperation.AsTask(PublishOperation, [lookup], FilePathInfoRequest.KindOnly)
+        var results = await PathInfosOperation.AsTask(PublishOperation, [lookup], FilePathInfoRequest.KindOnly, GetFileLookupFrame())
             .ConfigureAwait(false);
         CheckCancellation();
         return results[0].Error == null && results[0].Info.Kind == FilePathKind.Directory;
@@ -7767,7 +7767,7 @@ public sealed partial class Evaluation : IFileTester
             if (paths == null)
                 return Array.Empty<FilePathResolutionResult>();
             // A cancelled wait cannot release the borrowed paths before the host has settled.
-            var infos = await PathInfosOperation.AsTask(PublishOperation, paths.Paths, request)
+            var infos = await PathInfosOperation.AsTask(PublishOperation, paths.Paths, request, GetFileLookupFrame())
                 .ConfigureAwait(false);
             CheckCancellation();
             return infos;
@@ -8035,7 +8035,7 @@ public sealed partial class Evaluation : IFileTester
             return DirectoryListingResult.Failure(new OperationError("Invalid file path\n"));
         // Keep the candidate generation admitted until the host settles its borrowed path.
         var result = await ListDirectoryOperation.AsTask(PublishOperation,
-            new FilePathLookup(raw, _state.CurrentDirectory, FileLinkFollowing.Follow)).ConfigureAwait(false);
+            new FilePathLookup(raw, _state.CurrentDirectory, FileLinkFollowing.Follow), GetFileLookupFrame()).ConfigureAwait(false);
         CheckCancellation();
         return result;
     }
@@ -8065,7 +8065,7 @@ public sealed partial class Evaluation : IFileTester
         CheckCancellation();
         // A successful open transfers ownership even if cancellation races its completion.
         return OpenFileOperation.AsTask(PublishOperation,
-            new FilePathLookup(path, _state.CurrentDirectory, FileLinkFollowing.Follow), mode);
+            new FilePathLookup(path, _state.CurrentDirectory, FileLinkFollowing.Follow), mode, GetFileLookupFrame());
     }
 
     /// <summary>Transfers an owned descriptor to the host and awaits cleanup without cancellation.</summary>
@@ -8089,6 +8089,24 @@ public sealed partial class Evaluation : IFileTester
 
     /// <summary>Reads a file substitution's redirection in the selected shell context.</summary>
     internal async Task<CommandSubstitutionResult> ReadInputSubstitutionAsync(
+        IReadOnlyList<Redirection> redirections, ScopedEvaluation scope, bool writeToCapture)
+    {
+        // The direct $(<file) shortcut expands in the caller but owns a separate command's lookups.
+        var fileLookups = BeginFileLookupBoundary(active: true);
+        var commandCompleted = false;
+        try
+        {
+            var result = await ReadInputSubstitutionCoreAsync(redirections, scope, writeToCapture).ConfigureAwait(false);
+            commandCompleted = true;
+            return result;
+        }
+        finally
+        {
+            await fileLookups.EndAsync(commandCompleted).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<CommandSubstitutionResult> ReadInputSubstitutionCoreAsync(
         IReadOnlyList<Redirection> redirections, ScopedEvaluation scope, bool writeToCapture)
     {
         var redirectionScope = await OpenRedirectionScopeAsync(redirections, scope,

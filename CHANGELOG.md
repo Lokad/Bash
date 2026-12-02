@@ -48,6 +48,8 @@
 
 ### Runtime and tooling
 
+- Add opt-in host scopes for filesystem lookups within a simple command,
+  including argument and redirection expansion.
 - Share parsed syntax, binding and descriptor snapshots, and reusable
   workspaces. Avoid repeated traversal of unaffected entries. Keep memory
   charged through retained values, pending I/O and cleanup, then refund it

@@ -71,11 +71,18 @@ public sealed partial class Evaluation
                 await ApplyTraceDescriptorAsync(scope).ConfigureAwait(false);
             if (captureEnvironment != null)
                 captureEnvironment.CommandActive = true;
-            try { result = await EvaluateCommandCoreAsync(command, scope, negated).ConfigureAwait(false); }
+            var fileLookups = BeginFileLookupBoundary(!skipExecution && command is SimpleCommand);
+            var commandCompleted = false;
+            try
+            {
+                result = await EvaluateCommandCoreAsync(command, scope, negated).ConfigureAwait(false);
+                commandCompleted = true;
+            }
             finally
             {
                 if (captureEnvironment != null)
                     captureEnvironment.CommandActive = false;
+                await fileLookups.EndAsync(commandCompleted).ConfigureAwait(false);
             }
             if (captureEnvironment != null && (!captureEnvironment.RetiresAfterInvocation
                 || captureEnvironment.InvocationReached || result.Flow != FlowControlKind.Exit))

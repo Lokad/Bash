@@ -22,6 +22,10 @@ public class LoggingBashHost(IBashHost inner) : IBashHost
 
     public ShellExecutionContext? Execution => _inner.Execution;
 
+    /// <inheritdoc/>
+    public ICommandFileLookupScope? BeginCommandFileLookups() =>
+        _inner.BeginCommandFileLookups() is { } scope ? new LoggingFileLookups(this, scope) : null;
+
     public Task<IReadOnlyList<CommandLookupResult>> ResolveCommandsAsync(
         IReadOnlyList<string> commandNames,
         ShellPath currentDirectory,
@@ -127,6 +131,26 @@ public class LoggingBashHost(IBashHost inner) : IBashHost
     {
         if (result.FileDescriptor is { } descriptor)
             _ = await ShellDescriptorCleanup.TryCloseOwnedAsync(_inner, descriptor).ConfigureAwait(false);
+    }
+
+    private sealed class LoggingFileLookups(LoggingBashHost owner, ICommandFileLookupScope scope) : ICommandFileLookupScope
+    {
+        public Task<IReadOnlyList<FilePathResolutionResult>> ResolvePathsAsync(
+            IReadOnlyList<FilePathLookup> paths, FilePathInfoRequest request, FileSnapshotRequest snapshots, CancellationToken cancellationToken) =>
+            LogAsync("ResolvePathsAsync", () => scope.ResolvePathsAsync(paths, request, snapshots, cancellationToken));
+
+        public Task<IReadOnlyList<DirectoryListingResult>> ListDirectoriesAsync(
+            IReadOnlyList<FilePathLookup> paths, DirectoryMetadataRequest metadata, DirectorySnapshotRequest snapshots,
+            DirectoryAccessPattern accessPattern, CancellationToken cancellationToken) =>
+            LogAsync("ListDirectoriesAsync", () => scope.ListDirectoriesAsync(paths, metadata, snapshots, accessPattern, cancellationToken));
+
+        public Task<FileOpenResult> OpenWritableFileAsync(
+            FilePathLookup path, WritableFileOpenMode mode, FileCreationMode creationMode, FileWriteRetention retention,
+            CancellationToken cancellationToken) =>
+            LogAsync("OpenWritableFileAsync", () => scope.OpenWritableFileAsync(path, mode, creationMode, retention, cancellationToken),
+                owner.DiscardOpenedFileAsync);
+
+        public ValueTask DisposeAsync() => scope.DisposeAsync();
     }
 
     protected static Task<T> LogAsync<T>(string name, Func<Task<T>> action) =>
