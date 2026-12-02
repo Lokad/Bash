@@ -65,7 +65,11 @@ public sealed class EvaluationFunctionTestsEndToEnd
     [InlineData("function f() 2>out ( | printf wrong)", "2")]
     [InlineData("function f x=1 (printf wrong)", "x=1")]
     [InlineData("f() g() >out (printf wrong)", "g")]
-    public async Task InvalidFunctionBodyReportsItsOpeningToken(string definition, string token)
+    [InlineData("f() x=(  one\t \"two three\" )", "x=(one \"two three\")")]
+    [InlineData("function f x[1 + 2]+=(one)tail", "x[1 + 2]+=(one)tail")]
+    [InlineData("function f () x=($(printf value >out))", "x=($(printf value > out))")]
+    [InlineData("f() x=''=(one)", "x=''=")]
+    public async Task InvalidFunctionBodyReportsTheUnexpectedToken(string definition, string token)
     {
         var script = "printf before >before\n" + definition + "\nprintf wrong";
         Assert.Throws<SyntaxException>(() => Parser.Parse(script));
@@ -127,27 +131,6 @@ public sealed class EvaluationFunctionTestsEndToEnd
         Assert.Empty(host.StandardOutput.Content.ToArray());
         Assert.Equal("syntax error\n", host.StandardError.TextContent);
         Assert.True(host.FileExists("/before"));
-        Assert.Equal(0, host.OpenFileCount);
-    }
-
-    [Theory]
-    [InlineData("f() x=(  one\t \"two three\" )", "x=(one \"two three\")")]
-    [InlineData("function f x[1 + 2]+=(one)tail", "x[1 + 2]+=(one)tail")]
-    [InlineData("function f () x=($(printf value >out))", "x=($(printf value > out))")]
-    [InlineData("f() x=''=(one)", "x=''=")]
-    public async Task InvalidFunctionBodyReportsTheCompleteAdjacentArrayToken(string definition, string token)
-    {
-        var script = "printf before >before\n" + definition + "\nprintf wrong";
-        Assert.Throws<SyntaxException>(() => Parser.Parse(script));
-
-        await using var host = new TestHost();
-        var result = await host.RunAsync(script, CancellationToken.None);
-
-        Assert.Equal(2, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Equal($"syntax error near unexpected token `{token}'\n`{definition}'\n", host.StandardError.TextContent);
-        Assert.Equal("before", host.ReadFile("/before"));
-        Assert.False(host.FileExists("/out"));
         Assert.Equal(0, host.OpenFileCount);
     }
 
