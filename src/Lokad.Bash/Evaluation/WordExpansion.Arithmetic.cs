@@ -227,26 +227,48 @@ internal static partial class WordExpansion
         ArithmeticOperand expression, ScopedEvaluation scope, ArithmeticFailureMode failureMode,
         ArithmeticOutputAssignment? assignOutput, ShellValue command)
     {
-        var context = scope.Arithmetic ?? new ArithmeticContext(0)
-        {
-            IsIntegerPromotion = failureMode == ArithmeticFailureMode.Promotion
-        };
-        return context.Depth == 0 ? context.Work.RunAsync(EvaluateCoreAsync) : context.Work.Enqueue(EvaluateCoreAsync);
+        if (scope.Arithmetic is { } parent)
+            return EnqueueNestedAsync(expression, scope, failureMode, assignOutput, command, parent);
 
-        async ValueTask<long?> EvaluateCoreAsync()
+        var root = new ArithmeticContext(1)
         {
-            var storedExpression = expression.IsStoredValue ? expression : context.StoredExpression;
-            if (context.Depth >= ShellSourceCursor.MaximumNestedExpansionDepth)
+            IsIntegerPromotion = failureMode == ArithmeticFailureMode.Promotion,
+            StoredExpression = expression.IsStoredValue ? expression : null,
+        };
+        return root.Work.RunAsync(EvaluateCoreAsync(expression, scope with { Arithmetic = root }, failureMode, assignOutput, command));
+
+        static ValueTask<long?> EnqueueNestedAsync(ArithmeticOperand expression, ScopedEvaluation scope,
+            ArithmeticFailureMode failureMode, ArithmeticOutputAssignment? assignOutput, ShellValue command, ArithmeticContext parent)
+        {
+            return parent.Work.Enqueue(EvaluateNestedAsync);
+
+            ValueTask<long?> EvaluateNestedAsync()
             {
-                // A selector within a stored expression can reach the limit first.
-                var recursiveOperand = context.IsIntegerPromotion ? expression : storedExpression;
-                var recursionError = recursiveOperand != null
-                    ? new ArithmeticError(ArithmeticErrorKind.ExpressionRecursionLimit, recursiveOperand.Value) { Token = recursiveOperand.Value }
-                    : new ArithmeticError(ArithmeticErrorKind.NestingLimit, expression.Value);
-                await ReportAsync(recursionError).ConfigureAwait(false);
+                var storedExpression = expression.IsStoredValue ? expression : parent.StoredExpression;
+                if (parent.Depth >= ShellSourceCursor.MaximumNestedExpansionDepth)
+                {
+                    // A selector within a stored expression can reach the limit first.
+                    var recursiveOperand = parent.IsIntegerPromotion ? expression : storedExpression;
+                    var recursionError = recursiveOperand != null
+                        ? new ArithmeticError(ArithmeticErrorKind.ExpressionRecursionLimit, recursiveOperand.Value) { Token = recursiveOperand.Value }
+                        : new ArithmeticError(ArithmeticErrorKind.NestingLimit, expression.Value);
+                    return ReportLimitAsync(recursionError);
+                }
+
+                var context = parent with { Depth = parent.Depth + 1, StoredExpression = storedExpression };
+                return EvaluateCoreAsync(expression, scope with { Arithmetic = context }, failureMode, assignOutput, command);
+            }
+
+            async ValueTask<long?> ReportLimitAsync(ArithmeticError error)
+            {
+                await ReportAsync(error, scope, failureMode, command).ConfigureAwait(false);
                 return null;
             }
-            scope = scope with { Arithmetic = context with { Depth = context.Depth + 1, StoredExpression = storedExpression } };
+        }
+
+        static async ValueTask<long?> EvaluateCoreAsync(ArithmeticOperand expression, ScopedEvaluation scope,
+            ArithmeticFailureMode failureMode, ArithmeticOutputAssignment? assignOutput, ShellValue command)
+        {
             var referenceFailureReported = false;
             var literalLetSelectors = assignOutput != null && scope.Effects.AssocExpandOnceEnabled;
             var result = await ArithmeticEvaluation.EvaluateAsync<ArithmeticTarget>(expression, BindAsync, WriteAsync,
@@ -257,7 +279,7 @@ internal static partial class WordExpansion
             if (result.Error is not { } error)
                 return result.Value;
             if (!referenceFailureReported)
-                await ReportAsync(error).ConfigureAwait(false);
+                await ReportAsync(error, scope, failureMode, command).ConfigureAwait(false);
             return null;
 
             async ValueTask<ArithmeticBinding<ArithmeticTarget>> BindAsync(ArithmeticReference selected, ArithmeticReferenceUse use)
@@ -527,12 +549,12 @@ internal static partial class WordExpansion
             }
         }
 
-        Task ReportAsync(ArithmeticError error)
+        static Task ReportAsync(ArithmeticError error, ScopedEvaluation scope, ArithmeticFailureMode failureMode, ShellValue command)
         {
             var message = ShellValue.FromText(error.Message);
             var showCommand = !command.IsEmpty && (error.Token.HasValue
                 || failureMode == ArithmeticFailureMode.IntegerAssignment && error.Kind != ArithmeticErrorKind.ReadonlyVariable)
-                && (error.Kind != ArithmeticErrorKind.ExpressionRecursionLimit || !context.ReadThroughElement);
+                && (error.Kind != ArithmeticErrorKind.ExpressionRecursionLimit || scope.Arithmetic is not { ReadThroughElement: true });
             ReadOnlySpan<ShellValue> subject = showCommand
                 ? [command, ShellValue.FromText(": "), error.Subject]
                 : [error.Subject];

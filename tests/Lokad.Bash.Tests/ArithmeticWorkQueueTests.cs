@@ -8,10 +8,8 @@ public sealed class ArithmeticWorkQueueTests
     public async Task SynchronousRootsReuseThePumpWithoutAllocating()
     {
         var work = new ArithmeticWorkQueue();
-        Func<ValueTask<long?>> evaluate = static () => ValueTask.FromResult<long?>(17);
-
-        Assert.Equal(17, await work.RunAsync(evaluate));
-        AllocationAssert.SustainedReuse(() => work.RunAsync(evaluate).GetAwaiter().GetResult(),
+        Assert.Equal(17, await work.RunAsync(ValueTask.FromResult<long?>(17)));
+        AllocationAssert.SustainedReuse(() => work.RunAsync(ValueTask.FromResult<long?>(17)).GetAwaiter().GetResult(),
             iterations: 64, maximumBytes: 0);
     }
 
@@ -20,16 +18,18 @@ public sealed class ArithmeticWorkQueueTests
     {
         var work = new ArithmeticWorkQueue();
         var releaseRoot = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var pending = work.RunAsync(async () =>
-        {
-            await releaseRoot.Task;
-            return await work.Enqueue(() => ValueTask.FromResult<long?>(17));
-        }).AsTask();
+        var pending = work.RunAsync(EvaluateRootAsync()).AsTask();
 
         Assert.False(pending.IsCompleted);
         releaseRoot.SetResult();
 
         Assert.Equal(17, await pending.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        async ValueTask<long?> EvaluateRootAsync()
+        {
+            await releaseRoot.Task;
+            return await work.Enqueue(() => ValueTask.FromResult<long?>(17));
+        }
     }
 
     [Theory]
@@ -39,7 +39,7 @@ public sealed class ArithmeticWorkQueueTests
     {
         var work = new ArithmeticWorkQueue();
         var selected = new TaskCompletionSource<long?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var pending = work.RunAsync(() => work.Enqueue(() => new ValueTask<long?>(selected.Task))).AsTask();
+        var pending = work.RunAsync(work.Enqueue(() => new ValueTask<long?>(selected.Task))).AsTask();
         Assert.False(pending.IsCompleted);
 
         if (canceled)
@@ -56,6 +56,6 @@ public sealed class ArithmeticWorkQueueTests
                 () => pending.WaitAsync(TimeSpan.FromSeconds(5))));
         }
 
-        Assert.Equal(9, await work.RunAsync(() => ValueTask.FromResult<long?>(9)).AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(9, await work.RunAsync(ValueTask.FromResult<long?>(9)).AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
     }
 }
