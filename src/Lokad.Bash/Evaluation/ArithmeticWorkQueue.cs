@@ -20,13 +20,15 @@ internal sealed class ArithmeticWorkQueue
             AllowSynchronousContinuations = false,
         }));
 
-    public async Task<long?> RunAsync(Func<Task<long?>> evaluate)
+    public async ValueTask<long?> RunAsync(Func<ValueTask<long?>> evaluate)
     {
         // Most roots complete using only immediate bindings and need no queue or wakeup.
-        var result = evaluate();
-        if (result.IsCompleted)
-            return await result.ConfigureAwait(false);
+        var evaluation = evaluate();
+        if (evaluation.IsCompleted)
+            return await evaluation.ConfigureAwait(false);
 
+        // The wakeup and the pump both observe a pending root.
+        var result = evaluation.AsTask();
         var ready = Ready;
         _ = WakeWhenDoneAsync(result, ready.Writer);
         while (!result.IsCompleted)
@@ -45,11 +47,11 @@ internal sealed class ArithmeticWorkQueue
         ready.TryWrite(static () => { });
     }
 
-    public Task<long?> Enqueue(Func<Task<long?>> evaluate)
+    public ValueTask<long?> Enqueue(Func<ValueTask<long?>> evaluate)
     {
         var result = new TaskCompletionSource<long?>(TaskCreationOptions.RunContinuationsAsynchronously);
         Ready.Writer.TryWrite(() => _ = CompleteAsync());
-        return result.Task;
+        return new ValueTask<long?>(result.Task);
 
         async Task CompleteAsync()
         {

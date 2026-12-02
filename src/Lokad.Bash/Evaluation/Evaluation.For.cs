@@ -88,7 +88,7 @@ public sealed partial class Evaluation
             if (evaluateInteger)
             {
                 var integer = await AwaitWordExpansionAsync(
-                    WordExpansion.EvaluateIntegerAssignmentAsync(item, null, scope, ShellValue.Empty).AsTask()).ConfigureAwait(false);
+                    WordExpansion.EvaluateIntegerAssignmentAsync(item, null, scope, ShellValue.Empty)).ConfigureAwait(false);
                 if (!integer.HasValue)
                     return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
                 // Arithmetic can change the binding before the computed value is assigned.

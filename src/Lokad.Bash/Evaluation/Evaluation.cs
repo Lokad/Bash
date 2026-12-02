@@ -3704,7 +3704,7 @@ public sealed partial class Evaluation : IFileTester
                             previous = stored;
                     }
                     await AwaitWordExpansionAsync(WordExpansion.EvaluateIntegerAssignmentAsync(initializer, previous,
-                        integerScope, ShellValue.FromText(commandName)).AsTask()).ConfigureAwait(false);
+                        integerScope, ShellValue.FromText(commandName))).ConfigureAwait(false);
                     if (HasPendingExpansionError)
                         break;
                     if (rejectsIntegerNamerefRemoval)
@@ -6136,7 +6136,10 @@ public sealed partial class Evaluation : IFileTester
     private Task ReportInvalidTextValueAsync(ScopedEvaluation? scope) => ReportFatalExpansionAsync([ShellValue.FromText("shell")],
         [ShellValue.FromText("text value must be valid UTF-8")], ExpansionFailureKind.Parameter, scope, prefix: default);
 
-    private async Task<T> AwaitWordExpansionAsync<T>(Task<T> expansion)
+    private Task<T> AwaitWordExpansionAsync<T>(Task<T> expansion) =>
+        AwaitWordExpansionAsync(new ValueTask<T>(expansion)).AsTask();
+
+    private async ValueTask<T> AwaitWordExpansionAsync<T>(ValueTask<T> expansion)
     {
         try
         {
@@ -8287,11 +8290,11 @@ public sealed partial class Evaluation : IFileTester
     private static readonly ShellValue ArithmeticCommandName = ShellValue.FromText("((");
 
     /// <summary>Expands a reached command or loop operand once before numeric evaluation.</summary>
-    private Task<long?> EvaluateArithmeticCommandOperandAsync(ArithmeticSource expression, ScopedEvaluation scope, bool loopClause)
+    private ValueTask<long?> EvaluateArithmeticCommandOperandAsync(ArithmeticSource expression, ScopedEvaluation scope, bool loopClause)
     {
         return AwaitWordExpansionAsync(ExpandAndEvaluateAsync());
 
-        async Task<long?> ExpandAndEvaluateAsync()
+        async ValueTask<long?> ExpandAndEvaluateAsync()
         {
             var operand = await WordExpansion.PrepareArithmeticAsync(expression, scope, ExpansionPurpose.ArithmeticSource).ConfigureAwait(false);
             if (Tracing && operand != null)

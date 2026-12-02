@@ -33,8 +33,7 @@ internal static partial class WordExpansion
                 return ValueTask.FromResult((long?)0);
             if (ArithmeticEvaluation.TryParseIntegerLiteral(payload, scope.Effects.CancellationToken, out var number))
                 return ValueTask.FromResult((long?)number);
-            return new ValueTask<long?>(EvaluateArithmeticAsync(
-                ArithmeticOperand.FromValue(operand), scope, failureMode, null, command));
+            return EvaluateArithmeticAsync(ArithmeticOperand.FromValue(operand), scope, failureMode, null, command);
         }
     }
 }

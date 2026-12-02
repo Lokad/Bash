@@ -5,6 +5,17 @@ namespace Lokad.Bash.Tests;
 public sealed class ArithmeticWorkQueueTests
 {
     [Fact]
+    public async Task SynchronousRootsReuseThePumpWithoutAllocating()
+    {
+        var work = new ArithmeticWorkQueue();
+        Func<ValueTask<long?>> evaluate = static () => ValueTask.FromResult<long?>(17);
+
+        Assert.Equal(17, await work.RunAsync(evaluate));
+        AllocationAssert.SustainedReuse(() => work.RunAsync(evaluate).GetAwaiter().GetResult(),
+            iterations: 64, maximumBytes: 0);
+    }
+
+    [Fact]
     public async Task ResumedRootCanQueueItsFirstNestedOperand()
     {
         var work = new ArithmeticWorkQueue();
@@ -12,8 +23,8 @@ public sealed class ArithmeticWorkQueueTests
         var pending = work.RunAsync(async () =>
         {
             await releaseRoot.Task;
-            return await work.Enqueue(() => Task.FromResult<long?>(17));
-        });
+            return await work.Enqueue(() => ValueTask.FromResult<long?>(17));
+        }).AsTask();
 
         Assert.False(pending.IsCompleted);
         releaseRoot.SetResult();
@@ -28,7 +39,7 @@ public sealed class ArithmeticWorkQueueTests
     {
         var work = new ArithmeticWorkQueue();
         var selected = new TaskCompletionSource<long?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var pending = work.RunAsync(() => work.Enqueue(() => selected.Task));
+        var pending = work.RunAsync(() => work.Enqueue(() => new ValueTask<long?>(selected.Task))).AsTask();
         Assert.False(pending.IsCompleted);
 
         if (canceled)
@@ -45,6 +56,6 @@ public sealed class ArithmeticWorkQueueTests
                 () => pending.WaitAsync(TimeSpan.FromSeconds(5))));
         }
 
-        Assert.Equal(9, await work.RunAsync(() => Task.FromResult<long?>(9)).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(9, await work.RunAsync(() => ValueTask.FromResult<long?>(9)).AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
     }
 }

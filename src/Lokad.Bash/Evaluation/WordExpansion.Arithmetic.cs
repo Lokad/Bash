@@ -11,15 +11,15 @@ internal static partial class WordExpansion
     private enum ArithmeticDocumentRead { None, Operand, Delimiters, SelectorParentheses }
 
     /// <summary>Expands direct selectors before numeric writes, retaining their source and literal result.</summary>
-    internal static Task<ArithmeticOperand?> PrepareArithmeticAsync(
+    internal static ValueTask<ArithmeticOperand?> PrepareArithmeticAsync(
         ShellSource source, ScopedEvaluation scope, ExpansionPurpose purpose) =>
         PrepareArithmeticAsync(source, null, scope, purpose, null, ArithmeticDocumentRead.None);
 
-    internal static Task<ArithmeticOperand?> PrepareArithmeticAsync(
+    internal static ValueTask<ArithmeticOperand?> PrepareArithmeticAsync(
         ArithmeticSource syntax, ScopedEvaluation scope, ExpansionPurpose purpose) =>
         PrepareArithmeticAsync(syntax.Source, syntax, scope, purpose, null, ArithmeticDocumentRead.None);
 
-    private static async Task<ArithmeticOperand?> PrepareArithmeticAsync(
+    private static async ValueTask<ArithmeticOperand?> PrepareArithmeticAsync(
         ShellSource source, ArithmeticSource? syntax, ScopedEvaluation scope, ExpansionPurpose purpose,
         ShellScanContext? scanContext, ArithmeticDocumentRead documentRead)
     {
@@ -204,18 +204,18 @@ internal static partial class WordExpansion
     }
 
     /// <summary>Evaluates through shared reference selection without recursive asynchronous callback stacks.</summary>
-    internal static Task<long?> EvaluateArithmeticAsync(
+    internal static ValueTask<long?> EvaluateArithmeticAsync(
         ArithmeticOperand expression, ScopedEvaluation scope, ArithmeticFailureMode failureMode) =>
         EvaluateArithmeticAsync(expression, scope, failureMode, null, ShellValue.Empty);
 
-    internal static Task<long?> EvaluateArithmeticAsync(
+    internal static ValueTask<long?> EvaluateArithmeticAsync(
         ArithmeticOperand expression, ScopedEvaluation scope, ArithmeticFailureMode failureMode, ShellValue command) =>
         EvaluateArithmeticAsync(expression, scope, failureMode, null, command);
 
     internal delegate bool ArithmeticOutputAssignment(VariableReference reference, ResolvedVariableReference target,
         ShellValue value, bool usesSavedProjection);
 
-    internal static Task<long?> EvaluateArithmeticAsync(
+    internal static ValueTask<long?> EvaluateArithmeticAsync(
         ArithmeticOperand expression, ScopedEvaluation scope, ArithmeticFailureMode failureMode,
         ArithmeticOutputAssignment? assignOutput, ShellValue command)
     {
@@ -225,7 +225,7 @@ internal static partial class WordExpansion
         };
         return context.Depth == 0 ? context.Work.RunAsync(EvaluateCoreAsync) : context.Work.Enqueue(EvaluateCoreAsync);
 
-        async Task<long?> EvaluateCoreAsync()
+        async ValueTask<long?> EvaluateCoreAsync()
         {
             var storedExpression = expression.IsStoredValue ? expression : context.StoredExpression;
             if (context.Depth >= ShellSourceCursor.MaximumNestedExpansionDepth)
