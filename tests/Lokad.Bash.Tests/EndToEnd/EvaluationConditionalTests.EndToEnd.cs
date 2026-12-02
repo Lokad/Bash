@@ -323,6 +323,32 @@ public sealed class EvaluationConditionalTestsEndToEnd
     }
 
     [Fact]
+    public async Task CaseArmsReceiveTheirOwnHereDocumentsAcrossFallThroughAndRetest()
+    {
+        const string script = """
+            case seed in seed) IFS= read -r a <<ONE; printf 'A<%s>' "$a" ;& $(printf p >pattern; printf elsewhere)) IFS= read -r b <<'TWO'; printf 'B<%s>' "$b" ;;& seed) IFS= read -r c <<THREE; printf 'C<%s>' "$c" ;; esac
+            $(printf a >body-a; printf first)
+            ONE
+            $(printf b >body-b; printf second)
+            TWO
+            $(printf c >body-c; printf third)
+            THREE
+            """;
+        await using var host = new TestHost();
+
+        var result = await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("A<first>B<$(printf b >body-b; printf second)>C<third>", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal("a"u8.ToArray(), host.ReadFileBytes("/body-a"));
+        Assert.Equal("c"u8.ToArray(), host.ReadFileBytes("/body-c"));
+        Assert.False(host.FileExists("/pattern"));
+        Assert.False(host.FileExists("/body-b"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
     public async Task Evaluation_ArithmeticForCommand_ExecutesSingleIteration()
     {
         // This test verifies that arithmetic for loops execute when the condition is true.
