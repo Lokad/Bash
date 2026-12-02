@@ -7,6 +7,31 @@ namespace Lokad.Bash.Tests;
 
 public sealed class ArithmeticSyntaxReuseTests
 {
+    [Theory]
+    [InlineData("scalar", "<5::>")]
+    [InlineData("array", "<8:keep:>")]
+    [InlineData("alias", "<10::10>")]
+    public async Task PreparedArithmeticNameSelectsTheReachedBindingKind(string kind, string expected)
+    {
+        var syntax = Parser.Parse("""
+            case $1 in
+                scalar) value=2 ;;
+                array) value=(5 keep) ;;
+                alias) other=7; declare -n value=other ;;
+            esac
+            ((value+=3))
+            printf '<%s:%s:%s>' "$value" "${value[1]-}" "${other-}"
+            """);
+        await using var host = new TestHost();
+        var evaluation = new Evaluation.Evaluation(syntax);
+        evaluation.ReplacePositionalParameters([ShellValue.FromText(kind)]);
+        var result = await new Engine().RunAsync(evaluation, host);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
     [Fact]
     public async Task PreparedArithmeticWordReadsEachEvaluatorsCurrentParameter()
     {

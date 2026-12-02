@@ -1167,7 +1167,7 @@ public static partial class ArithmeticEvaluation
                 reference = default;
                 return false;
             }
-            reference = new ArithmeticReference(cached.Syntax, null);
+            reference = new ArithmeticReference(cached.Syntax, null, cached.PreparedScalar);
             return true;
         }
 

@@ -719,7 +719,8 @@ internal static partial class WordExpansion
         ShellValue command,
         BindingName authoredName,
         VariableBinding? savedProjection,
-        bool literalAssociativeSubscript)
+        bool literalAssociativeSubscript,
+        ResolvedVariableReference.Scalar? preparedScalar = null)
     {
         if (!scope.CanExpand)
             return null;
@@ -811,7 +812,8 @@ internal static partial class WordExpansion
                     binding.Owner.InitializeCallerArgumentSnapshot(binding.Name, scope.Effects.Memory);
                 return ResolveNameReference(binding.Name, targetVariables, appendToEmpty
                     || use == ReferenceUse.DirectAssign && sourceName == binding.Name
-                        && targetVariables.UsesDirectShellStateAssignment(binding.Name));
+                        && targetVariables.UsesDirectShellStateAssignment(binding.Name),
+                    ReferenceEquals(targetVariables, scope.Variables) ? preparedScalar : null);
             }
             if (binding.Reference.IsAggregate && (parameterRead || use == ReferenceUse.Length))
             {
@@ -1137,7 +1139,8 @@ internal static partial class WordExpansion
             };
         }
 
-        static ResolvedVariableReference ResolveNameReference(BindingName name, Variables variables, bool appendToEmpty)
+        static ResolvedVariableReference ResolveNameReference(BindingName name, Variables variables, bool appendToEmpty,
+            ResolvedVariableReference.Scalar? preparedScalar)
         {
             if (variables.IndexedArrays.ContainsKey(name))
                 return new ResolvedVariableReference.Indexed(name, default)
@@ -1145,6 +1148,9 @@ internal static partial class WordExpansion
             if (variables.AssociativeArrays.ContainsKey(name))
                 return new ResolvedVariableReference.Associative(name, AssociativeArrayKey.Zero)
                     { ReadOwner = variables, IsWholeBindingRead = true, AppendToEmpty = appendToEmpty };
+            // The prepared shape has no owner. It can borrow the active variables only for this exact name.
+            if (!appendToEmpty && preparedScalar is { } scalar && scalar.Name == name)
+                return scalar;
             return new ResolvedVariableReference.Scalar(name)
                 { ReadOwner = variables, IsWholeBindingRead = true, AppendToEmpty = appendToEmpty };
         }

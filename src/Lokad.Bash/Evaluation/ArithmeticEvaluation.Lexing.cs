@@ -67,7 +67,10 @@ public static partial class ArithmeticEvaluation
     internal readonly record struct TokenShape(ArithmeticTokenKind Kind, int Length);
     internal readonly record struct CachedToken(TokenShape Shape, ArithmeticErrorKind? NumberError, long Number,
         BinaryToken Binary, AssignmentOperator? Assignment);
-    internal readonly record struct CachedReference(VariableReference Syntax, int End, int Bracket, bool IsIncomplete);
+    internal readonly record struct CachedReference(VariableReference Syntax, int End, int Bracket, bool IsIncomplete)
+    {
+        internal WordExpansion.ResolvedVariableReference.Scalar? PreparedScalar { get; init; }
+    }
 
     private static bool IsArithmeticBlank(byte value) => value is (byte)' ' or (byte)'\t' or (byte)'\n';
 
@@ -296,6 +299,15 @@ public static partial class ArithmeticEvaluation
                     var reference = ReadReferenceSyntax(source, index, shape.Length, memory, literalAssociativeVariables: null);
                     next = reference.End;
                     canStartWithBinary &= reference.Bracket < 0 && !reference.IsIncomplete;
+                    if (reference.Bracket < 0)
+                    {
+                        memory?.Grow(96);
+                        reference = reference with
+                        {
+                            PreparedScalar = new WordExpansion.ResolvedVariableReference.Scalar(reference.Syntax.Name)
+                                { IsWholeBindingRead = true },
+                        };
+                    }
                     (references ??= new()).Add(index, reference);
                     // No execution can pass a malformed reference. Avoid rescanning its
                     // remainder for another incomplete selector at every identifier.

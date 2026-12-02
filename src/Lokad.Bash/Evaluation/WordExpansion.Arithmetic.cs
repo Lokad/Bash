@@ -577,7 +577,8 @@ internal static partial class WordExpansion
                 _scope, ExpansionPurpose.ArithmeticSource, null, _scope.Variables, _scope.Variables, selected.ExpandedSubscript,
                 _command, authoredName: default, savedProjection,
                 literalAssociativeSubscript: _literalLetSelectors
-                    && (use == ArithmeticReferenceUse.Read || reference.Kind != VariableReferenceKind.Name))
+                    && (use == ArithmeticReferenceUse.Read || reference.Kind != VariableReferenceKind.Name),
+                preparedScalar: _assignOutput == null ? selected.PreparedScalar : null)
                 .ConfigureAwait(false);
             ArithmeticReferenceFallback? fallback = null;
             if (target is { Name.IsEmpty: true })

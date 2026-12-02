@@ -35,7 +35,8 @@ internal sealed class ArithmeticOperand
 }
 
 /// <summary>A parsed reference with optional, already expanded selector bytes.</summary>
-internal readonly record struct ArithmeticReference(VariableReference Syntax, ExpandedArraySubscript? ExpandedSubscript);
+internal readonly record struct ArithmeticReference(VariableReference Syntax, ExpandedArraySubscript? ExpandedSubscript,
+    WordExpansion.ResolvedVariableReference.Scalar? PreparedScalar = null);
 
 /// <summary>Prepared selector bytes and whether to quote them for indexed arithmetic. Associative keys use the bytes literally.</summary>
 internal readonly record struct ExpandedArraySubscript(ShellValue Value, bool QuoteForArithmetic);
