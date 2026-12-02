@@ -7,7 +7,7 @@ internal static class ManagedMemory
 {
     public static async Task RunAsync(string[] args)
     {
-        if (args.Length != 4 || !Enum.TryParse<ProbeMode>(args[3], true, out var mode) || !Enum.IsDefined(mode))
+        if (args.Length != 4 || !Enum.TryParse<ProbeMode>(args[3], true, out var mode) || mode is not (ProbeMode.Public or ProbeMode.Prepared))
             throw new ArgumentException("memory-managed DIRECTORY CASE_ID public|prepared");
         var directory = Path.GetFullPath(args[1]);
         var catalogPath = Path.Combine(directory, "catalog.json");

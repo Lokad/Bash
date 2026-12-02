@@ -18,6 +18,9 @@ internal static class HotComparison
     public static async Task RunAsync(string[] args)
     {
         var measure = args[0] == "measure-hot";
+#if DEBUG
+        if (measure) throw new InvalidOperationException("Measurement requires Release.");
+#endif
         var required = measure ? 5 : 4;
         if (args.Length < required || args.Length > required + 1)
             throw new ArgumentException("measure-hot DIRECTORY BASH_PATH CASE_ID VM_JSON [REPETITIONS]; hot-check DIRECTORY BASH_PATH CASE_ID [REPETITIONS]");
@@ -36,8 +39,9 @@ internal static class HotComparison
         }
 
         var catalogDirectory = Path.GetFullPath(args[1]);
-        var catalogBytes = File.ReadAllBytes(Path.Combine(catalogDirectory, "catalog.json"));
-        var catalog = new WorkloadCatalogSnapshot(catalogBytes);
+        var root = Path.Combine(catalogDirectory, "hot", Guid.NewGuid().ToString("N"));
+        EvidenceFiles.CreateDirectory(root);
+        var catalog = EvidenceFiles.CopyBenchmarkEvidence(catalogDirectory, root);
         var workload = catalog.Cases.Single(row => row.Id == args[3]);
         if (workload.SkipReason.Length != 0 || workload.Variant != WorkloadVariant.StartupAmortized
             || workload.ProcessComparisonExclusion.Length != 0 || workload.NativeExclusion("gnu-linux").Length != 0
@@ -46,19 +50,17 @@ internal static class HotComparison
             throw new InvalidDataException("Hot comparisons require a repeatable matched workload with stdout only and no file effects.");
 
         var nativeExecutable = Path.GetFullPath(args[2]);
-        var referencePath = Path.Combine(catalogDirectory, "reference-catalog.json");
+        var referencePath = Path.Combine(root, "reference-catalog.json");
         using var campaignDeadline = new CancellationTokenSource(TimeSpan.FromMinutes(30));
         var reference = await NativeInvocation.VerifyReferenceAsync(nativeExecutable, null, referencePath, campaignDeadline.Token);
-        var verification = new MeasurementContext(catalogDirectory, catalogDirectory, MeasurementLane.NativeProcess,
-            [workload.Id], nativeExecutable, ProbeInvocation.FindExecutable(), vm);
+        var (probe, probeIdentity) = ProbeInvocation.Freeze(Path.Combine(root, "probe"));
+        var verification = new MeasurementContext(root, root, MeasurementLane.NativeProcess,
+            [workload.Id], nativeExecutable, probe, vm);
         verification.Validate(timing: measure, catalog);
 
         var warmups = measure ? Warmups : 1;
         var samples = measure ? Samples : 1;
         var sampleCount = warmups + samples;
-        var root = Path.Combine(catalogDirectory, "hot", workload.Id + "-" + Guid.NewGuid().ToString("N"));
-        EvidenceFiles.CreateDirectory(root);
-        var (probe, probeIdentity) = ProbeInvocation.Freeze(Path.Combine(root, "probe"));
         var driver = TimedDriver(workload, sampleCount, repetitions);
         var setup = workload with { Script = Blob.FromText(":"), Expected = new(0, Blob.FromText(""), Blob.FromText(""), new Dictionary<string, Blob>()) };
         using var expected = new Digest();

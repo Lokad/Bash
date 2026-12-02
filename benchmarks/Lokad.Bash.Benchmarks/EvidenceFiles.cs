@@ -4,6 +4,16 @@ namespace Lokad.Bash.Benchmarks;
 
 internal static class EvidenceFiles
 {
+    public static WorkloadCatalogSnapshot CopyBenchmarkEvidence(string source, string destination)
+    {
+        var catalogPath = Path.Combine(destination, "catalog.json");
+        File.Copy(Path.Combine(source, "catalog.json"), catalogPath);
+        File.Copy(VerificationGate.FindReferenceCatalog(), Path.Combine(destination, "reference-catalog.json"));
+        foreach (var evidence in Directory.EnumerateFiles(source, "*verification.json"))
+            File.Copy(evidence, Path.Combine(destination, Path.GetFileName(evidence)));
+        return new WorkloadCatalogSnapshot(File.ReadAllBytes(catalogPath));
+    }
+
     public static void CreateDirectory(string path)
     {
         var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));

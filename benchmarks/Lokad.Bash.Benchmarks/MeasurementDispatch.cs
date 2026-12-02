@@ -31,13 +31,7 @@ internal static class MeasurementDispatch
         if (timing && source.Dirty) throw new InvalidDataException("Dedicated-VM measurements require a clean source checkout.");
         var root = Path.Combine(directory, "measurements", lane + "-" + Guid.NewGuid().ToString("N"));
         EvidenceFiles.CreateDirectory(root);
-        var catalogPath = Path.Combine(root, "catalog.json");
-        File.Copy(Path.Combine(directory, "catalog.json"), catalogPath);
-        var referenceCatalog = Path.Combine(root, "reference-catalog.json");
-        File.Copy(VerificationGate.FindReferenceCatalog(), referenceCatalog);
-        foreach (var evidence in Directory.EnumerateFiles(directory, "*verification.json"))
-            File.Copy(evidence, Path.Combine(root, Path.GetFileName(evidence)));
-        var catalog = new WorkloadCatalogSnapshot(File.ReadAllBytes(catalogPath));
+        var catalog = EvidenceFiles.CopyBenchmarkEvidence(directory, root);
         var caseIds = catalog.Cases.Where(workload => workload.SkipReason.Length == 0
             && workload.Id.StartsWith(prefix, StringComparison.Ordinal)
             && (lane is not (MeasurementLane.ManagedProcess or MeasurementLane.NativeProcess)
@@ -97,7 +91,7 @@ internal static class MeasurementDispatch
                 recordedAt = DateTimeOffset.UtcNow, source, environment, vm, lane, benchmarkCount,
                 runtimeRole = Environment.Version.Major == 11 ? "primary" : "compatibility-control",
                 catalogSha256 = catalog.Sha256,
-                referenceCatalogSha256 = Blob.HashFile(referenceCatalog),
+                referenceCatalogSha256 = Blob.HashFile(Path.Combine(root, "reference-catalog.json")),
                 harnessSha256 = Blob.HashFile(typeof(MeasurementDispatch).Assembly.Location),
                 interpreterSha256 = Blob.HashFile(typeof(BashScript).Assembly.Location),
                 independentLaunches = 3, warmup = "BenchmarkDotNet automatic", iterations = "BenchmarkDotNet automatic",
