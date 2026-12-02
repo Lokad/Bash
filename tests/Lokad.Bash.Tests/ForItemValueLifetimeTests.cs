@@ -21,9 +21,55 @@ public sealed class ForItemValueLifetimeTests
         var borrowed = await ObserveAsync(Repeat("\"$2\""), [], 0, readOnly);
         var joined = await ObserveAsync(Repeat("\"$1\"tail"), [], 0, readOnly);
 
-        // The intermediate word representation remains charged. Only its direct byte join has retired.
+        // A terminal operand still has its own expansion scratch. A completed readonly loop can retire it.
         var joinCharge = 4L * Many * (PartWidth + "tail".Length);
-        Assert.Equal(joinCharge, joined.Report - borrowed.Report);
+        Assert.Equal(readOnly ? 0 : joinCharge, joined.Report - borrowed.Report);
+    }
+
+    [Fact]
+    public async Task ReadonlyLoopRetiresCompletedOperandScratchAndKeepsTheLateBinding()
+    {
+        var narrow = await ObserveReadonlyAsync(Few);
+        var wide = await ObserveReadonlyAsync(Many);
+        Assert.Equal(narrow, wide);
+
+        static async Task<(long Workspace, long Reserved)> ObserveReadonlyAsync(int count)
+        {
+            var words = string.Join(' ', Enumerable.Repeat("\"$1\"ssss", count));
+            var state = new Eval(Parser.Parse("held=\"$1\"\nreadonly item=before\nfor item in first "
+                + words + " \"${GLOBIGNORE:=$pattern}\"; do body=run; done\n"));
+            var part = ShellValue.FromText(new string('p', PartWidth));
+            var pattern = ShellValue.FromText(new string('t', 512));
+            state.ReplacePositionalParameters([part]);
+            state.SetVariable("pattern", pattern);
+            var governor = new MemoryGovernor(512 * 1024);
+            using var owner = governor.CreateScope();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            state.Memory.Budget = owner;
+
+            var report = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
+            Assert.Equal(FileDescriptor.StdErr, report.FileDescriptor);
+            Assert.Equal("line 3: item: readonly variable\n"u8.ToArray(), report.Content.ToArray());
+            Assert.Equal(pattern, state.Variables["GLOBIGNORE"]);
+            Assert.Equal(ShellValue.FromText("before"), state.Variables["item"]);
+            Assert.False(state.Variables.ContainsKey("body"));
+            Assert.True(state.Variables["held"].Bytes.Equals(part.Bytes));
+            Assert.True(state.PositionalParameters[0].Bytes.Equals(part.Bytes));
+            var active = Assert.IsType<EvaluationMemory.Command>(state.Memory.ActiveCommand);
+            var retained = active.Scope.Variables.EstimatedMemoryBytes + state.RetainedShellStateBytes
+                + state.RetainedFunctionMemoryBytes + state.RetainedDescriptorMemoryBytes + state.RetainedTrapMemoryBytes;
+            var held = (Workspace: state.Memory.Workspace.Bytes, Reserved: governor.ReservedBytes);
+            report.SetResult(DescriptorWriteResult.Open);
+
+            Assert.Null(await state.GetNextStep(deadline.Token));
+            Assert.Equal(1, state.LastExitCode);
+            Assert.Equal(pattern, state.Variables["GLOBIGNORE"]);
+            Assert.True(state.Variables["held"].Bytes.Equals(part.Bytes));
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            Assert.True(held.Workspace >= retained);
+            return held;
+        }
     }
 
     [Theory]

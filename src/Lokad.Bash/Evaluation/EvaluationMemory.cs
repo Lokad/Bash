@@ -170,6 +170,24 @@ internal sealed class EvaluationMemory
                 owner.Charge(required - owner._memory.Bytes);
         }
 
+        /// <summary>Returns the completed loop's private scratch while preserving its enclosing frame.</summary>
+        internal bool TryReleaseAbandonedForItems(ref List<ShellValue>? items, long scratchBytes, long stagedValueBytes)
+        {
+            if (!ReferenceEquals(owner._command, this))
+                return false;
+            var required = checked(RetainedBytes(scope) + Math.Max(baseline, scratchBytes));
+            var knownRetirement = MemoryCapacity.ArrayBackingBytes<ShellValue>(items?.Capacity ?? 0) + stagedValueBytes;
+            var priorUsage = owner._memory.Bytes - knownRetirement;
+            if (required >= priorUsage)
+                return false;
+
+            items = null;
+            RetireDocumentReads();
+            owner._memory.Resize(required);
+            owner._memory.TrimAbandonedScratchAtHandoff(priorUsage, priorHandoff: stagedValueBytes != 0);
+            return true;
+        }
+
         /// <summary>Reuses the active frame after its temporary results have been consumed.</summary>
         /// <remarks>Nested frames must have finished before resetting their caller.</remarks>
         internal void ResetWorkspace() => ResetWorkspace(0);
@@ -177,8 +195,7 @@ internal sealed class EvaluationMemory
         /// <summary>Retires scratch while preserving the charge for a result still owned by this frame.</summary>
         internal void ResetWorkspace(long liveWorkspaceBytes)
         {
-            _documentReads?.Dispose();
-            _documentReads = null;
+            RetireDocumentReads();
             var retained = RetainedBytes(scope);
             owner.ResizeWorkspace(retained, checked(baseline + retained + liveWorkspaceBytes));
             if (owner._refused)
@@ -188,6 +205,12 @@ internal sealed class EvaluationMemory
             }
             else
                 owner._memory.TrimExcess();
+        }
+
+        private void RetireDocumentReads()
+        {
+            _documentReads?.Dispose();
+            _documentReads = null;
         }
 
         public void Dispose()

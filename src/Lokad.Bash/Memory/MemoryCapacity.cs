@@ -23,6 +23,7 @@ public sealed class MemoryCapacity : IDisposable
     private readonly IMemoryBudget _budget;
     private IMemoryReservation? _reservation;
     private long _retainedBaseline;
+    private long _growthCeiling;
 
     private bool IsDisposed => _retainedBaseline == DisposedBaseline;
 
@@ -97,23 +98,30 @@ public sealed class MemoryCapacity : IDisposable
         var previous = _reservation?.Bytes ?? 0;
         if (bytes > previous)
         {
-            var capacity = GrowthCapacity(previous, bytes);
+            var ceiling = _growthCeiling;
+            // A grow past the previous capacity uses its earlier rounding basis.
+            var growthBase = bytes > ceiling && ceiling > previous ? ceiling : previous;
+            var capacity = GrowthCapacity(growthBase, bytes);
             if (retainedBaseline != 0)
             {
                 var retained = Math.Min(bytes, retainedBaseline);
                 var requiredWorkspace = bytes - retained;
-                var workspace = previous <= retained || requiredWorkspace > CapacityIncrementBytes
-                    ? GrowthCapacity(Math.Max(0, previous - retained), requiredWorkspace)
+                var workspace = growthBase <= retained || requiredWorkspace > CapacityIncrementBytes
+                    ? GrowthCapacity(Math.Max(0, growthBase - retained), requiredWorkspace)
                     : Math.Max(MinimumGrowthBytes, BitOperations.RoundUpToPowerOf2((uint)requiredWorkspace));
                 // Excluding retained bytes must not move a request above its original
                 // total-capacity rounding boundary.
                 capacity = retained + Math.Min(workspace, capacity - retained);
             }
+            if (bytes <= ceiling)
+                capacity = Math.Min(capacity, ceiling);
             var admitted = _reservation is { } reservation
                 ? reservation.TryResize(capacity)
                 : _budget.TryReserve(capacity, out _reservation);
             if (!admitted)
                 return false;
+            if (ceiling != 0 && capacity >= ceiling)
+                _growthCeiling = 0;
         }
         else if (previous == 0)
         {
@@ -228,6 +236,16 @@ public sealed class MemoryCapacity : IDisposable
     /// <summary>Returns surplus before an external operation, with a small allowance for reuse.</summary>
     internal void TrimExcessAtHandoff() => _ = TryTrimExcess(MinimumGrowthBytes);
 
+    /// <summary>Refunds abandoned scratch and keeps the previous capacity as a growth bound.</summary>
+    internal void TrimAbandonedScratchAtHandoff(long priorUsage, bool priorHandoff)
+    {
+        var prepaid = _reservation?.Bytes ?? 0;
+        var priorCapacity = TrimmedCapacity(Math.Max(prepaid, _growthCeiling), priorUsage,
+            priorHandoff ? MinimumGrowthBytes : CapacityIncrementBytes);
+        if (TryTrimExcess(MinimumGrowthBytes))
+            _growthCeiling = priorCapacity > (_reservation?.Bytes ?? 0) ? priorCapacity : 0;
+    }
+
     private bool TryTrimExcess(long retainedCredit)
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
@@ -237,12 +255,21 @@ public sealed class MemoryCapacity : IDisposable
             CheckEmptyCapacityLifetime();
             return true;
         }
-        // Keep one increment of slack after trimming, and another before the next trim.
-        // Otherwise a descending record loop would resize the reservation on every release.
-        if (prepaid - Bytes > 2 * retainedCredit && _reservation is { } reservation)
-            return reservation.TryResize(checked(Bytes + retainedCredit));
+        var capacity = TrimmedCapacity(prepaid, Bytes, retainedCredit);
+        if (capacity < prepaid && _reservation is { } reservation && !reservation.TryResize(capacity))
+            return false;
+        if (_growthCeiling != 0)
+        {
+            var ceiling = TrimmedCapacity(_growthCeiling, Bytes, retainedCredit);
+            _growthCeiling = ceiling > capacity ? ceiling : 0;
+        }
         return true;
     }
+
+    // Keep one increment of slack after trimming, and another before the next trim.
+    // Otherwise a descending record loop would resize the reservation on every release.
+    private static long TrimmedCapacity(long prepaid, long bytes, long retainedCredit) =>
+        prepaid - bytes > 2 * retainedCredit ? checked(bytes + retainedCredit) : prepaid;
 
     /// <summary>Returns spare credit so a refused operation does not starve later work.</summary>
     public void ReleaseUnusedCapacity()
@@ -252,14 +279,15 @@ public sealed class MemoryCapacity : IDisposable
             reservation.Resize(Bytes);
         else
             CheckEmptyCapacityLifetime();
+        _growthCeiling = 0;
     }
 
     /// <summary>Returns spare credit before publication when the live reservation accepts shrinking.</summary>
     internal void ReleaseUnusedCapacityOnPublication()
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
-        if (_reservation is { } reservation && reservation.Bytes > Bytes)
-            _ = reservation.TryResize(Bytes);
+        if (_reservation is not { } reservation || reservation.Bytes <= Bytes || reservation.TryResize(Bytes))
+            _growthCeiling = 0;
     }
 
     /// <summary>Leaves logical usage charged to the enclosing scope and returns unused credit.</summary>

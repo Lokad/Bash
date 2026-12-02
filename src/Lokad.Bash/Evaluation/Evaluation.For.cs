@@ -36,6 +36,9 @@ public sealed partial class Evaluation
 
         List<ShellValue>? items = new();
         var frame = Memory.ActiveCommand;
+        var scratchBeforeItems = frame != null && !scope.Variables.BorrowsBindings && scope.Context.GlobalPrefixes == null
+            && scope.ExpansionWriteTarget == null && scope.SelectorBindings == null
+            ? Memory.CaptureScratchBytes(scope) : (long?)null;
         var stagedValueBytes = 0L;
         if (frame != null)
             frame.ExpandingForItemList = items;
@@ -101,9 +104,12 @@ public sealed partial class Evaluation
             if (assignment == ForAssignmentResult.Readonly)
             {
                 // An immediate first rejection has published no item. Tracing or integer evaluation can reuse the workspace.
-                var abandonedValues = index == 0 && !tracedIteration && !evaluateInteger ? stagedValueBytes : 0;
+                var immediate = index == 0 && !tracedIteration && !evaluateInteger;
                 item = default;
-                RetireItems(ref items, Memory.Workspace, abandonedValues);
+                if (!immediate || scratchBeforeItems is not { } scratch || frame == null
+                    || HasFunctionPrefixOwner(scope.Context.FunctionContext)
+                    || !frame.TryReleaseAbandonedForItems(ref items, scratch, stagedValueBytes))
+                    RetireItems(ref items, Memory.Workspace, immediate ? stagedValueBytes : 0);
                 await ReportCommandDiagnosticAsync([GetDiagnosticName(name)], [ShellValue.FromText("readonly variable")], scope)
                     .ConfigureAwait(false);
                 // A readonly loop assignment exits with errexit enabled, even in a tested position.
@@ -123,6 +129,15 @@ public sealed partial class Evaluation
         }
 
         return await FinalizeResultAsync(lastBodyResult, negated);
+
+        static bool HasFunctionPrefixOwner(FunctionContext? function)
+        {
+            // Saved function prefixes can own bindings outside the current retained estimate.
+            for (; function != null; function = function.Enclosing)
+                if (function.PrefixBindings is { PrefixNames.Count: > 0 })
+                    return true;
+            return false;
+        }
 
         static void RetireItems(ref List<ShellValue>? items, MemoryCapacity workspace, long valueBytes)
         {

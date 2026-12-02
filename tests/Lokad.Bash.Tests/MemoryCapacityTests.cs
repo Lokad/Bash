@@ -161,6 +161,42 @@ public sealed class MemoryCapacityTests
     }
 
     [Fact]
+    public void HandoffTrimKeepsRoundedGrowthWithinItsEarlierCapacity()
+    {
+        var governor = new MemoryGovernor(60_000);
+        using var owner = governor.CreateScope();
+        using var capacity = new MemoryCapacity(owner, 60_000);
+
+        capacity.Resize(24_000);
+        capacity.TrimAbandonedScratchAtHandoff(priorUsage: 56_000, priorHandoff: true);
+        Assert.Equal(24_256, governor.ReservedBytes);
+
+        capacity.Resize(30_000);
+        Assert.Equal(48_512, governor.ReservedBytes);
+        Assert.True(capacity.TryResize(51_000));
+        Assert.Equal(51_000, capacity.Bytes);
+        Assert.Equal(56_256, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void HandoffTrimPreservesRoundingWhenGrowthExceedsItsEarlierCapacity()
+    {
+        var governor = new MemoryGovernor(40_000);
+        using var owner = governor.CreateScope();
+        using var capacity = new MemoryCapacity(owner, 20_000);
+
+        capacity.Resize(10_000);
+        capacity.TrimAbandonedScratchAtHandoff(priorUsage: 20_000, priorHandoff: true);
+        Assert.Equal(10_256, governor.ReservedBytes);
+
+        capacity.Resize(21_000);
+        Assert.Equal(40_000, governor.ReservedBytes);
+        Assert.True(capacity.TryResize(22_000));
+        Assert.Equal(22_000, capacity.Bytes);
+        Assert.Equal(40_000, governor.ReservedBytes);
+    }
+
+    [Fact]
     public void AdaptedEmptyReservationGrowsWithOneAdmissionAndRejectsAfterDisposal()
     {
         var governor = new MemoryGovernor(1024);
