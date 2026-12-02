@@ -109,11 +109,17 @@ public sealed partial class Evaluation
                     value = ShellValue.FromBytes(ScopedMemory.Copy(value.Bytes, Memory.Budget, out truncatedMemory));
                     outputMemory?.Dispose();
                 }
-                var assignment = await AssignBuiltinAsync(destination, value,
-                    scope, bindings, BuiltinAssignmentKind.Value, ShellValue.FromText("printf"), expansionWriteTarget: null,
-                    pendingReadFields: null, pendingValueOwner: (IDisposable?)truncatedMemory ?? outputMemory).ConfigureAwait(false);
-                if (assignment == BuiltinAssignmentResult.Failed)
-                    exitCode = 1;
+                // Select the live slot after formatting and its count writes have completed.
+                var assignedDirectly = bindings == null && destination.Kind == VariableReferenceKind.Name
+                    && scope.CanExpand && targetVars.TryReplaceOwnedScalar(destination.Name, value, Memory, AllexportEnabled);
+                if (!assignedDirectly)
+                {
+                    var assignment = await AssignBuiltinAsync(destination, value,
+                        scope, bindings, BuiltinAssignmentKind.Value, ShellValue.FromText("printf"), expansionWriteTarget: null,
+                        pendingReadFields: null, pendingValueOwner: (IDisposable?)truncatedMemory ?? outputMemory).ConfigureAwait(false);
+                    if (assignment == BuiltinAssignmentResult.Failed)
+                        exitCode = 1;
+                }
             }
 
             if (outputReference == null && diagnostics.Result.CanAcceptMore && !result.Output.IsEmpty)
