@@ -280,7 +280,8 @@ public static partial class ArithmeticEvaluation
         private ParseResult _parsed;
         private ArithmeticBinding<TTarget>.Bound? _bound;
         // One serialized parser request is outstanding at a time; results use _parsed and _bound.
-        private IEnumerable<ParseStep>? _nextProduction;
+        // A child frame is created and consumed once.
+        private IEnumerator<ParseStep>? _nextProduction;
         private ArithmeticReference _requestedReference;
         private ArithmeticReferenceUse _requestedUse;
         private ArithmeticBinding<TTarget>.Bound? _writeBinding;
@@ -441,13 +442,12 @@ public static partial class ArithmeticEvaluation
                 admittedFrames++;
             }
 
-            void PushFrame(IEnumerable<ParseStep> production)
+            void PushFrame(IEnumerator<ParseStep> production)
             {
-                var frame = production.GetEnumerator();
                 if (frameCount < InlineFrameCapacity)
-                    frames[frameCount] = frame;
+                    frames[frameCount] = production;
                 else
-                    (overflowFrames ??= new()).Add(frame);
+                    (overflowFrames ??= new()).Add(production);
                 frameCount++;
             }
 
@@ -476,7 +476,7 @@ public static partial class ArithmeticEvaluation
         // A production must copy any result it needs to retain before yielding its next request.
         private enum ParseStep { Call, Bind, Write }
 
-        private ParseStep Call(IEnumerable<ParseStep>? production)
+        private ParseStep Call(IEnumerator<ParseStep>? production)
         {
             // A literal operand or empty binary tail may have completed inline.
             _nextProduction = production;
@@ -557,7 +557,7 @@ public static partial class ArithmeticEvaluation
             _index = SkipArithmeticBlanks(Span, _index, _cancellationToken);
         }
 
-        private IEnumerable<ParseStep> TryParseExpression()
+        private IEnumerator<ParseStep> TryParseExpression()
         {
             long value;
             yield return Call(TryParseAssignment());
@@ -575,7 +575,7 @@ public static partial class ArithmeticEvaluation
             yield break;
         }
 
-        private IEnumerable<ParseStep> TryParseAssignment()
+        private IEnumerator<ParseStep> TryParseAssignment()
         {
             var saved = (_index, _lastTokenStart);
             var hasReference = TryParseReference(out var reference);
@@ -664,7 +664,7 @@ public static partial class ArithmeticEvaluation
             _parsed = Error == null ? new ParseResult(true, value) : default;
         }
 
-        private IEnumerable<ParseStep> TryParseConditional()
+        private IEnumerator<ParseStep> TryParseConditional()
         {
             long value;
             yield return Call(TryParseBinary(ArithmeticPrecedence.LogicalOr));
@@ -733,7 +733,7 @@ public static partial class ArithmeticEvaluation
         }
 
         // Precedence climbing creates continuations only for pending operators or asynchronous operands.
-        private IEnumerable<ParseStep>? TryParseBinary(ArithmeticPrecedence minimum)
+        private IEnumerator<ParseStep>? TryParseBinary(ArithmeticPrecedence minimum)
         {
             var initial = TryParseUnary();
             // A reached unary operand at end of input has no binary tail to resume.
@@ -743,8 +743,8 @@ public static partial class ArithmeticEvaluation
                 return null;
             return Parse(this, minimum, initial);
 
-            static IEnumerable<ParseStep> Parse(
-                Parser<TTarget> parser, ArithmeticPrecedence minimum, IEnumerable<ParseStep>? initial)
+            static IEnumerator<ParseStep> Parse(
+                Parser<TTarget> parser, ArithmeticPrecedence minimum, IEnumerator<ParseStep>? initial)
             {
                 if (initial != null)
                     yield return parser.Call(initial);
@@ -808,7 +808,7 @@ public static partial class ArithmeticEvaluation
             }
         }
 
-        private IEnumerable<ParseStep>? TryParseUnary()
+        private IEnumerator<ParseStep>? TryParseUnary()
         {
             // The first operand after a rewind already has an identifier token.
             if (_referenceLookahead.HasValue)
@@ -835,7 +835,7 @@ public static partial class ArithmeticEvaluation
             }
             return kind == ArithmeticTokenKind.Identifier ? PrepareReference() : ParsePrefix(this);
 
-            IEnumerable<ParseStep>? PrepareReference()
+            IEnumerator<ParseStep>? PrepareReference()
             {
                 if (!TryParseReference(out var identifier))
                 {
@@ -853,7 +853,7 @@ public static partial class ArithmeticEvaluation
                 return null;
             }
 
-            static IEnumerable<ParseStep> ParsePrefix(Parser<TTarget> parser)
+            static IEnumerator<ParseStep> ParsePrefix(Parser<TTarget> parser)
             {
                 var prefixStart = parser._index;
                 var previousToken = parser._lastTokenStart;
@@ -966,8 +966,8 @@ public static partial class ArithmeticEvaluation
                 parser._parsed = default;
             }
 
-            static IEnumerable<ParseStep> ReadReference(Parser<TTarget> parser, ArithmeticReference identifier, bool postfix,
-                IEnumerable<ParseStep>? trailingReference)
+            static IEnumerator<ParseStep> ReadReference(Parser<TTarget> parser, ArithmeticReference identifier, bool postfix,
+                IEnumerator<ParseStep>? trailingReference)
             {
                 ArithmeticBinding<TTarget>.Bound? selected = null;
                 if (!parser.IsSuppressed)
@@ -1021,7 +1021,7 @@ public static partial class ArithmeticEvaluation
             _parsed = Error == null ? new ParseResult(true, value) : default;
         }
 
-        private IEnumerable<ParseStep>? PrepareTrailingReference()
+        private IEnumerator<ParseStep>? PrepareTrailingReference()
         {
             SkipWhitespace();
             if (IsAtEnd || !VariableNames.IsNameStart((char)Span[_index]))
@@ -1052,7 +1052,7 @@ public static partial class ArithmeticEvaluation
                 (_index, _lastTokenStart) = cursor;
             }
 
-            static IEnumerable<ParseStep> Read(Parser<TTarget> parser, ArithmeticReference reference)
+            static IEnumerator<ParseStep> Read(Parser<TTarget> parser, ArithmeticReference reference)
             {
                 yield return parser.Bind(reference, ArithmeticReferenceUse.Read);
                 if (parser._bound == null)
@@ -1113,7 +1113,7 @@ public static partial class ArithmeticEvaluation
             return true;
         }
 
-        private IEnumerable<ParseStep> TryParseSuppressed(ParseProduction production)
+        private IEnumerator<ParseStep> TryParseSuppressed(ParseProduction production)
         {
             _suppressedEvaluation++;
             try
@@ -1127,7 +1127,7 @@ public static partial class ArithmeticEvaluation
         }
 
         // Bound recursive grammar edges, including unselected arms, not flat operator chains.
-        private IEnumerable<ParseStep> TryParseNested(ParseProduction production)
+        private IEnumerator<ParseStep> TryParseNested(ParseProduction production)
         {
             if (_nestedParseDepth >= ShellSourceCursor.MaximumNestedExpansionDepth)
             {
