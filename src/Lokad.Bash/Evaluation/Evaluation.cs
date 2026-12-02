@@ -6565,7 +6565,7 @@ public sealed partial class Evaluation : IFileTester
         var failure = GetUnitExpansionFailure(kind, scope);
         // Expansion publishes its failure before the reader selects the shell's exit status.
         SetScopedExpansionFailure(failure, scope);
-        if (failure.IsTerminalParameterFailure)
+        if (failure.IsTerminalParameterFailure || failure.Kind == ExpansionFailureKind.PathnameNoMatch)
             RetireStagedForItemsAfterExpansionFailure();
         _state.LastExitCode = failure.ExitCode;
         if (!scope.InTracePrefix || kind != ExpansionFailureKind.Arithmetic)

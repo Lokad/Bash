@@ -70,6 +70,49 @@ public sealed class ForItemExpansionLifetimeTests
         Assert.Contains("printf '<%s>' after", result.StdErr);
     }
 
+    [Fact]
+    public async Task FailglobKeepsStagedItemsForTheLookupAndRetiresThemBeforeStderr()
+    {
+        const int ArgumentCount = 128;
+        const int ArgumentWidth = 64;
+        var before = await ObserveAsync("\"q\"* \"$@\"");
+        var after = await ObserveAsync("\"$@\" \"q\"*");
+        var stagedBytes = MemoryCapacity.ArrayBackingBytes<ShellValue>(ArgumentCount)
+            + ArgumentCount * MemoryCapacity.ArrayBackingBytes<byte>(ArgumentWidth);
+        Assert.Equal(stagedBytes, after.LookupLogical - before.LookupLogical);
+        Assert.Equal(before.DiagnosticLogical, after.DiagnosticLogical);
+        Assert.InRange(after.DiagnosticReserved - before.DiagnosticReserved, -512, 512);
+
+        static async Task<(long LookupLogical, long DiagnosticLogical, long DiagnosticReserved)> ObserveAsync(string items)
+        {
+            var state = new Eval(Parser.Parse("earlier=kept\nshopt -s failglob\nfor item in " + items + "; do body=run; done\n"));
+            var value = ShellValue.FromText(new string('p', ArgumentWidth));
+            state.ReplacePositionalParameters(Enumerable.Repeat(value, ArgumentCount).ToArray());
+            var governor = new MemoryGovernor(512 * 1024);
+            using var owner = governor.CreateScope();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            state.Memory.Budget = owner;
+
+            var lookup = Assert.IsType<ListDirectoryOperation>(await state.GetNextStep(deadline.Token));
+            Assert.Equal("/", lookup.Path.Path);
+            var lookupLogical = state.Memory.Workspace.Bytes;
+            lookup.SetResult(DirectoryListingResult.Success([]));
+            var report = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
+            Assert.Equal(FileDescriptor.StdErr, report.FileDescriptor);
+            Assert.Equal("line 3: no match: q*\n"u8.ToArray(), report.Content.ToArray());
+            Assert.Equal(ShellValue.FromText("kept"), state.Variables["earlier"]);
+            Assert.False(state.Variables.ContainsKey("item"));
+            Assert.False(state.Variables.ContainsKey("body"));
+            var pending = (lookupLogical, state.Memory.Workspace.Bytes, governor.ReservedBytes);
+            report.SetResult(DescriptorWriteResult.Open);
+            Assert.Null(await state.GetNextStep(deadline.Token));
+            Assert.Equal(1, state.LastExitCode);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return pending;
+        }
+    }
+
     [Theory]
     [InlineData("written", false)]
     [InlineData("refused", false)]
