@@ -271,6 +271,44 @@ public sealed class IndexedArrayRangeTests
     }
 
     [Fact]
+    public void ValuesFrom_SingletonImmediatelyBeforeSparseMaximumUsesItsExistingEntry()
+    {
+        var array = new IndexedArray(isInitialized: true);
+        Assert.True(IndexedArrayIndex.TryCreate(long.MaxValue - 1, out var gap));
+        Assert.True(IndexedArrayIndex.TryCreate(long.MaxValue, out var maximum));
+        array.Set(default, ShellValue.FromText("first"));
+        array.Set(IndexedArrayIndex.FromUnsigned(4096), ShellValue.FromText("middle"));
+        var selected = array.ValuesFrom(gap, 1);
+        array.Set(maximum, null);
+        Assert.Equal(ShellValue.Empty, Assert.Single(selected));
+
+        var malformed = ShellValue.FromByte(0xff);
+        array.Set(maximum, malformed);
+        array.Set(gap, null);
+        Assert.Equal(ShellValue.Empty, Assert.Single(selected));
+        array.Remove(gap);
+
+        var actual = ShellValue.Empty;
+        var hasValue = false;
+        var hasAnother = false;
+        const int iterations = 256;
+        AllocationAssert.SustainedReuse(ReadSingleton, iterations, maximumBytes: 96 * iterations);
+        Assert.True(hasValue);
+        Assert.Equal(malformed, actual);
+        Assert.False(hasAnother);
+        array.Remove(maximum);
+        Assert.Empty(selected);
+
+        void ReadSingleton()
+        {
+            using var iterator = array.ValuesFrom(gap, 1).GetEnumerator();
+            hasValue = iterator.MoveNext();
+            actual = hasValue ? iterator.Current : ShellValue.Empty;
+            hasAnother = iterator.MoveNext();
+        }
+    }
+
+    [Fact]
     public void ValuesFrom_ContiguousWindowUsesTheExistingEntries()
     {
         var array = new IndexedArray(isInitialized: false);

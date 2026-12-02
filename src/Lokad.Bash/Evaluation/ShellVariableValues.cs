@@ -257,7 +257,11 @@ internal sealed class IndexedArray
         else if (SparseRangeFrom(first) is { } range)
         {
             if (!_elements.TryGetValue(range.Start, out var value))
-                value = _elements[PositionsInRange(range).Min];
+            {
+                // Only the known maximum can follow a gap one slot before it.
+                var position = range.Start + 1 == range.End ? range.End : PositionsInRange(range).Min;
+                value = _elements[position];
+            }
             yield return value.GetValueOrDefault();
         }
     }
