@@ -190,6 +190,7 @@ internal sealed class GlobEvaluation
             else
             {
                 var requireDirectory = hasNext || markDirectory;
+                var canSharePaths = hasNext && !recursive && _pattern.IsAbsolute;
                 var startsWithDot = name.Span[0] == '.';
                 var matchDot = startsWithDot || dotglob;
                 var hasWildcard = component.Start.Value == firstWildcardStart
@@ -211,6 +212,7 @@ internal sealed class GlobEvaluation
                         var parentOwnedBytes = candidates.Count == 1 ? candidatePathBytes : parent.PathBytes;
                         var startsAtRoot = true;
                         var canDescend = recursive;
+                        var shareAppendedPath = canSharePaths && parent.HasSameAppendedPrefix();
                         if (adjacentRecursion && terminalRecursion && !markDirectory && parent.OutputPath.Length > 1
                             && parent.OutputPath.EndsWith('/'))
                         {
@@ -299,6 +301,12 @@ internal sealed class GlobEvaluation
                                             continue;
                                     }
                                     var outputPath = markDirectory ? null : walkedOutput;
+                                    if (shareAppendedPath && !checkLink)
+                                    {
+                                        _cancellationToken.ThrowIfCancellationRequested();
+                                        // Keep lookup and output estimates independent through traversal.
+                                        outputPath = lookupPath;
+                                    }
                                     if (outputPath == null)
                                         outputPath = AppendPath(parent.OutputPath, entry.Name, markDirectory);
                                     else
@@ -467,5 +475,13 @@ internal sealed class GlobEvaluation
     {
         // Terminal candidates have no list path. A prefix can borrow the current directory.
         public long PathBytes => checked(TextBytes(ListPath.Length) + TextBytes(OutputPath.Length));
+
+        public bool HasSameAppendedPrefix()
+        {
+            var lookup = ListPath;
+            return lookup == OutputPath || OutputPath.Length == lookup.Length + 1
+                && OutputPath.EndsWith('/') && !lookup.EndsWith('/')
+                && OutputPath.AsSpan(0, lookup.Length).SequenceEqual(lookup);
+        }
     }
 }

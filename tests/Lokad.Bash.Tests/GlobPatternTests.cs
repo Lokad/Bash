@@ -1114,6 +1114,49 @@ public sealed class GlobPatternTests
     }
 
     [Fact]
+    public void AbsoluteGlobSharesLookupAndOutputForEachIntermediatePath()
+    {
+        const int Count = 128;
+        var prefix = "/" + new string('p', 4096);
+        var names = Enumerable.Range(0, Count).Select(index => $"d{index:D4}" + new string('x', 4096)).ToArray();
+        var children = names.Reverse().Select(name => new DirectoryEntry(name, FilePathKind.Directory)).ToArray();
+        DirectoryEntry[] leaf = [new("leaf", FilePathKind.File)];
+        var expectedLookups = new[] { prefix }.Concat(names.Reverse().Select(name => prefix + "/" + name)).ToArray();
+        var expectedOutput = names.Select(name => prefix + "/" + name + "/leaf").ToArray();
+        var lookups = new List<string>(Count + 1);
+        var listing = new GlobListing(path =>
+        {
+            lookups.Add(path);
+            return path == prefix ? children : leaf;
+        });
+
+        using var patternBudget = new MemoryGovernor(TestMemoryBudget.EvaluationBytes).CreateScope();
+        var parserMemory = new EvaluationMemory(patternBudget);
+        var word = new ExpandedWord([new ExpandedSegment(ShellValue.FromText(prefix + "/d*/leaf"), false)]);
+        Assert.True(GlobPattern.TryFromExpandedWord(word, parserMemory, out var pattern));
+
+        Run();
+        var allocated = AllocationAssert.MeasureAllocatedBytes(Run, iterations: 1).Median;
+        Assert.True(allocated <= 5_200_000, $"Absolute glob candidates allocated {allocated:N0} bytes.");
+
+        void Run()
+        {
+            lookups.Clear();
+            var governor = new MemoryGovernor(16 * 1024 * 1024);
+            using var owner = governor.CreateScope();
+            using var paths = new MemoryCapacity(owner, 0);
+            var glob = new GlobEvaluation(pattern, ShellPath.Root, paths, CancellationToken.None);
+            var completion = glob.EvaluateAsync(listing);
+
+            Assert.True(completion.IsCompletedSuccessfully);
+            Assert.Equal(expectedOutput, completion.Result);
+            Assert.Equal(expectedLookups, lookups);
+            paths.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+        }
+    }
+
+    [Fact]
     public void DotComponentRunsKeepRawLookupsWithLinearPathAllocation()
     {
         var shortRun = Measure(64);

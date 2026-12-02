@@ -396,11 +396,13 @@ table in the command owner.
 Pathname component ranges borrow the admitted pattern and quote mask. The command
 admits the lookup and output forms of the literal prefix before creating them.
 Pathname expansion admits both candidate lists and their path strings and reuses
-list backing across components. A reached link lookup keeps its path admitted
-through settlement. A completed root releases the allowance it owns for its
-lookup and output paths after the listing and link checks, before handing off
-to a descendant or the next root. The handoff can return surplus prepaid
-allowance to the shared budget.
+list backing across components. A regular intermediate absolute candidate can
+share one string when its lookup and output paths coincide. Its owner admits
+both traversal roles through the existing capacity schedule. A reached link
+lookup keeps its path admitted through settlement. A completed root releases
+its lookup and output allowance after the listing and link checks, before
+handing off to a descendant or the next root. The handoff can return surplus
+prepaid allowance to the shared budget.
 Terminal matches retain their output spelling. The evaluator releases an
 unused lookup path before advancing through the remaining entries.
 One admitted spelling covers a run of consecutive literal dot components
