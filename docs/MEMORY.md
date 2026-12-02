@@ -209,6 +209,9 @@ Function listing records admit the complete name and attribute line in one
 buffer growth. Each row's output charge stays live through write settlement.
 An operand-free declaration listing retires its last row and sorted name
 snapshot before reporting a terminal stdout write failure.
+Named declaration inspection releases its rendered row before reporting the
+write failure. A formatted `echo` result releases its own scope at the same
+handoff. An unchanged operand used directly by `echo` keeps its operand owner.
 Matched `help` topics release their rendered output after stdout settles,
 before a separate write-error diagnostic.
 Directory stack listings release the temporary rendered array at that same

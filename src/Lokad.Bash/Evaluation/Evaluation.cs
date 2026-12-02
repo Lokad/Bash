@@ -2108,7 +2108,8 @@ public sealed partial class Evaluation : IFileTester
                     BuiltinKind.Test => await EvaluateBuiltinTestAsync(commandName, byteOperands,
                         builtinScope with { Variables = commandVars, SelectorBindings = bindings, AfterPipelineExitReset = true },
                         false).ConfigureAwait(false),
-                    BuiltinKind.Echo => await EvaluateBuiltinEchoAsync(echoContent, builtinScope.Context, false).ConfigureAwait(false),
+                    BuiltinKind.Echo => await EvaluateBuiltinEchoAsync(
+                        TakeEchoContent(ref echoContent), echoMemory, builtinScope.Context, false).ConfigureAwait(false),
                     BuiltinKind.Type => await EvaluateBuiltinTypeAsync(byteOperands, commandVars, builtinScope.Context, false).ConfigureAwait(false),
                     BuiltinKind.Help => await AwaitWordExpansionAsync(EvaluateBuiltinHelpAsync(byteOperands, builtinScope.Context, false)).ConfigureAwait(false),
                     BuiltinKind.Printf => await AwaitWordExpansionAsync(EvaluateBuiltinPrintfAsync(
@@ -2233,6 +2234,13 @@ public sealed partial class Evaluation : IFileTester
                 }
             }
             return CompleteCommandResult(commandResult, executable.Completion, commandInvoked: true);
+        }
+
+        static ReadOnlyMemory<byte> TakeEchoContent(ref ReadOnlyMemory<byte> content)
+        {
+            var prepared = content;
+            content = default;
+            return prepared;
         }
 
         (IReadOnlyList<Word> Words, IReadOnlyList<AssignmentWord> Assignments) SelectKeywordAssignments()
@@ -2707,18 +2715,21 @@ public sealed partial class Evaluation : IFileTester
                     }
                     if (outputClosed)
                         continue;
-                    using var output = new ByteMemoryBuilder(0, Memory.Budget);
-                    if (optionSnapshot)
-                        output.Append(listing && localBuiltinFrame != null ? "local -\n"u8 : "declare -- -\n"u8);
-                    else if (!declaration.TryAppend(output, style, named: !listing))
+                    DescriptorWriteResult result;
+                    using (var output = new ByteMemoryBuilder(0, Memory.Budget))
                     {
-                        printStatus = 1;
-                        await ReportExpansionDiagnosticAsync(ShellValue.FromText(commandName), ShellValue.FromText("output limit exceeded")).ConfigureAwait(false);
-                        break;
+                        if (optionSnapshot)
+                            output.Append(listing && localBuiltinFrame != null ? "local -\n"u8 : "declare -- -\n"u8);
+                        else if (!declaration.TryAppend(output, style, named: !listing))
+                        {
+                            printStatus = 1;
+                            await ReportExpansionDiagnosticAsync(ShellValue.FromText(commandName), ShellValue.FromText("output limit exceeded")).ConfigureAwait(false);
+                            break;
+                        }
+                        if (output.Length == 0)
+                            continue;
+                        result = await ExecuteWriteAsync(GetStdOutDescriptor(), output.ToMemory()).ConfigureAwait(false);
                     }
-                    if (output.Length == 0)
-                        continue;
-                    var result = await WriteListingRowAsync(output.ToMemory(), listing || deferClosedOutput).ConfigureAwait(false);
                     if (!result.CanAcceptMore)
                     {
                         printStatus = GetListingWriteStatus(result, printStatus, preserveStatusOnClosedOutput);
@@ -2731,6 +2742,8 @@ public sealed partial class Evaluation : IFileTester
                             deferredFailure = result;
                             continue;
                         }
+                        else if (result.IsError)
+                            await ReportListingOutputFailureAsync(result).ConfigureAwait(false);
                         break;
                     }
                 }
@@ -2784,11 +2797,6 @@ public sealed partial class Evaluation : IFileTester
             // Buffered declaration listings also keep their status on shell-closed stdout.
             int GetListingWriteStatus(DescriptorWriteResult result, int status, bool preserveStatusOnClosedOutput) =>
                 result.IsError && (!preserveStatusOnClosedOutput || !GetStdOutDescriptor().IsClosed) ? 1 : status;
-
-            Task<DescriptorWriteResult> WriteListingRowAsync(ReadOnlyMemory<byte> output, bool deferErrorReport) => deferErrorReport
-                ? ExecuteWriteAsync(GetStdOutDescriptor(), output)
-                : WriteBuiltinOutputAsync(ShellValue.FromText(commandName), output,
-                    GetBuiltinDiagnosticPrefix(declarationScope.Context));
 
             Task ReportListingOutputFailureAsync(DescriptorWriteResult result) => ReportBuiltinWriteFailureAsync(
                 ShellValue.FromText(commandName), result, GetBuiltinDiagnosticPrefix(declarationScope.Context));
@@ -2879,17 +2887,19 @@ public sealed partial class Evaluation : IFileTester
 
                     if (deferredFailure.IsError)
                         continue;
-                    using var output = new ByteMemoryBuilder(0, Memory.Budget);
-                    var style = !options.Functions ? FunctionDisplayStyle.Definition : !options.FunctionNamesOnly
-                        ? noOperands || options.Print ? FunctionDisplayStyle.DefinitionWithAttributes : FunctionDisplayStyle.Definition
-                        : noOperands || options.Print ? FunctionDisplayStyle.Attributes : FunctionDisplayStyle.Name;
-                    if (!function.TryAppend(output, style))
+                    DescriptorWriteResult result;
+                    using (var output = new ByteMemoryBuilder(0, Memory.Budget))
                     {
-                        await ReportExpansionDiagnosticAsync(ShellValue.FromText(commandName), ShellValue.FromText("output limit exceeded")).ConfigureAwait(false);
-                        return 1;
+                        var style = !options.Functions ? FunctionDisplayStyle.Definition : !options.FunctionNamesOnly
+                            ? noOperands || options.Print ? FunctionDisplayStyle.DefinitionWithAttributes : FunctionDisplayStyle.Definition
+                            : noOperands || options.Print ? FunctionDisplayStyle.Attributes : FunctionDisplayStyle.Name;
+                        if (!function.TryAppend(output, style))
+                        {
+                            await ReportExpansionDiagnosticAsync(ShellValue.FromText(commandName), ShellValue.FromText("output limit exceeded")).ConfigureAwait(false);
+                            return 1;
+                        }
+                        result = await ExecuteWriteAsync(GetStdOutDescriptor(), output.ToMemory()).ConfigureAwait(false);
                     }
-                    // An operand-free failure ends enumeration before the error report is written.
-                    var result = await WriteListingRowAsync(output.ToMemory(), noOperands || namedClosedOutput).ConfigureAwait(false);
                     if (namedClosedOutput && result.IsError)
                     {
                         functionStatus = 1;
@@ -2903,7 +2913,11 @@ public sealed partial class Evaluation : IFileTester
                     {
                         functionStatus = GetListingWriteStatus(result, functionStatus, preserveStatusOnClosedOutput);
                         if (!noOperands)
+                        {
+                            if (result.IsError)
+                                await ReportListingOutputFailureAsync(result).ConfigureAwait(false);
                             return functionStatus;
+                        }
                         deferredFailure = result;
                         break;
                     }

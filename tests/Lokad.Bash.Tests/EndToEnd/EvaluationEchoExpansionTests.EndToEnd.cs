@@ -1,11 +1,50 @@
 using Lokad.Bash.Tests.EndToEnd;
+using Lokad.Bash.Evaluation;
 using Lokad.Bash.Files;
 using Lokad.Bash.Helpers;
+using Lokad.Bash.Memory;
+using Lokad.Bash.Syntax;
 using Lokad.Bash.Tree;
+using Eval = Lokad.Bash.Evaluation.Evaluation;
 namespace Lokad.Bash.Tests.EndToEnd;
 
 public sealed class EvaluationEchoExpansionTestsEndToEnd
 {
+    [Theory]
+    [InlineData(false, 16)]
+    [InlineData(false, 8192)]
+    [InlineData(true, 16)]
+    [InlineData(true, 8192)]
+    public async Task EchoRetiresOnlyItsFormattedOutputBeforeItsWriteError(bool borrowOperand, int width)
+    {
+        var text = new string('x', width);
+        var state = new Eval(Parser.Parse(borrowOperand ? "echo -n \"$1\"" : "echo \"$1\""));
+        state.ReplacePositionalParameters([ShellValue.FromText(text)]);
+        var governor = new MemoryGovernor(128 * 1024);
+        using var owner = governor.CreateScope();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        state.Memory.Budget = owner;
+
+        var output = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
+        Assert.Equal(FileDescriptor.StdOut, output.FileDescriptor);
+        Assert.Equal(borrowOperand ? text : text + "\n", System.Text.Encoding.UTF8.GetString(output.Content.Span));
+        var expectedRefund = borrowOperand ? 0 : output.Content.Length;
+        var whileWriting = governor.ReservedBytes;
+        output.SetResult(DescriptorWriteResult.WriteFailure);
+
+        var report = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
+        Assert.Equal(FileDescriptor.StdErr, report.FileDescriptor);
+        Assert.True(report.Content.Span.SequenceEqual("line 1: echo: write error: Bad file descriptor\n"u8));
+        var whileReporting = governor.ReservedBytes;
+        report.SetResult(DescriptorWriteResult.Open);
+        Assert.Null(await state.GetNextStep(deadline.Token));
+        Assert.Equal(1, state.LastExitCode);
+        Assert.Equal(ShellValue.FromText(text), Assert.Single(state.PositionalParameters));
+        Assert.Equal(expectedRefund, whileWriting - whileReporting);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Theory]
     [InlineData("", "a\nb\n")]
     [InlineData("-nn -n", "a\nb")]

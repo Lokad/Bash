@@ -32,6 +32,7 @@ public sealed class OperationDiagnosticTests
         var failed = await state.GetNextStep();
         using var other = exhaustBudget ? governor.Reserve(governor.LimitBytes - governor.ReservedBytes) : null;
         var before = governor.ReservedBytes;
+        var retiredOutputBytes = 0;
         switch (failed)
         {
             case ReadLineOperation line:
@@ -41,6 +42,7 @@ public sealed class OperationDiagnosticTests
                 input.SetResult(new ReadInputResult(false, ReadBackslashMode.Preserve, error));
                 break;
             case WriteOperation output:
+                retiredOutputBytes = output.Content.Length;
                 output.SetResult(DescriptorWriteResult.Failure(error));
                 break;
             case PathInfosOperation lookup:
@@ -57,7 +59,7 @@ public sealed class OperationDiagnosticTests
         Assert.Equal(expected, write.Content.ToArray());
         var pending = governor.ReservedBytes;
         if (!exhaustBudget)
-            Assert.Equal(expected.Length, pending - before);
+            Assert.Equal(before - retiredOutputBytes + expected.Length, pending);
         write.SetResult(DescriptorWriteResult.Open);
         var close = Assert.IsType<CloseDescriptorOperation>(await state.GetNextStep());
         Assert.Equal(descriptor, close.Descriptor);

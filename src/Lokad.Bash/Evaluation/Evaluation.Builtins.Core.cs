@@ -83,11 +83,14 @@ public sealed partial class Evaluation
     /// <returns>The finalized evaluation result.</returns>
     private async Task<EvaluationResult> EvaluateBuiltinEchoAsync(
         ReadOnlyMemory<byte> content,
+        IMemoryScope? outputMemory,
         EvaluationContext context,
         bool negated)
     {
         var write = content.IsEmpty ? DescriptorWriteResult.Open
             : await ExecuteWriteAsync(GetStdOutDescriptor(), content).ConfigureAwait(false);
+        content = default;
+        outputMemory?.Dispose();
         if (write.IsError)
         {
             using var diagnostics = new BuiltinDiagnosticScope(this);

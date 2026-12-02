@@ -200,6 +200,47 @@ public sealed class ByteDeclarationInspectionTests
         Assert.Empty(host.ClosedDescriptors);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NamedInspectionRetiresTheRowBeforeItsWriteError(bool function)
+    {
+        var shortRefund = await ObserveAsync(16);
+        var longRefund = await ObserveAsync(8192);
+        Assert.True(longRefund - shortRefund >= 8192 - 16,
+            $"The short named row returned {shortRefund} bytes and the long row returned {longRefund} bytes before stderr.");
+
+        async Task<long> ObserveAsync(int width)
+        {
+            var value = new string('x', width);
+            var source = function ? $"a(){{ printf '%s' '{value}'; }}; declare -f a missing"
+                : $"a='{value}'; declare -p a missing";
+            var expected = function ? $"a () \n{{ \n    printf '%s' '{value}'\n}}\n" : $"declare -- a=\"{value}\"\n";
+            var state = new Eval(Parser.Parse(source));
+            var governor = new MemoryGovernor(128 * 1024);
+            using var owner = governor.CreateScope();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            state.Memory.Budget = owner;
+
+            var row = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
+            Assert.Equal(FileDescriptor.StdOut, row.FileDescriptor);
+            Assert.Equal(expected, System.Text.Encoding.UTF8.GetString(row.Content.Span));
+            var whileWriting = governor.ReservedBytes;
+            row.SetResult(DescriptorWriteResult.WriteFailure);
+
+            var report = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
+            Assert.Equal(FileDescriptor.StdErr, report.FileDescriptor);
+            Assert.True(report.Content.Span.SequenceEqual("line 1: declare: write error: Bad file descriptor\n"u8));
+            var whileReporting = governor.ReservedBytes;
+            report.SetResult(DescriptorWriteResult.Open);
+            Assert.Null(await state.GetNextStep(deadline.Token));
+            Assert.Equal(1, state.LastExitCode);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return whileWriting - whileReporting;
+        }
+    }
+
     [Fact]
     public async Task NamedInspectionDefersTheReachedClosedOutputFailure()
     {
