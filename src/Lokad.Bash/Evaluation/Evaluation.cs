@@ -5998,7 +5998,7 @@ public sealed partial class Evaluation : IFileTester
                     operands.Add(value);
                 }
                 if (frame != null)
-                    frame.ExpandingForItemPositionalBytes += positionalBytes;
+                    frame.ExpandingForItemValueBytes += positionalBytes;
                 return true;
             }
 
@@ -6228,6 +6228,9 @@ public sealed partial class Evaluation : IFileTester
         var ignoreCase = !ignored.IsEmpty && _state.HasOption(ShellOption.NoCaseGlob);
         var ignoreRanges = ignored.IsEmpty ? null : _state.GlobIgnoreRanges;
         GlobIgnorePatterns? ignorePatterns = null;
+        var forFrame = Memory.ActiveCommand;
+        if (!ReferenceEquals(forFrame?.ExpandingForItemList, results))
+            forFrame = null;
         var count = expanded.Count;
         if (count > 1 && (noglob || !skipUnmatched && !rejectUnmatched))
             Memory.PrepareListCapacity(backingOwner, results, count);
@@ -6240,7 +6243,8 @@ public sealed partial class Evaluation : IFileTester
                 if (noglob || !GlobPattern.RequiresExpansion(expandedWord))
                 {
                     Memory.PrepareListCapacity(backingOwner, results, 1);
-                    results.Add(createItem(expandedWord.ToValue(Memory)));
+                    var value = expandedWord.ToValue(Memory, out var valueBytes);
+                    AddResult(value, valueBytes);
                     continue;
                 }
 
@@ -6274,8 +6278,9 @@ public sealed partial class Evaluation : IFileTester
                     {
                         _cancellationToken.ThrowIfCancellationRequested();
                         // Glob paths are UTF-16; reserve their UTF-8 copies before building argument values.
-                        Memory.Charge(checked(256L + 4L * Encoding.UTF8.GetByteCount(match)));
-                        results.Add(createItem(ShellValue.FromText(match)));
+                        var valueBytes = checked(256L + 4L * Encoding.UTF8.GetByteCount(match));
+                        Memory.Charge(valueBytes);
+                        AddResult(ShellValue.FromText(match), valueBytes);
                     }
                     continue;
                 }
@@ -6290,7 +6295,7 @@ public sealed partial class Evaluation : IFileTester
                 if (!skipUnmatched)
                 {
                     Memory.PrepareListCapacity(backingOwner, results, 1);
-                    results.Add(createItem(original));
+                    AddResult(original, joinedBytes);
                 }
                 else
                     ReleaseJoinedPathname(joinedBytes);
@@ -6299,6 +6304,13 @@ public sealed partial class Evaluation : IFileTester
         finally { ReleaseIgnorePatterns(ref ignorePatterns); }
 
         return true;
+
+        void AddResult(ShellValue value, long valueBytes)
+        {
+            results.Add(createItem(value));
+            if (forFrame != null)
+                forFrame.ExpandingForItemValueBytes += valueBytes;
+        }
 
         static void ReleaseIgnorePatterns(ref GlobIgnorePatterns? patterns)
         {

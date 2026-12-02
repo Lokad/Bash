@@ -60,15 +60,18 @@ internal sealed class ExpandedWord(IReadOnlyList<ExpandedSegment> segments, bool
     /// <summary>
     /// Concatenates the expanded bytes without requiring individually valid UTF-8 segments.
     /// </summary>
-    public ShellValue ToValue(EvaluationMemory memory)
+    public ShellValue ToValue(EvaluationMemory memory) => ToValue(memory, out _);
+
+    internal ShellValue ToValue(EvaluationMemory memory, out long valueBytes)
     {
+        valueBytes = 0;
         if (Segments.Count == 0)
             return ShellValue.Empty;
 
         if (Segments.Count == 1)
             return Segments[0].Content;
 
-        var bytes = AllocateValue(GetValueLength(), memory);
+        var bytes = AllocateValue(GetValueLength(), memory, out valueBytes);
         CopyValueTo(bytes);
         return ShellValue.FromBytes(bytes);
     }
@@ -142,11 +145,14 @@ internal sealed class ExpandedWord(IReadOnlyList<ExpandedSegment> segments, bool
         return destination;
     }
 
-    internal static byte[] AllocateValue(long length, EvaluationMemory memory)
+    internal static byte[] AllocateValue(long length, EvaluationMemory memory) => AllocateValue(length, memory, out _);
+
+    private static byte[] AllocateValue(long length, EvaluationMemory memory, out long bytes)
     {
         if (length >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
             throw new ByteMemoryBuilder.LimitExceededException();
-        memory.Charge(checked(4L * length));
+        bytes = checked(4L * length);
+        memory.Charge(bytes);
         return new byte[(int)length];
     }
 

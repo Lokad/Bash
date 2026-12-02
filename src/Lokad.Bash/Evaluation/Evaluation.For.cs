@@ -36,6 +36,7 @@ public sealed partial class Evaluation
 
         List<ShellValue>? items = new();
         var frame = Memory.ActiveCommand;
+        var stagedValueBytes = 0L;
         if (frame != null)
             frame.ExpandingForItemList = items;
         try
@@ -51,8 +52,9 @@ public sealed partial class Evaluation
         {
             if (frame != null)
             {
+                stagedValueBytes = frame.ExpandingForItemValueBytes;
                 frame.ExpandingForItemList = null;
-                frame.ExpandingForItemPositionalBytes = 0;
+                frame.ExpandingForItemValueBytes = 0;
             }
         }
 
@@ -66,7 +68,8 @@ public sealed partial class Evaluation
         for (var index = 0; items != null; index++)
         {
             CheckCancellation();
-            if (Tracing)
+            var tracedIteration = Tracing;
+            if (tracedIteration)
             {
                 await TraceForAsync(forCommand, scope).ConfigureAwait(false);
                 if (_state.HasPendingExpansionError)
@@ -75,10 +78,11 @@ public sealed partial class Evaluation
             _state.SelectBashCommand(forCommand, scope.Context.SourceMemory);
             var item = items[index];
             if (index + 1 == items.Count)
-                RetireItems(ref items, Memory.Workspace);
+                RetireItems(ref items, Memory.Workspace, valueBytes: 0);
             _state.PreparationDiagnosticName = default;
             var assignment = scope.Variables.AssignForIteration(name, item, Memory, integerEvaluated: false);
-            if (assignment == ForAssignmentResult.NeedsIntegerEvaluation)
+            var evaluateInteger = assignment == ForAssignmentResult.NeedsIntegerEvaluation;
+            if (evaluateInteger)
             {
                 var integer = await AwaitWordExpansionAsync(
                     WordExpansion.EvaluateIntegerAssignmentAsync(item, null, scope, ShellValue.Empty).AsTask()).ConfigureAwait(false);
@@ -89,14 +93,17 @@ public sealed partial class Evaluation
             }
             if (assignment == ForAssignmentResult.InvalidTarget)
             {
-                RetireItems(ref items, Memory.Workspace);
+                RetireItems(ref items, Memory.Workspace, valueBytes: 0);
                 return await RejectIdentifierAsync(ReportInvalidAssignmentIdentifierAsync(ShellValue.Empty, item, scope)).ConfigureAwait(false);
             }
             if (assignment is ForAssignmentResult.EmptyTarget or ForAssignmentResult.IncompatibleAttributes)
                 return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
             if (assignment == ForAssignmentResult.Readonly)
             {
-                RetireItems(ref items, Memory.Workspace);
+                // An immediate first rejection has published no item. Tracing or integer evaluation can reuse the workspace.
+                var abandonedValues = index == 0 && !tracedIteration && !evaluateInteger ? stagedValueBytes : 0;
+                item = default;
+                RetireItems(ref items, Memory.Workspace, abandonedValues);
                 await ReportCommandDiagnosticAsync([GetDiagnosticName(name)], [ShellValue.FromText("readonly variable")], scope)
                     .ConfigureAwait(false);
                 // A readonly loop assignment exits with errexit enabled, even in a tested position.
@@ -117,16 +124,18 @@ public sealed partial class Evaluation
 
         return await FinalizeResultAsync(lastBodyResult, negated);
 
-        static void RetireItems(ref List<ShellValue>? items, MemoryCapacity workspace)
+        static void RetireItems(ref List<ShellValue>? items, MemoryCapacity workspace, long valueBytes)
         {
-            if (items == null)
+            if (items == null && valueBytes == 0)
                 return;
 
-            // The selected value survives independently of the list's backing.
-            var capacity = items.Capacity;
+            var capacity = items?.Capacity ?? 0;
             items = null;
-            RefundForItemBacking(workspace, capacity, positionalBytes: 0);
-            workspace.TrimExcess();
+            RefundForItemBacking(workspace, capacity, valueBytes);
+            if (valueBytes == 0)
+                workspace.TrimExcess();
+            else
+                workspace.TrimExcessAtHandoff();
         }
 
         async Task<EvaluationResult> RejectIdentifierAsync(Task diagnostic)
@@ -149,11 +158,11 @@ public sealed partial class Evaluation
         items.Clear();
         items.Capacity = 0;
         var workspace = Memory.Workspace;
-        RefundForItemBacking(workspace, capacity, command.ExpandingForItemPositionalBytes);
+        RefundForItemBacking(workspace, capacity, command.ExpandingForItemValueBytes);
         workspace.TrimExcessAtHandoff();
-        command.ExpandingForItemPositionalBytes = 0;
+        command.ExpandingForItemValueBytes = 0;
     }
 
-    private static void RefundForItemBacking(MemoryCapacity workspace, int capacity, long positionalBytes) =>
-        workspace.Resize(workspace.Bytes - MemoryCapacity.ArrayBackingBytes<ShellValue>(capacity) - positionalBytes);
+    private static void RefundForItemBacking(MemoryCapacity workspace, int capacity, long valueBytes) =>
+        workspace.Resize(workspace.Bytes - MemoryCapacity.ArrayBackingBytes<ShellValue>(capacity) - valueBytes);
 }
