@@ -43,6 +43,57 @@ public sealed class DirectoryBookkeepingTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData(true, "line 2: PWD: readonly variable\n")]
+    [InlineData(false, "line 2: cd: write error: Bad file descriptor\n")]
+    public async Task PreviousDirectoryAnnouncementRetiresBeforeLaterDiagnostic(bool readonlyPwd, string diagnostic)
+    {
+        var path = string.Concat(Enumerable.Repeat("/" + new string('p', 31), 64));
+        var state = new Eval(Parser.Parse((readonlyPwd ? "readonly PWD=/\n" : "PWD=/\n")
+            + "cd -\nstatus=$?\nprintf '%s' \"$PWD\"\n"));
+        var saved = ShellValue.FromText(path);
+        state.SetVariable("OLDPWD", saved);
+        var governor = new MemoryGovernor(512 * 1024);
+        using var owner = governor.CreateScope();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        state.Memory.Budget = owner;
+
+        var lookup = Assert.IsType<PathInfosOperation>(await state.GetNextStep(deadline.Token));
+        Assert.Equal(path, Assert.Single(lookup.Paths).Path);
+        Assert.Equal("/", state.CurrentDirectory.Path);
+        lookup.SetResult([FilePathResolutionResult.Success(FilePathInfo.FromKind(FilePathKind.Directory))]);
+
+        var output = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
+        Assert.Equal(FileDescriptor.StdOut, output.FileDescriptor);
+        Assert.Equal(path + "\n", System.Text.Encoding.UTF8.GetString(output.Content.Span));
+        Assert.Equal(path, state.CurrentDirectory.Path);
+        Assert.Equal(ShellValue.FromText("/"), state.Variables["PWD"]);
+        Assert.True(state.Variables["OLDPWD"].Bytes.Equals(saved.Bytes));
+        var announcementBytes = output.Content.Length;
+        var whileWriting = governor.ReservedBytes;
+        Assert.True(whileWriting - state.Memory.Workspace.Bytes >= announcementBytes);
+        output.SetResult(readonlyPwd ? DescriptorWriteResult.Open : DescriptorWriteResult.WriteFailure);
+
+        var report = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
+        Assert.Equal(FileDescriptor.StdErr, report.FileDescriptor);
+        Assert.Equal(diagnostic, System.Text.Encoding.UTF8.GetString(report.Content.Span));
+        var whileReporting = governor.ReservedBytes;
+        report.SetResult(DescriptorWriteResult.Open);
+
+        var later = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
+        Assert.Equal(FileDescriptor.StdOut, later.FileDescriptor);
+        Assert.Equal(readonlyPwd ? "/" : path, System.Text.Encoding.UTF8.GetString(later.Content.Span));
+        Assert.Equal(path, state.CurrentDirectory.Path);
+        Assert.Equal(ShellValue.FromText("/"), state.Variables["OLDPWD"]);
+        Assert.Equal(ShellValue.FromText("1"), state.Variables["status"]);
+        later.SetResult(DescriptorWriteResult.Open);
+        Assert.Null(await state.GetNextStep(deadline.Token));
+        Assert.Equal(0, state.LastExitCode);
+        Assert.Equal(announcementBytes, whileWriting - whileReporting);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     public static IEnumerable<object[]> DirectoryPrefixWrites()
     {
         foreach (var prepared in new[] { false, true })

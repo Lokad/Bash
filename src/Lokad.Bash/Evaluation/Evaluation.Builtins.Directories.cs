@@ -418,9 +418,8 @@ public sealed partial class Evaluation
             return EvaluationResult.FromExitCode(1);
         using var announcement = selection == DirectoryOperandKind.Previous
             ? new ByteMemoryBuilder(checked(destination.Bytes.Length + 1), Memory.Budget) : null;
-        var output = announcement == null ? ReadOnlyMemory<byte>.Empty
-            : announcement.Append(destination.Bytes).Append((byte)'\n').ToMemory();
-        return await ExecuteDirectoryChangeAsync(kind, target, variables, bindings, context, output,
+        announcement?.Append(destination.Bytes).Append((byte)'\n');
+        return await ExecuteDirectoryChangeAsync(kind, target, variables, bindings, context, announcement,
             searchAlternatives: selection == DirectoryOperandKind.Explicit).ConfigureAwait(false);
     }
 
@@ -437,7 +436,7 @@ public sealed partial class Evaluation
 
     private async Task<EvaluationResult> ExecuteDirectoryChangeAsync(
         DirectoryChangeKind kind, string target, Variables variables, Variables.CommandBindings? bindings,
-        EvaluationContext context, ReadOnlyMemory<byte> announcement, bool searchAlternatives)
+        EvaluationContext context, ByteMemoryBuilder? announcement, bool searchAlternatives)
     {
         if (searchAlternatives && target is not ("." or "..")
             && !target.StartsWith('/') && !target.StartsWith("./", StringComparison.Ordinal)
@@ -463,11 +462,12 @@ public sealed partial class Evaluation
         {
             using var alternateOutput = alternateSpelling.HasValue && IsDirectory(candidate.Lookup)
                 ? new ByteMemoryBuilder(checked(alternateSpelling.Value.Bytes.Length + 1), Memory.Budget) : null;
-            if (alternateOutput != null)
-                announcement = alternateOutput.Append(alternateSpelling.GetValueOrDefault().Bytes).Append((byte)'\n').ToMemory();
+            var alternateBytes = alternateOutput?.Append(alternateSpelling.GetValueOrDefault().Bytes)
+                .Append((byte)'\n').ToMemory() ?? default;
             return await FinishDirectoryChangeAsync(kind, candidate.Path, target, candidate.Lookup,
-                variables, bindings, context, announcement).ConfigureAwait(false);
+                variables, bindings, context, alternateBytes, announcement).ConfigureAwait(false);
         }
+        announcement?.Dispose();
         await ReportBuiltinOperationErrorAsync(ShellValue.FromText(DirectoryCommandName(kind)), string.Empty,
             target, new OperationError("invalid path\n"), GetBuiltinDiagnosticPrefix(context)).ConfigureAwait(false);
         return EvaluationResult.FromExitCode(1);
@@ -496,7 +496,7 @@ public sealed partial class Evaluation
                     // The command holds the new retained head after the candidate workspace is retired.
                     Memory.PrepareRetainedStorage(checked(48L + 2L * path.Path.Length));
                     return await FinishDirectoryChangeAsync(kind, path, target, lookup,
-                        variables, bindings, context, output).ConfigureAwait(false);
+                        variables, bindings, context, output, previousDirectoryAnnouncement: null).ConfigureAwait(false);
                 }
                 lookupMemory.Resize(0);
                 if (separator < 0)
@@ -587,19 +587,21 @@ public sealed partial class Evaluation
         EvaluationContext context, ReadOnlyMemory<byte> announcement)
     {
         var lookup = await LookupDirectoryAsync(target).ConfigureAwait(false);
-        return await FinishDirectoryChangeAsync(kind, target, diagnosticPath, lookup, variables, bindings, context, announcement)
+        return await FinishDirectoryChangeAsync(kind, target, diagnosticPath, lookup, variables, bindings, context, announcement, previousDirectoryAnnouncement: null)
             .ConfigureAwait(false);
     }
 
     /// <summary>Publishes the final settled lookup and applies its announcement and directory-variable effects.</summary>
     private async Task<EvaluationResult> FinishDirectoryChangeAsync(
         DirectoryChangeKind kind, ShellPath target, string diagnosticPath, FilePathResolutionResult selected,
-        Variables variables, Variables.CommandBindings? bindings, EvaluationContext context, ReadOnlyMemory<byte> announcement)
+        Variables variables, Variables.CommandBindings? bindings, EvaluationContext context, ReadOnlyMemory<byte> announcement,
+        ByteMemoryBuilder? previousDirectoryAnnouncement)
     {
         var succeeded = IsDirectory(selected);
         var previous = _state.ApplyDirectoryLookup(kind, target, succeeded, Memory);
         if (!succeeded)
         {
+            previousDirectoryAnnouncement?.Dispose();
             var error = selected.Error ?? new OperationError(
                 selected.Info.Kind == FilePathKind.Missing ? "No such file or directory\n" : "Not a directory\n");
             await ReportBuiltinOperationErrorAsync(ShellValue.FromText(DirectoryCommandName(kind)), string.Empty,
@@ -609,8 +611,12 @@ public sealed partial class Evaluation
 
         // Announce the selected path before PWD and OLDPWD bookkeeping.
         var announced = DescriptorWriteResult.Open;
+        announcement = previousDirectoryAnnouncement?.ToMemory() ?? announcement;
         if (!announcement.IsEmpty)
             announced = await ExecuteWriteAsync(GetStdOutDescriptor(), announcement).ConfigureAwait(false);
+        announcement = default;
+        // The previous-directory record's last reader is the settled writer.
+        previousDirectoryAnnouncement?.Dispose();
         var scope = new ScopedEvaluation(this, variables, context);
         ShellValue? oldPwd = variables.TryGetExpansionValue("PWD", out var pwd) ? pwd : null;
         var oldResult = await AssignBuiltinAsync(VariableReference.ForName("OLDPWD"), oldPwd, scope,
