@@ -238,6 +238,80 @@ public sealed class ExecutionLifetimeTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Theory]
+    [InlineData("written")]
+    [InlineData("failure")]
+    [InlineData("refused")]
+    [InlineData("cancelled")]
+    public async Task PrintfReturnsFormattedOutputAllowanceBeforeWriteFailureDiagnostic(string settlement)
+    {
+        var narrow = await MeasureAsync(1024);
+        var wide = await MeasureAsync(8192);
+
+        Assert.True(wide.Output > narrow.Output);
+        Assert.True(wide.Diagnostic == narrow.Diagnostic,
+            $"The pending diagnostic held {narrow.Diagnostic} bytes after narrow output and "
+            + $"{wide.Diagnostic} after wide output.");
+        Assert.Equal(narrow.Settled, wide.Settled);
+
+        async Task<(long Output, long? Diagnostic, long Settled)> MeasureAsync(int width)
+        {
+            var state = new Eval(Parser.Parse("printf '%*s%n' \"$1\" z count; status=$?"));
+            var expectedCount = ShellValue.FromInteger(width);
+            state.ReplacePositionalParameters([expectedCount]);
+            var governor = new MemoryGovernor(512 * 1024);
+            using var owner = governor.CreateScope();
+            using var cancellation = new CancellationTokenSource();
+            state.Memory.Budget = owner;
+            var completion = state.EnsureRunning(cancellation.Token);
+
+            var write = Assert.IsType<WriteOperation>(await state.GetNextStep());
+            Assert.Equal(FileDescriptor.StdOut, write.FileDescriptor);
+            Assert.Equal(width, write.Content.Length);
+            Assert.True(write.Content.Span[..^1].IndexOfAnyExcept((byte)' ') < 0);
+            Assert.Equal((byte)'z', write.Content.Span[^1]);
+            Assert.Equal(expectedCount, state.Variables["count"]);
+            var outputBytes = governor.ReservedBytes;
+
+            var failed = settlement != "written";
+            write.SetResult(failed ? DescriptorWriteResult.WriteFailure : DescriptorWriteResult.Open);
+            long? diagnosticBytes = null;
+            if (failed)
+            {
+                var diagnostic = Assert.IsType<WriteOperation>(await state.GetNextStep());
+                Assert.Equal(FileDescriptor.StdErr, diagnostic.FileDescriptor);
+                Assert.True(diagnostic.Content.Span.SequenceEqual("line 1: printf: write error: Bad file descriptor\n"u8));
+                Assert.Equal(expectedCount, state.Variables["count"]);
+                diagnosticBytes = governor.ReservedBytes;
+
+                if (settlement == "cancelled")
+                {
+                    cancellation.Cancel();
+                    var endedEarly = await Task.WhenAny(completion, Task.Delay(50)) == completion;
+                    var pending = governor.ReservedBytes;
+                    diagnostic.SetResult(DescriptorWriteResult.Open);
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion);
+                    Assert.False(endedEarly);
+                    Assert.Equal(diagnosticBytes.Value, pending);
+                    Assert.False(state.Variables.ContainsKey("status"));
+                }
+                else
+                    diagnostic.SetResult(settlement == "refused" ? DescriptorWriteResult.WriteFailure : DescriptorWriteResult.Open);
+            }
+
+            if (settlement != "cancelled")
+            {
+                Assert.Null(await state.GetNextStep());
+                await completion;
+                Assert.Equal(ShellValue.FromInteger(failed ? 1 : 0), state.Variables["status"]);
+            }
+            var settledBytes = governor.ReservedBytes;
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return (outputBytes, diagnosticBytes, settledBytes);
+        }
+    }
+
     [Fact]
     public async Task PrintfReleasesEachDiagnosticBeforeTheNextConversion()
     {

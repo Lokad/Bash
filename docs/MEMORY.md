@@ -148,6 +148,9 @@ capacity between conversions. An emitted record stays charged through the
 stderr write. Standalone formatting that returns diagnostics owns their
 materialized bytes under the caller's scope. Output-only formatting and
 shell-closed stderr skip diagnostic storage.
+When a `printf` stdout write fails, the formatted output stays charged until
+the write settles. The evaluator releases it before writing the failure
+diagnostic with the host's write result.
 `printf -v` admits the retained prefix of its formatted output. It counts
 the first NUL and later bytes without storing them. Quoted fields can write
 directly to the final buffer when the width fits the remaining output and

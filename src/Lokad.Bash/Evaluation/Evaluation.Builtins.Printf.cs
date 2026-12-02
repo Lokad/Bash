@@ -76,7 +76,7 @@ public sealed partial class Evaluation
         var format = operands[operandIndex++];
         var scope = new ScopedEvaluation(this, targetVars, context) { SelectorBindings = bindings };
         using var diagnostics = new BuiltinDiagnosticScope(this);
-        var outputMemory = Memory.Budget.CreateScope();
+        IMemoryScope? outputMemory = Memory.Budget.CreateScope();
         IMemoryReservation? truncatedMemory = null;
         try
         {
@@ -107,6 +107,10 @@ public sealed partial class Evaluation
                 var write = await ExecuteWriteAsync(GetStdOutDescriptor(), result.Output).ConfigureAwait(false);
                 if (write.IsError)
                 {
+                    // Stdout has settled; the diagnostic only uses the host's write result.
+                    result.Output = default;
+                    outputMemory.Dispose();
+                    outputMemory = null;
                     await ReportBuiltinWriteFailureAsync(ShellValue.FromText("printf"), write, GetBuiltinDiagnosticPrefix(context))
                         .ConfigureAwait(false);
                     exitCode = 1;
@@ -120,7 +124,7 @@ public sealed partial class Evaluation
         finally
         {
             // Accepted -v output is covered by the variable owner before releasing formatting scratch.
-            outputMemory.Dispose();
+            outputMemory?.Dispose();
             truncatedMemory?.Dispose();
         }
 
