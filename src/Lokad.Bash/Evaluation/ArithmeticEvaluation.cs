@@ -641,11 +641,16 @@ public static partial class ArithmeticEvaluation
                 }
             }
 
-            yield return Call(TryParseNested(ParseProduction.Assignment));
-            if (!_parsed.TryGet(out var rhs) || !IsNextTokenValid())
+            if (TryReadFinalAssignmentLiteral(out var rhs))
+                _parsed = new ParseResult(true, rhs);
+            else
             {
-                _parsed = default;
-                yield break;
+                yield return Call(TryParseNested(ParseProduction.Assignment));
+                if (!_parsed.TryGet(out rhs) || !IsNextTokenValid())
+                {
+                    _parsed = default;
+                    yield break;
+                }
             }
             var value = rhs;
             if (op != AssignmentOperator.Assign)
@@ -692,6 +697,28 @@ public static partial class ArithmeticEvaluation
             }
             yield return Write(reference, target, value);
             _parsed = Error == null ? new ParseResult(true, value) : default;
+        }
+
+        private bool TryReadFinalAssignmentLiteral(out long value)
+        {
+            value = 0;
+            if (_nestedParseDepth != 0 || IsSuppressed)
+                return false;
+
+            var start = _index;
+            var token = PeekToken(out var kind);
+            if (kind == ArithmeticTokenKind.Number
+                && SkipArithmeticBlanks(Span, _index + token.Length, _cancellationToken) == Span.Length
+                && ReadIntegerLiteral(token, _cancellationToken, out value) == null)
+            {
+                // Reuse the token cursor for reached arithmetic diagnostics and writeback.
+                ConsumeToken(token.Length);
+                _index = Span.Length;
+                return true;
+            }
+
+            _index = start;
+            return false;
         }
 
         private IEnumerator<ParseStep> TryParseConditional()
