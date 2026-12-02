@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -11,6 +12,7 @@ namespace Lokad.Bash.Syntax;
 internal static class BracedParameterScanner
 {
     private static ReadOnlySpan<byte> ParameterNameTerminators => "#%^,:-=?+/@}"u8;
+    private static readonly SearchValues<byte> PlainExpansionBoundaries = SearchValues.Create("}$'\"`\\[\r\n"u8);
     private enum ScanPhase { Lexical, Operand, Expansion }
     internal enum LexicalQuotes { Preserve, Unquoted, DoubleQuoted, RuntimeDoubleQuoted }
 
@@ -259,6 +261,21 @@ internal static class BracedParameterScanner
         try
         {
             _ = ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), startIndex, "${", out var payloadStart);
+            if (phase == ScanPhase.Expansion && payloadStart == startIndex + 2
+                && context.LegacyOrigin != LegacySubstitutionOrigin.HereDocument && context.HereDocumentReadAhead == null
+                && !context.HasCommandSubstitutionLookahead)
+            {
+                // A short payload with no quoting, selector or nested expansion ends at its first brace.
+                var leading = text.AsSpan(payloadStart, Math.Min(64, text.Length - payloadStart));
+                var boundary = leading.IndexOfAny(PlainExpansionBoundaries);
+                if (boundary >= 0 && leading[boundary] == (byte)'}')
+                {
+                    endIndex = payloadStart + boundary;
+                    if (capturePayload)
+                        payload = text.Slice(payloadStart, boundary);
+                    return BracedParameterScanStatus.Found;
+                }
+            }
             var start = ShellSourceCursor.SkipLineContinuations(text.AsSpan(), payloadStart);
             var lengthForm = start < text.Length && text[start] == (byte)'#';
             var nameStart = lengthForm ? start + 1 : start;

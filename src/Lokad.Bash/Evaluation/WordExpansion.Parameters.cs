@@ -689,7 +689,7 @@ internal static partial class WordExpansion
             }
         }
 
-        async Task<ParameterValue> ReadParameterAsync()
+        async ValueTask<ParameterValue> ReadParameterAsync()
         {
             var budget = scope.Effects.Memory;
             if (parsed.Kind is BracedParameterOperatorKind.NamesAt or BracedParameterOperatorKind.NamesStar)
@@ -904,7 +904,7 @@ internal static partial class WordExpansion
                 };
             }
 
-            async Task<ParameterValue> SelectOperatorValueAsync(
+            async ValueTask<ParameterValue> SelectOperatorValueAsync(
                 ParameterReadSyntax selected, ParameterValue initial, ShellValue initialScalar, bool fromNameref)
             {
                 VariableBinding? selectedBinding = null;
@@ -1000,7 +1000,7 @@ internal static partial class WordExpansion
                 new(name, special, special == SpecialParameterKind.None
                     && VariableReference.TryParse(name, budget, out var reference) ? reference : null);
 
-            async Task<ParameterValue> ReadValueAsync(ParameterReadSyntax syntax, ParameterModifier modifier)
+            async ValueTask<ParameterValue> ReadValueAsync(ParameterReadSyntax syntax, ParameterModifier modifier)
             {
                 if (syntax.Special != SpecialParameterKind.None)
                 {
