@@ -540,6 +540,28 @@ public sealed class CommandSubstitutionCaptureTests
         Assert.Equal("shell: read failed\n"u8.ToArray(), diagnostic.Content);
     }
 
+    [Fact]
+    public async Task FileCloseFailureKeepsTheCompletedCapture()
+    {
+        var state = new Eval(Parser.Parse("value=$(<input)"));
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueueOpenFileDescriptor(10);
+        var bytes = "payload\n"u8.ToArray();
+        host.EnqueueByteReadResult(bytes, ByteReadResult.Success(bytes.Length, reachedEoF: true));
+        host.EnqueueCloseDescriptorResult(new OperationError("close failed\n"));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+
+        var result = await new Engine().RunAsync(state, host);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal(ShellValue.FromText("payload"), state.Variables["value"]);
+        var diagnostic = Assert.Single(host.Appends);
+        Assert.Equal(FileDescriptor.StdErr, diagnostic.Descriptor);
+        Assert.Equal("shell: close failed\n"u8.ToArray(), diagnostic.Content);
+        Assert.Equal([new FileDescriptor(10)], host.ClosedDescriptors);
+        Assert.Empty(state.GetDescriptorsForCleanup());
+    }
+
     [Theory]
     [InlineData("set -e; if value=$(<missing); then printf wrong; fi; printf after", 1, "")]
     [InlineData("set -e; printf '<%s>' \"$(<missing)\"; printf after", 1, "")]
