@@ -1648,7 +1648,9 @@ public sealed partial class Evaluation : IFileTester
         var mayDeferPrefixPromotion = prefixNames != null && scope.Context.FunctionContext == null
             && declaration is { Options.PromotesTemporaryBindings: true };
         List<BindingName>? declarationPrefixOrder = mayDeferPrefixPromotion && assignments.Count > 1 ? [] : null;
-        var assignmentError = await AwaitWordExpansionAsync(PrepareAssignmentsAsync()).ConfigureAwait(false);
+        var assignmentError = prefixNames != null && prefixCollections != null
+            ? await AwaitWordExpansionAsync(PrepareAssignmentsAsync(prefixNames, prefixCollections)).ConfigureAwait(false)
+            : null;
         if (defersCaptureExportRefresh)
             scope = scope with { DefersCaptureExportRefresh = false };
         if (prefixCollections != null)
@@ -1900,7 +1902,7 @@ public sealed partial class Evaluation : IFileTester
             return result;
         }
 
-        async Task<EvaluationResult> ExecuteWithRedirectionsAsync()
+        async ValueTask<EvaluationResult> ExecuteWithRedirectionsAsync()
         {
             // Exit only the child; the pending error still prevents invoking the command.
             if (externalRedirections)
@@ -2293,7 +2295,7 @@ public sealed partial class Evaluation : IFileTester
         }
 
         // Capture the first surviving command field, retaining other fields without replaying their expansion.
-        async Task<CommandWords> ExpandCommandNameAsync(IReadOnlyList<Word> source)
+        async ValueTask<CommandWords> ExpandCommandNameAsync(IReadOnlyList<Word> source)
         {
             // A prepared field can stay in its original word unless pathname expansion can replace it.
             if (source.Count == 0 || GetLiteralWithoutGlob(source[0]) != null)
@@ -2396,11 +2398,8 @@ public sealed partial class Evaluation : IFileTester
             }
         }
 
-        async Task<int?> PrepareAssignmentsAsync()
+        async ValueTask<int?> PrepareAssignmentsAsync(Variables.PreparedPrefixNames prefixNames, MemoryCapacity prefixCollections)
         {
-            if (prefixNames == null || prefixCollections == null)
-                return null;
-
             // Copy reached bindings only; actual RHS writes still use the existing caller target.
             commandVars = global::Lokad.Bash.Evaluation.Variables.CreateCommandScope(
                 scope.Variables, Memory, _cancellationToken, prefixCollections);
@@ -5911,7 +5910,7 @@ public sealed partial class Evaluation : IFileTester
         return await ExecuteWriteAsync(descriptor, diagnostic.ToMemory()).ConfigureAwait(false);
     }
 
-    private async Task<EvaluationResult> ApplyCloseErrorAsync(EvaluationResult result, OperationError? error)
+    private async ValueTask<EvaluationResult> ApplyCloseErrorAsync(EvaluationResult result, OperationError? error)
     {
         if (error is not { } failure)
             return result;
