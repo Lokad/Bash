@@ -1433,9 +1433,12 @@ public sealed partial class Evaluation : IFileTester
     /// </summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<EvaluationResult> EvaluateSimpleCommandAsync(
-        SimpleCommand simpleCommand,
-        ScopedEvaluation scope)
+        SimpleCommand sourceCommand,
+        ScopedEvaluation callerScope)
     {
+        // Keep the reached command and scope with the other mutable preparation state.
+        var simpleCommand = sourceCommand;
+        var scope = callerScope;
         var directPipelineStage = IsPipelineStageCommand(simpleCommand);
         var terminalLaunch = ReferenceEquals(scope.TerminalLaunch, simpleCommand)
             && _state.Traps?.PreventsTerminalReplacement != true;
