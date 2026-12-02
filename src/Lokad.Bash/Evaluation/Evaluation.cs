@@ -8290,24 +8290,22 @@ public sealed partial class Evaluation : IFileTester
     private static readonly ShellValue ArithmeticCommandName = ShellValue.FromText("((");
 
     /// <summary>Expands a reached command or loop operand once before numeric evaluation.</summary>
-    private ValueTask<long?> EvaluateArithmeticCommandOperandAsync(ArithmeticSource expression, ScopedEvaluation scope, bool loopClause)
-    {
-        return AwaitWordExpansionAsync(ExpandAndEvaluateAsync());
+    private ValueTask<long?> EvaluateArithmeticCommandOperandAsync(ArithmeticSource expression, ScopedEvaluation scope, bool loopClause) =>
+        AwaitWordExpansionAsync(ExpandArithmeticCommandOperandAsync(expression, scope, loopClause));
 
-        async ValueTask<long?> ExpandAndEvaluateAsync()
+    private async ValueTask<long?> ExpandArithmeticCommandOperandAsync(ArithmeticSource expression, ScopedEvaluation scope, bool loopClause)
+    {
+        var operand = await WordExpansion.PrepareArithmeticAsync(expression, scope, ExpansionPurpose.ArithmeticSource).ConfigureAwait(false);
+        if (Tracing && operand != null)
         {
-            var operand = await WordExpansion.PrepareArithmeticAsync(expression, scope, ExpansionPurpose.ArithmeticSource).ConfigureAwait(false);
-            if (Tracing && operand != null)
-            {
-                await TraceArithmeticAsync(operand.Value, scope).ConfigureAwait(false);
-                if (_state.HasPendingExpansionError)
-                    return null;
-            }
-            if (loopClause && operand != null)
-                _state.SelectBashArithmetic(operand.Value, expression.Source, scope.Context.SourceMemory);
-            return operand == null ? null : await WordExpansion.EvaluateArithmeticAsync(
-                operand, scope, WordExpansion.ArithmeticFailureMode.Diagnostic, ArithmeticCommandName).ConfigureAwait(false);
+            await TraceArithmeticAsync(operand.Value, scope).ConfigureAwait(false);
+            if (_state.HasPendingExpansionError)
+                return null;
         }
+        if (loopClause && operand != null)
+            _state.SelectBashArithmetic(operand.Value, expression.Source, scope.Context.SourceMemory);
+        return operand == null ? null : await WordExpansion.EvaluateArithmeticAsync(
+            operand, scope, WordExpansion.ArithmeticFailureMode.Diagnostic, ArithmeticCommandName).ConfigureAwait(false);
     }
 
     /// <summary>Reads captured fields followed by a borrowed range of immutable source words.</summary>

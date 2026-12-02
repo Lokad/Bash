@@ -30,6 +30,14 @@ internal static partial class WordExpansion
             return direct;
         if (source.Length == 0)
             return ArithmeticOperand.FromValue(ShellValue.Empty);
+
+        return await ExpandDynamicArithmeticAsync(source, syntax, scope, purpose, scanContext, documentRead).ConfigureAwait(false);
+    }
+
+    private static async ValueTask<ArithmeticOperand?> ExpandDynamicArithmeticAsync(
+        ShellSource source, ArithmeticSource? syntax, ScopedEvaluation scope, ExpansionPurpose purpose,
+        ShellScanContext? scanContext, ArithmeticDocumentRead documentRead)
+    {
         var budget = scope.Effects.Memory;
         // Bash expands the whole arithmetic word if any of these bytes require expansion.
         var expandSubscripts = source.AsSpan().IndexOfAny("$`~\u0001"u8) >= 0;
