@@ -253,6 +253,12 @@ For-in item storage stays admitted while iterations can still select values.
 The list backing retires after selecting the final item or before reporting
 a rejected readonly or nameref loop assignment. The selected value keeps
 its own backing through any diagnostic that uses it.
+If the first iteration rejects a readonly assignment before tracing or
+integer evaluation, the frame can also return the completed loop's private
+expansion scratch and settled document reads when it owns the binding scope.
+The refund keeps the caller's scratch and retained bindings admitted. Later
+growth uses the current budget, with the earlier capacity guiding how it
+rounds reservation requests.
 Case selection holds its expanded subject across reached alternatives and any
 body chain that resumes matching. A joined subject with multiple fields releases
 its preparation scratch before expanding the first pattern. Each alternative
