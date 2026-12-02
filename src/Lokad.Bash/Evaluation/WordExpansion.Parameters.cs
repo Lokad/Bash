@@ -131,7 +131,6 @@ internal static partial class WordExpansion
         var arithmeticPurpose = output.Purpose == ExpansionPurpose.ArithmeticSource
             && quoteContext == ExpansionQuoteContext.Unquoted
                 ? ExpansionPurpose.ArithmeticSource : ExpansionPurpose.Arithmetic;
-        var selectionScope = selectorDelimiters != null ? scope with { EchoSelectorOperands = true } : scope;
         using var selectorCaptures = ReadSelectorCaptures();
         ShellSource? indirectName = null;
         ParameterValue? initialRemovalValue = null;
@@ -324,7 +323,7 @@ internal static partial class WordExpansion
                         // A default write repeats selection after its RHS, for either array kind.
                         if (selectorDelimiters != null)
                             await EchoSelectorDelimitersAsync(2).ConfigureAwait(false);
-                        target = await ResolveReferenceAsync(reference, ReferenceUse.Assign, selectionScope, arithmeticPurpose).ConfigureAwait(false);
+                        target = await ResolveReferenceAsync(reference, ReferenceUse.Assign, GetSelectionScope(), arithmeticPurpose).ConfigureAwait(false);
                     }
                     if (!scope.CanExpand)
                         return;
@@ -540,6 +539,9 @@ internal static partial class WordExpansion
             if (scope.CanExpand)
                 output.AppendSelectedOperand(operand, allowWordSplitting, globQuoted, quoteContext);
         }
+
+        ScopedEvaluation GetSelectionScope() =>
+            selectorDelimiters != null ? scope with { EchoSelectorOperands = true } : scope;
 
         ShellScanContext GetScanContext()
         {
@@ -1112,7 +1114,7 @@ internal static partial class WordExpansion
                 var target = await ResolveReferenceAsync(reference,
                         modifier == ParameterModifier.Length ? ReferenceUse.Length
                             : parsed.Kind == BracedParameterOperatorKind.AssignDefault ? ReferenceUse.DefaultRead : ReferenceUse.Read,
-                        selectionScope, arithmeticPurpose)
+                        GetSelectionScope(), arithmeticPurpose)
                     .ConfigureAwait(false);
                 if (target is ResolvedVariableReference.AggregateNameref aggregate)
                     return ReadBracedAggregateNameref(aggregate, reference, modifier);
