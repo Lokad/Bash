@@ -51,6 +51,34 @@ public sealed class CollectionOwnershipTests
     }
 
     [Fact]
+    public void ReusesBothLevelsOfASettledCommandPair()
+    {
+        var budget = new MemoryGovernor(128 * 1024);
+        var evaluation = new Eval(Parser.Parse(":"));
+        var memory = evaluation.Memory;
+        memory.Budget = budget;
+        var scope = new ScopedEvaluation(evaluation, Variables.CreateEmpty(), default);
+        try
+        {
+            var first = memory.BeginCommand(scope);
+            EvaluationMemory.Command child;
+            using (first)
+            {
+                child = memory.BeginCommand(scope);
+                using (child)
+                    memory.Charge(256);
+            }
+
+            using var next = memory.BeginCommand(scope);
+            using var nextChild = memory.BeginCommand(scope);
+            Assert.Same(first, next);
+            Assert.Same(child, nextChild);
+        }
+        finally { memory.Finish(retainVariables: false); }
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    [Fact]
     public void RefusedCaseConversionPreservesThePreviousScalar()
     {
         var variables = Variables.CreateEmpty();

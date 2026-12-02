@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
@@ -16,10 +17,12 @@ namespace Lokad.Bash.Evaluation;
 /// </remarks>
 internal sealed class EvaluationMemory
 {
+    private const int SettledCommandCapacity = 4;
     private MemoryCapacity _memory;
     private IMemoryBudget _budget;
     private Command? _command;
-    private Command? _settledCommand;
+    private SettledCommands _settledCommands;
+    private int _settledCommandCount;
     private long _retainedBytes;
     private long? _initialRetainedBytes;
     private bool _refused;
@@ -59,8 +62,15 @@ internal sealed class EvaluationMemory
             _initialRetainedBytes ??= retained;
             _retainedBytes = retained;
         }
-        var command = _settledCommand ?? new Command(this);
-        _settledCommand = null;
+        Command command;
+        if (_settledCommandCount == 0)
+            command = new Command(this);
+        else
+        {
+            var index = --_settledCommandCount;
+            command = _settledCommands[index] ?? throw new InvalidOperationException("Missing settled command frame.");
+            _settledCommands[index] = null;
+        }
         command.Begin(scope, _command, _memory.Bytes - _retainedBytes);
         _command = command;
         return command;
@@ -115,7 +125,8 @@ internal sealed class EvaluationMemory
 
     public void Finish(bool retainVariables)
     {
-        _settledCommand = null;
+        _settledCommands = default;
+        _settledCommandCount = 0;
         if (retainVariables)
             _memory.DetachReservation();
         else
@@ -151,6 +162,12 @@ internal sealed class EvaluationMemory
     internal sealed class SavedLocalMemory
     {
         public long Bytes { get; set; }
+    }
+
+    [InlineArray(SettledCommandCapacity)]
+    private struct SettledCommands
+    {
+        private Command? _first;
     }
 
     internal sealed class Command(EvaluationMemory owner) : IDisposable
@@ -231,7 +248,7 @@ internal sealed class EvaluationMemory
             try { ResetWorkspace(); }
             finally { owner._command = _parent; }
 
-            if (owner._settledCommand != null)
+            if (owner._settledCommandCount == SettledCommandCapacity)
                 return;
 
             // A sibling can reuse the administrative record after its workspace has settled.
@@ -241,7 +258,7 @@ internal sealed class EvaluationMemory
             ExpandingGlobIgnorePrefix = false;
             ExpandingForItemList = null;
             ExpandingForItemValueBytes = 0;
-            owner._settledCommand = this;
+            owner._settledCommands[owner._settledCommandCount++] = this;
         }
     }
 }
