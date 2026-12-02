@@ -341,15 +341,25 @@ public static partial class ArithmeticEvaluation
         public async ValueTask<ArithmeticResult> EvaluateAsync()
         {
             _cancellationToken.ThrowIfCancellationRequested();
-            if (_operand.Syntax?.LiteralValue is { } literal)
+            var syntax = _operand.Syntax;
+            if (syntax?.LiteralValue is { } literal)
                 return new ArithmeticResult(literal, null);
-            if (_operand.Syntax?.SingleName is { } name)
+            var comparison = syntax?.Comparison;
+            if ((syntax?.SingleName ?? comparison?.Name) is { } name)
             {
-                // The complete operand is one read. Use the same reached binder without grammar frames.
+                // This entire operand needs one binding read and optional comparison.
                 var reference = new ArithmeticReference(VariableReference.ForName(name.Name), null, name);
                 var binding = await BindReferenceAsync(reference, ArithmeticReferenceUse.Read).ConfigureAwait(false);
                 _cancellationToken.ThrowIfCancellationRequested();
-                return new ArithmeticResult(binding.Selected?.Value ?? 0, binding.Error);
+                if (binding.Error is { } error)
+                    return new ArithmeticResult(0, error);
+                var value = binding.Selected?.Value ?? 0;
+                if (comparison == null)
+                    return new ArithmeticResult(value, null);
+                var left = comparison.ConstantFirst ? comparison.Constant : value;
+                var right = comparison.ConstantFirst ? value : comparison.Constant;
+                var success = TryApplyBinary(comparison.Operator, left, right, out var compared);
+                return new ArithmeticResult(success ? compared : 0, Error);
             }
             SkipWhitespace();
             if (IsAtEnd)

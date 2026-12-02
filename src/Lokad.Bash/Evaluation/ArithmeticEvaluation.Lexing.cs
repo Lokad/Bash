@@ -72,6 +72,9 @@ public static partial class ArithmeticEvaluation
         internal WordExpansion.ResolvedVariableReference.Scalar? PreparedScalar { get; init; }
     }
 
+    internal sealed record NameComparison(WordExpansion.ResolvedVariableReference.Scalar Name, BinaryOperator Operator,
+        long Constant, bool ConstantFirst);
+
     private static bool IsArithmeticBlank(byte value) => value is (byte)' ' or (byte)'\t' or (byte)'\n';
 
     private static int SkipArithmeticBlanks(ReadOnlySpan<byte> bytes, int start, CancellationToken cancellationToken)
@@ -236,6 +239,7 @@ public static partial class ArithmeticEvaluation
         private readonly Dictionary<int, int>? _blanks;
         public long? LiteralValue { get; }
         internal WordExpansion.ResolvedVariableReference.Scalar? SingleName { get; }
+        internal NameComparison? Comparison { get; }
         internal bool CanStartWithBinary { get; }
 
         public LexicalSyntax(ShellSource source, MemoryCapacity? memory)
@@ -323,6 +327,7 @@ public static partial class ArithmeticEvaluation
             _references = references;
             _blanks = blanks;
             CanStartWithBinary = canStartWithBinary;
+            Comparison = PrepareComparison(bytes, tokens, references, memory);
 
             void RememberBlanks(int start, int end)
             {
@@ -331,6 +336,35 @@ public static partial class ArithmeticEvaluation
                 memory?.Grow(128); // Coarse dictionary capacity, including growth overlap.
                 (blanks ??= new()).Add(start, end);
             }
+        }
+
+        private static NameComparison? PrepareComparison(ReadOnlySpan<byte> bytes, Dictionary<int, CachedToken>? tokens,
+            Dictionary<int, CachedReference>? references, MemoryCapacity? memory)
+        {
+            if (tokens?.Count != 3 || references?.Count != 1)
+                return null;
+
+            var firstStart = SkipArithmeticBlanks(bytes, 0, CancellationToken.None);
+            var first = tokens[firstStart];
+            var operatorStart = SkipArithmeticBlanks(bytes, firstStart + first.Shape.Length, CancellationToken.None);
+            if (!tokens.TryGetValue(operatorStart, out var operation)
+                || operation.Binary.Precedence is not (ArithmeticPrecedence.Equality or ArithmeticPrecedence.Relational))
+                return null;
+
+            var lastStart = SkipArithmeticBlanks(bytes, operatorStart + operation.Shape.Length, CancellationToken.None);
+            if (!tokens.TryGetValue(lastStart, out var last)
+                || SkipArithmeticBlanks(bytes, lastStart + last.Shape.Length, CancellationToken.None) != bytes.Length)
+                return null;
+
+            var constantFirst = first.Shape.Kind == ArithmeticTokenKind.Number;
+            var constant = constantFirst ? first : last;
+            if (constant.Shape.Kind != ArithmeticTokenKind.Number || constant.NumberError != null
+                || !references.TryGetValue(constantFirst ? lastStart : firstStart, out var reference)
+                || reference.PreparedScalar is not { } name)
+                return null;
+
+            memory?.Grow(64);
+            return new NameComparison(name, operation.Binary.Operator, constant.Number, constantFirst);
         }
 
         public bool TryGetToken(int start, out CachedToken token)

@@ -7,13 +7,16 @@ namespace Lokad.Bash.Tests;
 public sealed class ArithmeticBindingTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task PreparedSingleNameAwaitsOneReadAndObservesCancellation(bool cancel)
+    [InlineData(" value \t", 7, false)]
+    [InlineData(" value \t", 7, true)]
+    [InlineData("value < 10", 1, false)]
+    [InlineData("10 < value", 0, false)]
+    [InlineData("value == 7", 1, true)]
+    public async Task PreparedReadAwaitsOneBindingAndObservesCancellation(string expression, long expected, bool cancel)
     {
-        var source = ShellSource.FromText(" value \t");
+        var source = ShellSource.FromText(expression);
         var syntax = new ArithmeticEvaluation.LexicalSyntax(source, null);
-        Assert.NotNull(syntax.SingleName);
+        Assert.NotNull(syntax.SingleName ?? syntax.Comparison?.Name);
         using var cancellation = new CancellationTokenSource();
         var selected = new TaskCompletionSource<ArithmeticBinding<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var reads = 0;
@@ -35,7 +38,7 @@ public sealed class ArithmeticBindingTests
         if (cancel)
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
         else
-            Assert.Equal(new ArithmeticResult(7, null), await pending);
+            Assert.Equal(new ArithmeticResult(expected, null), await pending);
         Assert.Equal(1, reads);
     }
 
