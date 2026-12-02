@@ -14,6 +14,7 @@ internal sealed class ArithmeticSource
     public ShellSource Source { get; }
     public ArithmeticEvaluation.LexicalSyntax? Syntax { get; }
     public ArithmeticOperand? DirectOperand { get; }
+    internal bool IsPositionalCount { get; }
     internal Word? ParameterWord { get; }
     // A later operand reader may decode authored spelling that this reader preserved.
     internal bool ExtendedQuotesDisabled { get; init; }
@@ -27,6 +28,11 @@ internal sealed class ArithmeticSource
     {
         Source = source;
         var bytes = source.AsSpan();
+        if (bytes.SequenceEqual("$#"u8))
+        {
+            IsPositionalCount = true;
+            return;
+        }
         // A bracket rules out the direct operand. If it is the first marker,
         // check only its suffix for expansion that may change the arithmetic syntax.
         var markers = "[$'\"\\`"u8;

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.Bash.Helpers;
+using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
 
 namespace Lokad.Bash.Evaluation;
@@ -29,10 +30,22 @@ internal static partial class WordExpansion
             return null;
         if (syntax?.DirectOperand is { } direct)
             return direct;
+        if (syntax is { IsPositionalCount: true } && scanContext == null && documentRead == ArithmeticDocumentRead.None
+            && scope.ExpansionOrigin != LegacySubstitutionOrigin.HereDocument && source.Bytes.Equals(syntax.Source.Bytes))
+            return PreparePositionalCount(scope);
         if (source.Length == 0)
             return ArithmeticOperand.FromValue(ShellValue.Empty);
 
         return await ExpandDynamicArithmeticAsync(source, syntax, scope, purpose, scanContext, documentRead).ConfigureAwait(false);
+    }
+
+    private static ArithmeticOperand PreparePositionalCount(ScopedEvaluation scope)
+    {
+        var count = scope.Variables.PositionalParameters.Count;
+        Span<byte> buffer = stackalloc byte[24];
+        var digits = NumberFormatting.FormatNumber(count, buffer);
+        scope.Effects.Memory.Charge(MemoryCapacity.ArrayBackingBytes<byte>(digits.Length));
+        return ArithmeticOperand.FromValue(ShellValue.FromBytes(digits.ToArray()));
     }
 
     private static async ValueTask<ArithmeticOperand?> ExpandDynamicArithmeticAsync(

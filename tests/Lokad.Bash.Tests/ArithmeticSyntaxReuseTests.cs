@@ -33,6 +33,33 @@ public sealed class ArithmeticSyntaxReuseTests
     }
 
     [Fact]
+    public async Task PreparedPositionalCountReadsTheCurrentArgumentsAfterEachShift()
+    {
+        var syntax = Parser.Parse("""
+            count=0
+            while (($#)); do
+                shift
+                ((count+=1))
+            done
+            printf '<%s:%s>' "$count" "$#"
+            """);
+
+        await CheckAsync(0, "<0:0>");
+        await CheckAsync(12, "<12:0>");
+
+        async Task CheckAsync(int count, string expected)
+        {
+            await using var host = new TestHost();
+            var evaluation = new Evaluation.Evaluation(syntax);
+            evaluation.ReplacePositionalParameters(Enumerable.Repeat(ShellValue.FromText("argument"), count).ToArray());
+            var result = await new Engine().RunAsync(evaluation, host);
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(expected, host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.Content.ToArray());
+        }
+    }
+
+    [Fact]
     public async Task PreparedArithmeticWordReadsEachEvaluatorsCurrentParameter()
     {
         Assert.NotNull(new ArithmeticSource(ShellSource.FromText("sum+=${#value}")).ParameterWord);
