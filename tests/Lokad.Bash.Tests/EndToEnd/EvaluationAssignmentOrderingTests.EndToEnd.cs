@@ -29,6 +29,27 @@ public sealed class EvaluationAssignmentOrderingTestsEndToEnd
     }
 
     [Theory]
+    [BothExecutionModes]
+    public async Task ReachedAssignmentUsesCurrentBindingAndExportAttributes(bool prepared)
+    {
+        const string script = """
+            assign() { value=$1; }
+            value=old; assign new; printf '<%s>' "$value"
+            declare -u value; assign MiXeD; printf '<%s>' "$value"
+            unset value; declare -i value; assign '2+3'; printf '<%s>' "$value"
+            unset value; destination=old; declare -n value=destination; assign named; printf '<%s>' "$destination"
+            unset -n value; value=before; set -a; assign exported; set +a; printf '<%s:%s>' "$value" "${value@a}"
+            """;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("<new><MIXED><5><named><exported:x>", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+    }
+
+    [Theory]
     [InlineData("unset X; X=${X:=bar} true; echo \"${X-unset}\"", "bar\n")]
     [InlineData("unset X; X=a Y=${X:=bar} true; echo \"${X-unset}\"", "unset\n")]
     [InlineData("unset X; Y=${X:=bar} X=b true; echo \"${X-unset}\"", "bar\n")]
