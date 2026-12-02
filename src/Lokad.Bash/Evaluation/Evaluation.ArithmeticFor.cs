@@ -12,7 +12,7 @@ public sealed partial class Evaluation
     /// <param name="scope">The active bindings and lexical evaluation context.</param>
     /// <param name="negated">Whether to negate the final exit status.</param>
     /// <returns>The evaluation result, including flow control and exit status.</returns>
-    private async Task<EvaluationResult> EvaluateArithmeticForAsync(
+    private async ValueTask<EvaluationResult> EvaluateArithmeticForAsync(
         ArithmeticForCommand arithmeticForCommand,
         ScopedEvaluation scope,
         bool negated)

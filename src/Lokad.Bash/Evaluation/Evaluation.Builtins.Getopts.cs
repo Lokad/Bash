@@ -93,7 +93,7 @@ public sealed partial class Evaluation
             return await FinishAsync(2).ConfigureAwait(false);
         }
 
-        Task<EvaluationResult> FinishAsync(int code) => FinalizeResultAsync(
+        ValueTask<EvaluationResult> FinishAsync(int code) => FinalizeResultAsync(
             EvaluationResult.FromExitCode(diagnostics.Result.CanAcceptMore ? code : 1), negated);
 
         Task<BuiltinAssignmentResult> AssignAsync(BindingName name, ShellValue? value) =>

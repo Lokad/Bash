@@ -367,7 +367,7 @@ public sealed partial class Evaluation
             return null;
         }
 
-        Task<EvaluationResult> FinishAsync(int status)
+        ValueTask<EvaluationResult> FinishAsync(int status)
         {
             var exitCode = diagnostics.Result.IsError ? 1 : status;
             return FinalizeResultAsync(pendingLoopControl?.WithExitCode(exitCode)

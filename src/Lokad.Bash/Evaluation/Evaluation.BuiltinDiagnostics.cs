@@ -100,7 +100,7 @@ public sealed partial class Evaluation
         ShellValue name, BuiltinKind kind, string commandName, BuiltinHelpLayout layout, bool negated)
     {
         if (GetStdOutDescriptor().IsClosed)
-            return FinalizeResultAsync(EvaluationResult.FromExitCode(2), negated);
+            return FinalizeResultAsync(EvaluationResult.FromExitCode(2), negated).AsTask();
         var documentation = BuiltinDocumentation.For(kind);
         return WriteBuiltinHelpAsync(name, documentation.Synopsis(commandName), documentation.Description,
             layout, negated);

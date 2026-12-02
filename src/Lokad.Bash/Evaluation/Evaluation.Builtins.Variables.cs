@@ -287,7 +287,7 @@ public sealed partial class Evaluation
     /// Handles the <c>shift</c> builtin by removing positional parameters.
     /// </summary>
     /// <returns>The finalized evaluation result.</returns>
-    private async Task<EvaluationResult> EvaluateBuiltinShiftAsync(
+    private async ValueTask<EvaluationResult> EvaluateBuiltinShiftAsync(
         IReadOnlyList<ShellValue> words,
         ScopedEvaluation scope,
         bool negated)
@@ -445,7 +445,7 @@ public sealed partial class Evaluation
 
         bool CanWriteOptionDiagnostic() => !inspectionClosed || GetStdErrDescriptor() != GetStdOutDescriptor();
 
-        Task<EvaluationResult> FinishAsync(int exitCode)
+        ValueTask<EvaluationResult> FinishAsync(int exitCode)
         {
             if (publishesOptions)
                 InvalidateOptionExport(commandVars, ShellOptions.SetOptionsName);

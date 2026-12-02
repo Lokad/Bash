@@ -267,7 +267,7 @@ public sealed partial class Evaluation
         Task ReportInputRefusalAsync() => ReportExpansionDiagnosticAsync(command,
             ShellValue.FromText("shared memory budget exhausted"));
 
-        Task<EvaluationResult> FinishAsync(int status) => FinalizeResultAsync(
+        ValueTask<EvaluationResult> FinishAsync(int status) => FinalizeResultAsync(
             EvaluationResult.FromExitCode(diagnostics.Result.IsError ? 1 : status), negated);
 
         Task<EvaluationResult> FailUsageAsync(ReadOnlySpan<ShellValue> message) =>

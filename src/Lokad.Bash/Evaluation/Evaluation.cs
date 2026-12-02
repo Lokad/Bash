@@ -694,17 +694,17 @@ public sealed partial class Evaluation : IFileTester
     /// <summary>
     /// Applies deferred expansion errors and negation before returning.
     /// </summary>
-    private Task<EvaluationResult> FinalizeResultAsync(EvaluationResult result, bool negated)
+    private ValueTask<EvaluationResult> FinalizeResultAsync(EvaluationResult result, bool negated)
     {
         if (_state.FatalExpansion is { } failure)
-            return Task.FromResult(EvaluationResult.Exit(failure.ExitCode));
+            return ValueTask.FromResult(EvaluationResult.Exit(failure.ExitCode));
 
         if (result.Flow != FlowControlKind.Exit && _state.TryConsumeExpansionError(out var errorExitCode))
         {
             result = result.WithExitCode(errorExitCode);
         }
 
-        return Task.FromResult(ApplyNegation(result, negated));
+        return ValueTask.FromResult(ApplyNegation(result, negated));
     }
 
     /// <summary>
@@ -912,7 +912,7 @@ public sealed partial class Evaluation : IFileTester
             return CompleteHereDocumentSyntaxFailureAsync(kind, scope, redirections, isolated, fromSimpleCommand);
         if (_state.FatalExpansion is { Kind: ExpansionFailureKind.ArrayRead } failure)
             return RunExitTrapAsync(scope, EvaluationResult.Exit(failure.ExitCode), ExitTrapKind.Expansion);
-        return new ValueTask<EvaluationResult>(FinalizeResultAsync(EvaluationResult.FromExitCode(status), negated: false));
+        return FinalizeResultAsync(EvaluationResult.FromExitCode(status), negated: false);
     }
 
     private static bool IsHereDocumentSyntaxFailure(ExpansionErrorKind kind) => kind is
@@ -1430,7 +1430,7 @@ public sealed partial class Evaluation : IFileTester
     /// <summary>
     /// Evaluates a simple command, including assignments, builtins, functions, and external invocations.
     /// </summary>
-    private async Task<EvaluationResult> EvaluateSimpleCommandAsync(
+    private async ValueTask<EvaluationResult> EvaluateSimpleCommandAsync(
         SimpleCommand simpleCommand,
         ScopedEvaluation scope)
     {
@@ -1849,7 +1849,7 @@ public sealed partial class Evaluation : IFileTester
             return scope;
         }
 
-        async Task<EvaluationResult> CompleteSimpleCommandAsync(EvaluationResult result, OperationError? closeError, ShellValue last)
+        async ValueTask<EvaluationResult> CompleteSimpleCommandAsync(EvaluationResult result, OperationError? closeError, ShellValue last)
         {
             result = await ApplyCloseErrorAsync(result, closeError).ConfigureAwait(false);
             if (reachedCommand && result.Flow != FlowControlKind.Exit)

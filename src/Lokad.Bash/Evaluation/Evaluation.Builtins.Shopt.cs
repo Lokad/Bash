@@ -177,7 +177,7 @@ public sealed partial class Evaluation
             return name.Bytes.Length + padding.Length + state.Length;
         }
 
-        Task<EvaluationResult> FinishAsync(int status) =>
+        ValueTask<EvaluationResult> FinishAsync(int status) =>
             FinalizeResultAsync(EvaluationResult.FromExitCode(status), negated);
     }
 }

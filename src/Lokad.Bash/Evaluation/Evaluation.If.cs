@@ -8,7 +8,7 @@ public sealed partial class Evaluation
     /// <summary>
     /// Evaluates if/elif/else by executing the first body whose condition succeeds.
     /// </summary>
-    private async Task<EvaluationResult> EvaluateIfAsync(
+    private async ValueTask<EvaluationResult> EvaluateIfAsync(
         IfCommand ifCommand,
         ScopedEvaluation scope,
         bool negated)

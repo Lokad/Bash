@@ -15,14 +15,14 @@ public sealed partial class Evaluation
     /// <summary>
     /// Dispatches evaluation based on the concrete command kind, handling negation chaining.
     /// </summary>
-    private Task<EvaluationResult> EvaluateCommandAsync(
+    private ValueTask<EvaluationResult> EvaluateCommandAsync(
         ICommand command,
         ScopedEvaluation scope,
         bool negated) =>
         EvaluateCommandAsync(command, scope, negated, deferExpressionStatus: false,
             authoredReader: null, readerUnit: -1, renderedReader: null);
 
-    private async Task<EvaluationResult> EvaluateCommandAsync(
+    private async ValueTask<EvaluationResult> EvaluateCommandAsync(
         ICommand command,
         ScopedEvaluation scope,
         bool negated,
@@ -171,7 +171,7 @@ public sealed partial class Evaluation
         bool ShouldExitForFailure(EvaluationResult status) =>
             status.ExitCode != 0 && _state.ErrexitEnabled && !scope.Context.ErrexitIgnored && !status.TestedStatus;
 
-        async Task<EvaluationResult> EvaluateCommandCoreAsync(
+        async ValueTask<EvaluationResult> EvaluateCommandCoreAsync(
             ICommand command, ScopedEvaluation scope, bool negated)
         {
             CheckCancellation();

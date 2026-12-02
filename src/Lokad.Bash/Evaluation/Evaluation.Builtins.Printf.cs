@@ -14,7 +14,7 @@ public sealed partial class Evaluation
     /// Formats printf output, applying count writes before selecting the final -v destination.
     /// </summary>
     /// <returns>The finalized evaluation result.</returns>
-    private async Task<EvaluationResult> EvaluateBuiltinPrintfAsync(
+    private async ValueTask<EvaluationResult> EvaluateBuiltinPrintfAsync(
         IReadOnlyList<ShellValue> operands,
         Variables targetVars,
         Variables.CommandBindings? bindings,
