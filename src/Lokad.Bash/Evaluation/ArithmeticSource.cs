@@ -15,10 +15,13 @@ internal sealed class ArithmeticSource
     public ArithmeticEvaluation.LexicalSyntax? Syntax { get; }
     public ArithmeticOperand? DirectOperand { get; }
     internal bool IsPositionalCount { get; }
+    internal ParameterLength? LengthExpansion { get; }
     internal Word? ParameterWord { get; }
     // A later operand reader may decode authored spelling that this reader preserved.
     internal bool ExtendedQuotesDisabled { get; init; }
     internal IReadOnlyList<ShellScanContext.CaptureRead>? Captures { get; init; }
+
+    internal sealed record ParameterLength(BindingName Name, int Start, int End);
 
     public ArithmeticSource(ShellSource source) : this(source, null)
     {
@@ -40,9 +43,18 @@ internal sealed class ArithmeticSource
         if (markerOffset >= 0
             && (bytes[markerOffset] != (byte)'[' || bytes[(markerOffset + 1)..].ContainsAny(markers[1..])))
         {
-            if (bytes[markerOffset] == (byte)'$' && HasOnlySimpleParameterReads(source))
+            if (bytes[markerOffset] == (byte)'$' && HasOnlySimpleParameterReads(source, out var length))
+            {
                 ParameterWord = Tokenizer.ReadArithmeticWord(source, ExpansionWordSyntax.ArithmeticSource,
                     new ShellScanContext { SyntaxMemory = memory });
+                // Printable source around one length expansion can be copied without quote removal.
+                if (length is { } bounds && bytes.IndexOfAnyExceptInRange((byte)0x20, (byte)0x7e) < 0)
+                {
+                    var name = source[(bounds.Start + 3)..(bounds.End - 1)];
+                    memory?.Grow(checked(96L + 4L * name.Length));
+                    LengthExpansion = new ParameterLength(name.ToUtf8String(), bounds.Start, bounds.End);
+                }
+            }
             return;
         }
         Syntax = new ArithmeticEvaluation.LexicalSyntax(source, memory);
@@ -52,8 +64,9 @@ internal sealed class ArithmeticSource
 
     // With no selectors, quotes, captures or edited spelling, both arithmetic readers
     // tokenize ordinary named parameters and lengths identically.
-    private static bool HasOnlySimpleParameterReads(ShellSource source)
+    private static bool HasOnlySimpleParameterReads(ShellSource source, out (int Start, int End)? length)
     {
+        length = null;
         var bytes = source.AsSpan();
         var next = 0;
         while (next < bytes.Length)
@@ -66,10 +79,12 @@ internal sealed class ArithmeticSource
                 || !BracedParameterScanner.TryScanPlainExpansion(source, start, out var end, out var payload))
                 return false;
             var name = payload.AsSpan();
-            if (name.StartsWith("#"u8))
+            var countsCharacters = name.StartsWith("#"u8);
+            if (countsCharacters)
                 name = name[1..];
             if (!VariableNames.IsValidVariableName(name))
                 return false;
+            length = next == 0 && countsCharacters ? (start, end + 1) : null;
             next = end + 1;
         }
         return next != 0;

@@ -86,6 +86,27 @@ public sealed class ArithmeticSyntaxReuseTests
     }
 
     [Fact]
+    public async Task ArithmeticLengthRetainsAdjacentBytesAndUsesTheCurrentBinding()
+    {
+        Assert.NotNull(new ArithmeticSource(ShellSource.FromText("total+=1${#value}+2")).LengthExpansion);
+        var syntax = Parser.Parse("""
+            step() { ((total+=1${#value}+2)); }
+            total=0
+            value=$'\377\u03bb'; step
+            printf '<%s>' "$total"
+            unset value; value=([0]=word [2]=other); step
+            printf '<%s>' "$total"
+            unset value; target=x; declare -n value=target; step
+            printf '<%s>' "$total"
+            """);
+        await using var host = new TestHost();
+        var result = await new Engine().RunAsync(new Evaluation.Evaluation(syntax), host);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<14><30><43>", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Fact]
     public void ReachedCaseReusesTheCompleteRenderedOperand()
     {
         var source = ShellSource.FromText("$(( $(case x in x) "

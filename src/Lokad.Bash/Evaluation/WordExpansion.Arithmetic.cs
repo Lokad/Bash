@@ -30,9 +30,15 @@ internal static partial class WordExpansion
             return null;
         if (syntax?.DirectOperand is { } direct)
             return direct;
-        if (syntax is { IsPositionalCount: true } && scanContext == null && documentRead == ArithmeticDocumentRead.None
+        if (syntax is { IsPositionalCount: true } or { LengthExpansion: not null }
+            && scanContext == null && documentRead == ArithmeticDocumentRead.None
             && scope.ExpansionOrigin != LegacySubstitutionOrigin.HereDocument && source.Bytes.Equals(syntax.Source.Bytes))
-            return PreparePositionalCount(scope);
+        {
+            if (syntax.IsPositionalCount)
+                return PreparePositionalCount(scope);
+            if (syntax.LengthExpansion is { } length && scope.Variables.TryReadPlainScalar(length.Name, out var value))
+                return PrepareParameterLength(source, length, value, scope);
+        }
         if (source.Length == 0)
             return ArithmeticOperand.FromValue(ShellValue.Empty);
 
@@ -46,6 +52,22 @@ internal static partial class WordExpansion
         var digits = NumberFormatting.FormatNumber(count, buffer);
         scope.Effects.Memory.Charge(MemoryCapacity.ArrayBackingBytes<byte>(digits.Length));
         return ArithmeticOperand.FromValue(ShellValue.FromBytes(digits.ToArray()));
+    }
+
+    private static ArithmeticOperand PrepareParameterLength(
+        ShellSource source, ArithmeticSource.ParameterLength length, ShellValue value, ScopedEvaluation scope)
+    {
+        Span<byte> number = stackalloc byte[24];
+        var digits = NumberFormatting.FormatNumber(CountParameterCharacters(value, scope), number);
+        var size = (long)length.Start + digits.Length + source.Length - length.End;
+        if (size >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
+            throw new ByteMemoryBuilder.LimitExceededException();
+        scope.Effects.Memory.Charge(MemoryCapacity.ArrayBackingBytes<byte>((int)size));
+        var expanded = new byte[(int)size];
+        source.AsSpan()[..length.Start].CopyTo(expanded);
+        digits.CopyTo(expanded.AsSpan(length.Start));
+        source.AsSpan()[length.End..].CopyTo(expanded.AsSpan(length.Start + digits.Length));
+        return ArithmeticOperand.FromValue(ShellValue.FromBytes(expanded));
     }
 
     private static async ValueTask<ArithmeticOperand?> ExpandDynamicArithmeticAsync(
