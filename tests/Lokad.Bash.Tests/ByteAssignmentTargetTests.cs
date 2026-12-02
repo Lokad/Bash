@@ -13,6 +13,17 @@ public sealed class ByteAssignmentTargetTests
     [InlineData("i=0; a[ 1 + 1 ]=$'\\377\\u03bb'; printf '%s' \"${a[2]}\"\n", "FFCEBB", "", 0)]
     [InlineData("i=0; a[i++]=$'\\377'; printf '%s|%s' \"${a[0]}\" \"$i\"\n", "FF7C31", "", 0)]
     [InlineData("i=0; a[i++]=$((i+=10))$'\\377'; printf '%s|%s' \"$i\" \"${a[10]}\"\n", "31317C3130FF", "", 0)]
+    [InlineData("""
+        store() { arr[v=9,0]=$v; }
+        v=$'A \377'
+        store
+        printf '<%s:%s>' "${arr[0]}" "$v"
+        unset v
+        target='b c'
+        declare -n v=target
+        store
+        printf '<%s:%s>' "${arr[0]}" "$target"
+        """, "3C4120FF3A393E3C6220633A393E", "", 0)]
     [InlineData("index=$'\\377'; a[$index]=$(printf rhs >&2); printf after\n", "", "7268736C696E6520313A20FF3A2073796E746178206572726F723A206F706572616E6420657870656374656420286572726F7220746F6B656E2069732022FF22290A", 1)]
     [InlineData("a[$(printf selector >&2)]=\"${missing:?$'\\377'}\"; printf after\n", "", "6C696E6520313A206D697373696E673A20FF0A", 1)]
     [InlineData("a=old; readonly a; declare -n r=a; r[0]=$(printf rhs >&2); printf after\n", "", "7268736C696E6520313A20723A20726561646F6E6C79207661726961626C650A", 1)]

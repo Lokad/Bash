@@ -31,10 +31,14 @@ internal static partial class WordExpansion
         return braced || spelling.SequenceEqual("$@"u8);
     }
 
-    internal static bool TryGetStandaloneQuotedName(Word word, out ShellSource name)
+    internal static bool TryGetStandaloneQuotedName(Word word, out ShellSource name) =>
+        TryGetStandaloneName(word, WordPartKind.DoubleQuoted, out name);
+
+    private static bool TryGetStandaloneName(Word word, WordPartKind kind, out ShellSource name)
     {
-        if (word.Parts is [SourceWordPart { Kind: WordPartKind.DoubleQuoted, EndsAtDecodedNul: false,
+        if (word.Parts is [SourceWordPart { EndsAtDecodedNul: false,
                 ParameterSubscriptFailure: ParameterSubscriptFailure.None, SpellingCaptures: null } part]
+            && part.Kind == kind
             && part.Source.AsSpan() is [(byte)'$', .. var identifier]
             && VariableNames.IsValidVariableName(identifier))
         {
@@ -70,8 +74,21 @@ internal static partial class WordExpansion
         return (ShellValue.Empty, builder.Build());
     }
 
-    internal static Task<ShellValue> ExpandAssignmentValueAsync(Word word, ScopedEvaluation scope) =>
-        ExpandUnsplitValueAsync(word, scope, ExpansionPurpose.Assignment, TildeExpansion.Assignment);
+    internal static async ValueTask<ShellValue> ExpandAssignmentValueAsync(Word word, ScopedEvaluation scope)
+    {
+        if (!scope.CanExpand)
+            return ShellValue.Empty;
+        scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+        if (TryGetStandaloneName(word, WordPartKind.Unquoted, out var name))
+        {
+            scope.Effects.Memory.Charge(24L + 2L * name.Length);
+            if (scope.Variables.TryReadPlainScalar(name.ToUtf8String(), out var value))
+                return scope.Effects.RetainOperandValue(value, out _);
+        }
+
+        return await ExpandUnsplitValueAsync(word, scope, ExpansionPurpose.Assignment, TildeExpansion.Assignment)
+            .ConfigureAwait(false);
+    }
 
     internal static async Task<ShellValue> ExpandPromptStringAsync(ShellSource source, ScopedEvaluation scope)
     {

@@ -6067,7 +6067,7 @@ public sealed partial class Evaluation : IFileTester
             .ConfigureAwait(false);
     }
 
-    private ShellValue RetainOperandValue(ShellValue value, out long valueBytes)
+    internal ShellValue RetainOperandValue(ShellValue value, out long valueBytes)
     {
         valueBytes = 0;
         if (value.IsEmpty)
