@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 using Lokad.Bash;
@@ -6,8 +7,11 @@ using Lokad.Bash.Benchmarks;
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
+using Microsoft.Win32.SafeHandles;
 
-if (args.Length != 3) throw new ArgumentException("Probe requires source, request and result paths.");
+var ownsOutputPipe = args.Length == 4 && args[3] == ProbeRequest.OwnOutputPipeArgument
+    && OperatingSystem.IsLinux() && Environment.Version.Major >= 11;
+if (args.Length != 3 && !ownsOutputPipe) throw new ArgumentException("Probe requires source, request and result paths.");
 var request = JsonSerializer.Deserialize<ProbeRequest>(File.ReadAllBytes(args[1]), WorkloadCatalog.Json)
     ?? throw new InvalidDataException("Missing probe request.");
 request.Validate();
@@ -21,7 +25,10 @@ using (var inputOwner = memory.CreateScope())
     var input = ReadBounded("../stdin.bin", request.InputBytes, inputOwner);
     var files = request.Files.ToDictionary(pair => pair.Key,
         pair => (ReadOnlyMemory<byte>)ReadBounded(pair.Key, pair.Value, inputOwner), StringComparer.Ordinal);
-    using var stdout = Console.OpenStandardOutput();
+    // The launcher gives the probe sole ownership of the child's redirected write end.
+    using Stream stdout = ownsOutputPipe
+        ? new AnonymousPipeClientStream(PipeDirection.Out, new SafePipeHandle(1, ownsHandle: true))
+        : Console.OpenStandardOutput();
     using var stderr = Console.OpenStandardError();
     var timing = request.Mode == ProbeMode.HotPrepared ? new WallClock() : null;
     await using var host = new BenchmarkHost(memory, input, files, stdout, stderr, timing);

@@ -4,6 +4,8 @@ internal enum ProbeMode { Public, Prepared, HotPrepared }
 internal sealed record ProbeRequest(ProbeMode Mode, int SourceBytes, int InputBytes,
     IReadOnlyDictionary<string, int> Files, bool AllocationCounters)
 {
+    internal const string OwnOutputPipeArgument = "--own-stdout-pipe";
+
     public void Validate()
     {
         if (!Enum.IsDefined(Mode) || SourceBytes < 0 || SourceBytes > Syntax.Parser.MaximumScriptBytes || InputBytes < 0)

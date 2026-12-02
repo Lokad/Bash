@@ -42,6 +42,8 @@ internal sealed class ProbeInvocation
         _start.Environment["LC_ALL"] = workload.Locale;
         _start.Environment["LANG"] = workload.Locale;
         foreach (var argument in new[] { "../script.bash", "../request.json", "../result.json" }) _start.ArgumentList.Add(argument);
+        if (OperatingSystem.IsLinux() && Environment.Version.Major >= 11)
+            _start.ArgumentList.Add(ProbeRequest.OwnOutputPipeArgument);
     }
 
     public Task<ProcessOutput> RunAsync(CancellationToken token) =>
