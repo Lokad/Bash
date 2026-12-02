@@ -6116,7 +6116,7 @@ public sealed partial class Evaluation : IFileTester
             exports, (Memory, resultMemory), selectionMemory, _cancellationToken, replacement,
             _state.ExportEnvironmentRevision, context.Coordinates.Line, out publication);
 
-        IEnumerable<VariableBinding> ExportBindings(MemoryCapacity selection)
+        IEnumerable<global::Lokad.Bash.Evaluation.Variables.ExportedBinding> ExportBindings(MemoryCapacity selection)
         {
             foreach (var binding in variables.ExportedBindings)
                 yield return binding;
@@ -6157,7 +6157,7 @@ public sealed partial class Evaluation : IFileTester
                 prefix = prefix.Enclosing;
             }
 
-            IEnumerable<VariableBinding> Unhide(Variables saved, IReadOnlySet<BindingName> names, IReadOnlySet<BindingName>? callPrefixes)
+            IEnumerable<global::Lokad.Bash.Evaluation.Variables.ExportedBinding> Unhide(Variables saved, IReadOnlySet<BindingName> names, IReadOnlySet<BindingName>? callPrefixes)
             {
                 foreach (var binding in saved.ExportedBindings)
                 {

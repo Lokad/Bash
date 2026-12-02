@@ -124,22 +124,40 @@ public sealed partial class Variables
                 yield return entry;
     }
 
-    private IEnumerable<BindingName> EnumerateExportedNames()
+    internal readonly record struct ExportedBinding(BindingName Name, Variables View, Variables Owner);
+
+    internal IEnumerable<ExportedBinding> ExportedBindings => EnumerateExportedBindings(this);
+
+    private IEnumerable<ExportedBinding> EnumerateExportedBindings(Variables view)
     {
         foreach (var name in _exportedIndex)
-            yield return name;
+            yield return new ExportedBinding(name, view, this);
         if (_commandSource is not { } source)
             yield break;
-        foreach (var name in source.Variables.ExportedNames)
-            if (!_bindings.ContainsKey(name))
-                yield return name;
+        foreach (var binding in source.Variables.EnumerateExportedBindings(view))
+            if (!_bindings.ContainsKey(binding.Name))
+                yield return binding;
     }
 
     /// <summary>Visits exported names only, including borrowed names not hidden by command bindings.</summary>
     private sealed class ExportedNameView(Variables owner) : IReadOnlyCollection<BindingName>
     {
-        public int Count => owner._commandSource == null ? owner._exportedIndex.Count : owner.EnumerateExportedNames().Count();
-        public IEnumerator<BindingName> GetEnumerator() => owner.EnumerateExportedNames().GetEnumerator();
+        public int Count => owner._commandSource == null ? owner._exportedIndex.Count : owner.ExportedBindings.Count();
+
+        public IEnumerator<BindingName> GetEnumerator() => EnumerateNames().GetEnumerator();
+
+        private IEnumerable<BindingName> EnumerateNames()
+        {
+            if (owner._commandSource == null)
+            {
+                foreach (var name in owner._exportedIndex)
+                    yield return name;
+                yield break;
+            }
+            foreach (var binding in owner.ExportedBindings)
+                yield return binding.Name;
+        }
+
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 }

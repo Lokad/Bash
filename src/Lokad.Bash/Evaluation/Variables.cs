@@ -317,7 +317,6 @@ public sealed partial class Variables
     }
 
     internal IReadOnlyCollection<BindingName> ExportedNames { get; }
-    internal IEnumerable<VariableBinding> ExportedBindings => ExportedNames.Select(name => new VariableBinding(VariableReference.ForName(name), this));
     internal IReadOnlyCollection<BindingName> ReadonlyNames { get; }
     internal ShellValue ArgumentZero
     {
@@ -2885,7 +2884,7 @@ public sealed partial class Variables
     /// <summary>Projects a unique name sequence or selects the first assigned export from overlapping scopes.</summary>
     /// <remarks>Overlapping scopes supply an owner for the name selection backing.</remarks>
     internal static List<EnvironmentVariable> BuildExportedEnvironment(
-        IEnumerable<VariableBinding> bindings, (EvaluationMemory Memory, MemoryCapacity Capacity)? resultOwner,
+        IEnumerable<ExportedBinding> bindings, (EvaluationMemory Memory, MemoryCapacity Capacity)? resultOwner,
         MemoryCapacity? selectionMemory,
         CancellationToken cancellationToken, EnvironmentVariable? replacement, long? exportRevision, int line,
         out EnvironmentPublication publication)
@@ -2907,6 +2906,8 @@ public sealed partial class Variables
                 continue;
             }
             if (selected?.Contains(name) == true || !scope.TryGetBinding(name, detachBorrowed: false, out var slot)) continue;
+            if (!ReferenceEquals(binding.View, scope))
+                CheckBorrowedExportRead(binding.View, scope);
             ShellValue value;
             switch (slot)
             {
@@ -2915,7 +2916,7 @@ public sealed partial class Variables
                         continue;
                     value = raw;
                     if (command.CachedExport == null)
-                        bashCommandExport = new BashCommandExport(scope.BindingOwner(BashCommandName), raw);
+                        bashCommandExport = new BashCommandExport(scope, raw);
                     break;
                 case LineNumberSlot lineNumber when exportRevision is { } revision:
                     if (lineNumber.IsExportCurrent(revision))
@@ -2925,7 +2926,7 @@ public sealed partial class Variables
                     }
                     var reachedLine = line == 0 ? lineNumber.Line : line;
                     value = lineNumber.ProjectLine(reachedLine);
-                    lineNumberExport = new LineNumberExport(scope.BindingOwner(LineNumberName), revision, reachedLine, value);
+                    lineNumberExport = new LineNumberExport(scope, revision, reachedLine, value);
                     break;
                 case ScalarSlot scalar:
                     value = scalar.Value;
@@ -2948,6 +2949,16 @@ public sealed partial class Variables
             AppendEnvironmentExport(results, extra, resultOwner);
         publication = new EnvironmentPublication(bashCommandExport, lineNumberExport);
         return results;
+
+        static void CheckBorrowedExportRead(Variables view, Variables owner)
+        {
+            // Validate the same command borrows in the order of a read through the view.
+            if (!ReferenceEquals(view, owner) && view._commandSource is { } source)
+            {
+                CheckBorrowedExportRead(source.Variables, owner);
+                source.CancellationToken.ThrowIfCancellationRequested();
+            }
+        }
 
         void Select(BindingName name)
         {

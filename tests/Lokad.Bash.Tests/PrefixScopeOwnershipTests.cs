@@ -264,6 +264,39 @@ public sealed class PrefixScopeOwnershipTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Fact]
+    public void BorrowedExportReadPreservesTokenOrderAndReplacementBypass()
+    {
+        var caller = Variables.CreateEmpty();
+        Assert.True(caller.TrySetScalar("value", ShellValue.FromText("caller")));
+        caller.SetExported("value", true);
+        var governor = new MemoryGovernor(64 * 1024);
+        var memory = new EvaluationMemory(governor);
+        using var parentCancellation = new CancellationTokenSource();
+        using var childCancellation = new CancellationTokenSource();
+        try
+        {
+            var parent = Variables.CreateCommandScope(caller, memory, parentCancellation.Token);
+            var child = Variables.CreateCommandScope(parent, memory, childCancellation.Token);
+            Assert.True(child.TrySetScalar("local", ShellValue.FromText("prefix")));
+            child.SetExported("local", true);
+            parentCancellation.Cancel();
+            childCancellation.Cancel();
+
+            BindingName[] names = ["local", "value"];
+            Assert.Equal(names, child.ExportedNames);
+            var failure = Assert.Throws<OperationCanceledException>(() => child.BuildExportedEnvironment());
+            Assert.Equal(parentCancellation.Token, failure.CancellationToken);
+
+            var overrideValue = new EnvironmentVariable("value", ShellValue.FromText("adjusted"));
+            var exports = Variables.BuildExportedEnvironment(child.ExportedBindings, resultOwner: null,
+                selectionMemory: null, CancellationToken.None, overrideValue, exportRevision: null, line: 0, out _);
+            Assert.Equal([new EnvironmentVariable("local", ShellValue.FromText("prefix")), overrideValue], exports);
+        }
+        finally { memory.Finish(retainVariables: false); }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Theory]
     [InlineData(ArrayKind.Indexed)]
     [InlineData(ArrayKind.Associative)]
