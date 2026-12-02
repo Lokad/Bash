@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
+using Lokad.Bash.Evaluation;
 using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
 
@@ -52,6 +53,37 @@ public class ParserTests
         Assert.Collection(assignment.Value.Parts,
             part => Assert.Equal(new byte[] { 0xff }, part.GetUnexpandedValue().Bytes.ToArray()),
             part => Assert.Equal(" tail", part.GetUnexpandedValue().ToUtf8String()));
+    }
+
+    [Theory]
+    [InlineData("x=")]
+    [InlineData("x+=")]
+    [InlineData("longer_name=")]
+    public void Parse_LiteralAssignmentSuffixBorrowsTheSelectedSource(string prefix)
+    {
+        byte[] expected = [(byte)'x', (byte)'~', 0xff];
+        byte[] source = [.. Encoding.ASCII.GetBytes(prefix), .. expected, (byte)'\n'];
+        var command = AssertSingleCommand(Parser.Parse(source));
+        var value = Assert.Single(command.Assignments).Value;
+
+        var part = Assert.IsType<SourceWordPart>(Assert.Single(value.Parts));
+        var fields = Assert.IsAssignableFrom<IReadOnlyList<ExpandedWord>>(value.LiteralFields);
+        var field = Assert.Single(Assert.Single(fields).Segments);
+        Assert.Equal(expected, part.Source.Bytes.ToArray());
+        Assert.Equal(part.Source.Bytes, field.Content.Bytes);
+        Assert.False(field.IsGlobQuoted);
+    }
+
+    [Fact]
+    public void SlicingLiteralWordReclassifiesANewLeadingTilde()
+    {
+        var leading = Assert.IsType<SourceWordPart>(WordPart.FromText(WordPartKind.Unquoted, "ab~rest"));
+        var word = new Word([leading]);
+
+        Assert.NotNull(word.LiteralFields);
+        var suffix = word.AfterSourcePrefix(leading, 2, null);
+        Assert.Null(suffix.LiteralFields);
+        Assert.Equal("~rest", Assert.Single(suffix.Parts).GetUtf8Text());
     }
 
     [Theory]

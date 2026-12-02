@@ -16,10 +16,12 @@ public sealed class Word
 {
     private static readonly SearchValues<byte> UnquotedExpansionMarkers = SearchValues.Create("$\\`{}~"u8);
 
-    public Word(IReadOnlyList<WordPart> parts)
+    public Word(IReadOnlyList<WordPart> parts) : this(parts, unquotedLiteral: null) { }
+
+    private Word(IReadOnlyList<WordPart> parts, ShellValue? unquotedLiteral)
     {
         Parts = parts;
-        LiteralFields = PrepareLiteral(parts);
+        LiteralFields = unquotedLiteral is { } value ? CreateLiteralFields(value, quoted: false) : PrepareLiteral(parts);
         if (LiteralFields != null)
             return;
         var hasHash = false;
@@ -92,7 +94,7 @@ public sealed class Word
             }
             else
                 return null;
-            return [new ExpandedWord([new ExpandedSegment(value, quoted)])];
+            return CreateLiteralFields(value, quoted);
         }
 
         static bool IsUnquotedLiteral(ReadOnlySpan<byte> bytes)
@@ -112,6 +114,9 @@ public sealed class Word
                 && remaining.IndexOf(":~"u8) < 0 && remaining.IndexOf("=~"u8) < 0;
         }
     }
+
+    private static IReadOnlyList<ExpandedWord> CreateLiteralFields(ShellValue value, bool quoted) =>
+        [new ExpandedWord([new ExpandedSegment(value, quoted)])];
 
     /// <summary>Frozen literal expansion scaffolding borrowing immutable syntax bytes.</summary>
     internal IReadOnlyList<ExpandedWord>? LiteralFields { get; }
@@ -133,11 +138,18 @@ public sealed class Word
 
         memory?.Grow(MemoryCapacity.ArrayBackingBytes<WordPart>(count));
         var suffix = new WordPart[count];
+        ShellValue? unquotedLiteral = null;
         if (skippedParts == 0)
-            suffix[0] = leading.Slice(prefixLength, leadingLength, memory);
+        {
+            var sliced = leading.Slice(prefixLength, leadingLength, memory);
+            suffix[0] = sliced;
+            // A literal unquoted part stays literal unless the slice exposes a leading tilde.
+            if (LiteralFields != null && sliced.Kind == WordPartKind.Unquoted && sliced.Source[0] != (byte)'~')
+                unquotedLiteral = sliced.Source.ToValue();
+        }
         for (var index = 1; index < partCount; index++)
             suffix[index - skippedParts] = Parts[index];
-        return new Word(suffix);
+        return new Word(suffix, unquotedLiteral);
     }
 
     /// <summary>
