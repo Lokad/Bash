@@ -1576,6 +1576,18 @@ public sealed partial class Variables
         SetResolvedScalar(resolved, value);
     }
 
+    /// <summary>Replaces an already owned ordinary scalar using the regular value setter.</summary>
+    internal bool TryReplaceOwnedScalar(BindingName name, ShellValue value, EvaluationMemory memory, bool export)
+    {
+        if (_commandSource != null || !_bindings.TryGetValue(name, out var slot)
+            || slot is not ScalarSlot scalar || scalar.GetType() != typeof(ScalarSlot)
+            || (scalar.Attributes & (BindingAttributes.Readonly | BindingAttributes.Integer | BindingAttributes.ArrayNameref)) != 0)
+            return false;
+
+        SetAssignedScalar(name, value, memory, prefixOperator: null, export, scalar);
+        return true;
+    }
+
     internal bool TrySetResolvedScalar(BindingName name, ShellValue value, EvaluationMemory memory) =>
         TrySetResolvedScalar(name, value, memory, initializeReadonly: false);
 

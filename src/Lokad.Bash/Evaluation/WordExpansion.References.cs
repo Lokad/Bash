@@ -391,6 +391,11 @@ internal static partial class WordExpansion
         scope.ExposeCaptureAssignment(reference.Name);
         if (reference.Kind == VariableReferenceKind.Name)
         {
+            if (operation == AssignmentOperator.Replace && scope.CanExpand
+                && scope.SelectorBindings == null && scope.ExpansionWriteTarget == null
+                && scope.Variables.TryReplaceOwnedScalar(reference.Name, value, scope.Effects.Memory, scope.Effects.AllexportEnabled))
+                return true;
+
             var action = await PrepareNamerefAssignmentAsync(reference.Name, value, operation, scope,
                 ExpansionFailureKind.AssignmentTarget, command).ConfigureAwait(false);
             if (action.Action != NamerefAssignmentAction.Assign)
