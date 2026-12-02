@@ -367,34 +367,48 @@ internal static partial class WordExpansion
 
         protected override async ValueTask<ArithmeticBinding<ArithmeticTarget>> BindReferenceAsync(ArithmeticReference selected, ArithmeticReferenceUse use)
         {
-            var savedProjection = use == ArithmeticReferenceUse.Assign ? GetSavedOutputProjection(selected.Syntax) : null;
-            var target = await SelectAsync(selected, use, savedProjection).ConfigureAwait(false);
-            if (!_scope.CanExpand)
+            ArithmeticTarget target;
+            ShellValue stored;
+            if (use == ArithmeticReferenceUse.Read && _assignOutput == null
+                && selected.PreparedScalar is { } prepared && _scope.CanExpand
+                && _scope.Variables.TryReadPlainScalar(prepared.Name, out stored))
             {
-                _referenceFailureReported = true;
-                return new ArithmeticBinding<ArithmeticTarget>(
-                    new ArithmeticError(ArithmeticErrorKind.InvalidTarget, selected.Syntax.Name.ToValue()));
+                // The live ordinary slot establishes the prepared reference's kind and owner.
+                target = new ArithmeticTarget(prepared, use, null, false);
             }
-            // Bad read subscripts diagnose and yield zero. A later write may select a newly created array.
-            long value = 0;
-            var stored = ShellValue.Empty;
-            if (use == ArithmeticReferenceUse.Read)
+            else
             {
-                if (target.Fallback is ArithmeticReferenceFallback.Invalid { IsNameref: true } raw)
-                    stored = raw.Subject;
-                else if (target.Location is { } location
-                    && location is not ResolvedVariableReference.Indexed { ReadAsUnset: true }
-                    && location.TryRead(_scope.Variables, out var read))
-                    stored = read;
-                else if (_scope.Effects.NounsetEnabled
-                    && (target.Location is not { } selectedLocation || !HasAssignedBase(selectedLocation, _scope.Variables)))
+                var savedProjection = use == ArithmeticReferenceUse.Assign ? GetSavedOutputProjection(selected.Syntax) : null;
+                target = await SelectAsync(selected, use, savedProjection).ConfigureAwait(false);
+                if (!_scope.CanExpand)
                 {
-                    var name = (target.Location?.Name ?? selected.Syntax.Name).ToValue();
-                    await _scope.Effects.ReportUnboundParameterAsync([name], _scope, hereDocument: false).ConfigureAwait(false);
                     _referenceFailureReported = true;
-                    return new ArithmeticBinding<ArithmeticTarget>(new ArithmeticError(ArithmeticErrorKind.InvalidTarget, name));
+                    return new ArithmeticBinding<ArithmeticTarget>(
+                        new ArithmeticError(ArithmeticErrorKind.InvalidTarget, selected.Syntax.Name.ToValue()));
+                }
+
+                // Bad read subscripts diagnose and yield zero. A later write may select a newly created array.
+                stored = ShellValue.Empty;
+                if (use == ArithmeticReferenceUse.Read)
+                {
+                    if (target.Fallback is ArithmeticReferenceFallback.Invalid { IsNameref: true } raw)
+                        stored = raw.Subject;
+                    else if (target.Location is { } location
+                        && location is not ResolvedVariableReference.Indexed { ReadAsUnset: true }
+                        && location.TryRead(_scope.Variables, out var read))
+                        stored = read;
+                    else if (_scope.Effects.NounsetEnabled
+                        && (target.Location is not { } selectedLocation || !HasAssignedBase(selectedLocation, _scope.Variables)))
+                    {
+                        var name = (target.Location?.Name ?? selected.Syntax.Name).ToValue();
+                        await _scope.Effects.ReportUnboundParameterAsync([name], _scope, hereDocument: false).ConfigureAwait(false);
+                        _referenceFailureReported = true;
+                        return new ArithmeticBinding<ArithmeticTarget>(new ArithmeticError(ArithmeticErrorKind.InvalidTarget, name));
+                    }
                 }
             }
+
+            long value = 0;
             if (!stored.IsEmpty)
             {
                 if (!ArithmeticEvaluation.TryParseIntegerLiteral(stored.Bytes.Span,

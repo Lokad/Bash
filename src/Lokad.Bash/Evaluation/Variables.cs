@@ -1365,6 +1365,20 @@ public sealed partial class Variables
         return false;
     }
 
+    /// <summary>Reads an ordinary visible scalar slot with no special value projection.</summary>
+    internal bool TryReadPlainScalar(BindingName name, out ShellValue value)
+    {
+        if (TryGetBinding(name, detachBorrowed: false, out var slot)
+            && slot is ScalarSlot scalar && scalar.GetType() == typeof(ScalarSlot))
+        {
+            value = scalar.Value;
+            return true;
+        }
+
+        value = ShellValue.Empty;
+        return false;
+    }
+
     /// <summary>Reads a scalar or array element zero for expansion, after nameref resolution.</summary>
     internal bool TryGetExpansionValue(BindingName name, out ShellValue value)
     {
