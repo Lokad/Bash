@@ -261,318 +261,328 @@ internal static partial class WordExpansion
 
             async ValueTask<long?> ReportLimitAsync(ArithmeticError error)
             {
-                await ReportAsync(error, scope, failureMode, command).ConfigureAwait(false);
+                await ReportArithmeticErrorAsync(error, scope, failureMode, command).ConfigureAwait(false);
                 return null;
             }
         }
 
-        static async ValueTask<long?> EvaluateCoreAsync(ArithmeticOperand expression, ScopedEvaluation scope,
-            ArithmeticFailureMode failureMode, ArithmeticOutputAssignment? assignOutput, ShellValue command)
+        static ValueTask<long?> EvaluateCoreAsync(ArithmeticOperand expression, ScopedEvaluation scope,
+            ArithmeticFailureMode failureMode, ArithmeticOutputAssignment? assignOutput, ShellValue command) =>
+            new ScopedArithmeticParser(expression, scope, failureMode, assignOutput, command,
+                literalLetSelectors: assignOutput != null && scope.Effects.AssocExpandOnceEnabled).EvaluateOperandAsync();
+    }
+
+    /// <summary>Keeps binding state with the parser for the lifetime of one arithmetic operand.</summary>
+    private sealed class ScopedArithmeticParser(ArithmeticOperand expression, ScopedEvaluation scope,
+        ArithmeticFailureMode failureMode, ArithmeticOutputAssignment? assignOutput, ShellValue command, bool literalLetSelectors)
+        : ArithmeticEvaluation.Parser<ArithmeticTarget>(expression, scope.Effects.Memory.Workspace,
+            scope.Effects.CancellationToken, literalLetSelectors ? scope.Variables : null)
+    {
+        private readonly bool _isStoredValue = expression.IsStoredValue;
+        private bool _referenceFailureReported;
+
+        public async ValueTask<long?> EvaluateOperandAsync()
         {
-            var referenceFailureReported = false;
-            var literalLetSelectors = assignOutput != null && scope.Effects.AssocExpandOnceEnabled;
-            var result = await ArithmeticEvaluation.EvaluateAsync<ArithmeticTarget>(expression, BindAsync, WriteAsync,
-                scope.Effects.Memory.Workspace, scope.Effects.CancellationToken,
-                literalLetSelectors ? scope.Variables : null).ConfigureAwait(false);
+            var result = await EvaluateAsync().ConfigureAwait(false);
             if (!scope.CanExpand)
                 return null;
             if (result.Error is not { } error)
                 return result.Value;
-            if (!referenceFailureReported)
-                await ReportAsync(error, scope, failureMode, command).ConfigureAwait(false);
+            if (!_referenceFailureReported)
+                await ReportArithmeticErrorAsync(error, scope, failureMode, command).ConfigureAwait(false);
             return null;
-
-            async ValueTask<ArithmeticBinding<ArithmeticTarget>> BindAsync(ArithmeticReference selected, ArithmeticReferenceUse use)
-            {
-                var savedProjection = use == ArithmeticReferenceUse.Assign ? GetSavedOutputProjection(selected.Syntax) : null;
-                var target = await SelectAsync(selected, use, savedProjection).ConfigureAwait(false);
-                if (!scope.CanExpand)
-                {
-                    referenceFailureReported = true;
-                    return new ArithmeticBinding<ArithmeticTarget>.Failure(
-                        new ArithmeticError(ArithmeticErrorKind.InvalidTarget, selected.Syntax.Name.ToValue()));
-                }
-                // Bad read subscripts diagnose and yield zero. A later write may select a newly created array.
-                long value = 0;
-                var stored = ShellValue.Empty;
-                if (use == ArithmeticReferenceUse.Read)
-                {
-                    if (target.Fallback is ArithmeticReferenceFallback.Invalid { IsNameref: true } raw)
-                        stored = raw.Subject;
-                    else if (target.Location is { } location
-                        && location is not ResolvedVariableReference.Indexed { ReadAsUnset: true }
-                        && location.TryRead(scope.Variables, out var read))
-                        stored = read;
-                    else if (scope.Effects.NounsetEnabled
-                        && (target.Location is not { } selectedLocation || !HasAssignedBase(selectedLocation, scope.Variables)))
-                    {
-                        var name = (target.Location?.Name ?? selected.Syntax.Name).ToValue();
-                        await scope.Effects.ReportUnboundParameterAsync([name], scope, hereDocument: false).ConfigureAwait(false);
-                        referenceFailureReported = true;
-                        return new ArithmeticBinding<ArithmeticTarget>.Failure(new ArithmeticError(ArithmeticErrorKind.InvalidTarget, name));
-                    }
-                }
-                if (!stored.IsEmpty)
-                {
-                    if (!ArithmeticEvaluation.TryParseIntegerLiteral(stored.Bytes.Span,
-                            scope.Effects.CancellationToken, out value))
-                    {
-                        // Values are arithmetic expressions, not fresh shell source. Share the
-                        // existing numeric pump so recursive reads never grow a callback stack.
-                        scope.Effects.Memory.Charge(checked(256L + 4L * stored.Bytes.Length));
-                        var nestedScope = selected.Syntax.Kind != VariableReferenceKind.Name
-                            && scope.Arithmetic is { IsIntegerPromotion: true, ReadThroughElement: false } active
-                            ? scope with { Arithmetic = active with { ReadThroughElement = true } } : scope;
-                        var nested = await EvaluateArithmeticAsync(ArithmeticOperand.FromStoredValue(stored),
-                            nestedScope, failureMode, assignOutput, command).ConfigureAwait(false);
-                        if (nested is not { } number)
-                        {
-                            referenceFailureReported = true;
-                            return new ArithmeticBinding<ArithmeticTarget>.Failure(
-                                new ArithmeticError(ArithmeticErrorKind.InvalidExpression, stored));
-                        }
-                        value = number;
-                    }
-                }
-                return new ArithmeticBinding<ArithmeticTarget>.Bound(target, value);
-            }
-
-            async ValueTask<ArithmeticError?> WriteAsync(ArithmeticReference selected, ArithmeticTarget binding, long value)
-            {
-                var reference = selected.Syntax;
-                if (scope.AssignsCaptureArithmetic && reference.Kind == VariableReferenceKind.Name
-                    && scope.ExposeCaptureAssignment(reference.Name))
-                    binding = await SelectAsync(selected, ArithmeticReferenceUse.Assign, savedProjection: null).ConfigureAwait(false);
-                // A reached read can require a new write selection after the RHS runs.
-                if (binding.Fallback == null && binding.Use == ArithmeticReferenceUse.Read)
-                {
-                    var savedProjection = GetSavedOutputProjection(reference);
-                    // let words and stored arithmetic expressions select their associative output at the write.
-                    var selectsAssociativeOutput = (assignOutput != null || expression.IsStoredValue)
-                        && reference.Kind != VariableReferenceKind.Name
-                        && binding.Location is ResolvedVariableReference.Associative;
-                    if (savedProjection.HasValue || binding.Location == null || selectsAssociativeOutput
-                        || reference.Kind == VariableReferenceKind.Name
-                        && (!scope.Variables.TryResolveBinding(reference.Name, selectOwner: null, out var resolved)
-                            || resolved.Reference.Kind != VariableReferenceKind.Name || resolved.IsArrayNameref))
-                        binding = await SelectAsync(selected, ArithmeticReferenceUse.Assign, savedProjection).ConfigureAwait(false);
-                }
-                if (!scope.CanExpand)
-                {
-                    referenceFailureReported = true;
-                    return new ArithmeticError(ArithmeticErrorKind.InvalidTarget, reference.Name.ToValue());
-                }
-                if (binding.Fallback is { } fallback)
-                {
-                    if (fallback is ArithmeticReferenceFallback.Circular circular)
-                    {
-                        var rebound = scope.Variables.TryResolveBinding(circular.Target.Name, selectOwner: null, out var current)
-                            ? current : (VariableBinding?)null;
-                        if (rebound == null && current.Name == circular.Target.Name)
-                            await ReportCycleAsync(circular.Target.Name, binding.Use == ArithmeticReferenceUse.Read ? 3 : 1).ConfigureAwait(false);
-                        if (scope.CanExpand)
-                            return AssignCircular(circular.Target, rebound);
-                    }
-                    else if (fallback is ArithmeticReferenceFallback.Invalid invalid && (!invalid.IsNameref || !invalid.Subject.IsEmpty))
-                        await scope.Effects.ReportInvalidAssignmentIdentifierAsync(command, invalid.Subject, scope)
-                            .ConfigureAwait(false);
-                    else if (fallback is ArithmeticReferenceFallback.ProjectedElement { Subject: { } subject })
-                        await scope.Effects.ReportInvalidAssignmentIdentifierAsync(command, subject, scope)
-                            .ConfigureAwait(false);
-                    return null;
-                }
-                var target = binding.Location;
-                // A diagnosed invalid write still returns its numeric value without changing storage.
-                if (target == null)
-                    return null;
-                var formatted = ShellValue.FromInteger(value);
-                // Builtin output selects its local fallback before checking that destination's readonly state.
-                if (assignOutput != null && assignOutput(reference, target, formatted, binding.UsesSavedProjection))
-                {
-                    // The authored temporary scalar remains the read source across let operands.
-                    if (binding.UsesSavedProjection)
-                        scope.Variables.TrySetResolvedScalar(reference.Name, formatted, scope.Effects.Memory);
-                    return null;
-                }
-                if (assignOutput == null)
-                    target = target.SelectPrefixElementWrite(reference, scope);
-                var activeVariables = scope.Variables;
-                var targetVariables = target.ReadOwner ?? activeVariables;
-                var recreatesBinding = target is ResolvedVariableReference.Indexed { RecreatesBinding: true };
-                var sourceReadonly = activeVariables.IsReadonlyWriteTarget(reference.Name, out var sourceBinding);
-                var sourceOwnsReadonly = sourceBinding is not { IsArrayNameref: true } marked
-                    || marked.Name == target.Name && ReferenceEquals(marked.Owner, targetVariables);
-                var readOnly = sourceReadonly && sourceOwnsReadonly
-                    || (target.Name != reference.Name || !ReferenceEquals(targetVariables, activeVariables))
-                        && (recreatesBinding ? targetVariables.IsReadonlyBinding(target.Name) : targetVariables.IsReadonly(target.Name))
-                    || scope.ExpansionWriteTarget is { PreparingPrefixes: true }
-                        && scope.GetExpansionWriteTarget(reference.Name)?.IsReadonlyWriteTarget(reference.Name, out _) == true;
-                if (assignOutput == null && !readOnly && AssignExpansion(reference, target, sourceBinding, formatted))
-                {
-                    if (reference.Kind == VariableReferenceKind.Name && reference.Name == FieldSeparators.Name
-                        && target is ResolvedVariableReference.Indexed { IsWholeBindingRead: true }
-                        && target.Name == FieldSeparators.Name)
-                        targetVariables.UseVisibleFieldSeparators();
-                    return null;
-                }
-                var namerefFailure = scope.Variables.GetNamerefAssignmentFailure(
-                    reference.Name, target.Name, formatted, scope.Effects.Memory);
-                var unsetNameref = target.IsWholeBindingRead && sourceBinding is { IsUnsetNameref: true };
-                if (namerefFailure != NamerefAssignmentFailure.None && (!readOnly || unsetNameref))
-                {
-                    // A rejected nameref initializer diagnoses without discarding the arithmetic value.
-                    if (!readOnly || namerefFailure == NamerefAssignmentFailure.InvalidTarget)
-                        await scope.Effects.ReportInvalidAssignmentIdentifierAsync(command,
-                            namerefFailure == NamerefAssignmentFailure.InvalidTarget ? formatted : ShellValue.Empty, scope)
-                            .ConfigureAwait(false);
-                    return null;
-                }
-                if (!readOnly)
-                    return new ArithmeticError(ArithmeticErrorKind.InvalidTarget, reference.Name.ToValue());
-                // Spelled subscripts and implicit indexed element zero retain the operand name.
-                var diagnosticName = reference.Kind != VariableReferenceKind.Name
-                    || target is ResolvedVariableReference.Indexed { IsWholeBindingRead: true } ? reference.Name : target.Name;
-                return new ArithmeticError(ArithmeticErrorKind.ReadonlyVariable, diagnosticName.ToValue());
-
-                ArithmeticError? AssignCircular(ResolvedVariableReference.Indexed target, VariableBinding? resolved)
-                {
-                    var variables = scope.Variables;
-                    var sourceName = target.Name;
-                    // RHS/index writes may already have broken the cycle. Keep its index, not its old name lookup.
-                    if (resolved is { } binding)
-                        target = new ResolvedVariableReference.Indexed(binding.Name, target.Index);
-                    var destination = resolved?.Owner ?? scope.Context.GetGlobalBindingOwner(target.Name, variables);
-                    var forwarded = ReferenceEquals(destination, variables) ? scope.GetExpansionWriteTarget(sourceName) : null;
-                    if (variables.IsReadonly(sourceName) || destination.IsReadonly(target.Name)
-                        || forwarded?.IsReadonly(target.Name) == true)
-                        return new ArithmeticError(ArithmeticErrorKind.ReadonlyVariable, target.Name.ToValue());
-
-                    if (resolved == null)
-                    {
-                        // A cycle falls back to the original name globally, without changing a local alias.
-                        if (!ReferenceEquals(destination, variables))
-                        {
-                            // Hidden nameref text survives at index zero; hidden scalar/array contents do not.
-                            var previous = destination.TryGetNameref(target.Name, out var alias) ? alias : (ShellValue?)null;
-                            destination.RecreateDeclarationArray(target.Name, ArrayKind.Indexed);
-                            if (previous is { } scalar)
-                                destination.SetResolvedValuePreservingArray(target.Name, scalar, scope.Effects.Memory);
-                        }
-                        else if (!destination.TryDeclareResolvedArray(target.Name, ArrayKind.Indexed, ScalarArrayPromotion.DiscardValue))
-                            return new ArithmeticError(ArithmeticErrorKind.InvalidTarget, target.Name.ToValue());
-                        if (forwarded != null && !ReferenceEquals(forwarded, destination)
-                            && !forwarded.TryDeclareResolvedArray(target.Name, ArrayKind.Indexed, ScalarArrayPromotion.DiscardValue))
-                            return new ArithmeticError(ArithmeticErrorKind.InvalidTarget, target.Name.ToValue());
-                    }
-
-                    var writeScope = ReferenceEquals(destination, variables) ? scope
-                        : scope with { Variables = destination, ExpansionWriteTarget = null, SelectorBindings = null };
-                    return target.TryPublishValue(writeScope, sourceName, ShellValue.FromInteger(value))
-                        ? null : new ArithmeticError(ArithmeticErrorKind.InvalidTarget, target.Name.ToValue());
-                }
-            }
-
-            VariableBinding? GetSavedOutputProjection(VariableReference reference) =>
-                assignOutput != null && reference.Kind == VariableReferenceKind.Name
-                    && scope.SelectorBindings?.TryResolveSavedArrayNameref(reference.Name, out var binding) == true ? binding : null;
-
-            async ValueTask<ArithmeticTarget> SelectAsync(ArithmeticReference selected, ArithmeticReferenceUse use,
-                VariableBinding? savedProjection)
-            {
-                var reference = selected.Syntax;
-                var cyclic = false;
-                if (reference.Kind != VariableReferenceKind.Name && scope.Variables.TryGetNameref(reference.Name, out _)
-                    && !scope.Variables.TryResolveBinding(reference.Name, selectOwner: null, out var repeated))
-                {
-                    // Lookup precedes selector effects, which may break the cycle themselves.
-                    cyclic = true;
-                    if (repeated.Name == reference.Name)
-                        await ReportCycleAsync(reference.Name, 2).ConfigureAwait(false);
-                }
-                var target = await ResolveReferenceAsync(reference,
-                    use == ArithmeticReferenceUse.Read ? ReferenceUse.ArithmeticRead : ReferenceUse.ArithmeticAssign,
-                    scope, ExpansionPurpose.ArithmeticSource, null, scope.Variables, scope.Variables, selected.ExpandedSubscript,
-                    command, authoredName: default, savedProjection,
-                    literalAssociativeSubscript: literalLetSelectors
-                        && (use == ArithmeticReferenceUse.Read || reference.Kind != VariableReferenceKind.Name))
-                    .ConfigureAwait(false);
-                ArithmeticReferenceFallback? fallback = null;
-                if (target is { Name.IsEmpty: true })
-                {
-                    // Retain the selected index even when a cyclic write must create its own array.
-                    if (reference.Kind == VariableReferenceKind.Name)
-                    {
-                        if (scope.Variables.TryResolveBinding(reference.Name, selectOwner: null, out var binding)
-                            && binding.TryGetInvalidNameref(out var raw))
-                            fallback = new ArithmeticReferenceFallback.Invalid(raw, IsNameref: true);
-                    }
-                    else if (cyclic && target is ResolvedVariableReference.Indexed indexed)
-                        fallback = new ArithmeticReferenceFallback.Circular(new ResolvedVariableReference.Indexed(reference.Name, indexed.Index));
-                    else
-                    {
-                        if (scope.Variables.TryResolveBinding(reference.Name, selectOwner: null, out var binding)
-                            && binding.IsArrayNameref && TryFollowArrayNamerefProjections(ref binding, scope,
-                            BindingResolution.Referent, MissingProjectedLiteral.RetainNameref))
-                        {
-                            var subject = binding.IsArrayNameref ? GetArrayNamerefDiagnosticSubject(binding)
-                                : binding.IsUnsetNameref ? ShellValue.Empty : binding.Reference.ToValue(scope.Effects.Memory);
-                            fallback = new ArithmeticReferenceFallback.ProjectedElement(binding.IsArrayNameref && subject.IsEmpty ? null : subject);
-                        }
-                        else
-                            fallback = new ArithmeticReferenceFallback.Invalid(binding.Reference.Kind == VariableReferenceKind.Name
-                                ? ShellValue.Empty : binding.Reference.ToValue(scope.Effects.Memory), IsNameref: false);
-                    }
-                    if (fallback != null)
-                        target = null;
-                }
-                return new ArithmeticTarget(target, use, fallback, savedProjection.HasValue);
-            }
-
-            async Task ReportCycleAsync(BindingName name, int count)
-            {
-                for (var index = 0; index < count && scope.CanExpand; index++)
-                    await scope.Effects.ReportCircularNameReferenceAsync(name, scope).ConfigureAwait(false);
-            }
-
-            bool AssignExpansion(VariableReference reference, ResolvedVariableReference target,
-                VariableBinding? sourceBinding, ShellValue value)
-            {
-                if (target.ReadOwner is { } owner && !ReferenceEquals(owner, scope.Variables))
-                    return target.TryPublishValue(scope with { Variables = owner, ExpansionWriteTarget = null, SelectorBindings = null },
-                        reference.Name, value);
-                // Whole-name writes retain scalar-prefix ownership and preserve the caller's array.
-                // Element namerefs use their already selected location, without replaying the selector.
-                if (reference.Kind == VariableReferenceKind.Name
-                    && sourceBinding is { Reference.Kind: VariableReferenceKind.Name, IsArrayNameref: false })
-                    return TrySetWritableVariable(reference.Name, sourceBinding, value, scope, exportArray: false).HasValue;
-                return target.TryPublishValue(scope, reference.Name, value);
-            }
         }
 
-        static Task ReportAsync(ArithmeticError error, ScopedEvaluation scope, ArithmeticFailureMode failureMode, ShellValue command)
+        protected override async ValueTask<ArithmeticBinding<ArithmeticTarget>> BindReferenceAsync(ArithmeticReference selected, ArithmeticReferenceUse use)
         {
-            var message = ShellValue.FromText(error.Message);
-            var showCommand = !command.IsEmpty && (error.Token.HasValue
-                || failureMode == ArithmeticFailureMode.IntegerAssignment && error.Kind != ArithmeticErrorKind.ReadonlyVariable)
-                && (error.Kind != ArithmeticErrorKind.ExpressionRecursionLimit || scope.Arithmetic is not { ReadThroughElement: true });
-            ReadOnlySpan<ShellValue> subject = showCommand
-                ? [command, ShellValue.FromText(": "), error.Subject]
-                : [error.Subject];
-            ReadOnlySpan<ShellValue> detail = error.Token is { } token
-                ? [message, ShellValue.FromText(" (error token is \""), token, ShellValue.FromText("\")")]
-                : [message];
-            if (failureMode == ArithmeticFailureMode.Diagnostic
-                && scope.Context.SourceMemory?.Kind == SourceMemory.ReaderKind.ImportedFunction
-                && scope.Context.Coordinates.Line == 0)
-                return scope.Effects.ReportCommandDiagnosticAsync(subject, detail, scope);
-            if (failureMode is ArithmeticFailureMode.Diagnostic or ArithmeticFailureMode.Promotion)
-                return scope.Effects.ReportBuiltinDiagnosticAsync(subject, detail, scope.Context);
-            if (failureMode == ArithmeticFailureMode.IntegerAssignment)
-                return scope.Effects.ReportIntegerAssignmentFailureAsync(subject, detail, scope);
-            var failure = failureMode == ArithmeticFailureMode.ArrayIndex
-                ? ExpansionFailureKind.ArrayIndex : ExpansionFailureKind.Arithmetic;
-            return scope.Effects.ReportUnitExpansionFailureAsync(subject, detail, scope, failure);
+            var savedProjection = use == ArithmeticReferenceUse.Assign ? GetSavedOutputProjection(selected.Syntax) : null;
+            var target = await SelectAsync(selected, use, savedProjection).ConfigureAwait(false);
+            if (!scope.CanExpand)
+            {
+                _referenceFailureReported = true;
+                return new ArithmeticBinding<ArithmeticTarget>.Failure(
+                    new ArithmeticError(ArithmeticErrorKind.InvalidTarget, selected.Syntax.Name.ToValue()));
+            }
+            // Bad read subscripts diagnose and yield zero. A later write may select a newly created array.
+            long value = 0;
+            var stored = ShellValue.Empty;
+            if (use == ArithmeticReferenceUse.Read)
+            {
+                if (target.Fallback is ArithmeticReferenceFallback.Invalid { IsNameref: true } raw)
+                    stored = raw.Subject;
+                else if (target.Location is { } location
+                    && location is not ResolvedVariableReference.Indexed { ReadAsUnset: true }
+                    && location.TryRead(scope.Variables, out var read))
+                    stored = read;
+                else if (scope.Effects.NounsetEnabled
+                    && (target.Location is not { } selectedLocation || !HasAssignedBase(selectedLocation, scope.Variables)))
+                {
+                    var name = (target.Location?.Name ?? selected.Syntax.Name).ToValue();
+                    await scope.Effects.ReportUnboundParameterAsync([name], scope, hereDocument: false).ConfigureAwait(false);
+                    _referenceFailureReported = true;
+                    return new ArithmeticBinding<ArithmeticTarget>.Failure(new ArithmeticError(ArithmeticErrorKind.InvalidTarget, name));
+                }
+            }
+            if (!stored.IsEmpty)
+            {
+                if (!ArithmeticEvaluation.TryParseIntegerLiteral(stored.Bytes.Span,
+                        scope.Effects.CancellationToken, out value))
+                {
+                    // Values are arithmetic expressions, not fresh shell source. Share the
+                    // existing numeric pump so recursive reads never grow a callback stack.
+                    scope.Effects.Memory.Charge(checked(256L + 4L * stored.Bytes.Length));
+                    var nestedScope = selected.Syntax.Kind != VariableReferenceKind.Name
+                        && scope.Arithmetic is { IsIntegerPromotion: true, ReadThroughElement: false } active
+                        ? scope with { Arithmetic = active with { ReadThroughElement = true } } : scope;
+                    var nested = await EvaluateArithmeticAsync(ArithmeticOperand.FromStoredValue(stored),
+                        nestedScope, failureMode, assignOutput, command).ConfigureAwait(false);
+                    if (nested is not { } number)
+                    {
+                        _referenceFailureReported = true;
+                        return new ArithmeticBinding<ArithmeticTarget>.Failure(
+                            new ArithmeticError(ArithmeticErrorKind.InvalidExpression, stored));
+                    }
+                    value = number;
+                }
+            }
+            return new ArithmeticBinding<ArithmeticTarget>.Bound(target, value);
         }
+
+        protected override async ValueTask<ArithmeticError?> AssignTargetAsync(ArithmeticReference selected, ArithmeticTarget binding, long value)
+        {
+            var reference = selected.Syntax;
+            if (scope.AssignsCaptureArithmetic && reference.Kind == VariableReferenceKind.Name
+                && scope.ExposeCaptureAssignment(reference.Name))
+                binding = await SelectAsync(selected, ArithmeticReferenceUse.Assign, savedProjection: null).ConfigureAwait(false);
+            // A reached read can require a new write selection after the RHS runs.
+            if (binding.Fallback == null && binding.Use == ArithmeticReferenceUse.Read)
+            {
+                var savedProjection = GetSavedOutputProjection(reference);
+                // let words and stored arithmetic expressions select their associative output at the write.
+                var selectsAssociativeOutput = (assignOutput != null || _isStoredValue)
+                    && reference.Kind != VariableReferenceKind.Name
+                    && binding.Location is ResolvedVariableReference.Associative;
+                if (savedProjection.HasValue || binding.Location == null || selectsAssociativeOutput
+                    || reference.Kind == VariableReferenceKind.Name
+                    && (!scope.Variables.TryResolveBinding(reference.Name, selectOwner: null, out var resolved)
+                        || resolved.Reference.Kind != VariableReferenceKind.Name || resolved.IsArrayNameref))
+                    binding = await SelectAsync(selected, ArithmeticReferenceUse.Assign, savedProjection).ConfigureAwait(false);
+            }
+            if (!scope.CanExpand)
+            {
+                _referenceFailureReported = true;
+                return new ArithmeticError(ArithmeticErrorKind.InvalidTarget, reference.Name.ToValue());
+            }
+            if (binding.Fallback is { } fallback)
+            {
+                if (fallback is ArithmeticReferenceFallback.Circular circular)
+                {
+                    var rebound = scope.Variables.TryResolveBinding(circular.Target.Name, selectOwner: null, out var current)
+                        ? current : (VariableBinding?)null;
+                    if (rebound == null && current.Name == circular.Target.Name)
+                        await ReportCycleAsync(circular.Target.Name, binding.Use == ArithmeticReferenceUse.Read ? 3 : 1).ConfigureAwait(false);
+                    if (scope.CanExpand)
+                        return AssignCircular(circular.Target, rebound);
+                }
+                else if (fallback is ArithmeticReferenceFallback.Invalid invalid && (!invalid.IsNameref || !invalid.Subject.IsEmpty))
+                    await scope.Effects.ReportInvalidAssignmentIdentifierAsync(command, invalid.Subject, scope)
+                        .ConfigureAwait(false);
+                else if (fallback is ArithmeticReferenceFallback.ProjectedElement { Subject: { } subject })
+                    await scope.Effects.ReportInvalidAssignmentIdentifierAsync(command, subject, scope)
+                        .ConfigureAwait(false);
+                return null;
+            }
+            var target = binding.Location;
+            // A diagnosed invalid write still returns its numeric value without changing storage.
+            if (target == null)
+                return null;
+            var formatted = ShellValue.FromInteger(value);
+            // Builtin output selects its local fallback before checking that destination's readonly state.
+            if (assignOutput != null && assignOutput(reference, target, formatted, binding.UsesSavedProjection))
+            {
+                // The authored temporary scalar remains the read source across let operands.
+                if (binding.UsesSavedProjection)
+                    scope.Variables.TrySetResolvedScalar(reference.Name, formatted, scope.Effects.Memory);
+                return null;
+            }
+            if (assignOutput == null)
+                target = target.SelectPrefixElementWrite(reference, scope);
+            var activeVariables = scope.Variables;
+            var targetVariables = target.ReadOwner ?? activeVariables;
+            var recreatesBinding = target is ResolvedVariableReference.Indexed { RecreatesBinding: true };
+            var sourceReadonly = activeVariables.IsReadonlyWriteTarget(reference.Name, out var sourceBinding);
+            var sourceOwnsReadonly = sourceBinding is not { IsArrayNameref: true } marked
+                || marked.Name == target.Name && ReferenceEquals(marked.Owner, targetVariables);
+            var readOnly = sourceReadonly && sourceOwnsReadonly
+                || (target.Name != reference.Name || !ReferenceEquals(targetVariables, activeVariables))
+                    && (recreatesBinding ? targetVariables.IsReadonlyBinding(target.Name) : targetVariables.IsReadonly(target.Name))
+                || scope.ExpansionWriteTarget is { PreparingPrefixes: true }
+                    && scope.GetExpansionWriteTarget(reference.Name)?.IsReadonlyWriteTarget(reference.Name, out _) == true;
+            if (assignOutput == null && !readOnly && AssignExpansion(reference, target, sourceBinding, formatted))
+            {
+                if (reference.Kind == VariableReferenceKind.Name && reference.Name == FieldSeparators.Name
+                    && target is ResolvedVariableReference.Indexed { IsWholeBindingRead: true }
+                    && target.Name == FieldSeparators.Name)
+                    targetVariables.UseVisibleFieldSeparators();
+                return null;
+            }
+            var namerefFailure = scope.Variables.GetNamerefAssignmentFailure(
+                reference.Name, target.Name, formatted, scope.Effects.Memory);
+            var unsetNameref = target.IsWholeBindingRead && sourceBinding is { IsUnsetNameref: true };
+            if (namerefFailure != NamerefAssignmentFailure.None && (!readOnly || unsetNameref))
+            {
+                // A rejected nameref initializer diagnoses without discarding the arithmetic value.
+                if (!readOnly || namerefFailure == NamerefAssignmentFailure.InvalidTarget)
+                    await scope.Effects.ReportInvalidAssignmentIdentifierAsync(command,
+                        namerefFailure == NamerefAssignmentFailure.InvalidTarget ? formatted : ShellValue.Empty, scope)
+                        .ConfigureAwait(false);
+                return null;
+            }
+            if (!readOnly)
+                return new ArithmeticError(ArithmeticErrorKind.InvalidTarget, reference.Name.ToValue());
+            // Spelled subscripts and implicit indexed element zero retain the operand name.
+            var diagnosticName = reference.Kind != VariableReferenceKind.Name
+                || target is ResolvedVariableReference.Indexed { IsWholeBindingRead: true } ? reference.Name : target.Name;
+            return new ArithmeticError(ArithmeticErrorKind.ReadonlyVariable, diagnosticName.ToValue());
+
+            ArithmeticError? AssignCircular(ResolvedVariableReference.Indexed target, VariableBinding? resolved)
+            {
+                var variables = scope.Variables;
+                var sourceName = target.Name;
+                // RHS/index writes may already have broken the cycle. Keep its index, not its old name lookup.
+                if (resolved is { } binding)
+                    target = new ResolvedVariableReference.Indexed(binding.Name, target.Index);
+                var destination = resolved?.Owner ?? scope.Context.GetGlobalBindingOwner(target.Name, variables);
+                var forwarded = ReferenceEquals(destination, variables) ? scope.GetExpansionWriteTarget(sourceName) : null;
+                if (variables.IsReadonly(sourceName) || destination.IsReadonly(target.Name)
+                    || forwarded?.IsReadonly(target.Name) == true)
+                    return new ArithmeticError(ArithmeticErrorKind.ReadonlyVariable, target.Name.ToValue());
+
+                if (resolved == null)
+                {
+                    // A cycle falls back to the original name globally, without changing a local alias.
+                    if (!ReferenceEquals(destination, variables))
+                    {
+                        // Hidden nameref text survives at index zero; hidden scalar/array contents do not.
+                        var previous = destination.TryGetNameref(target.Name, out var alias) ? alias : (ShellValue?)null;
+                        destination.RecreateDeclarationArray(target.Name, ArrayKind.Indexed);
+                        if (previous is { } scalar)
+                            destination.SetResolvedValuePreservingArray(target.Name, scalar, scope.Effects.Memory);
+                    }
+                    else if (!destination.TryDeclareResolvedArray(target.Name, ArrayKind.Indexed, ScalarArrayPromotion.DiscardValue))
+                        return new ArithmeticError(ArithmeticErrorKind.InvalidTarget, target.Name.ToValue());
+                    if (forwarded != null && !ReferenceEquals(forwarded, destination)
+                        && !forwarded.TryDeclareResolvedArray(target.Name, ArrayKind.Indexed, ScalarArrayPromotion.DiscardValue))
+                        return new ArithmeticError(ArithmeticErrorKind.InvalidTarget, target.Name.ToValue());
+                }
+
+                var writeScope = ReferenceEquals(destination, variables) ? scope
+                    : scope with { Variables = destination, ExpansionWriteTarget = null, SelectorBindings = null };
+                return target.TryPublishValue(writeScope, sourceName, ShellValue.FromInteger(value))
+                    ? null : new ArithmeticError(ArithmeticErrorKind.InvalidTarget, target.Name.ToValue());
+            }
+        }
+
+        private VariableBinding? GetSavedOutputProjection(VariableReference reference) =>
+            assignOutput != null && reference.Kind == VariableReferenceKind.Name
+                && scope.SelectorBindings?.TryResolveSavedArrayNameref(reference.Name, out var binding) == true ? binding : null;
+
+        private async ValueTask<ArithmeticTarget> SelectAsync(ArithmeticReference selected, ArithmeticReferenceUse use,
+            VariableBinding? savedProjection)
+        {
+            var reference = selected.Syntax;
+            var cyclic = false;
+            if (reference.Kind != VariableReferenceKind.Name && scope.Variables.TryGetNameref(reference.Name, out _)
+                && !scope.Variables.TryResolveBinding(reference.Name, selectOwner: null, out var repeated))
+            {
+                // Lookup precedes selector effects, which may break the cycle themselves.
+                cyclic = true;
+                if (repeated.Name == reference.Name)
+                    await ReportCycleAsync(reference.Name, 2).ConfigureAwait(false);
+            }
+            var target = await ResolveReferenceAsync(reference,
+                use == ArithmeticReferenceUse.Read ? ReferenceUse.ArithmeticRead : ReferenceUse.ArithmeticAssign,
+                scope, ExpansionPurpose.ArithmeticSource, null, scope.Variables, scope.Variables, selected.ExpandedSubscript,
+                command, authoredName: default, savedProjection,
+                literalAssociativeSubscript: literalLetSelectors
+                    && (use == ArithmeticReferenceUse.Read || reference.Kind != VariableReferenceKind.Name))
+                .ConfigureAwait(false);
+            ArithmeticReferenceFallback? fallback = null;
+            if (target is { Name.IsEmpty: true })
+            {
+                // Retain the selected index even when a cyclic write must create its own array.
+                if (reference.Kind == VariableReferenceKind.Name)
+                {
+                    if (scope.Variables.TryResolveBinding(reference.Name, selectOwner: null, out var binding)
+                        && binding.TryGetInvalidNameref(out var raw))
+                        fallback = new ArithmeticReferenceFallback.Invalid(raw, IsNameref: true);
+                }
+                else if (cyclic && target is ResolvedVariableReference.Indexed indexed)
+                    fallback = new ArithmeticReferenceFallback.Circular(new ResolvedVariableReference.Indexed(reference.Name, indexed.Index));
+                else
+                {
+                    if (scope.Variables.TryResolveBinding(reference.Name, selectOwner: null, out var binding)
+                        && binding.IsArrayNameref && TryFollowArrayNamerefProjections(ref binding, scope,
+                        BindingResolution.Referent, MissingProjectedLiteral.RetainNameref))
+                    {
+                        var subject = binding.IsArrayNameref ? GetArrayNamerefDiagnosticSubject(binding)
+                            : binding.IsUnsetNameref ? ShellValue.Empty : binding.Reference.ToValue(scope.Effects.Memory);
+                        fallback = new ArithmeticReferenceFallback.ProjectedElement(binding.IsArrayNameref && subject.IsEmpty ? null : subject);
+                    }
+                    else
+                        fallback = new ArithmeticReferenceFallback.Invalid(binding.Reference.Kind == VariableReferenceKind.Name
+                            ? ShellValue.Empty : binding.Reference.ToValue(scope.Effects.Memory), IsNameref: false);
+                }
+                if (fallback != null)
+                    target = null;
+            }
+            return new ArithmeticTarget(target, use, fallback, savedProjection.HasValue);
+        }
+
+        private async Task ReportCycleAsync(BindingName name, int count)
+        {
+            for (var index = 0; index < count && scope.CanExpand; index++)
+                await scope.Effects.ReportCircularNameReferenceAsync(name, scope).ConfigureAwait(false);
+        }
+
+        private bool AssignExpansion(VariableReference reference, ResolvedVariableReference target,
+            VariableBinding? sourceBinding, ShellValue value)
+        {
+            if (target.ReadOwner is { } owner && !ReferenceEquals(owner, scope.Variables))
+                return target.TryPublishValue(scope with { Variables = owner, ExpansionWriteTarget = null, SelectorBindings = null },
+                    reference.Name, value);
+            // Whole-name writes retain scalar-prefix ownership and preserve the caller's array.
+            // Element namerefs use their already selected location, without replaying the selector.
+            if (reference.Kind == VariableReferenceKind.Name
+                && sourceBinding is { Reference.Kind: VariableReferenceKind.Name, IsArrayNameref: false })
+                return TrySetWritableVariable(reference.Name, sourceBinding, value, scope, exportArray: false).HasValue;
+            return target.TryPublishValue(scope, reference.Name, value);
+        }
+    }
+
+    private static Task ReportArithmeticErrorAsync(ArithmeticError error, ScopedEvaluation scope, ArithmeticFailureMode failureMode, ShellValue command)
+    {
+        var message = ShellValue.FromText(error.Message);
+        var showCommand = !command.IsEmpty && (error.Token.HasValue
+            || failureMode == ArithmeticFailureMode.IntegerAssignment && error.Kind != ArithmeticErrorKind.ReadonlyVariable)
+            && (error.Kind != ArithmeticErrorKind.ExpressionRecursionLimit || scope.Arithmetic is not { ReadThroughElement: true });
+        ReadOnlySpan<ShellValue> subject = showCommand
+            ? [command, ShellValue.FromText(": "), error.Subject]
+            : [error.Subject];
+        ReadOnlySpan<ShellValue> detail = error.Token is { } token
+            ? [message, ShellValue.FromText(" (error token is \""), token, ShellValue.FromText("\")")]
+            : [message];
+        if (failureMode == ArithmeticFailureMode.Diagnostic
+            && scope.Context.SourceMemory?.Kind == SourceMemory.ReaderKind.ImportedFunction
+            && scope.Context.Coordinates.Line == 0)
+            return scope.Effects.ReportCommandDiagnosticAsync(subject, detail, scope);
+        if (failureMode is ArithmeticFailureMode.Diagnostic or ArithmeticFailureMode.Promotion)
+            return scope.Effects.ReportBuiltinDiagnosticAsync(subject, detail, scope.Context);
+        if (failureMode == ArithmeticFailureMode.IntegerAssignment)
+            return scope.Effects.ReportIntegerAssignmentFailureAsync(subject, detail, scope);
+        var failure = failureMode == ArithmeticFailureMode.ArrayIndex
+            ? ExpansionFailureKind.ArrayIndex : ExpansionFailureKind.Arithmetic;
+        return scope.Effects.ReportUnitExpansionFailureAsync(subject, detail, scope, failure);
     }
 
     // Missing read locations are selected again for writing unless selection retained a fallback.

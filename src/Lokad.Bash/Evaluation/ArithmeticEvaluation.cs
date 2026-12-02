@@ -144,16 +144,7 @@ public static partial class ArithmeticEvaluation
         Func<ArithmeticReference, TTarget, long, ValueTask<ArithmeticError?>> assignTarget,
         MemoryCapacity? memory,
         CancellationToken cancellationToken) =>
-        EvaluateAsync(expression, bindReference, assignTarget, memory, cancellationToken, literalAssociativeVariables: null);
-
-    internal static ValueTask<ArithmeticResult> EvaluateAsync<TTarget>(
-        ArithmeticOperand expression,
-        Func<ArithmeticReference, ArithmeticReferenceUse, ValueTask<ArithmeticBinding<TTarget>>> bindReference,
-        Func<ArithmeticReference, TTarget, long, ValueTask<ArithmeticError?>> assignTarget,
-        MemoryCapacity? memory,
-        CancellationToken cancellationToken,
-        Variables? literalAssociativeVariables) =>
-        new Parser<TTarget>(expression, bindReference, assignTarget, memory, cancellationToken, literalAssociativeVariables).EvaluateAsync();
+        new CallbackParser<TTarget>(expression, bindReference, assignTarget, memory, cancellationToken).EvaluateAsync();
 
     /// <summary>Parses Bash integer constants modulo 2^64, without decoding byte-valued operands.</summary>
     internal static bool TryParseIntegerLiteral<T>(ReadOnlySpan<T> text, out long value) where T : IBinaryInteger<T> =>
@@ -256,13 +247,24 @@ public static partial class ArithmeticEvaluation
         private readonly record struct Assignment(string Name, long Value);
     }
 
-    private sealed class Parser<TTarget>
+    private sealed class CallbackParser<TTarget>(ArithmeticOperand expression,
+        Func<ArithmeticReference, ArithmeticReferenceUse, ValueTask<ArithmeticBinding<TTarget>>> bindReference,
+        Func<ArithmeticReference, TTarget, long, ValueTask<ArithmeticError?>> assignTarget,
+        MemoryCapacity? memory, CancellationToken cancellationToken)
+        : Parser<TTarget>(expression, memory, cancellationToken, literalAssociativeVariables: null)
+    {
+        protected override ValueTask<ArithmeticBinding<TTarget>> BindReferenceAsync(ArithmeticReference reference, ArithmeticReferenceUse use) =>
+            bindReference(reference, use);
+
+        protected override ValueTask<ArithmeticError?> AssignTargetAsync(ArithmeticReference reference, TTarget target, long value) =>
+            assignTarget(reference, target, value);
+    }
+
+    internal abstract class Parser<TTarget>
     {
         private readonly ArithmeticOperand _operand;
         private readonly ShellValue _expression;
         private ReadOnlySpan<byte> Span => _expression.Bytes.Span;
-        private readonly Func<ArithmeticReference, ArithmeticReferenceUse, ValueTask<ArithmeticBinding<TTarget>>> _bindReference;
-        private readonly Func<ArithmeticReference, TTarget, long, ValueTask<ArithmeticError?>> _assignTarget;
         private readonly CancellationToken _cancellationToken;
         private readonly MemoryCapacity? _memory;
         private readonly Variables? _literalAssociativeVariables;
@@ -281,22 +283,24 @@ public static partial class ArithmeticEvaluation
         private ArithmeticBinding<TTarget>.Bound? _writeBinding;
         private long _requestedValue;
 
-        public Parser(
+        protected Parser(
             ArithmeticOperand expression,
-            Func<ArithmeticReference, ArithmeticReferenceUse, ValueTask<ArithmeticBinding<TTarget>>> bindReference,
-            Func<ArithmeticReference, TTarget, long, ValueTask<ArithmeticError?>> assignTarget,
             MemoryCapacity? memory,
             CancellationToken cancellationToken,
             Variables? literalAssociativeVariables)
         {
             _operand = expression;
             _expression = expression.Value;
-            _bindReference = bindReference;
-            _assignTarget = assignTarget;
             _cancellationToken = cancellationToken;
             _memory = memory;
             _literalAssociativeVariables = literalAssociativeVariables;
         }
+
+        /// <summary>Selects a reached binding and reads its value for read operands.</summary>
+        protected abstract ValueTask<ArithmeticBinding<TTarget>> BindReferenceAsync(ArithmeticReference reference, ArithmeticReferenceUse use);
+
+        /// <summary>Publishes a reached write to its selected target.</summary>
+        protected abstract ValueTask<ArithmeticError?> AssignTargetAsync(ArithmeticReference reference, TTarget target, long value);
 
         public async ValueTask<ArithmeticResult> EvaluateAsync()
         {
@@ -359,14 +363,14 @@ public static partial class ArithmeticEvaluation
                             }
                             break;
                         case ParseStep.Bind:
-                            var result = await _bindReference(_requestedReference, _requestedUse).ConfigureAwait(false);
+                            var result = await BindReferenceAsync(_requestedReference, _requestedUse).ConfigureAwait(false);
                             _bound = result as ArithmeticBinding<TTarget>.Bound;
                             if (result is ArithmeticBinding<TTarget>.Failure failure)
                                 Error = failure.Error;
                             break;
                         case ParseStep.Write when _writeBinding is { } binding:
                             _writeBinding = null;
-                            Error = await _assignTarget(_requestedReference, binding.Target, _requestedValue).ConfigureAwait(false);
+                            Error = await AssignTargetAsync(_requestedReference, binding.Target, _requestedValue).ConfigureAwait(false);
                             break;
                         default:
                             throw new InvalidOperationException("Missing arithmetic parser request.");
