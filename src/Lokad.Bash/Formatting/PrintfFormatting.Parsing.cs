@@ -15,7 +15,7 @@ public static partial class PrintfFormatting
     {
         public async ValueTask<(ReadOnlyMemory<byte> Output, int ExitCode, bool DiscardedSuffix)> RunAsync()
         {
-            var format = _format;
+            var format = _input.Format;
             var diagnosticOutputClosed = false;
             (MemoryCapacity Capacity, Action<int> ReserveCharacters)? timeScratch = null;
             MemoryCapacity? numericMemory = null;
@@ -28,21 +28,21 @@ public static partial class PrintfFormatting
             var indexedTimeEnd = 0;
             try
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                _input.CancellationToken.ThrowIfCancellationRequested();
                 if (format.Length == 0)
                     return BuildResult();
 
                 do
                 {
                     var argumentIndexAtCycleStart = _argumentIndex;
-                    _cycleOutputStart = _output.Length;
+                    _cycleOutputStart = Output.Length;
                     _cycleCountAdjustment = 0;
                     await FormatCycleAsync().ConfigureAwait(false);
 
                     if (_stop || _failed || _argumentIndex == argumentIndexAtCycleStart)
                         break;
                 }
-                while (_argumentIndex < arguments.Count);
+                while (_argumentIndex < _input.Arguments.Count);
 
                 await ReportPendingDiagnosticsAsync().ConfigureAwait(false);
                 return BuildResult();
@@ -52,20 +52,24 @@ public static partial class PrintfFormatting
                 ReleaseTemporaryOutput();
                 try { await ReportPendingDiagnosticsAsync().ConfigureAwait(false); }
                 catch (MemoryBudgetExceededException) { } // Report the refusal without retrying a queued record.
-                if (hasDiagnosticSink && !diagnosticOutputClosed)
+                if (_input.HasDiagnosticSink && !diagnosticOutputClosed)
                     await ReportDiagnosticAsync(Diagnostic.MemoryRefusal).ConfigureAwait(false);
                 return (ReadOnlyMemory<byte>.Empty, 1, false);
             }
             finally
             {
-                timeScratch?.Capacity.Dispose();
-                editedFormatMemory?.Dispose();
-                ReleaseTimeIndex();
-                numericMemory?.Dispose();
-                _pendingDiagnostics?.Clear();
-                _diagnosticMemory?.Dispose();
-                ReleaseTemporaryOutput();
-                _output.Dispose();
+                try
+                {
+                    timeScratch?.Capacity.Dispose();
+                    editedFormatMemory?.Dispose();
+                    ReleaseTimeIndex();
+                    numericMemory?.Dispose();
+                    _pendingDiagnostics?.Clear();
+                    _diagnosticMemory?.Dispose();
+                    ReleaseTemporaryOutput();
+                    Output.Dispose();
+                }
+                finally { ClearFormat(); }
             }
 
             void ReleaseTemporaryOutput()
@@ -94,7 +98,7 @@ public static partial class PrintfFormatting
                 {
                     if (timeClosers != null && index >= indexedTimeEnd)
                         ReleaseTimeIndex();
-                    if (specification.Conversion == 'n' && allowAssignments)
+                    if (specification.Conversion == 'n' && _input.AllowAssignments)
                         await PublishCountAsync().ConfigureAwait(false);
                     else
                         ApplySpecification(specification, index - 1);
@@ -109,7 +113,7 @@ public static partial class PrintfFormatting
                 var source = format.Span;
                 while (index < source.Length && !_stop && !_failed)
                 {
-                    if ((index & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
+                    if ((index & 4095) == 0) _input.CancellationToken.ThrowIfCancellationRequested();
                     var current = (char)source[index];
                     if (current == '\\')
                     {
@@ -120,7 +124,7 @@ public static partial class PrintfFormatting
                             break;
                         }
 
-                        var consumed = AppendEscape(_output, source, index, percentB: false, out _);
+                        var consumed = AppendEscape(Output, source, index, percentB: false, out _);
                         if (consumed == 0)
                         {
                             AppendByte((byte)'\\');
@@ -142,7 +146,7 @@ public static partial class PrintfFormatting
                         }
                         else
                         {
-                            var length = AppendLiteralRun(_output, source[index..], formatText: true);
+                            var length = AppendLiteralRun(Output, source[index..], formatText: true);
                             index += length;
                             // Keep the byte path for a short window after a syntax-dense run.
                             if (length < 4)
@@ -276,7 +280,7 @@ public static partial class PrintfFormatting
                             // Recovery resumes over a format with its first length modifier changed to '('.
                             if (editedFormat == null)
                             {
-                                (editedFormatMemory ??= new MemoryCapacity(memoryBudget, 0))
+                                (editedFormatMemory ??= new MemoryCapacity(_input.MemoryBudget, 0))
                                     .Grow(MemoryCapacity.ArrayBackingBytes<byte>(source.Length));
                                 editedFormat = source.ToArray();
                                 format = editedFormat;
@@ -326,10 +330,10 @@ public static partial class PrintfFormatting
                     if (value is >= int.MinValue and <= int.MaxValue)
                         return (int)value;
 
-                    if (_argumentIndex == arguments.Count)
+                    if (_argumentIndex == _input.Arguments.Count)
                         return unchecked((int)value);
                     // The Bash field parser reports the next operand after consuming the width or precision.
-                    AddNumericDiagnostic(arguments[_argumentIndex], ": Numerical result out of range", warning: true);
+                    AddNumericDiagnostic(_input.Arguments[_argumentIndex], ": Numerical result out of range", warning: true);
                     return value > 0 ? int.MaxValue : int.MinValue;
                 }
 
@@ -344,7 +348,7 @@ public static partial class PrintfFormatting
                         var digit = digits[cursor] - (byte)'0';
                         if (digit is < 0 or > 9)
                             break;
-                        if ((cursor & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
+                        if ((cursor & 4095) == 0) _input.CancellationToken.ThrowIfCancellationRequested();
                         overflow |= value > (int.MaxValue - digit) / 10;
                         value = unchecked(value * 10 + digit);
                         cursor++;
@@ -362,7 +366,7 @@ public static partial class PrintfFormatting
                 var depth = 1;
                 for (var index = opening + 1; index < source.Length; index++)
                 {
-                    if ((index & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
+                    if ((index & 4095) == 0) _input.CancellationToken.ThrowIfCancellationRequested();
                     if (source[index] == (byte)'(')
                     {
                         depth++;
@@ -381,12 +385,12 @@ public static partial class PrintfFormatting
                 var indices = timeClosers = [];
                 indexedTimeStart = start;
                 indexedTimeEnd = end;
-                using var scratch = new MemoryCapacity(memoryBudget, 0);
+                using var scratch = new MemoryCapacity(_input.MemoryBudget, 0);
                 var closes = new List<int>();
-                var owner = timeIndexMemory = new MemoryCapacity(memoryBudget, 0);
+                var owner = timeIndexMemory = new MemoryCapacity(_input.MemoryBudget, 0);
                 for (var index = end - 1; index >= start; index--)
                 {
-                    if ((index & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
+                    if ((index & 4095) == 0) _input.CancellationToken.ThrowIfCancellationRequested();
                     if (source[index] == (byte)')')
                     {
                         scratch.PrepareListCapacity(closes, 1);
@@ -412,7 +416,7 @@ public static partial class PrintfFormatting
 
             async ValueTask PublishCountAsync()
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                _input.CancellationToken.ThrowIfCancellationRequested();
                 var variable = GetValueArgument();
                 if (variable.IsEmpty)
                     return;
@@ -429,13 +433,13 @@ public static partial class PrintfFormatting
 
                 ReleaseTemporaryOutput();
                 if (!await AssignCountAsync(new PrintfVariableAssignment(
-                        variable.ToUtf8String(), _output.Length - _cycleOutputStart + _cycleCountAdjustment)).ConfigureAwait(false))
+                        variable.ToUtf8String(), Output.Length - _cycleOutputStart + _cycleCountAdjustment)).ConfigureAwait(false))
                     _stop = true;
             }
 
             void ApplySpecification(FormatSpecification specification, int conversionOffset)
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                _input.CancellationToken.ThrowIfCancellationRequested();
                 switch (specification.Conversion)
                 {
                     case '(':
@@ -466,7 +470,7 @@ public static partial class PrintfFormatting
                                 seconds = -1;
 
                             if (seconds is -1 or -2)
-                                seconds = timestamp.ToUnixTimeSeconds();
+                                seconds = _input.Timestamp.ToUnixTimeSeconds();
 
                             try
                             {
@@ -541,13 +545,13 @@ public static partial class PrintfFormatting
                 void AppendEscapedString(FormatSpecification escapedSpecification)
                 {
                     var argument = GetValueArgument().Bytes.Span;
-                    var remaining = _output.RemainingLength;
+                    var remaining = Output.RemainingLength;
                     // A literal prefix that exceeds the conversion limit cannot be shortened by a later escape.
                     var scanEnd = Math.Min(argument.Length, remaining + 1);
                     var literalEnd = 0;
                     while (literalEnd < scanEnd)
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
+                        _input.CancellationToken.ThrowIfCancellationRequested();
                         var chunk = argument.Slice(literalEnd, Math.Min(scanEnd - literalEnd, MaximumLiteralChunkLength));
                         var escape = chunk.IndexOf((byte)'\\');
                         if (escape >= 0)
@@ -573,9 +577,9 @@ public static partial class PrintfFormatting
                     var writeDirectly = argument.Length <= remaining && width >= 0 && width <= remaining
                         && (width == 0 || (escapedSpecification.Flags & FormatFlags.LeftJustify) != 0)
                         && (escapedSpecification.Precision is not { } limit || limit >= argument.Length);
-                    var start = _output.Length;
+                    var start = Output.Length;
                     var bytes = writeDirectly
-                        ? _output : GetTemporaryOutput(argument.Length, remaining, escapedSpecification.Precision);
+                        ? Output : GetTemporaryOutput(argument.Length, remaining, escapedSpecification.Precision);
                     if (literalEnd != 0 && !TryAppendBytes(bytes, argument[..literalEnd]))
                         return;
                     for (var index = literalEnd; index < argument.Length;)
@@ -649,11 +653,11 @@ public static partial class PrintfFormatting
                     {
                         // Quoting cannot shorten the operand. Left alignment only pads after the quote.
                         var width = GetFieldWidth(adjusted.Width, contentLength: 1);
-                        if (width <= _output.RemainingLength
+                        if (width <= Output.RemainingLength
                             && (width <= bytes.Length || (adjusted.Flags & FormatFlags.LeftJustify) != 0))
                         {
-                            var start = _output.Length;
-                            if (!_output.TryAppendCompleteQuote(bytes.Span, style))
+                            var start = Output.Length;
+                            if (!Output.TryAppendCompleteQuote(bytes.Span, style))
                             {
                                 FailOutputLimit();
                                 return;
@@ -665,7 +669,7 @@ public static partial class PrintfFormatting
 
                     // Empty %q syntax can be truncated by precision before consuming the final output budget.
                     var quoted = GetTemporaryOutput(bytes.IsEmpty ? 2 : bytes.Length,
-                        bytes.IsEmpty ? 2 : _output.RemainingLength, adjusted.Precision);
+                        bytes.IsEmpty ? 2 : Output.RemainingLength, adjusted.Precision);
                     if (!ShellArgumentEscaping.TryAppendQuoted(quoted, bytes.Span, style))
                     {
                         FailOutputLimit();
@@ -676,7 +680,7 @@ public static partial class PrintfFormatting
 
                 void AppendTrailingSpaces(int width, int start)
                 {
-                    var padding = width - (_output.Length - start);
+                    var padding = width - (Output.Length - start);
                     if (padding > 0)
                         AppendPadding(padding, (byte)' ');
                 }
@@ -735,13 +739,13 @@ public static partial class PrintfFormatting
                 void ApplyFloatingPoint(FormatSpecification numberSpecification)
                 {
                     var argument = GetValueArgument();
-                    var capacity = numericMemory ??= new MemoryCapacity(memoryBudget, 0);
+                    var capacity = numericMemory ??= new MemoryCapacity(_input.MemoryBudget, 0);
                     try
                     {
                         var result = new FloatingPointFormatResult(
                             argument, numberSpecification.Conversion, numberSpecification.Precision,
                             numberSpecification.Flags.HasFlag(FormatFlags.Alternate), reserveNumericBytes ??= capacity.Grow,
-                            cancellationToken);
+                            _input.CancellationToken);
                         if (result.Invalid)
                             AddNumericDiagnostic(argument, NumericErrorSuffix(argument), warning: false);
                         else if (result.RangeError)
@@ -758,15 +762,15 @@ public static partial class PrintfFormatting
                     try
                     {
                         capacity.Grow(32L + 2L * configuredFormat.Bytes.Length);
-                        cancellationToken.ThrowIfCancellationRequested();
-                        if (!GnuDateFormatting.TryFormatUnixTime(seconds, timestamp.Offset, configuredFormat.Bytes.Span,
+                        _input.CancellationToken.ThrowIfCancellationRequested();
+                        if (!GnuDateFormatting.TryFormatUnixTime(seconds, _input.Timestamp.Offset, configuredFormat.Bytes.Span,
                                 out var text, reserveCharacters))
                         {
                             // A full strftime buffer produces an empty value before outer field formatting.
                             text = string.Empty;
                         }
 
-                        cancellationToken.ThrowIfCancellationRequested();
+                        _input.CancellationToken.ThrowIfCancellationRequested();
                         // Invariant directive results are ASCII; projected literals map back exactly.
                         Span<byte> rendered = stackalloc byte[GnuDateFormatting.MaximumShellTimeBytes];
                         var length = Encoding.Latin1.GetBytes(text, rendered);
@@ -776,11 +780,11 @@ public static partial class PrintfFormatting
 
                     (MemoryCapacity, Action<int>) CreateTimeScratch()
                     {
-                        var scratch = new MemoryCapacity(memoryBudget, 0);
+                        var scratch = new MemoryCapacity(_input.MemoryBudget, 0);
                         return (scratch, count =>
                         {
                             scratch.Grow(GnuDateFormatting.EstimatedBytesPerCharacter * count);
-                            cancellationToken.ThrowIfCancellationRequested();
+                            _input.CancellationToken.ThrowIfCancellationRequested();
                         });
                     }
                 }
@@ -802,7 +806,7 @@ public static partial class PrintfFormatting
                     }
 
                     var paddedLength = Math.Max(length, GetFieldWidth(textSpecification.Width, length));
-                    if (paddedLength > _output.RemainingLength)
+                    if (paddedLength > Output.RemainingLength)
                     {
                         FailOutputLimit();
                         return;
@@ -811,7 +815,7 @@ public static partial class PrintfFormatting
                     var left = textSpecification.Flags.HasFlag(FormatFlags.LeftJustify);
                     if (!left)
                         AppendPadding(padding, (byte)' ');
-                    if (!_failed && !_output.TryAppendConversion(prefix[..Math.Min(prefix.Length, length)], length))
+                    if (!_failed && !Output.TryAppendConversion(prefix[..Math.Min(prefix.Length, length)], length))
                         FailOutputLimit();
                     if (left)
                         AppendPadding(padding, (byte)' ');
@@ -837,7 +841,7 @@ public static partial class PrintfFormatting
                     };
                     var length = (sign == 0 ? 0 : 1) + number.Prefix.Length + number.Text.Length + trailingBytes.Length;
                     var paddingLength = Math.Max(0L, GetFieldWidth(numberSpecification.Width, length) - length);
-                    if (length + paddingLength > _output.RemainingLength)
+                    if (length + paddingLength > Output.RemainingLength)
                     {
                         FailOutputLimit();
                         return;
@@ -862,7 +866,7 @@ public static partial class PrintfFormatting
                     if (number.Text.Zeros != 0)
                         AppendPadding(number.Text.Zeros, (byte)'0');
                     if (!trailingBytes.IsEmpty)
-                        TryAppendBytes(_output, trailingBytes);
+                        TryAppendBytes(Output, trailingBytes);
                     else if (number.Text.AfterZeros.Length != 0)
                         AppendText(number.Text.AfterZeros);
 
@@ -883,8 +887,8 @@ public static partial class PrintfFormatting
                     if (field.SuppressOutput)
                     {
                         // The Linux conversion contributes -1 to %n and can rewind the assignment buffer.
-                        if (assignOutput && _output.Length > 0)
-                            _output.RewindByte();
+                        if (_input.AssignOutput && Output.Length > 0)
+                            Output.RewindByte();
                         else
                             _cycleCountAdjustment--;
                         return true;
@@ -906,8 +910,8 @@ public static partial class PrintfFormatting
                         AppendText(field.Width == int.MinValue
                             ? unchecked((ulong)(long)field.Width).ToString(Culture)
                             : field.Width.ToString(Culture));
-                    TryAppendBytes(_output, ".0"u8);
-                    TryAppendBytes(_output, field.SignedLiteralPrecision.Span);
+                    TryAppendBytes(Output, ".0"u8);
+                    TryAppendBytes(Output, field.SignedLiteralPrecision.Span);
                     if (field.Conversion is 'd' or 'i' or 'o' or 'u' or 'x' or 'X')
                         AppendByte((byte)'l');
                     else if (field.Conversion is not ('c' or 's'))
@@ -920,7 +924,7 @@ public static partial class PrintfFormatting
 
             async ValueTask ReportPendingDiagnosticsAsync()
             {
-                if (!hasDiagnosticSink || diagnosticOutputClosed || _pendingDiagnostics is not { Count: > 0 } pending)
+                if (!_input.HasDiagnosticSink || diagnosticOutputClosed || _pendingDiagnostics is not { Count: > 0 } pending)
                     return;
 
                 ReleaseTemporaryOutput();
@@ -940,7 +944,7 @@ public static partial class PrintfFormatting
             }
 
             (ReadOnlyMemory<byte> Output, int ExitCode, bool DiscardedSuffix) BuildResult() =>
-                (_output.DetachSnapshot(), _failed || _conversionError ? 1 : 0, _output.HasDiscardedBytes);
+                (Output.DetachSnapshot(), _failed || _conversionError ? 1 : 0, Output.HasDiscardedBytes);
         }
     }
 

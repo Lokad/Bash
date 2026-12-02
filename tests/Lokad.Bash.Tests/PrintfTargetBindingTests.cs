@@ -10,6 +10,21 @@ namespace Lokad.Bash.Tests;
 
 public sealed class PrintfTargetBindingTests
 {
+    [Fact]
+    public async Task SettledFormatterClearsFailureAndVariableOutputState()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            printf 'bad:%Z'
+            printf '<%s:%02d>' "$?" 7
+            printf -v saved 'a\000b'
+            printf '<%s>x\000y' "$saved"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("bad:<1:07><a>x\0y"u8.ToArray(), result.Host.StandardOutput.Content.ToArray());
+        Assert.Contains("invalid format character", result.StdErr, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(32, true, false, 2)]
     [InlineData(4096, false, false, 2)]

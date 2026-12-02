@@ -12,7 +12,7 @@ public static partial class PrintfFormatting
         // Keep cancellation checks between spans and preserve the prefix at the output limit.
         private int AppendLiteralRun(OutputBuffer output, ReadOnlySpan<byte> source, bool formatText)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            _input.CancellationToken.ThrowIfCancellationRequested();
             var chunk = source[..Math.Min(source.Length, MaximumLiteralChunkLength)];
             var boundary = formatText ? chunk.IndexOfAny((byte)'\\', (byte)'%') : chunk.IndexOf((byte)'\\');
             if (boundary >= 0)

@@ -263,28 +263,57 @@ public static partial class PrintfFormatting
             reportDiagnostic?.Invoke(diagnostic) ?? ValueTask.FromResult(true);
     }
 
-    internal abstract partial class Formatter(
-        ShellValue formatValue,
-        IReadOnlyList<ShellValue> arguments,
-        int firstArgument,
-        DateTimeOffset timestamp,
-        bool allowAssignments, bool assignOutput, IMemoryBudget memoryBudget, bool hasDiagnosticSink,
-        CancellationToken cancellationToken)
+    internal abstract partial class Formatter
     {
-        private readonly ReadOnlyMemory<byte> _format = formatValue.Bytes;
-
-        private readonly OutputBuffer _output = new(
-            0, MaximumOutputBytes, MaximumOutputBytes,
-            assignOutput ? OutputRetention.BeforeNul : OutputRetention.All, memoryBudget);
+        private FormatInput _input;
+        private OutputBuffer Output => _input.Output;
         private List<Diagnostic>? _pendingDiagnostics;
         private MemoryCapacity? _diagnosticMemory;
         private OutputBuffer? _temporaryOutput;
-        private int _argumentIndex = firstArgument;
+        private int _argumentIndex;
         private int _cycleOutputStart;
         private int _cycleCountAdjustment;
         private bool _conversionError;
         private bool _failed;
         private bool _stop;
+
+        protected Formatter() { }
+
+        protected Formatter(ShellValue format, IReadOnlyList<ShellValue> arguments, int firstArgument, DateTimeOffset timestamp,
+            bool allowAssignments, bool assignOutput, IMemoryBudget memoryBudget, bool hasDiagnosticSink,
+            CancellationToken cancellationToken) =>
+            BeginFormat(format, arguments, firstArgument, timestamp, allowAssignments, assignOutput, memoryBudget,
+                hasDiagnosticSink, cancellationToken);
+
+        /// <summary>Installs the operands and output owner for one invocation.</summary>
+        protected void BeginFormat(ShellValue format, IReadOnlyList<ShellValue> arguments, int firstArgument, DateTimeOffset timestamp,
+            bool allowAssignments, bool assignOutput, IMemoryBudget memoryBudget, bool hasDiagnosticSink,
+            CancellationToken cancellationToken)
+        {
+            var output = new OutputBuffer(0, MaximumOutputBytes, MaximumOutputBytes,
+                assignOutput ? OutputRetention.BeforeNul : OutputRetention.All, memoryBudget);
+            _input = new FormatInput(format.Bytes, arguments, timestamp, allowAssignments, assignOutput, memoryBudget,
+                hasDiagnosticSink, cancellationToken, output);
+            _argumentIndex = firstArgument;
+        }
+
+        private void ClearFormat()
+        {
+            _input = default;
+            _pendingDiagnostics = null;
+            _diagnosticMemory = null;
+            _temporaryOutput = null;
+            _argumentIndex = 0;
+            _cycleOutputStart = 0;
+            _cycleCountAdjustment = 0;
+            _conversionError = false;
+            _failed = false;
+            _stop = false;
+        }
+
+        private readonly record struct FormatInput(ReadOnlyMemory<byte> Format, IReadOnlyList<ShellValue> Arguments,
+            DateTimeOffset Timestamp, bool AllowAssignments, bool AssignOutput, IMemoryBudget MemoryBudget,
+            bool HasDiagnosticSink, CancellationToken CancellationToken, OutputBuffer Output);
 
         /// <summary>Publishes a reached count assignment. Returning false stops conversion.</summary>
         protected abstract ValueTask<bool> AssignCountAsync(PrintfVariableAssignment assignment);
@@ -294,13 +323,13 @@ public static partial class PrintfFormatting
 
         private bool TryGetArgument(out ShellValue argument)
         {
-            if (_argumentIndex >= arguments.Count)
+            if (_argumentIndex >= _input.Arguments.Count)
             {
                 argument = ShellValue.Empty;
                 return false;
             }
 
-            argument = arguments[_argumentIndex++];
+            argument = _input.Arguments[_argumentIndex++];
             return true;
         }
 
@@ -316,31 +345,31 @@ public static partial class PrintfFormatting
 
         private void AddDiagnostic(Diagnostic diagnostic)
         {
-            if (!hasDiagnosticSink)
+            if (!_input.HasDiagnosticSink)
                 return;
             var pending = _pendingDiagnostics ??= [];
-            (_diagnosticMemory ??= new MemoryCapacity(memoryBudget, 0)).PrepareListCapacity(pending, 1);
+            (_diagnosticMemory ??= new MemoryCapacity(_input.MemoryBudget, 0)).PrepareListCapacity(pending, 1);
             pending.Add(diagnostic);
         }
 
-        private void AppendByte(byte value) => TryAppendByte(_output, value);
+        private void AppendByte(byte value) => TryAppendByte(Output, value);
 
         private void AppendPadding(int count, byte value)
         {
             if (_failed)
                 return;
 
-            if (count > _output.RemainingLength)
+            if (count > Output.RemainingLength)
             {
                 FailOutputLimit();
                 return;
             }
-            var quantum = _output.IsDiscarding ? count : 64 * 1024;
+            var quantum = Output.IsDiscarding ? count : 64 * 1024;
             while (count > 0)
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                _input.CancellationToken.ThrowIfCancellationRequested();
                 var length = Math.Min(count, quantum);
-                if (!_output.TryAppend(length, value))
+                if (!Output.TryAppend(length, value))
                 {
                     FailOutputLimit();
                     return;
@@ -388,7 +417,7 @@ public static partial class PrintfFormatting
                 }
 
                 var encodedLength = Utf8.GetBytes(text.AsSpan(index, characterLength), encoded);
-                if (!TryAppendBytes(_output, encoded[..encodedLength]))
+                if (!TryAppendBytes(Output, encoded[..encodedLength]))
                     return;
                 index += characterLength;
             }
@@ -396,11 +425,11 @@ public static partial class PrintfFormatting
 
         private OutputBuffer GetTemporaryOutput(int requestedCapacity, int maximumLength, int? outputPrecision)
         {
-            var retention = assignOutput ? OutputRetention.BeforeNul : OutputRetention.All;
-            var retainedLimit = _output.IsDiscarding ? 0 : Math.Min(maximumLength, outputPrecision ?? maximumLength);
+            var retention = _input.AssignOutput ? OutputRetention.BeforeNul : OutputRetention.All;
+            var retainedLimit = Output.IsDiscarding ? 0 : Math.Min(maximumLength, outputPrecision ?? maximumLength);
             if (_temporaryOutput == null)
                 _temporaryOutput = new OutputBuffer(
-                    Math.Clamp(requestedCapacity, 16, 4096), maximumLength, retainedLimit, retention, memoryBudget);
+                    Math.Clamp(requestedCapacity, 16, 4096), maximumLength, retainedLimit, retention, _input.MemoryBudget);
             else
                 _temporaryOutput.Reset(maximumLength, retainedLimit, retention);
             return _temporaryOutput;

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Lokad.Bash.Files;
 using Lokad.Bash.Formatting;
@@ -11,6 +12,8 @@ namespace Lokad.Bash.Evaluation;
 
 public sealed partial class Evaluation
 {
+    private BuiltinPrintfFormatter? _settledPrintfFormatter;
+
     /// <summary>
     /// Formats printf output, applying count writes before selecting the final -v destination.
     /// </summary>
@@ -90,8 +93,8 @@ public sealed partial class Evaluation
             // Expanded operands remain alive until the host settles the write.
             var result = outputMemory == null
                 ? (Output: borrowedOutput, ExitCode: 0, DiscardedSuffix: false)
-                : await new BuiltinPrintfFormatter(format, operands, operandIndex, outputReference.HasValue, outputMemory,
-                    scope, diagnostics).RunAsync().ConfigureAwait(false);
+                : await FormatBuiltinPrintfAsync(format, operands, operandIndex, outputReference.HasValue, outputMemory,
+                    scope, diagnostics).ConfigureAwait(false);
             var exitCode = result.ExitCode;
 
             if (outputReference is { } destination && !HasPendingExpansionError && diagnostics.Result.CanAcceptMore)
@@ -155,15 +158,44 @@ public sealed partial class Evaluation
 
     }
 
-    /// <summary>Keeps the reached shell bindings and diagnostic scope through formatting.</summary>
-    private sealed class BuiltinPrintfFormatter(ShellValue format, IReadOnlyList<ShellValue> operands, int firstArgument,
-        bool assignOutput, IMemoryScope outputMemory, ScopedEvaluation scope, BuiltinDiagnosticScope diagnostics)
-        : PrintfFormatting.Formatter(format, operands, firstArgument, scope.Effects.Options.Timestamp,
-            allowAssignments: true, assignOutput, outputMemory, !scope.Effects.GetStdErrDescriptor().IsClosed,
-            scope.Effects._cancellationToken)
+    private async ValueTask<(ReadOnlyMemory<byte> Output, int ExitCode, bool DiscardedSuffix)> FormatBuiltinPrintfAsync(
+        ShellValue format, IReadOnlyList<ShellValue> operands, int firstArgument, bool assignOutput,
+        IMemoryScope outputMemory, ScopedEvaluation scope, BuiltinDiagnosticScope diagnostics)
     {
+        var formatter = Interlocked.Exchange(ref _settledPrintfFormatter, null) ?? new BuiltinPrintfFormatter();
+        try
+        {
+            return await formatter.FormatAsync(format, operands, firstArgument, assignOutput, outputMemory,
+                scope, diagnostics).ConfigureAwait(false);
+        }
+        finally
+        {
+            formatter.ClearInvocation();
+            Interlocked.CompareExchange(ref _settledPrintfFormatter, formatter, null);
+        }
+    }
+
+    /// <summary>Keeps the reached shell bindings and diagnostic scope through formatting.</summary>
+    private sealed class BuiltinPrintfFormatter : PrintfFormatting.Formatter
+    {
+        private readonly record struct Invocation(ScopedEvaluation Scope, BuiltinDiagnosticScope Diagnostics);
+        private Invocation _invocation;
+
+        internal ValueTask<(ReadOnlyMemory<byte> Output, int ExitCode, bool DiscardedSuffix)> FormatAsync(
+            ShellValue format, IReadOnlyList<ShellValue> operands, int firstArgument, bool assignOutput,
+            IMemoryScope outputMemory, ScopedEvaluation scope, BuiltinDiagnosticScope diagnostics)
+        {
+            _invocation = new Invocation(scope, diagnostics);
+            BeginFormat(format, operands, firstArgument, scope.Effects.Options.Timestamp, allowAssignments: true,
+                assignOutput, outputMemory, !scope.Effects.GetStdErrDescriptor().IsClosed, scope.Effects._cancellationToken);
+            return RunAsync();
+        }
+
+        internal void ClearInvocation() => _invocation = default;
+
         protected override async ValueTask<bool> AssignCountAsync(PrintfVariableAssignment assignment)
         {
+            var (scope, diagnostics) = _invocation;
             // A rejected binding is recoverable for %n; an expansion failure stops later conversions.
             await scope.Effects.AssignBuiltinAsync(VariableReference.ForName(assignment.Name), ShellValue.FromInteger(assignment.Count),
                 scope, scope.SelectorBindings, BuiltinAssignmentKind.PrintfCount, ShellValue.FromText("printf"),
@@ -173,6 +205,7 @@ public sealed partial class Evaluation
 
         protected override async ValueTask<bool> ReportDiagnosticAsync(PrintfFormatting.Diagnostic diagnostic)
         {
+            var (scope, diagnostics) = _invocation;
             var prefix = diagnostic == PrintfFormatting.Diagnostic.MemoryRefusal
                 ? default : GetBuiltinDiagnosticPrefix(scope.Context);
             await scope.Effects.WriteDiagnosticAsync([ShellValue.FromText("printf")],

@@ -620,6 +620,7 @@ public sealed partial class Evaluation : IFileTester
                     startupSource?.Release();
                     Interlocked.Exchange(ref _preparedSubstitutionMemory, null)?.Release();
                     _state.ReleaseExportedFunctionSelection();
+                    _settledPrintfFormatter = null;
                     Memory.Finish(_rootFlowHandling == RootFlowHandling.Normalize || _retainCompletedMemory);
                 }
             }

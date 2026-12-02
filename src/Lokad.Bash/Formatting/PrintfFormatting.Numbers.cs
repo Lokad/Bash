@@ -45,7 +45,7 @@ public static partial class PrintfFormatting
             var index = 0;
             while (index < span.Length && span[index] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n' or (byte)'\v' or (byte)'\f')
             {
-                if ((index & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
+                if ((index & 4095) == 0) _input.CancellationToken.ThrowIfCancellationRequested();
                 index++;
             }
 
@@ -77,7 +77,7 @@ public static partial class PrintfFormatting
             var digits = 0;
             while (index < span.Length && ShellEscapeDecoder.TryDigitValue((char)span[index], numberBase, out var digit))
             {
-                if ((index & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
+                if ((index & 4095) == 0) _input.CancellationToken.ThrowIfCancellationRequested();
                 if (value > (ulong.MaxValue - (uint)digit) / (uint)numberBase)
                 {
                     value = ulong.MaxValue;
