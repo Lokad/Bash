@@ -240,6 +240,11 @@ internal static class FunctionDefinitionFormatter
         var reader = format == Format.CaptureReader ? renderedInput : null;
         var importedOuterGroup = importCoordinates && initial is Step.Function { Value.Body: var importedBody }
             ? importedBody is RedirectedCommand rootRedirection ? rootRedirection.Body : importedBody : null;
+        var directFunctionBody = format is Format.Display or Format.Export
+            && initial is Step.Function { Value.Body: var definitionBody }
+            && (definitionBody is GroupCommand bodyGroup ? bodyGroup.Body : definitionBody)
+                is SimpleCommand { Assignments.Count: 0, DeclarationAssignments.Count: 0, Redirections.Count: 0 } simpleBody
+            ? simpleBody : null;
         var functionDepth = 0;
         var readerDepth = 0;
         ICommand? unitFirstCommand = null;
@@ -636,6 +641,18 @@ internal static class FunctionDefinitionFormatter
                     switch (command)
                     {
                         case SimpleCommand simple:
+                            if (ReferenceEquals(simple, directFunctionBody))
+                            {
+                                // The whole definition body can render without queued word or location steps.
+                                for (var index = 0; index < simple.Words.Count; index++)
+                                {
+                                    cancellationToken.ThrowIfCancellationRequested();
+                                    if ((index != 0 && !output.TryAppend((byte)' '))
+                                        || !AppendWord(simple.Words[index], ref hasDecodedNulCapture))
+                                        return false;
+                                }
+                                break;
+                            }
                             var trackLastWord = lines != null && simple.Redirections.Count != 0 && simple.Words.Count != 0;
                             PrepareWork(Math.Max(1, checked(2 * (simple.Words.Count + simple.Assignments.Count)))
                                 + (lines != null ? 1 : 0) + (trackLastWord ? 1 : 0));

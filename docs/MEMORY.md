@@ -203,6 +203,8 @@ Function definition rendering admits its pending work records, borrowed
 here-document references and reusable long UTF-8 fragment buffer as scratch.
 Scratch is refunded when rendering returns. The output owner retains the
 rendered bytes through display, export or reparsing.
+Display and export write words directly when the whole function body is a
+single simple command without assignments, declarations or redirections.
 Function listing records admit the complete name and attribute line in one
 buffer growth. Each row's output charge stays live through write settlement.
 

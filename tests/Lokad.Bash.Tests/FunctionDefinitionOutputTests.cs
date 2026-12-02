@@ -164,12 +164,12 @@ public sealed class FunctionDefinitionOutputTests
     }
 
     [Fact]
-    public void WideDefinitionAdmitsTraversalBeforeSchedulingItsOperands()
+    public void WideAssignmentPrefixedDefinitionAdmitsTraversalBeforeSchedulingItsOperands()
     {
         const int bufferSize = 4096;
         var operands = string.Concat(Enumerable.Repeat(" data", 512));
-        var words = "f(){ :" + operands + "; }";
-        var literal = "f(){ : '" + operands[3..] + "'; }";
+        var words = "f(){ x=y :" + operands + "; }";
+        var literal = "f(){ x=y : '" + operands[3..] + "'; }";
         Assert.Equal(words.Length, literal.Length);
         var wide = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse(words).Commands));
         var narrow = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse(literal).Commands));
@@ -182,6 +182,65 @@ public sealed class FunctionDefinitionOutputTests
         output.Truncate(0);
         Assert.True(FunctionDefinitionFormatter.TryAppend(narrow, output));
         Assert.Equal(bufferSize, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WideOrdinaryFunctionWordsKeepTraversalScratchIndependentOfCount(bool export)
+    {
+        const int bufferSize = 4096;
+        var words = string.Join(' ', Enumerable.Repeat("'data'", 256));
+        var literal = "'" + new string('d', words.Length - 2) + "'";
+        var narrowPeak = Render(literal, TestMemoryBudget.FunctionFormattingBytes);
+        Assert.Equal(narrowPeak, Render(words, narrowPeak));
+
+        long Render(string operands, long limit)
+        {
+            var command = ": " + operands;
+            var definition = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse("f(){ " + command + "; }").Commands));
+            var governor = new MemoryGovernor(limit);
+            if (export)
+            {
+                using var output = new BoundedByteMemoryBuilder(bufferSize, bufferSize, governor);
+                Assert.True(FunctionDefinitionFormatter.TryAppendExport(definition, output));
+                Assert.Contains(command, Utf8Text.Decode(output.ToMemory()), StringComparison.Ordinal);
+                Assert.Equal(bufferSize, governor.ReservedBytes);
+            }
+            else
+            {
+                using var output = new ByteMemoryBuilder(bufferSize, governor);
+                Assert.True(FunctionDefinitionFormatter.TryAppend(definition, output));
+                Assert.Contains(command, Utf8Text.Decode(output.ToMemory()), StringComparison.Ordinal);
+                Assert.Equal(bufferSize, governor.ReservedBytes);
+            }
+            Assert.Equal(0, governor.ReservedBytes);
+            return governor.PeakBytes;
+        }
+    }
+
+    [Theory]
+    [InlineData(false, 1216)]
+    [InlineData(true, 992)]
+    public void FunctionChainKeepsExistingAdmissionThroughLaterDescriptorEncoding(bool export, int allowance)
+    {
+        var descriptor = "{fd" + new string('x', 64) + "}";
+        var definition = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse(
+            "f() { : 'data' 'data'; " + descriptor + ">file; v=val : 'tail' 'tail'; }").Commands));
+        var governor = new MemoryGovernor(allowance);
+        if (export)
+        {
+            using var output = new BoundedByteMemoryBuilder(0, 2048, governor);
+            Assert.True(FunctionDefinitionFormatter.TryAppendExport(definition, output));
+            Assert.Contains(descriptor, Utf8Text.Decode(output.ToMemory()), StringComparison.Ordinal);
+        }
+        else
+        {
+            using var output = new ByteMemoryBuilder(0, governor);
+            Assert.True(FunctionDefinitionFormatter.TryAppend(definition, output));
+            Assert.Contains(descriptor, Utf8Text.Decode(output.ToMemory()), StringComparison.Ordinal);
+        }
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
