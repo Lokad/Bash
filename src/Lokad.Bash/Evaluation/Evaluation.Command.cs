@@ -511,11 +511,13 @@ public sealed partial class Evaluation
     }
 
     /// <summary>Admits the replacement binding before foreground execution can publish effects.</summary>
-    private void PreparePipelineStatusStorage(int count)
+    private long PreparePipelineStatusStorage(int count)
     {
         if (count >= Array.MaxLength)
             throw new ByteMemoryBuilder.LimitExceededException();
-        Memory.Charge(checked(512L + 256L * count));
+        var bytes = checked(512L + 256L * count);
+        Memory.Charge(bytes);
+        return bytes;
     }
 
     private async Task ReportMemoryRefusalAsync(string failedCommand)

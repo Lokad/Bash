@@ -694,6 +694,10 @@ cancellation keeps precedence. Stage stream lists already own their handles
 through cleanup and do not acquire a new tracking reservation after execution.
 Pipeline dispatch returns unused parent capacity after stage preparation and
 keeps the live snapshots and pending parent storage admitted through settlement.
+Pipeline setup admits its storage before requesting pipes. If a pipe request
+fails, the parent releases the unused link, stage and status allowance before
+reporting the failure. The pipe list stays admitted through the pending diagnostic
+and closure of earlier endpoints.
 Lexical and receiving redirection lifetimes share an ordered handle owner; setup
 keeps its admitted frame installed through execution instead of allocating another.
 Persistent bindings prepare the receiving owner and writable removal storage

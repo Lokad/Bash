@@ -1163,17 +1163,12 @@ public sealed partial class Evaluation : IFileTester
         var pipeCount = stageCount - 1;
         var linkBytes = MemoryCapacity.ArrayBackingBytes<PipelineCommand>(pipeCount);
         Memory.Charge(linkBytes);
-        PreparePipelineStatusStorage(stageCount);
-        Memory.Charge(checked(192L + 128L * stageCount));
-        var links = new PipelineCommand[pipeCount];
-        var position = links.Length;
-        for (ICommand remaining = pipelineCommand; remaining is PipelineCommand link; remaining = link.Left)
-        {
-            CheckCancellation();
-            links[--position] = link;
-        }
-        var pipes = new List<PipeDescriptors>(links.Length);
-        var stages = new List<PipelineEvaluationStage>(stageCount);
+        var statusBytes = PreparePipelineStatusStorage(stageCount);
+        var dispatchBytes = checked(192L + 128L * stageCount);
+        Memory.Charge(dispatchBytes);
+        var workspace = Memory.Workspace;
+        var pipes = new List<PipeDescriptors>(pipeCount);
+        List<PipelineEvaluationStage>? stages = null;
         using var pipelineMemory = Memory.Budget.CreateScope();
         var runsLastStageInCaller = _state.HasOption(ShellOption.LastPipe);
         if (runsLastStageInCaller)
@@ -1183,11 +1178,16 @@ public sealed partial class Evaluation : IFileTester
         var ownershipTransferred = false;
         try
         {
-            for (var index = 0; index < links.Length; index++)
+            for (var index = 0; index < pipeCount; index++)
             {
                 var creation = await ExecuteCreatePipeAsync().ConfigureAwait(false);
                 if (creation.Descriptors is not { } pipe)
                 {
+                    // The undispatched stages and status array have no users. The pipe list still owns cleanup.
+                    var unusedBytes = linkBytes + statusBytes + dispatchBytes
+                        - MemoryCapacity.ArrayBackingBytes<PipeDescriptors>(pipeCount);
+                    workspace.Resize(workspace.Bytes - unusedBytes);
+                    workspace.ReleaseUnusedCapacityOnPublication();
                     await ReportOperationErrorAsync(creation.Error.GetValueOrDefault()).ConfigureAwait(false);
                     var exitCode = EvaluationRules.ApplyNegation(1, pipelineCommand.Negated ^ negated);
                     return await FinalizeResultAsync(EvaluationResult.FromExitCode(exitCode), negated: false)
@@ -1196,6 +1196,15 @@ public sealed partial class Evaluation : IFileTester
                 pipes.Add(pipe);
                 CheckCancellation();
             }
+
+            var links = new PipelineCommand[pipeCount];
+            var position = links.Length;
+            for (ICommand remaining = pipelineCommand; remaining is PipelineCommand link; remaining = link.Left)
+            {
+                CheckCancellation();
+                links[--position] = link;
+            }
+            stages = new List<PipelineEvaluationStage>(stageCount);
 
             // All stages borrow the same parent handles. Collect them before a stage retains
             // namespace owners so refusal cannot strand a partially constructed stage.
@@ -1299,7 +1308,6 @@ public sealed partial class Evaluation : IFileTester
 
             // The stages hold their commands and endpoints. The parent keeps the pipe list for failed publication.
             links = [];
-            var workspace = Memory.Workspace;
             workspace.Resize(workspace.Bytes - linkBytes);
             workspace.ReleaseUnusedCapacityOnPublication();
             var pipelineTask = RunPipelineEvaluations.AsTask(PublishOperation, stages);
@@ -1348,8 +1356,9 @@ public sealed partial class Evaluation : IFileTester
             finally
             {
                 priorCommandSource?.Release();
-                foreach (var stage in stages)
-                    stage.Evaluation.ReleaseFunctions();
+                if (stages != null)
+                    foreach (var stage in stages)
+                        stage.Evaluation.ReleaseFunctions();
             }
         }
 

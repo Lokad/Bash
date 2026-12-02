@@ -94,13 +94,18 @@ public class EngineTests
     }
 
     [Theory]
-    [InlineData(16, false, false)]
-    [InlineData(4096, false, false)]
-    [InlineData(4096, true, false)]
-    [InlineData(4096, true, true)]
-    public async Task PipeFailureAdmitsItsDiagnosticBeforeClosingEarlierEndpoints(int detailLength, bool exhaustBudget, bool negate)
+    [InlineData(3, 16, false, false, true)]
+    [InlineData(3, 4096, false, false, true)]
+    [InlineData(3, 4096, true, false, false)]
+    [InlineData(3, 4096, true, true, false)]
+    [InlineData(33, 16, false, false, true)]
+    [InlineData(33, 4096, true, false, true)]
+    public async Task PipeFailureAdmitsItsDiagnosticBeforeClosingEarlierEndpoints(
+        int stageCount, int detailLength, bool exhaustBudget, bool negate, bool expectFullDetail)
     {
-        var pipeline = negate ? "! first | second | third" : "first | second | third";
+        var pipeline = string.Join(" | ", Enumerable.Repeat(":", stageCount));
+        if (negate)
+            pipeline = "! " + pipeline;
         var state = new Eval(Parser.Parse("{ " + pipeline + "; } 2>errors"));
         var governor = new MemoryGovernor(128 * 1024);
         using var owner = governor.CreateScope();
@@ -134,12 +139,12 @@ public class EngineTests
         errorFile.SetResult(null);
         Assert.Null(await state.GetNextStep());
 
-        var expected = Utf8Text.Encode(exhaustBudget
-            ? "shell: shared memory budget exhausted\n" : "shell: " + detail);
+        var expected = Utf8Text.Encode(expectFullDetail ? "shell: " + detail : "shell: shared memory budget exhausted\n");
         Assert.Equal(negate ? 0 : 1, state.LastExitCode);
-        Assert.Equal(detailLength == 4096 && !exhaustBudget ? expected.Length : 0, pending - before);
-        Assert.Equal(before, afterWrite);
+        Assert.Equal(detailLength == 4096 && expectFullDetail ? expected.Length : 0, pending - afterWrite);
         Assert.Equal(expected.ToArray(), actual);
+        Assert.True(before - afterWrite >= 256L * stageCount,
+            $"The failed setup returned {before - afterWrite} bytes before closing the earlier endpoints.");
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
