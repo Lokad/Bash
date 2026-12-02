@@ -5919,7 +5919,7 @@ public sealed partial class Evaluation : IFileTester
         return result.WithExitCode(1);
     }
 
-    internal Task<ShellValue> ExpandWordValueAsync(Word word, ScopedEvaluation scope) =>
+    internal ValueTask<ShellValue> ExpandWordValueAsync(Word word, ScopedEvaluation scope) =>
         AwaitWordExpansionAsync(WordExpansion.ExpandAsync(word, scope, ExpansionPurpose.Scalar));
 
     /// <summary>Expands here-input fields under their assembly owner without joining their bytes.</summary>

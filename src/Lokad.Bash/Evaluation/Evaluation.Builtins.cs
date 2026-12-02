@@ -86,11 +86,30 @@ public sealed partial class Evaluation
     /// <remarks>
     /// Wrapper targets share ordinary command-field selection; lookup, completion and redirection lifetime stay separate.
     /// </remarks>
-    private async Task<PreparedCommand> PrepareCommandAsync(
+    private async ValueTask<PreparedCommand> PrepareCommandAsync(
         CommandWords sourceWords,
         ShellValue commandValue,
         ScopedEvaluation scope,
         ByteMemoryBuilder? trace)
+    {
+        var resolution = ResolveCommandName(commandValue, CommandLookupMode.Normal, out var registeredName);
+        var commandName = registeredName ?? await DecodeExpandedValueAsync(commandValue).ConfigureAwait(false);
+        if (resolution is CommandResolution.EvaluatorBuiltin
+            { Kind: BuiltinKind.Builtin or BuiltinKind.Command or BuiltinKind.Exec })
+            return await PrepareCommandWrapperAsync(sourceWords, commandValue, scope, trace, resolution, commandName)
+                .ConfigureAwait(false);
+
+        return new PreparedCommand.Executable(sourceWords, commandValue, commandName, resolution,
+            ExecutionOptions: null, CommandCompletion.Continue, RedirectionLifetime.Command);
+    }
+
+    private async ValueTask<PreparedCommand> PrepareCommandWrapperAsync(
+        CommandWords sourceWords,
+        ShellValue commandValue,
+        ScopedEvaluation scope,
+        ByteMemoryBuilder? trace,
+        CommandResolution resolution,
+        string commandName)
     {
         var lookupMode = CommandLookupMode.Normal;
         ExecOptions? executionOptions = null;
@@ -99,11 +118,6 @@ public sealed partial class Evaluation
         // Keep source words and surplus expansion fields separate; wrappers consume them without rebuilding the suffix.
         var wordIndex = 1;
         var lastReadArgument = commandValue;
-        var resolution = ResolveCommandName(commandValue, lookupMode, out var registeredName);
-        var commandName = registeredName ?? await DecodeExpandedValueAsync(commandValue).ConfigureAwait(false);
-        if (resolution is not CommandResolution.EvaluatorBuiltin
-            { Kind: BuiltinKind.Builtin or BuiltinKind.Command or BuiltinKind.Exec })
-            return Executable(sourceWords, resolution);
 
         MemoryCapacity? fieldMemory = null;
         List<ShellValue>? fields = null;
@@ -265,7 +279,7 @@ public sealed partial class Evaluation
 
                 commandValue = target;
                 lookupMode = CommandLookupMode.BypassFunctions;
-                resolution = ResolveCommandName(commandValue, lookupMode, out registeredName);
+                resolution = ResolveCommandName(commandValue, lookupMode, out var registeredName);
                 commandName = registeredName ?? await DecodeExpandedValueAsync(commandValue).ConfigureAwait(false);
                 if (builtinKind == BuiltinKind.Exec)
                 {

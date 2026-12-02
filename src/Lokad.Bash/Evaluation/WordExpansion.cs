@@ -162,13 +162,24 @@ internal static partial class WordExpansion
     /// <param name="scope">The active bindings, lexical context and evaluator-owned effects.</param>
     /// <param name="purpose">Whether the consumer needs a complete scalar or an individual field.</param>
     /// <returns>The expanded content.</returns>
-    public static async Task<ShellValue> ExpandAsync(
+    public static async ValueTask<ShellValue> ExpandAsync(
         Word word,
         ScopedEvaluation scope,
         ExpansionPurpose purpose)
     {
-        var expanded = await ExpandInternalAsync(word, scope, allowWordSplitting: false, purpose)
-            .ConfigureAwait(false);
+        if (!scope.CanExpand)
+            return ShellValue.Empty;
+
+        scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+        var expanded = word.LiteralFields;
+        if (expanded == null)
+        {
+            var alternatives = ExpandBraceAlternatives(word, scope);
+            expanded = await (alternatives == null
+                ? ExpandWordsAsync([word], scope, allowWordSplitting: false, purpose, TildeExpansion.Argument)
+                : ExpandWordsAsync(alternatives, scope, allowWordSplitting: false, purpose, TildeExpansion.Leading))
+                .ConfigureAwait(false);
+        }
         return expanded.Count == 0 ? ShellValue.Empty : expanded[0].ToValue(scope.Effects.Memory);
     }
 
@@ -189,25 +200,6 @@ internal static partial class WordExpansion
         return alternatives == null
             ? ExpandWithoutBraceAsync(word, scope, allowWordSplitting: true, ExpansionPurpose.Normal, TildeExpansion.Argument)
             : ExpandBraceArgumentsAsync(alternatives, scope);
-    }
-
-    private static Task<IReadOnlyList<ExpandedWord>> ExpandInternalAsync(
-        Word word,
-        ScopedEvaluation scope,
-        bool allowWordSplitting,
-        ExpansionPurpose purpose)
-    {
-        if (!scope.CanExpand)
-            return Task.FromResult<IReadOnlyList<ExpandedWord>>([]);
-
-        scope.Effects.CancellationToken.ThrowIfCancellationRequested();
-        if (word.LiteralFields is { } literal)
-            return Task.FromResult(literal);
-
-        var alternatives = ExpandBraceAlternatives(word, scope);
-        return alternatives == null
-            ? ExpandWordsAsync([word], scope, allowWordSplitting, purpose, TildeExpansion.Argument)
-            : ExpandWordsAsync(alternatives, scope, allowWordSplitting, purpose, TildeExpansion.Leading);
     }
 
     internal static IReadOnlyList<Word>? ExpandBraceAlternatives(Word word, ScopedEvaluation scope) =>
