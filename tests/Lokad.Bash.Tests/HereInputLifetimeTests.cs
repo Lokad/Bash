@@ -351,10 +351,12 @@ public sealed class HereInputLifetimeTests
             await readerCloseEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(running.IsCompleted);
             Assert.Equal("payload\n"u8.ToArray(), content.ToArray());
-            Assert.True(governor.ReservedBytes > 0);
+            var whileBorrowed = governor.ReservedBytes;
 
             write.SetResult(DescriptorWriteResult.Open);
             await writerCloseEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            // Reader close is still pending. The settled write releases exactly the payload allowance.
+            Assert.Equal(content.Length, whileBorrowed - governor.ReservedBytes);
             Assert.False(running.IsCompleted);
             Assert.True(governor.ReservedBytes > 0);
             writerClose.SetResult();
