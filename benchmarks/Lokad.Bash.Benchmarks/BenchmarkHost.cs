@@ -18,12 +18,13 @@ internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
     private int _nextDescriptor = 9;
     private long _writes, _reads, _pipes, _opens, _closes, _lookups;
     public IMemoryBudget MemoryBudget => _memory;
-    public IShellTiming Timing { get; } = new UntimedClock();
+    public IShellTiming Timing { get; }
     public ShellExecutionContext? Execution => null;
 
     public BenchmarkHost(IMemoryBudget memory, ReadOnlyMemory<byte> input,
-        IReadOnlyDictionary<string, ReadOnlyMemory<byte>> files, Stream? stdout, Stream? stderr)
+        IReadOnlyDictionary<string, ReadOnlyMemory<byte>> files, Stream? stdout, Stream? stderr, IShellTiming? timing = null)
     {
+        Timing = timing ?? new UntimedClock();
         _memory = memory.CreateScope();
         // Input and fixtures retain their caller's longer-lived admission.
         if (!_memory.TryReserve(16 * 1024, out _))

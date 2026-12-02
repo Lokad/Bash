@@ -1,6 +1,6 @@
 namespace Lokad.Bash.Benchmarks;
 
-internal enum ProbeMode { Public, Prepared }
+internal enum ProbeMode { Public, Prepared, HotPrepared }
 internal sealed record ProbeRequest(ProbeMode Mode, int SourceBytes, int InputBytes,
     IReadOnlyDictionary<string, int> Files, bool AllocationCounters)
 {

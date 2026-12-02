@@ -17,6 +17,11 @@ if (args.Length > 0 && args[0] is "plan" or "measure")
     await MeasurementDispatch.RunAsync(args);
     return;
 }
+if (args.Length > 0 && args[0] is "hot-check" or "measure-hot")
+{
+    await HotComparison.RunAsync(args);
+    return;
+}
 if (args.Length > 0 && args[0] == "memory-managed")
 {
     await ManagedMemory.RunAsync(args);

@@ -47,6 +47,13 @@ internal sealed class ProbeInvocation
     public Task<ProcessOutput> RunAsync(CancellationToken token) =>
         ProcessTransport.RunAsync(_start, ReadOnlyMemory<byte>.Empty, waitForWslTimeout: false, _stderrPrefix, token);
 
+    public ReadOnlyMemory<byte> CapturedStderr(ProcessOutput output)
+    {
+        if (_stderrPrefix == null || output.Stderr.Bytes > _stderrPrefix.Length)
+            throw new InvalidDataException("The complete child stderr was not captured.");
+        return _stderrPrefix.AsMemory(0, checked((int)output.Stderr.Bytes));
+    }
+
     public ProbeResult ObserveResult(ProcessOutput output)
     {
         byte[] bytes;

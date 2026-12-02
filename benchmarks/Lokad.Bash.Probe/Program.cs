@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using Lokad.Bash;
@@ -22,9 +23,10 @@ using (var inputOwner = memory.CreateScope())
         pair => (ReadOnlyMemory<byte>)ReadBounded(pair.Key, pair.Value, inputOwner), StringComparer.Ordinal);
     using var stdout = Console.OpenStandardOutput();
     using var stderr = Console.OpenStandardError();
-    await using var host = new BenchmarkHost(memory, input, files, stdout, stderr);
+    var timing = request.Mode == ProbeMode.HotPrepared ? new WallClock() : null;
+    await using var host = new BenchmarkHost(memory, input, files, stdout, stderr, timing);
     using var evaluationOwner = memory.CreateScope();
-    var evaluation = request.Mode == ProbeMode.Prepared ? new Evaluation(Parser.Parse(source)) : null;
+    var evaluation = request.Mode != ProbeMode.Public ? new Evaluation(Parser.Parse(source)) : null;
     var gen0 = GC.CollectionCount(0); var gen1 = GC.CollectionCount(1); var gen2 = GC.CollectionCount(2);
     var before = request.AllocationCounters ? GC.GetTotalAllocatedBytes(precise: true) : 0;
     var result = evaluation == null
@@ -51,4 +53,12 @@ static byte[] ReadBounded(string path, int length, IMemoryBudget owner)
     var bytes = ScopedMemory.Allocate(length, owner);
     stream.ReadExactly(bytes);
     return bytes;
+}
+
+sealed class WallClock : IShellTiming, IDisposable
+{
+    private readonly long _start = Stopwatch.GetTimestamp();
+    public IDisposable BeginEvaluation() => this;
+    public ShellTimingSnapshot Read() => new(Stopwatch.GetElapsedTime(_start), TimeSpan.Zero, TimeSpan.Zero);
+    public void Dispose() { }
 }

@@ -3,6 +3,29 @@
 **Lokad.Bash / bash** divides Lokad.Bash's elapsed median by GNU Bash's.
 **1× is parity. Lower is better.**
 
+Current parity work measures warmed .NET 11 execution. The historical table
+below measured fresh processes.
+
+## Hot comparison
+
+Both engines prepare the same driver and run it in a resident process. Each
+engine runs six warmup batches, then seven timed batches per launch. Each
+timed batch repeats the same workload with live output. The runner validates
+exit status, stdout bytes, stderr timing lines and file effects. It reports
+the median of three launch medians. Startup, source preparation and warmup
+are outside the ratio. An untimed-lane `:` control reports fresh-process
+setup separately.
+
+Prepare and verify the benchmark catalog with the steps below. Use an exact
+case ID and enough repetitions for both engines' timed batches to reach 50 ms.
+
+```powershell
+dotnet run -c Release -f net11.0 --project benchmarks/Lokad.Bash.Benchmarks --no-build -- hot-check artifacts/benchmarks/prepared /usr/bin/bash pattern-replacement-256-amortized 64
+dotnet run -c Release -f net11.0 --project benchmarks/Lokad.Bash.Benchmarks --no-build -- measure-hot artifacts/benchmarks/prepared /usr/bin/bash pattern-replacement-256-amortized vm.json 64
+```
+
+## Historical fresh-process comparison
+
 The November 14, 2026 campaign measured `c3139d7` on a quiet Ubuntu 24.04.5
 x64 VM with four AMD EPYC 9V45 vCPUs. It used .NET `11.0.0-rc.3.26522.148`,
 BenchmarkDotNet 0.15.8 and the pinned GNU Bash 5.2.21.

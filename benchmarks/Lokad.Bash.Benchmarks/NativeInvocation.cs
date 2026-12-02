@@ -41,8 +41,8 @@ internal sealed class NativeInvocation
             _start.ArgumentList.Add(option);
     }
 
-    public Task<ProcessOutput> RunAsync(CancellationToken token) =>
-        ProcessTransport.RunAsync(_start, _input, _wsl, stderrPrefix: null, token);
+    public Task<ProcessOutput> RunAsync(CancellationToken token, byte[]? stderrPrefix = null) =>
+        ProcessTransport.RunAsync(_start, _input, _wsl, stderrPrefix, token);
 
     public IReadOnlyDictionary<string, ContentDigest> ObserveFiles() =>
         Directory.EnumerateFiles(_fixtures, "*", SearchOption.AllDirectories).ToDictionary(
