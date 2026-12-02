@@ -947,11 +947,25 @@ internal static partial class WordExpansion
             : GetOperandSyntax(purpose);
         // Indexed compound items have a word-expansion pass before replacement, then an
         // arithmetic-source pass against the array being built. Associative keys are already final.
-        var expanded = preparedSubscript is { } prepared ? prepared.Value
-            : associative && compound is { } stagedKey
-            ? stagedKey.Subscript
-            : associative && literalAssociativeSubscript ? selector.Subscript.ToValue()
-            : await ExpandSubscriptAsync(selector.Subscript, scope, purpose,
+        ShellValue expanded;
+        if (preparedSubscript is { } prepared)
+            expanded = prepared.Value;
+        else if (associative && compound is { } stagedKey)
+            expanded = stagedKey.Subscript;
+        else if (associative && literalAssociativeSubscript)
+            expanded = selector.Subscript.ToValue();
+        else if (use == ReferenceUse.DirectAssign && !associative && !scope.EchoSelectorOperands
+            && scope.HereDocumentReads == null && scope.ExpansionOrigin != LegacySubstitutionOrigin.HereDocument
+            && VariableNames.IsValidVariableName(selector.Subscript.AsSpan()))
+        {
+            // These borrowed bytes need no shell expansion. Arithmetic still reads the current binding below.
+            if (!scope.CanExpand)
+                return null;
+            scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+            expanded = selector.Subscript.ToValue();
+        }
+        else
+            expanded = await ExpandSubscriptAsync(selector.Subscript, scope, purpose,
                 allowLeadingTilde: associative && use == ReferenceUse.DirectAssign, syntax).ConfigureAwait(false);
         if (!scope.CanExpand)
             return null;

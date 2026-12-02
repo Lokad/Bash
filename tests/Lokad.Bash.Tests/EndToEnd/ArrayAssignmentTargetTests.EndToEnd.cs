@@ -30,6 +30,25 @@ public sealed class ArrayAssignmentTargetTestsEndToEnd
     }
 
     [Theory]
+    [BothExecutionModes]
+    public async Task BareIndexedSelectorEvaluatesTheCurrentArithmeticBinding(bool prepared)
+    {
+        const string script = """
+            i='j+1'; j=2; a[i]=first
+            j=5; a[i]=second
+            i='j++'; a[i]=third
+            printf '<%s:%s:%s:%s>' "${a[3]}" "${a[6]}" "${a[5]}" "$j"
+            """;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("<first:second:third:6>", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+    }
+
+    [Theory]
     [InlineData("arr[-1]=x", "line 1: arr[-1]: bad array subscript\n", true)]
     [InlineData("arr[1/0]=x", "line 1: 1/0: division by 0 (error token is \"0\")\n", false)]
     [InlineData("arr[$((1/0))]=x", "line 1: 1/0: division by 0 (error token is \"0\")\n", true)]
