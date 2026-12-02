@@ -1247,7 +1247,8 @@ internal static partial class WordExpansion
                     && ArithmeticExpansionScanner.HasMissingCloserInOperandQuotes(arithmeticSource,
                         skipLegacyCaptures: bracketed, scope.Effects.Memory.Workspace))
                 {
-                    await ReportRejectedArithmeticOperandAsync(bracketed ? content : arithmeticSource, arithmetic)
+                    await ReportRejectedArithmeticOperandAsync(bracketed ? content : arithmeticSource, arithmetic, scope,
+                            quoteContext == ExpansionQuoteContext.HereDocument)
                         .ConfigureAwait(false);
                     return null;
                 }
@@ -1624,9 +1625,9 @@ internal static partial class WordExpansion
             content, WordSyntaxFailure.MissingArithmeticParenthesis, scope, captures: null,
             quoteSegment: quoteContext == ExpansionQuoteContext.DoubleQuoted);
 
-        async Task ReportRejectedArithmeticOperandAsync(ShellSource spelling, ArithmeticSource? arithmetic)
+        static async Task ReportRejectedArithmeticOperandAsync(ShellSource spelling, ArithmeticSource? arithmetic,
+            ScopedEvaluation scope, bool hereDocument)
         {
-            var hereDocument = quoteContext == ExpansionQuoteContext.HereDocument;
             if (arithmetic is not { Captures: { } retained } || !spelling.TryGetViewOffset(arithmetic.Source, out var offset))
             {
                 await ReportWordSyntaxAsync(spelling.ToValue(), WordSyntaxFailure.MissingArithmeticParenthesis, scope, hereDocument)
