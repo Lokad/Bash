@@ -326,7 +326,13 @@ public static partial class ArithmeticEvaluation
             var frames = new List<IEnumerator<ParseStep>>();
             var admittedFrames = 0;
             AdmitNextFrame();
-            frames.Add(TryParseExpression().GetEnumerator());
+            // Prepared operands without comma, assignment, ternary or selectors
+            // can enter the existing binary grammar directly.
+            var root = _operand.Syntax is { CanStartWithBinary: true }
+                ? TryParseBinary(ArithmeticPrecedence.LogicalOr)
+                : TryParseExpression();
+            if (root != null)
+                frames.Add(root.GetEnumerator());
             try
             {
                 while (frames.Count != 0)

@@ -232,6 +232,7 @@ public static partial class ArithmeticEvaluation
         private readonly Dictionary<int, CachedReference>? _references;
         private readonly Dictionary<int, int>? _blanks;
         public long? LiteralValue { get; }
+        internal bool CanStartWithBinary { get; }
 
         public LexicalSyntax(ShellSource source, MemoryCapacity? memory)
         {
@@ -240,6 +241,7 @@ public static partial class ArithmeticEvaluation
             Dictionary<int, int>? blanks = null;
             var bytes = source.AsSpan();
             var previousEnd = 0;
+            var canStartWithBinary = true;
             while (true)
             {
                 var index = SkipArithmeticBlanks(bytes, previousEnd, CancellationToken.None);
@@ -272,9 +274,11 @@ public static partial class ArithmeticEvaluation
                 }
 
                 RememberBlanks(previousEnd, index);
+                var assignment = GetAssignment(token);
+                canStartWithBinary &= assignment == null && token[0] is not ((byte)'?' or (byte)',');
                 memory?.Grow(256);
                 (tokens ??= new()).Add(index, new CachedToken(shape, numberError, value,
-                    GetBinaryToken(token, shape.Kind, bytes[end..], CancellationToken.None), GetAssignment(token)));
+                    GetBinaryToken(token, shape.Kind, bytes[end..], CancellationToken.None), assignment));
                 if (shape.Kind == ArithmeticTokenKind.Operator && token.Length == 2
                     && token[0] == token[1] && token[0] is (byte)'+' or (byte)'-')
                 {
@@ -291,6 +295,7 @@ public static partial class ArithmeticEvaluation
                     memory?.Grow(256);
                     var reference = ReadReferenceSyntax(source, index, shape.Length, memory, literalAssociativeVariables: null);
                     next = reference.End;
+                    canStartWithBinary &= reference.Bracket < 0 && !reference.IsIncomplete;
                     (references ??= new()).Add(index, reference);
                     // No execution can pass a malformed reference. Avoid rescanning its
                     // remainder for another incomplete selector at every identifier.
@@ -302,6 +307,7 @@ public static partial class ArithmeticEvaluation
             _tokens = tokens;
             _references = references;
             _blanks = blanks;
+            CanStartWithBinary = canStartWithBinary;
 
             void RememberBlanks(int start, int end)
             {
