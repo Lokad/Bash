@@ -75,7 +75,8 @@ public sealed partial class Evaluation
             var commandCompleted = false;
             try
             {
-                result = await EvaluateCommandCoreAsync(command, scope, negated).ConfigureAwait(false);
+                result = await EvaluateCommandCoreAsync(command, scope, negated, locationCommand, skipExecution,
+                    deferExpressionStatus, authoredReader, readerUnit, renderedReader).ConfigureAwait(false);
                 commandCompleted = true;
             }
             finally
@@ -170,274 +171,286 @@ public sealed partial class Evaluation
 
         bool ShouldExitForFailure(EvaluationResult status) =>
             status.ExitCode != 0 && _state.ErrexitEnabled && !scope.Context.ErrexitIgnored && !status.TestedStatus;
+    }
 
-        async ValueTask<EvaluationResult> EvaluateCommandCoreAsync(
-            ICommand command, ScopedEvaluation scope, bool negated)
+    private async ValueTask<EvaluationResult> EvaluateCommandCoreAsync(
+        ICommand command,
+        ScopedEvaluation scope,
+        bool negated,
+        ICommand locationCommand,
+        bool skipExecution,
+        bool deferExpressionStatus,
+        ParsedScript.AuthoredReader? authoredReader,
+        int readerUnit,
+        ParsedScript? renderedReader)
+    {
+        CheckCancellation();
+        var coordinates = scope.Context.Coordinates;
+        if (_state.FatalExpansion is { } failure)
+            return EvaluationResult.Exit(failure.ExitCode);
+        var readDiagnostics = coordinates.Locations?.GetReadDiagnostics(command) ?? default;
+        ApplyReadFunctionBraceLine(coordinates.Offset, readDiagnostics.FunctionBraceLine);
+        if (authoredReader != null && readerUnit >= 0)
+            await ReportReaderHereDocumentsAsync(new ReaderInput(authoredReader.Source, authoredReader.Unit(readerUnit), authoredReader.Spelling),
+                readDiagnostics.HereDocumentWarnings, coordinates.Offset, scope.Context.DiagnosticName,
+                useDocumentLine: false, fixedPrefix: GetHereDocumentWarningPrefix(scope)).ConfigureAwait(false);
+        else if (readDiagnostics.HereDocumentWarnings is { } warnings)
+            await ReportHereDocumentWarningsAsync(warnings, coordinates.Offset, scope.Context.DiagnosticName,
+                useDocumentLine: false, fixedPrefix: GetHereDocumentWarningPrefix(scope)).ConfigureAwait(false);
+        if (readDiagnostics.CompoundItems is { } items
+            && await ReportCompoundItemReadDiagnosticsAsync(items, scope, coordinates.Offset)
+                .ConfigureAwait(false) is { } readFailure)
+            return EvaluationResult.Exit(readFailure.ExitCode);
+
+        if (skipExecution)
+            return EvaluationResult.FromExitCode(_state.LastExitCode.GetValueOrDefault());
+
+        if (locationCommand is SimpleCommand { IsEmpty: false } or ArithmeticCommand or ConditionalCommand)
+            _state.SelectBashCommand(locationCommand, scope.Context.SourceMemory);
+
+        switch (command)
         {
-            CheckCancellation();
-            if (_state.FatalExpansion is { } failure)
-                return EvaluationResult.Exit(failure.ExitCode);
-            var readDiagnostics = scope.Context.Coordinates.Locations?.GetReadDiagnostics(command) ?? default;
-            ApplyReadFunctionBraceLine(scope.Context.Coordinates.Offset, readDiagnostics.FunctionBraceLine);
-            if (authoredReader != null && readerUnit >= 0)
-                await ReportReaderHereDocumentsAsync(new ReaderInput(authoredReader.Source, authoredReader.Unit(readerUnit), authoredReader.Spelling),
-                    readDiagnostics.HereDocumentWarnings, scope.Context.Coordinates.Offset, scope.Context.DiagnosticName,
-                    useDocumentLine: false, fixedPrefix: GetHereDocumentWarningPrefix(scope)).ConfigureAwait(false);
-            else if (readDiagnostics.HereDocumentWarnings is { } warnings)
-                await ReportHereDocumentWarningsAsync(warnings, scope.Context.Coordinates.Offset, scope.Context.DiagnosticName,
-                    useDocumentLine: false, fixedPrefix: GetHereDocumentWarningPrefix(scope)).ConfigureAwait(false);
-            if (readDiagnostics.CompoundItems is { } items
-                && await ReportCompoundItemReadDiagnosticsAsync(items, scope, scope.Context.Coordinates.Offset)
-                    .ConfigureAwait(false) is { } readFailure)
-                return EvaluationResult.Exit(readFailure.ExitCode);
-
-            if (skipExecution)
-                return EvaluationResult.FromExitCode(_state.LastExitCode.GetValueOrDefault());
-
-            if (locationCommand is SimpleCommand { IsEmpty: false } or ArithmeticCommand or ConditionalCommand)
-                _state.SelectBashCommand(locationCommand, scope.Context.SourceMemory);
-
-            switch (command)
-            {
-                case ScriptCommand scriptCommand:
-                    return ApplyNegation(await EvaluateCommandUnitsAsync(scriptCommand.Source, scope,
-                            scriptCommand.SourceReader switch
-                            {
-                                ScriptCommand.Reader.LegacyCapture => ScriptExecutionKind.LegacyCapture,
-                                ScriptCommand.Reader.RecoveredCapture => ScriptExecutionKind.RecoveredCapture,
-                                _ => ScriptExecutionKind.Root
-                            },
-                            scriptCommand.SourceReader != ScriptCommand.Reader.Root ? SyntaxDiagnosticOrigin.CommandSubstitution
-                                : scope.Context.SourceMemory?.Kind == SourceMemory.ReaderKind.CommandString ? SyntaxDiagnosticOrigin.CommandString
-                                : SyntaxDiagnosticOrigin.Script)
-                        .ConfigureAwait(false), negated);
-                case ListCommand listCommand:
-                    return await EvaluateListAsync(listCommand, scope, negated).ConfigureAwait(false);
-                case TimedCommand timedCommand:
-                    return await EvaluateTimedCommandAsync(timedCommand).ConfigureAwait(false);
-                case GroupCommand groupCommand:
-                    return await EvaluateGroupAsync(groupCommand, scope, negated).ConfigureAwait(false);
-                case RedirectedCommand redirectedCommand:
-                    return await EvaluateRedirectedCommandAsync(redirectedCommand, scope, negated)
-                        .ConfigureAwait(false);
-                case SubshellCommand subshellCommand:
-                    return await EvaluateSubshellAsync(subshellCommand, scope, negated, redirections: null).ConfigureAwait(false);
-                case IfCommand ifCommand:
-                    return await EvaluateIfAsync(ifCommand, scope, negated).ConfigureAwait(false);
-                case WhileCommand whileCommand:
-                    return await EvaluateLoopAsync(
-                            LoopKind.While,
-                            whileCommand.Condition,
-                            whileCommand.Body,
-                            scope,
-                            negated)
-                        .ConfigureAwait(false);
-                case UntilCommand untilCommand:
-                    return await EvaluateLoopAsync(
-                            LoopKind.Until,
-                            untilCommand.Condition,
-                            untilCommand.Body,
-                            scope,
-                            negated)
-                        .ConfigureAwait(false);
-                case ForCommand forCommand:
-                    return await EvaluateForAsync(forCommand, scope, negated).ConfigureAwait(false);
-                case FunctionDefinition functionDefinition:
-                    if (functionDefinition.Name.Syntax.HasFlag(FunctionNameSyntax.Invalid))
-                    {
-                        await ReportInvalidIdentifierAsync(functionDefinition.Name.Value, scope, coordinates.FunctionDefinitionDiagnosticLine)
-                            .ConfigureAwait(false);
-                        return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
-                    }
-                    if (!_state.TryRegisterFunction(functionDefinition, scope.Context, Memory))
-                    {
-                        await WriteDiagnosticAsync([functionDefinition.Name.Value], [ShellValue.FromText("readonly function")],
-                            _builtinDiagnostics, ClosedStderrHandling.AttemptWrite,
-                            GetCommandDiagnosticPrefix(scope.Context, coordinates.FunctionDefinitionDiagnosticLine)).ConfigureAwait(false);
-                        return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
-                    }
-                    return await FinalizeResultAsync(EvaluationResult.FromExitCode(0), negated);
-                case ArithmeticForCommand arithmeticForCommand:
-                    return await EvaluateArithmeticForAsync(arithmeticForCommand, scope, negated).ConfigureAwait(false);
-                case PipelineCommand pipelineCommand:
-                    return await EvaluatePipelineAsync(pipelineCommand, scope, negated).ConfigureAwait(false);
-                case ArithmeticCommand arithmeticCommand:
-                    _state.PreparationDiagnosticName = ArithmeticDiagnosticName;
-                    if (!deferExpressionStatus)
-                        PreparePipelineStatusStorage(1);
-                    var arithmeticScope = scope with { AssignsCaptureArithmetic = true };
-                    var arithmeticResult = await EvaluateArithmeticCommandOperandAsync(arithmeticCommand.Syntax, arithmeticScope, loopClause: false)
-                        .ConfigureAwait(false);
-                    var arithmeticStatus = arithmeticResult is null or 0 ? 1 : 0;
-                    return await FinalizeResultAsync(
-                        EvaluationResult.FromExitCode(arithmeticStatus), negated);
-                case ConditionalCommand conditionalCommand:
-                    _state.PreparationDiagnosticName = ConditionalDiagnosticName;
-                    if (!deferExpressionStatus)
-                        PreparePipelineStatusStorage(1);
-                    return await EvaluateConditionalCommandAsync(conditionalCommand, scope, negated).ConfigureAwait(false);
-                case CaseCommand caseCommand:
-                    return await EvaluateCaseAsync(caseCommand, scope, negated).ConfigureAwait(false);
-                case SimpleCommand captureInput when ReferenceEquals(captureInput, _finalCaptureInput):
-                    var captureResult = await ReadInputSubstitutionAsync(captureInput.Redirections, scope, writeToCapture: true)
-                        .ConfigureAwait(false);
-                    return EvaluationResult.FromExitCode(captureResult.ExitCode);
-                case SimpleCommand simpleCommand:
-                    var simpleResult = await EvaluateSimpleCommandAsync(simpleCommand, scope).ConfigureAwait(false);
-                    return ApplyNegation(simpleResult, negated);
-                default:
-                    throw new NotSupportedException($"Cannot evaluate command kind {command.GetType().Name}.");
-            }
-
-            async Task<EvaluationResult> EvaluateTimedCommandAsync(TimedCommand timed)
-            {
-                Memory.Charge(128);
-                var started = await AwaitOperationAsync(ReadTimingOperation.AsTask(PublishOperation)).ConfigureAwait(false);
-                // Timing reports after the inner command restores its execution line.
-                var coordinates = scope.Context.Coordinates;
-                var line = coordinates.RestoredExecutionLine;
-                var inner = timed.Inner;
-                while (inner is NegatedCommand negation)
-                    inner = negation.Inner;
-                var timedSubshell = inner as SubshellCommand ?? (inner as RedirectedCommand)?.Body as SubshellCommand;
-                var timing = new ActiveTiming(started, timed.Portable, scope.Variables, scope.Timing,
-                    scope.Context.DiagnosticName, coordinates.Locations == null ? 0 : line, timedSubshell);
-                var result = await EvaluateCommandAsync(timed.Inner, scope with { Timing = timing }, negated).ConfigureAwait(false);
-                // Bash's return unwinds past the timer; the calling function's timer still reports.
-                if (!_state.ExitedThroughExec && result.Flow != FlowControlKind.Return)
-                    await ReportTimingAsync(timing).ConfigureAwait(false);
-                // Ordinary formatting diagnostics preserve status; memory refusal reaches the command boundary.
-                return result;
-            }
-
-            async Task<EvaluationResult> EvaluateListAsync(
-                ListCommand listCommand,
-                ScopedEvaluation listScope,
-                bool listNegated)
-            {
-                var traversal = listCommand.GetTraversal(CancellationToken).Steps;
-                var result = EvaluationResult.FromExitCode(0);
-                var unitScope = listScope;
-                var recoveredUnit = false;
-                var nextReaderUnit = 0;
-                RenderedCaptureInput? renderedInput = null;
-                SourceMemory? renderedOwner = null;
-                try
+            case ScriptCommand scriptCommand:
+                return ApplyNegation(await EvaluateCommandUnitsAsync(scriptCommand.Source, scope,
+                        scriptCommand.SourceReader switch
+                        {
+                            ScriptCommand.Reader.LegacyCapture => ScriptExecutionKind.LegacyCapture,
+                            ScriptCommand.Reader.RecoveredCapture => ScriptExecutionKind.RecoveredCapture,
+                            _ => ScriptExecutionKind.Root
+                        },
+                        scriptCommand.SourceReader != ScriptCommand.Reader.Root ? SyntaxDiagnosticOrigin.CommandSubstitution
+                            : scope.Context.SourceMemory?.Kind == SourceMemory.ReaderKind.CommandString ? SyntaxDiagnosticOrigin.CommandString
+                            : SyntaxDiagnosticOrigin.Script)
+                    .ConfigureAwait(false), negated);
+            case ListCommand listCommand:
+                return await EvaluateListAsync(listCommand, scope, negated, authoredReader, renderedReader)
+                    .ConfigureAwait(false);
+            case TimedCommand timedCommand:
+                return await EvaluateTimedCommandAsync(timedCommand, scope, negated).ConfigureAwait(false);
+            case GroupCommand groupCommand:
+                return await EvaluateGroupAsync(groupCommand, scope, negated).ConfigureAwait(false);
+            case RedirectedCommand redirectedCommand:
+                return await EvaluateRedirectedCommandAsync(redirectedCommand, scope, negated)
+                    .ConfigureAwait(false);
+            case SubshellCommand subshellCommand:
+                return await EvaluateSubshellAsync(subshellCommand, scope, negated, redirections: null).ConfigureAwait(false);
+            case IfCommand ifCommand:
+                return await EvaluateIfAsync(ifCommand, scope, negated).ConfigureAwait(false);
+            case WhileCommand whileCommand:
+                return await EvaluateLoopAsync(
+                        LoopKind.While,
+                        whileCommand.Condition,
+                        whileCommand.Body,
+                        scope,
+                        negated)
+                    .ConfigureAwait(false);
+            case UntilCommand untilCommand:
+                return await EvaluateLoopAsync(
+                        LoopKind.Until,
+                        untilCommand.Condition,
+                        untilCommand.Body,
+                        scope,
+                        negated)
+                    .ConfigureAwait(false);
+            case ForCommand forCommand:
+                return await EvaluateForAsync(forCommand, scope, negated).ConfigureAwait(false);
+            case FunctionDefinition functionDefinition:
+                if (functionDefinition.Name.Syntax.HasFlag(FunctionNameSyntax.Invalid))
                 {
-                    for (var index = 0; index < traversal.Count; index++)
+                    await ReportInvalidIdentifierAsync(functionDefinition.Name.Value, scope, coordinates.FunctionDefinitionDiagnosticLine)
+                        .ConfigureAwait(false);
+                    return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+                }
+                if (!_state.TryRegisterFunction(functionDefinition, scope.Context, Memory))
+                {
+                    await WriteDiagnosticAsync([functionDefinition.Name.Value], [ShellValue.FromText("readonly function")],
+                        _builtinDiagnostics, ClosedStderrHandling.AttemptWrite,
+                        GetCommandDiagnosticPrefix(scope.Context, coordinates.FunctionDefinitionDiagnosticLine)).ConfigureAwait(false);
+                    return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+                }
+                return await FinalizeResultAsync(EvaluationResult.FromExitCode(0), negated);
+            case ArithmeticForCommand arithmeticForCommand:
+                return await EvaluateArithmeticForAsync(arithmeticForCommand, scope, negated).ConfigureAwait(false);
+            case PipelineCommand pipelineCommand:
+                return await EvaluatePipelineAsync(pipelineCommand, scope, negated).ConfigureAwait(false);
+            case ArithmeticCommand arithmeticCommand:
+                _state.PreparationDiagnosticName = ArithmeticDiagnosticName;
+                if (!deferExpressionStatus)
+                    PreparePipelineStatusStorage(1);
+                var arithmeticScope = scope with { AssignsCaptureArithmetic = true };
+                var arithmeticResult = await EvaluateArithmeticCommandOperandAsync(arithmeticCommand.Syntax, arithmeticScope, loopClause: false)
+                    .ConfigureAwait(false);
+                var arithmeticStatus = arithmeticResult is null or 0 ? 1 : 0;
+                return await FinalizeResultAsync(
+                    EvaluationResult.FromExitCode(arithmeticStatus), negated);
+            case ConditionalCommand conditionalCommand:
+                _state.PreparationDiagnosticName = ConditionalDiagnosticName;
+                if (!deferExpressionStatus)
+                    PreparePipelineStatusStorage(1);
+                return await EvaluateConditionalCommandAsync(conditionalCommand, scope, negated).ConfigureAwait(false);
+            case CaseCommand caseCommand:
+                return await EvaluateCaseAsync(caseCommand, scope, negated).ConfigureAwait(false);
+            case SimpleCommand captureInput when ReferenceEquals(captureInput, _finalCaptureInput):
+                var captureResult = await ReadInputSubstitutionAsync(captureInput.Redirections, scope, writeToCapture: true)
+                    .ConfigureAwait(false);
+                return EvaluationResult.FromExitCode(captureResult.ExitCode);
+            case SimpleCommand simpleCommand:
+                var simpleResult = await EvaluateSimpleCommandAsync(simpleCommand, scope).ConfigureAwait(false);
+                return ApplyNegation(simpleResult, negated);
+            default:
+                throw new NotSupportedException($"Cannot evaluate command kind {command.GetType().Name}.");
+        }
+    }
+
+    private async Task<EvaluationResult> EvaluateTimedCommandAsync(TimedCommand timed, ScopedEvaluation scope, bool negated)
+    {
+        Memory.Charge(128);
+        var started = await AwaitOperationAsync(ReadTimingOperation.AsTask(PublishOperation)).ConfigureAwait(false);
+        // Timing reports after the inner command restores its execution line.
+        var coordinates = scope.Context.Coordinates;
+        var line = coordinates.RestoredExecutionLine;
+        var inner = timed.Inner;
+        while (inner is NegatedCommand negation)
+            inner = negation.Inner;
+        var timedSubshell = inner as SubshellCommand ?? (inner as RedirectedCommand)?.Body as SubshellCommand;
+        var timing = new ActiveTiming(started, timed.Portable, scope.Variables, scope.Timing,
+            scope.Context.DiagnosticName, coordinates.Locations == null ? 0 : line, timedSubshell);
+        var result = await EvaluateCommandAsync(timed.Inner, scope with { Timing = timing }, negated).ConfigureAwait(false);
+        // Bash's return unwinds past the timer; the calling function's timer still reports.
+        if (!_state.ExitedThroughExec && result.Flow != FlowControlKind.Return)
+            await ReportTimingAsync(timing).ConfigureAwait(false);
+        // Ordinary formatting diagnostics preserve status; memory refusal reaches the command boundary.
+        return result;
+    }
+
+    private async Task<EvaluationResult> EvaluateListAsync(
+        ListCommand listCommand,
+        ScopedEvaluation listScope,
+        bool listNegated,
+        ParsedScript.AuthoredReader? authoredReader,
+        ParsedScript? renderedReader)
+    {
+        var traversal = listCommand.GetTraversal(CancellationToken).Steps;
+        var result = EvaluationResult.FromExitCode(0);
+        var unitScope = listScope;
+        var recoveredUnit = false;
+        var nextReaderUnit = 0;
+        RenderedCaptureInput? renderedInput = null;
+        SourceMemory? renderedOwner = null;
+        try
+        {
+            for (var index = 0; index < traversal.Count; index++)
+            {
+                CheckCancellation();
+                var step = traversal[index];
+                if (step.Command is ListCommand branch)
+                {
+                    if (!EvaluationRules.ShouldExecuteRight(branch.Operator, result.ExitCode))
+                        index = step.EndExclusive - 1;
+                    continue;
+                }
+
+                if (step.StartsCommandUnit && !recoveredUnit && StopsAfterCommandUnit)
+                    break;
+
+                var beginsReaderUnit = index == 0 || step.StartsCommandUnit || step.StartsReaderUnit;
+                var unitReader = beginsReaderUnit ? authoredReader : null;
+                if (beginsReaderUnit && MayNeedQuoteModeReread)
+                {
+                    if (renderedReader != null)
+                    {
+                        var input = EnsureRenderedInput(renderedReader, RenderedCaptureInput.Tracking.CommandUnits);
+                        if (input.TryGetUnit(step.Command, out var unit))
+                        {
+                            var owner = renderedOwner ?? throw new InvalidOperationException("Missing rendered source owner.");
+                            var remaining = await EvaluateRenderedReaderAsync(input, owner, unit.Start.Value,
+                                listScope).ConfigureAwait(false);
+                            return ApplyNegation(remaining, listNegated);
+                        }
+                    }
+                    else if (unitReader != null)
+                    {
+                        var start = unitReader.Unit(nextReaderUnit).Start.Value;
+                        if (AuthoredReaderMayNeedQuoteReread(unitReader, start))
+                        {
+                            var remaining = await RereadAuthoredReaderAsync(unitReader, start, listScope)
+                                .ConfigureAwait(false);
+                            return ApplyNegation(remaining, listNegated);
+                        }
+                    }
+                }
+                if (step.StartsCommandUnit)
+                {
+                    recoveredUnit = false;
+                    if (authoredReader != null && ReadsNumberedCommandUnits && !_state.NoExecEnabled)
+                        _state.CommandNumber++;
+                }
+                if (step.StartsCommandUnit || unitScope.Context.Coordinates.FunctionBraceBeforeUnit == null)
+                    unitScope = BeginPreparedCommandUnit(listScope, step.Command, beginsExecutionUnit: true);
+                else if (step.StartsReaderUnit)
+                    unitScope = BeginPreparedCommandUnit(unitScope, step.Command, beginsExecutionUnit: false);
+                if (index != 0 && authoredReader == null && renderedReader != null
+                    && _state.HasOption(ShellOption.Verbose) && !GetStdErrDescriptor().IsClosed)
+                {
+                    var input = EnsureRenderedInput(renderedReader, RenderedCaptureInput.Tracking.Verbose);
+                    if (input.TryGetUnit(step.Command, out var read))
+                        await WriteVerboseSourceAsync(input.Source, read, input.Spelling).ConfigureAwait(false);
+                }
+                var currentScope = step.ErrexitIgnored
+                    ? unitScope with { Context = unitScope.Context.WithErrexitIgnored() } : unitScope;
+                result = await EvaluateCommandAsync(step.Command, currentScope, negated: false,
+                    deferExpressionStatus: false, unitReader,
+                    unitReader != null ? nextReaderUnit++ : -1, renderedReader: null).ConfigureAwait(false);
+                if (result.Flow != FlowControlKind.None)
+                {
+                    var recoveryStatus = result.Flow == FlowControlKind.Exit && !result.DiscardsCommandUnit
+                        ? GetRecoverableScriptExpansionStatus(ScriptExecutionKind.Root, listScope) : null;
+                    var resumeDiscard = result.DiscardsCommandUnit && _state.ForkKind == null;
+                    if (recoveryStatus == null && !resumeDiscard)
+                        return ApplyNegation(result, listNegated);
+                    while (index + 1 < traversal.Count && !traversal[index + 1].StartsCommandUnit)
                     {
                         CheckCancellation();
-                        var step = traversal[index];
-                        if (step.Command is ListCommand branch)
-                        {
-                            if (!EvaluationRules.ShouldExecuteRight(branch.Operator, result.ExitCode))
-                                index = step.EndExclusive - 1;
-                            continue;
-                        }
-
-                        if (step.StartsCommandUnit && !recoveredUnit && StopsAfterCommandUnit)
-                            break;
-
-                        var beginsReaderUnit = index == 0 || step.StartsCommandUnit || step.StartsReaderUnit;
-                        var unitReader = beginsReaderUnit ? authoredReader : null;
-                        if (beginsReaderUnit && MayNeedQuoteModeReread)
-                        {
-                            if (renderedReader != null)
-                            {
-                                var input = EnsureRenderedInput(renderedReader, RenderedCaptureInput.Tracking.CommandUnits);
-                                if (input.TryGetUnit(step.Command, out var unit))
-                                {
-                                    var owner = renderedOwner ?? throw new InvalidOperationException("Missing rendered source owner.");
-                                    var remaining = await EvaluateRenderedReaderAsync(input, owner, unit.Start.Value,
-                                        listScope).ConfigureAwait(false);
-                                    return ApplyNegation(remaining, listNegated);
-                                }
-                            }
-                            else if (unitReader != null)
-                            {
-                                var start = unitReader.Unit(nextReaderUnit).Start.Value;
-                                if (AuthoredReaderMayNeedQuoteReread(unitReader, start))
-                                {
-                                    var remaining = await RereadAuthoredReaderAsync(unitReader, start, listScope)
-                                        .ConfigureAwait(false);
-                                    return ApplyNegation(remaining, listNegated);
-                                }
-                            }
-                        }
-                        if (step.StartsCommandUnit)
-                        {
-                            recoveredUnit = false;
-                            if (authoredReader != null && ReadsNumberedCommandUnits && !_state.NoExecEnabled)
-                                _state.CommandNumber++;
-                        }
-                        if (step.StartsCommandUnit || unitScope.Context.Coordinates.FunctionBraceBeforeUnit == null)
-                            unitScope = BeginPreparedCommandUnit(listScope, step.Command, beginsExecutionUnit: true);
-                        else if (step.StartsReaderUnit)
-                            unitScope = BeginPreparedCommandUnit(unitScope, step.Command, beginsExecutionUnit: false);
-                        if (index != 0 && authoredReader == null && renderedReader != null
-                            && _state.HasOption(ShellOption.Verbose) && !GetStdErrDescriptor().IsClosed)
-                        {
-                            var input = EnsureRenderedInput(renderedReader, RenderedCaptureInput.Tracking.Verbose);
-                            if (input.TryGetUnit(step.Command, out var read))
-                                await WriteVerboseSourceAsync(input.Source, read, input.Spelling).ConfigureAwait(false);
-                        }
-                        var currentScope = step.ErrexitIgnored
-                            ? unitScope with { Context = unitScope.Context.WithErrexitIgnored() } : unitScope;
-                        result = await EvaluateCommandAsync(step.Command, currentScope, negated: false,
-                            deferExpressionStatus: false, unitReader,
-                            unitReader != null ? nextReaderUnit++ : -1, renderedReader: null).ConfigureAwait(false);
-                        if (result.Flow != FlowControlKind.None)
-                        {
-                            var recoveryStatus = result.Flow == FlowControlKind.Exit && !result.DiscardsCommandUnit
-                                ? GetRecoverableScriptExpansionStatus(ScriptExecutionKind.Root, listScope) : null;
-                            var resumeDiscard = result.DiscardsCommandUnit && _state.ForkKind == null;
-                            if (recoveryStatus == null && !resumeDiscard)
-                                return ApplyNegation(result, listNegated);
-                            while (index + 1 < traversal.Count && !traversal[index + 1].StartsCommandUnit)
-                            {
-                                CheckCancellation();
-                                index++;
-                            }
-                            if (index + 1 == traversal.Count)
-                                return ApplyNegation(result, listNegated);
-                            var adjustment = result.ReaderLineAdjustment(unitScope.Context.Coordinates.UnitReadLine);
-                            if (adjustment != 0)
-                            {
-                                var location = listScope.Context.Coordinates;
-                                listScope = listScope with
-                                {
-                                    Context = listScope.Context.WithCoordinates(location with { Offset = location.Offset + adjustment })
-                                };
-                            }
-                            result = resumeDiscard
-                                ? await RecoverDiscardedCommandUnitAsync(listScope, result, listScope.InNestedCommandUnits).ConfigureAwait(false)
-                                : ApplyNegation(await RecoverExpansionFailureAsync(recoveryStatus.GetValueOrDefault(), listScope,
-                                    loadedReader: false).ConfigureAwait(false), negated: false);
-                            recoveredUnit = true;
-                        }
+                        index++;
                     }
-                    if (authoredReader != null && !StopsAfterCommandUnit)
-                        await WriteVerboseSourceAsync(authoredReader.Source, authoredReader.TrailingInput,
-                            authoredReader.Spelling).ConfigureAwait(false);
-                    return ApplyNegation(result, listNegated);
-                }
-                finally
-                {
-                    renderedInput?.Dispose();
-                    renderedOwner?.Release();
-                }
-
-                RenderedCaptureInput EnsureRenderedInput(ParsedScript script, RenderedCaptureInput.Tracking tracking)
-                {
-                    if (renderedInput != null)
-                        return renderedInput;
-                    if (script.ExtendedQuotesDisabled)
-                        renderedOwner = CreateRenderedReaderOwner(listScope);
-                    renderedInput = new RenderedCaptureInput(renderedOwner?.Budget ?? Memory.Budget, tracking);
-                    renderedInput.Render(script, CancellationToken);
-                    return renderedInput;
+                    if (index + 1 == traversal.Count)
+                        return ApplyNegation(result, listNegated);
+                    var adjustment = result.ReaderLineAdjustment(unitScope.Context.Coordinates.UnitReadLine);
+                    if (adjustment != 0)
+                    {
+                        var location = listScope.Context.Coordinates;
+                        listScope = listScope with
+                        {
+                            Context = listScope.Context.WithCoordinates(location with { Offset = location.Offset + adjustment })
+                        };
+                    }
+                    result = resumeDiscard
+                        ? await RecoverDiscardedCommandUnitAsync(listScope, result, listScope.InNestedCommandUnits).ConfigureAwait(false)
+                        : ApplyNegation(await RecoverExpansionFailureAsync(recoveryStatus.GetValueOrDefault(), listScope,
+                            loadedReader: false).ConfigureAwait(false), negated: false);
+                    recoveredUnit = true;
                 }
             }
+            if (authoredReader != null && !StopsAfterCommandUnit)
+                await WriteVerboseSourceAsync(authoredReader.Source, authoredReader.TrailingInput,
+                    authoredReader.Spelling).ConfigureAwait(false);
+            return ApplyNegation(result, listNegated);
+        }
+        finally
+        {
+            renderedInput?.Dispose();
+            renderedOwner?.Release();
+        }
+
+        RenderedCaptureInput EnsureRenderedInput(ParsedScript script, RenderedCaptureInput.Tracking tracking)
+        {
+            if (renderedInput != null)
+                return renderedInput;
+            if (script.ExtendedQuotesDisabled)
+                renderedOwner = CreateRenderedReaderOwner(listScope);
+            renderedInput = new RenderedCaptureInput(renderedOwner?.Budget ?? Memory.Budget, tracking);
+            renderedInput.Render(script, CancellationToken);
+            return renderedInput;
         }
     }
 
