@@ -6142,9 +6142,12 @@ public sealed partial class Evaluation : IFileTester
         [ShellValue.FromText("text value must be valid UTF-8")], ExpansionFailureKind.Parameter, scope, prefix: default);
 
     private Task<T> AwaitWordExpansionAsync<T>(Task<T> expansion) =>
-        AwaitWordExpansionAsync(new ValueTask<T>(expansion)).AsTask();
+        expansion.IsCompletedSuccessfully ? expansion : AwaitExpansionWithDiagnosticsAsync(new ValueTask<T>(expansion)).AsTask();
 
-    private async ValueTask<T> AwaitWordExpansionAsync<T>(ValueTask<T> expansion)
+    private ValueTask<T> AwaitWordExpansionAsync<T>(ValueTask<T> expansion) =>
+        expansion.IsCompletedSuccessfully ? expansion : AwaitExpansionWithDiagnosticsAsync(expansion);
+
+    private async ValueTask<T> AwaitExpansionWithDiagnosticsAsync<T>(ValueTask<T> expansion)
     {
         try
         {
