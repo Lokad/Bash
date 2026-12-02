@@ -1,13 +1,53 @@
 using System.Text;
 using Lokad.Bash.Evaluation;
+using Lokad.Bash.Files;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
+using Lokad.Bash.Syntax;
 using Lokad.Bash.Tests.EndToEnd;
 
 namespace Lokad.Bash.Tests;
 
 public sealed class PatternTraversalTests
 {
+    [Fact]
+    public async Task ReachedFrozenCasePatternsReuseParsedFields()
+    {
+        const int alternatives = 1024;
+        var body = string.Concat(Enumerable.Repeat("z?) test -e wrong;;\n", alternatives));
+        var script = Parser.Parse("case \"$1\" in\n" + body + "esac\ntest -e after");
+        FilePathResolutionResult[] exists = [FilePathResolutionResult.Success(FilePathInfo.FromKind(FilePathKind.File))];
+
+        _ = await Measure();
+        var allocations = new long[3];
+        for (var index = 0; index < allocations.Length; index++)
+            allocations[index] = await Measure();
+        Array.Sort(allocations);
+        Assert.True(allocations[1] < 100_000, $"A frozen case allocated {allocations[1]} bytes.");
+
+        async Task<long> Measure()
+        {
+            var evaluation = new Evaluation.Evaluation(script);
+            var governor = new MemoryGovernor(1024 * 1024);
+            using var owner = governor.CreateScope();
+            evaluation.Memory.Budget = owner;
+            evaluation.ReplacePositionalParameters([ShellValue.FromText("aaaaaaaaaaaaaaaa")]);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var next = evaluation.GetNextStep();
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.True(next.IsCompletedSuccessfully);
+            var after = Assert.IsType<PathInfosOperation>(await next);
+            Assert.Equal("/after", Assert.Single(after.Paths).Path);
+            after.SetResult(exists);
+            Assert.Null(await evaluation.GetNextStep());
+            Assert.Equal(0, evaluation.LastExitCode);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return allocated;
+        }
+    }
+
     [Fact]
     public async Task NocasematchReplacementPreservesMatchedBytesAndLeavesRemovalCaseSensitive()
     {

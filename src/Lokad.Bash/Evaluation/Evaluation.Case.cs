@@ -99,9 +99,13 @@ public sealed partial class Evaluation
             {
                 foreach (var pattern in caseCommand.Items[index].Patterns)
                 {
-                    var expanded = await AwaitWordExpansionAsync(WordExpansion.ExpandWithoutBraceAsync(
-                        pattern, scope, allowWordSplitting: false, ExpansionPurpose.CasePattern, TildeExpansion.Leading))
-                        .ConfigureAwait(false);
+                    var expanded = scope.CanExpand ? pattern.LiteralFields : null;
+                    if (expanded == null)
+                        expanded = await AwaitWordExpansionAsync(WordExpansion.ExpandWithoutBraceAsync(
+                            pattern, scope, allowWordSplitting: false, ExpansionPurpose.CasePattern, TildeExpansion.Leading))
+                            .ConfigureAwait(false);
+                    else
+                        CheckCancellation();
                     if (_state.HasPendingExpansionError)
                         return caseCommand.Items.Count;
                     if (ShellPattern.MatchesWords(expanded, subject.Bytes.Span, Memory, _cancellationToken,
