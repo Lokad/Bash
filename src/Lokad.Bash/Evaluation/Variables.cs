@@ -1584,6 +1584,13 @@ public sealed partial class Variables
         return true;
     }
 
+    /// <summary>Keeps an already owned ordinary last argument when its bytes are unchanged.</summary>
+    internal bool HasOwnedLastArgument(ShellValue value) =>
+        _bindings.TryGetValue(LastArgumentName, out var slot)
+        && slot is ScalarSlot { Attributes: BindingAttributes.None } scalar
+        && scalar.GetType() == typeof(ScalarSlot)
+        && scalar.Value.Equals(value);
+
     /// <summary>Records a completed command's argument for ordinary scalar bindings.</summary>
     internal bool TrySetLastArgumentScalar(ShellValue value)
     {

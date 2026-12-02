@@ -1869,6 +1869,9 @@ public sealed partial class Evaluation : IFileTester
         async Task BindLastArgumentAsync(ShellValue value)
         {
             var variables = scope.Variables;
+            if (variables.HasOwnedLastArgument(value))
+                return;
+
             var name = global::Lokad.Bash.Evaluation.Variables.LastArgumentName;
             if (variables.IsReadonly(name))
             {

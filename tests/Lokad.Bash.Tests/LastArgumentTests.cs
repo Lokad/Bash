@@ -69,6 +69,21 @@ public sealed class LastArgumentTests
     }
 
     [Fact]
+    public async Task RepeatedPlainArgumentKeepsTheOwnedBytes()
+    {
+        var value = ShellValue.FromBytes(new byte[] { 0xff, 0x0d });
+        var evaluation = new Eval(Parser.Parse(": $'\\377\\r'; : $'\\377\\r'"));
+        evaluation.SetVariable("_", value);
+        await using var host = new TestHost();
+
+        var result = await new Engine().RunAsync(evaluation, host);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(value.Bytes, evaluation.Variables["_"].Bytes);
+        Assert.Empty(host.StandardError.TextContent);
+    }
+
+    [Fact]
     public async Task RedirectionReadsThePriorArgumentAndTheNewBindingPreservesBytes()
     {
         await using var host = new TestHost();
