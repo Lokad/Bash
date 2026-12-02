@@ -75,6 +75,8 @@ public static partial class ArithmeticEvaluation
     internal sealed record NameComparison(WordExpansion.ResolvedVariableReference.Scalar Name, BinaryOperator Operator,
         long Constant, bool ConstantFirst);
 
+    internal sealed record NameUpdate(WordExpansion.ResolvedVariableReference.Scalar Name, BinaryOperator Operator, bool Postfix);
+
     private static bool IsArithmeticBlank(byte value) => value is (byte)' ' or (byte)'\t' or (byte)'\n';
 
     private static int SkipArithmeticBlanks(ReadOnlySpan<byte> bytes, int start, CancellationToken cancellationToken)
@@ -240,6 +242,7 @@ public static partial class ArithmeticEvaluation
         public long? LiteralValue { get; }
         internal WordExpansion.ResolvedVariableReference.Scalar? SingleName { get; }
         internal NameComparison? Comparison { get; }
+        internal NameUpdate? Update { get; }
         internal bool CanStartWithBinary { get; }
 
         public LexicalSyntax(ShellSource source, MemoryCapacity? memory)
@@ -328,6 +331,8 @@ public static partial class ArithmeticEvaluation
             _blanks = blanks;
             CanStartWithBinary = canStartWithBinary;
             Comparison = PrepareComparison(bytes, tokens, references, memory);
+            if (Comparison == null)
+                Update = PrepareUpdate(bytes, tokens, references, memory);
 
             void RememberBlanks(int start, int end)
             {
@@ -365,6 +370,36 @@ public static partial class ArithmeticEvaluation
 
             memory?.Grow(64);
             return new NameComparison(name, operation.Binary.Operator, constant.Number, constantFirst);
+        }
+
+        private static NameUpdate? PrepareUpdate(ReadOnlySpan<byte> bytes, Dictionary<int, CachedToken>? tokens,
+            Dictionary<int, CachedReference>? references, MemoryCapacity? memory)
+        {
+            // A doubled operator has a cached one-character suffix as well as its full token.
+            if (tokens?.Count != 3 || references?.Count != 1)
+                return null;
+
+            var firstStart = SkipArithmeticBlanks(bytes, 0, CancellationToken.None);
+            var first = tokens[firstStart].Shape;
+            var secondStart = SkipArithmeticBlanks(bytes, firstStart + first.Length, CancellationToken.None);
+            if (!tokens.TryGetValue(secondStart, out var second)
+                || SkipArithmeticBlanks(bytes, secondStart + second.Shape.Length, CancellationToken.None) != bytes.Length)
+                return null;
+
+            var postfix = first.Kind == ArithmeticTokenKind.Identifier;
+            var operatorStart = postfix ? secondStart : firstStart;
+            var operation = postfix ? second.Shape : first;
+            if (operation is not { Kind: ArithmeticTokenKind.Operator, Length: 2 }
+                || !references.TryGetValue(postfix ? firstStart : secondStart, out var reference)
+                || reference.PreparedScalar is not { } name)
+                return null;
+
+            var token = bytes.Slice(operatorStart, operation.Length);
+            var increment = token.SequenceEqual("++"u8);
+            if (!increment && !token.SequenceEqual("--"u8))
+                return null;
+            memory?.Grow(64);
+            return new NameUpdate(name, increment ? BinaryOperator.Add : BinaryOperator.Subtract, postfix);
         }
 
         public bool TryGetToken(int start, out CachedToken token)

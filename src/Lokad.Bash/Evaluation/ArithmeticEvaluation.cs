@@ -345,15 +345,26 @@ public static partial class ArithmeticEvaluation
             if (syntax?.LiteralValue is { } literal)
                 return new ArithmeticResult(literal, null);
             var comparison = syntax?.Comparison;
-            if ((syntax?.SingleName ?? comparison?.Name) is { } name)
+            var update = syntax?.Update;
+            if ((syntax?.SingleName ?? comparison?.Name ?? update?.Name) is { } name)
             {
-                // This entire operand needs one binding read and optional comparison.
+                // Prepared forms use the same binding and publication as the grammar driver.
                 var reference = new ArithmeticReference(VariableReference.ForName(name.Name), null, name);
                 var binding = await BindReferenceAsync(reference, ArithmeticReferenceUse.Read).ConfigureAwait(false);
                 _cancellationToken.ThrowIfCancellationRequested();
                 if (binding.Error is { } error)
                     return new ArithmeticResult(0, error);
-                var value = binding.Selected?.Value ?? 0;
+                var selected = binding.Selected;
+                var value = selected?.Value ?? 0;
+                if (update != null && selected is { } location)
+                {
+                    if (!TryApplyBinary(update.Operator, value, 1, out var assigned))
+                        return new ArithmeticResult(0, Error);
+                    var writeError = await AssignTargetAsync(reference, location.Target, assigned).ConfigureAwait(false);
+                    _cancellationToken.ThrowIfCancellationRequested();
+                    var updated = update.Postfix ? value : assigned;
+                    return new ArithmeticResult(writeError == null ? updated : 0, writeError);
+                }
                 if (comparison == null)
                     return new ArithmeticResult(value, null);
                 var left = comparison.ConstantFirst ? comparison.Constant : value;

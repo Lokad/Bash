@@ -42,6 +42,47 @@ public sealed class ArithmeticBindingTests
         Assert.Equal(1, reads);
     }
 
+    [Theory]
+    [InlineData("value++", 7, 8, false)]
+    [InlineData("++value", 8, 8, false)]
+    [InlineData("value--", 7, 6, false)]
+    [InlineData("--value", 6, 6, false)]
+    [InlineData("value++", 7, 8, true)]
+    public async Task PreparedUpdateAwaitsTheSelectedWrite(string expression, long expected, long assigned, bool cancel)
+    {
+        var source = ShellSource.FromText(expression);
+        var syntax = new ArithmeticEvaluation.LexicalSyntax(source, null);
+        Assert.NotNull(syntax.Update);
+        using var cancellation = new CancellationTokenSource();
+        var written = new TaskCompletionSource<ArithmeticError?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writes = 0;
+
+        var pending = ArithmeticEvaluation.EvaluateAsync<string>(ArithmeticOperand.FromSyntax(source, syntax),
+            (reference, use) =>
+            {
+                Assert.Equal("value", reference.Syntax.Name.ToValue().ToUtf8String());
+                Assert.Equal(ArithmeticReferenceUse.Read, use);
+                return ValueTask.FromResult(new ArithmeticBinding<string>("selected", 7));
+            }, (_, target, value) =>
+            {
+                Assert.Equal("selected", target);
+                Assert.Equal(assigned, value);
+                writes++;
+                return new ValueTask<ArithmeticError?>(written.Task);
+            }, null, cancellation.Token).AsTask();
+
+        Assert.False(pending.IsCompleted);
+        if (cancel)
+            cancellation.Cancel();
+        written.SetResult(null);
+
+        if (cancel)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        else
+            Assert.Equal(new ArithmeticResult(expected, null), await pending);
+        Assert.Equal(1, writes);
+    }
+
     [Fact]
     public async Task FrameAdmissionRefusesGroupedWorkBeforeSelectingTheBinding()
     {
