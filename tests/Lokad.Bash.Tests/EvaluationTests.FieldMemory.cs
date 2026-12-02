@@ -74,6 +74,44 @@ public partial class EvaluationTests
     }
 
     [Theory]
+    [InlineData("")]
+    [InlineData(@"\0suffix")]
+    public async Task FieldMemory_PrintfReleasesRejectedValueBeforeReadonlyDiagnostic(string suffix)
+    {
+        const int Length = 2048;
+        var state = new Eval(Parser.Parse("readonly result=old\n"
+            + "printf -v result '%s%n" + suffix + "' \"$payload\" count\n"
+            + "status=$?\nprintf '%s' \"$result\"\n"));
+        var payload = ShellValue.FromText(new string('p', Length));
+        state.SetVariable("payload", payload);
+        var governor = new MemoryGovernor(512 * 1024);
+        using var owner = governor.CreateScope();
+        state.Memory.Budget = owner;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        var diagnostic = Assert.IsType<WriteOperation>(await state.GetNextStep(timeout.Token));
+        Assert.Equal(FileDescriptor.StdErr, diagnostic.FileDescriptor);
+        Assert.Equal("line 2: result: readonly variable\n", Text(diagnostic.Content));
+        Assert.Equal(ShellValue.FromText("old"), state.Variables["result"]);
+        Assert.Equal(ShellValue.FromInteger(Length), state.Variables["count"]);
+        Assert.True(state.Variables["payload"].Bytes.Equals(payload.Bytes));
+        var pendingOutsideWorkspace = governor.ReservedBytes - state.Memory.Workspace.Bytes;
+        // A separate reservation for the formatted result would require at least Length bytes.
+        Assert.InRange(pendingOutsideWorkspace, 0, Length - 1);
+        diagnostic.SetResult(DescriptorWriteResult.Open);
+
+        var output = Assert.IsType<WriteOperation>(await state.GetNextStep(timeout.Token));
+        Assert.Equal(FileDescriptor.StdOut, output.FileDescriptor);
+        Assert.Equal("old", Text(output.Content));
+        Assert.Equal(ShellValue.FromText("1"), state.Variables["status"]);
+        output.SetResult(DescriptorWriteResult.Open);
+        Assert.Null(await state.GetNextStep(timeout.Token));
+        Assert.Equal(0, state.LastExitCode);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData("\"$@\"", false, 4, false)]
     [InlineData("\"$@\"", false, 512, true)]
     [InlineData("command \"$@\"", false, 4, false)]

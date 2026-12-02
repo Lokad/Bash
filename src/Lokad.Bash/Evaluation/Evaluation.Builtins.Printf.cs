@@ -89,6 +89,7 @@ public sealed partial class Evaluation
             {
                 // Admit the formatter's retained prefix to the variable owner before publication.
                 var value = ShellValue.FromBytes(result.Output);
+                result.Output = default;
                 Memory.Charge(global::Lokad.Bash.Evaluation.Variables.EstimateValueBytes(value));
                 if (result.DiscardedSuffix)
                 {
@@ -97,7 +98,8 @@ public sealed partial class Evaluation
                     outputMemory.Dispose();
                 }
                 var assignment = await AssignBuiltinAsync(destination, value,
-                    scope, bindings, BuiltinAssignmentKind.Value, ShellValue.FromText("printf"), expansionWriteTarget: null).ConfigureAwait(false);
+                    scope, bindings, BuiltinAssignmentKind.Value, ShellValue.FromText("printf"), expansionWriteTarget: null,
+                    pendingReadFields: null, pendingValueOwner: (IDisposable?)truncatedMemory ?? outputMemory).ConfigureAwait(false);
                 if (assignment == BuiltinAssignmentResult.Failed)
                     exitCode = 1;
             }

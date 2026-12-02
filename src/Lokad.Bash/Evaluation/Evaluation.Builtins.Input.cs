@@ -250,7 +250,7 @@ public sealed partial class Evaluation
         Task<BuiltinAssignmentResult> AssignReadFieldAsync(VariableReference reference, ShellValue value,
             ReadOnlyMemory<byte> record, (List<ShellValue> Fields, MemoryCapacity Allowance)? pendingFields) =>
             AssignBuiltinAsync(reference, RetainField(value, record.Span), scope,
-                bindings, BuiltinAssignmentKind.Read, command, expansionWriteTarget: null, pendingFields);
+                bindings, BuiltinAssignmentKind.Read, command, expansionWriteTarget: null, pendingFields, pendingValueOwner: null);
 
         ShellValue RetainField(ShellValue value, ReadOnlySpan<byte> record)
         {

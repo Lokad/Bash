@@ -588,13 +588,13 @@ public sealed partial class Evaluation
         VariableReference reference, ShellValue? value, ScopedEvaluation scope,
         Variables.CommandBindings? persistentOutputs, BuiltinAssignmentKind kind, ShellValue command,
         ScopedEvaluation.ExpansionBindings? expansionWriteTarget) =>
-        AssignBuiltinAsync(reference, value, scope, persistentOutputs, kind, command, expansionWriteTarget, default);
+        AssignBuiltinAsync(reference, value, scope, persistentOutputs, kind, command, expansionWriteTarget, pendingReadFields: null, pendingValueOwner: null);
 
     private async Task<BuiltinAssignmentResult> AssignBuiltinAsync(
         VariableReference reference, ShellValue? value, ScopedEvaluation scope,
         Variables.CommandBindings? persistentOutputs, BuiltinAssignmentKind kind, ShellValue command,
         ScopedEvaluation.ExpansionBindings? expansionWriteTarget,
-        (List<ShellValue> Fields, MemoryCapacity Allowance)? pendingReadFields)
+        (List<ShellValue> Fields, MemoryCapacity Allowance)? pendingReadFields, IDisposable? pendingValueOwner)
     {
         var sourceName = reference.Name;
         var sourceKind = reference.Kind;
@@ -745,6 +745,9 @@ public sealed partial class Evaluation
         if (recreatesBinding ? destination.IsReadonlyBinding(target.Name) : destination.IsReadonly(target.Name))
         {
             RetirePendingReadFields(pendingReadFields);
+            // No assignment or diagnostic consumes the formatted value after readonly selection.
+            value = null;
+            pendingValueOwner?.Dispose();
             var readonlyName = projected && (sourceKind != VariableReferenceKind.Name
                 || kind == BuiltinAssignmentKind.PrintfCount && target is WordExpansion.ResolvedVariableReference.Indexed { IsWholeBindingRead: true })
                 ? sourceName : target.Name;
