@@ -27,11 +27,22 @@ are medians of three launch medians. Startup, source preparation and warmup
 are outside the ratio. The Unicode launch ratios ranged from 0.980× to
 1.029×.
 
+## Linux output checkpoint
+
+On the same VM, `09e12bf` gives the .NET 11 probe ownership of its
+redirected stdout pipe. Both builds used the interpreter source from
+`c1ebeef`, identical drivers and the same parent byte collector.
+
+| Workload | Console stream ratio | Lokad.Bash ms | bash ms | Owned pipe ratio |
+| --- | ---: | ---: | ---: | ---: |
+| Raw byte output | 4.690× | 312 | 159 | 1.962× |
+| Formatted output | 4.714× | 390 | 185 | 2.108× |
+
 ## Setup overhead
 
 The separate fresh-process `:` control includes launching the engine,
-preparing the empty command, and exiting. On this run its pooled median
-was **169.71 ms** for Lokad.Bash and **1.31 ms** for GNU Bash.
+preparing the empty command, and exiting. The initial baseline's pooled
+median was **169.71 ms** for Lokad.Bash and **1.31 ms** for GNU Bash.
 
 ## Refresh the comparison
 
