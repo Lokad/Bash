@@ -61,14 +61,7 @@ public sealed partial class Evaluation
             _state.SelectBashCommand(forCommand, scope.Context.SourceMemory);
             var item = items[index];
             if (index + 1 == items.Count)
-            {
-                // The selected value survives independently of the list's backing.
-                var backingBytes = MemoryCapacity.ArrayBackingBytes<ShellValue>(items.Capacity);
-                items = null;
-                var workspace = Memory.Workspace;
-                workspace.Resize(workspace.Bytes - backingBytes);
-                workspace.TrimExcess();
-            }
+                RetireItems(ref items, Memory.Workspace);
             _state.PreparationDiagnosticName = default;
             var assignment = scope.Variables.AssignForIteration(name, item, Memory, integerEvaluated: false);
             if (assignment == ForAssignmentResult.NeedsIntegerEvaluation)
@@ -81,11 +74,15 @@ public sealed partial class Evaluation
                 assignment = scope.Variables.AssignForIteration(name, integer.Value, Memory, integerEvaluated: true);
             }
             if (assignment == ForAssignmentResult.InvalidTarget)
+            {
+                RetireItems(ref items, Memory.Workspace);
                 return await RejectIdentifierAsync(ReportInvalidAssignmentIdentifierAsync(ShellValue.Empty, item, scope)).ConfigureAwait(false);
+            }
             if (assignment is ForAssignmentResult.EmptyTarget or ForAssignmentResult.IncompatibleAttributes)
                 return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
             if (assignment == ForAssignmentResult.Readonly)
             {
+                RetireItems(ref items, Memory.Workspace);
                 await ReportCommandDiagnosticAsync([GetDiagnosticName(name)], [ShellValue.FromText("readonly variable")], scope)
                     .ConfigureAwait(false);
                 // A readonly loop assignment exits with errexit enabled, even in a tested position.
@@ -105,6 +102,18 @@ public sealed partial class Evaluation
         }
 
         return await FinalizeResultAsync(lastBodyResult, negated);
+
+        static void RetireItems(ref List<ShellValue>? items, MemoryCapacity workspace)
+        {
+            if (items == null)
+                return;
+
+            // The selected value survives independently of the list's backing.
+            var backingBytes = MemoryCapacity.ArrayBackingBytes<ShellValue>(items.Capacity);
+            items = null;
+            workspace.Resize(workspace.Bytes - backingBytes);
+            workspace.TrimExcess();
+        }
 
         async Task<EvaluationResult> RejectIdentifierAsync(Task diagnostic)
         {

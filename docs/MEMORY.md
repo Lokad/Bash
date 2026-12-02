@@ -240,6 +240,10 @@ step lists and file operands in the command workspace before growing their
 backing. They admit reduction scratch before running any predicates that
 require it. Ordered host request and response storage uses
 the file lookup's own allowance through completion.
+For-in item storage stays admitted while iterations can still select values.
+The list backing retires after selecting the final item or before reporting
+a rejected readonly or nameref loop assignment. The selected value keeps
+its own backing through any diagnostic that uses it.
 Case selection holds its expanded subject across reached alternatives and any
 body chain that resumes matching. Each alternative keeps its expanded words and
 quote metadata through comparison, then reuses the same command workspace for

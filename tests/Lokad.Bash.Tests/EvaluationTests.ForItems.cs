@@ -1,3 +1,4 @@
+using Lokad.Bash.Evaluation;
 using Lokad.Bash.Files;
 using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
@@ -141,6 +142,45 @@ public partial class EvaluationTests
             owner.Dispose();
             Assert.Equal(0, budget.ReservedBytes);
             return (firstUsage, finalUsage);
+        }
+    }
+
+    [Theory]
+    [InlineData("readonly item=before", "'value'", "line 1: item: readonly variable\n")]
+    [InlineData("before=kept; declare -n item=before", "'bad-name'", "line 1: `bad-name': not a valid identifier\n")]
+    public async Task ForItems_ReleaseTheVectorBeforeAnAssignmentDiagnostic(
+        string setup, string firstItem, string expectedDiagnostic)
+    {
+        const int Narrow = 8;
+        const int Wide = 8192;
+        var narrow = await ObserveAsync(Narrow);
+        var wide = await ObserveAsync(Wide);
+        var extraBacking = MemoryCapacity.ArrayBackingBytes<ShellValue>(Wide)
+            - MemoryCapacity.ArrayBackingBytes<ShellValue>(Narrow);
+        Assert.True(narrow.Live == wide.Live && wide.Reserved - narrow.Reserved < extraBacking,
+            $"Narrow: {narrow}. Wide: {wide}. Extra list backing: {extraBacking}.");
+
+        async Task<(long Live, long Reserved)> ObserveAsync(int count)
+        {
+            var remainingItems = string.Join(' ', Enumerable.Repeat("'value'", count - 1));
+            var state = new Eval(Parser.Parse(
+                $"{setup}; for item in {firstItem} {remainingItems}; do reached=yes; done"));
+            var budget = new MemoryGovernor(512 * 1024);
+            using var owner = budget.CreateScope();
+            state.Memory.Budget = owner;
+
+            var diagnostic = Assert.IsType<WriteOperation>(await NextStepAsync(state));
+            Assert.Equal(FileDescriptor.StdErr, diagnostic.FileDescriptor);
+            Assert.Equal(expectedDiagnostic, Text(diagnostic.Content));
+            var usage = (state.Memory.Workspace.Bytes, budget.ReservedBytes);
+            diagnostic.SetResult(DescriptorWriteResult.Open);
+
+            Assert.Null(await NextStepAsync(state));
+            Assert.Equal(1, state.LastExitCode);
+            Assert.False(state.Variables.ContainsKey("reached"));
+            owner.Dispose();
+            Assert.Equal(0, budget.ReservedBytes);
+            return usage;
         }
     }
 
