@@ -1039,6 +1039,10 @@ internal static partial class WordExpansion
                     return new ParameterValue(reference.Kind, [], false, reference, null);
                 }
 
+                if (modifier == ParameterModifier.Length && reference.Kind == VariableReferenceKind.Name
+                    && scope.Variables.TryReadPlainScalar(reference.Name, out var scalarValue))
+                    return ReadCharacterLength(scalarValue, isSet: true, scope);
+
                 if (reference.IsAggregate)
                 {
                     var selected = await ResolveReadBindingAsync(reference,
@@ -1132,8 +1136,10 @@ internal static partial class WordExpansion
 
                 if (!isSet && scope.Effects.NounsetEnabled && reference.Kind == VariableReferenceKind.Element && target != null)
                     isSet = HasAssignedBase(target, scope.Variables);
-                return new ParameterValue(VariableReferenceKind.Name,
-                    [ShellValue.FromInteger(CountParameterCharacters(value, scope))], isSet, null, null);
+                return ReadCharacterLength(value, isSet, scope);
+
+                static ParameterValue ReadCharacterLength(ShellValue value, bool isSet, ScopedEvaluation scope) =>
+                    new(VariableReferenceKind.Name, [ShellValue.FromInteger(CountParameterCharacters(value, scope))], isSet, null, null);
 
                 // Special parameters are values, not assignable variable locations.
                 static ParameterValue ReadSpecialParameter(ReadOnlySpan<byte> name, SpecialParameterKind kind, ScopedEvaluation scope)

@@ -17,6 +17,13 @@ public sealed class ByteParameterReaderTests
     [InlineData("p=(target other); IFS=$'\\377'; printf '%s' \"${!p[@]:-fallback}\"; printf after\n", "", "6C696E6520313A20746172676574FF6F746865723A20696E76616C6964207661726961626C65206E616D650A", 1)]
     [InlineData("set -- $'\\360\\237\\377'; printf '%s|%s' \"${1}\" \"${#1}\"\n", "F09FFF7C33", "", 0)]
     [InlineData("value=$'\\377\\u03bb\\U0001f642'; printf '%s' \"${#value}\"\n", "33", "", 0)]
+    [InlineData("""
+        read_length() { printf '<%s>' "${#v}"; }
+        v=$'\377\u03bb\U0001f642'; read_length
+        unset v; declare -a v=([0]=word [2]=other); read_length
+        unset v; target=abcde; declare -n v=target; read_length
+        unset -n v; v=; set -u; read_length
+        """, "3C333E3C343E3C353E3C303E", "", 0)]
     [InlineData("p=(target); target=$'x\\377z'; printf '%s' \"${!p[@]:1:1}\"", "FF", "", 0)]
     [InlineData("set -- target; target=$'x\\377z'; printf '%s' \"${!@:1:1}\"", "FF", "", 0)]
     [InlineData("p=absent; printf '%s' \"${!p:?$'\\377'}\"; printf after", "", "6C696E6520313A2021703A20FF0A", 1)]
