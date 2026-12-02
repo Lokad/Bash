@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Lokad.Bash.Tree;
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Memory;
@@ -255,6 +256,150 @@ public sealed class ByteDeclarationInspectionTests
         Assert.Empty(host.ClosedDescriptors);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData("delivered")]
+    [InlineData("reported")]
+    [InlineData("refused")]
+    [InlineData("cancelled")]
+    public async Task FunctionListingRetiresTheRowAndNameSnapshotBeforeItsWriteError(string settlement)
+    {
+        var narrow = await ObserveAsync(16, 67);
+        var wide = await ObserveAsync(8192, 67);
+        var moreNames = await ObserveAsync(16, 131);
+
+        Assert.True(wide.OutputBytes > narrow.OutputBytes);
+        Assert.Equal(narrow.OutputSnapshotBytes, wide.OutputSnapshotBytes);
+        Assert.True(moreNames.OutputSnapshotBytes > narrow.OutputSnapshotBytes);
+        Assert.True(narrow.ReportBytes == wide.ReportBytes
+            && narrow.ReportSnapshotBytes == 0 && wide.ReportSnapshotBytes == 0 && moreNames.ReportSnapshotBytes == 0,
+            $"The report retained {narrow.ReportBytes} and {wide.ReportBytes} bytes for the two row widths. "
+            + $"The smaller and larger name snapshots retained {narrow.ReportSnapshotBytes} and {moreNames.ReportSnapshotBytes} bytes.");
+
+        async Task<(long OutputBytes, long OutputSnapshotBytes, long? ReportBytes, long ReportSnapshotBytes)>
+            ObserveAsync(int width, int functionCount)
+        {
+            var body = new string('x', width);
+            var declarations = string.Concat(Enumerable.Range(0, functionCount - 1).Select(index => $"g{index:D2}(){{ :; }}; "));
+            var state = new Eval(Parser.Parse($"a(){{ printf '%s' '{body}'; }}; {declarations}declare -f; status=$?"));
+            var governor = new MemoryGovernor(512 * 1024);
+            using var owner = governor.CreateScope();
+            using var cancellation = new CancellationTokenSource();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var budget = new FunctionSnapshotBudget(owner, MemoryCapacity.ArrayBackingBytes<ShellValue>(functionCount));
+            state.Memory.Budget = budget;
+            var completion = state.EnsureRunning(cancellation.Token);
+
+            var first = await NextWriteAsync(FileDescriptor.StdOut, $"a () \n{{ \n    printf '%s' '{body}'\n}}\n");
+            var snapshot = Assert.IsAssignableFrom<IMemoryReservation>(budget.Snapshot);
+            var outputSnapshotBytes = snapshot.Bytes;
+            Assert.True(outputSnapshotBytes > 0);
+            var outputBytes = governor.ReservedBytes;
+            var delivered = settlement == "delivered";
+            first.SetResult(delivered ? DescriptorWriteResult.Open : DescriptorWriteResult.WriteFailure);
+            long? reportBytes = null;
+            var snapshotBytes = 0L;
+            if (delivered)
+            {
+                var second = await NextWriteAsync(FileDescriptor.StdOut, "g00 () \n{ \n    :\n}\n");
+                Assert.True(snapshot.Bytes > 0);
+                second.SetResult(DescriptorWriteResult.Closed);
+            }
+            else
+            {
+                var report = await NextWriteAsync(FileDescriptor.StdErr, "line 1: declare: write error: Bad file descriptor\n");
+                reportBytes = governor.ReservedBytes;
+                snapshotBytes = snapshot.Bytes;
+                if (settlement == "cancelled")
+                {
+                    cancellation.Cancel();
+                    var endedEarly = await Task.WhenAny(completion, Task.Delay(50)) == completion;
+                    var pending = governor.ReservedBytes;
+                    report.SetResult(DescriptorWriteResult.Open);
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion);
+                    Assert.False(endedEarly);
+                    Assert.Equal(reportBytes.Value, pending);
+                    Assert.False(state.Variables.ContainsKey("status"));
+                }
+                else
+                    report.SetResult(settlement == "refused" ? DescriptorWriteResult.WriteFailure : DescriptorWriteResult.Open);
+            }
+            if (settlement != "cancelled")
+            {
+                Assert.Null(await state.GetNextStep(deadline.Token));
+                await completion;
+                Assert.Equal(ShellValue.FromInteger(delivered ? 0 : 1), state.Variables["status"]);
+            }
+            Assert.Equal(0, snapshot.Bytes);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return (outputBytes, outputSnapshotBytes, reportBytes, snapshotBytes);
+
+            async Task<WriteOperation> NextWriteAsync(FileDescriptor descriptor, string expected)
+            {
+                var write = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
+                Assert.Equal(descriptor, write.FileDescriptor);
+                Assert.Equal(expected, System.Text.Encoding.UTF8.GetString(write.Content.Span));
+                return write;
+            }
+        }
+    }
+
+    [Fact]
+    public async Task VariableListingRetiresTheRowAndNameSnapshotBeforeItsWriteError()
+    {
+        var shortRow = await ReleasedBytesAsync(16, 67);
+        var longRow = await ReleasedBytesAsync(8192, 67);
+        var moreNames = await ReleasedBytesAsync(16, 131);
+        Assert.True(longRow - shortRow >= 8192,
+            $"The short row returned {shortRow} bytes and the long row returned {longRow} bytes.");
+        Assert.True(moreNames - shortRow >= 8192,
+            $"The smaller name snapshot returned {shortRow} bytes and the larger one returned {moreNames} bytes.");
+
+        static async Task<long> ReleasedBytesAsync(int width, int variableCount)
+        {
+            var value = new string('x', width);
+            var declarations = string.Join(' ', Enumerable.Range(0, variableCount - 1).Select(index => $"n{index:D3}=item"));
+            var state = new Eval(Parser.Parse($"f() {{ local a='{value}' {declarations}; local; status=$?; }}; f"));
+            var governor = new MemoryGovernor(512 * 1024);
+            using var owner = governor.CreateScope();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            state.Memory.Budget = owner;
+
+            var row = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
+            Assert.Equal(FileDescriptor.StdOut, row.FileDescriptor);
+            Assert.Equal($"declare -- a=\"{value}\"\n", System.Text.Encoding.UTF8.GetString(row.Content.Span));
+            var whileWriting = governor.ReservedBytes;
+            row.SetResult(DescriptorWriteResult.WriteFailure);
+
+            var report = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
+            Assert.Equal(FileDescriptor.StdErr, report.FileDescriptor);
+            Assert.Equal("line 1: local: write error: Bad file descriptor\n", System.Text.Encoding.UTF8.GetString(report.Content.Span));
+            var whileReporting = governor.ReservedBytes;
+            report.SetResult(DescriptorWriteResult.Open);
+            Assert.Null(await state.GetNextStep(deadline.Token));
+            Assert.Equal(ShellValue.FromInteger(1), state.Variables["status"]);
+            owner.Dispose();
+            Assert.Equal(0, governor.ReservedBytes);
+            return whileWriting - whileReporting;
+        }
+    }
+
+    private sealed class FunctionSnapshotBudget(IMemoryBudget inner, long snapshotBytes) : IMemoryBudget
+    {
+        public IMemoryReservation? Snapshot { get; private set; }
+
+        public IMemoryScope CreateScope() => inner.CreateScope();
+
+        public bool TryReserve(long bytes, [NotNullWhen(true)] out IMemoryReservation? reservation)
+        {
+            if (!inner.TryReserve(bytes, out reservation))
+                return false;
+            if (bytes == snapshotBytes)
+                Snapshot ??= reservation;
+            return true;
+        }
     }
 
     [Theory]

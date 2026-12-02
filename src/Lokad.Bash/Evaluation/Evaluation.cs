@@ -2718,12 +2718,14 @@ public sealed partial class Evaluation : IFileTester
                     }
                     if (output.Length == 0)
                         continue;
-                    var result = await WriteListingRowAsync(output.ToMemory(), deferClosedOutput).ConfigureAwait(false);
+                    var result = await WriteListingRowAsync(output.ToMemory(), listing || deferClosedOutput).ConfigureAwait(false);
                     if (!result.CanAcceptMore)
                     {
                         printStatus = GetListingWriteStatus(result, printStatus, preserveStatusOnClosedOutput);
                         outputClosed = true;
-                        if (deferClosedOutput && result.IsError)
+                        if (listing)
+                            deferredFailure = result;
+                        else if (deferClosedOutput && result.IsError)
                         {
                             // Named -p reports the buffered output failure after visiting the operands.
                             deferredFailure = result;
@@ -2733,7 +2735,7 @@ public sealed partial class Evaluation : IFileTester
                     }
                 }
                 if (deferredFailure.IsError)
-                    await ReportNamedListingOutputFailureAsync(deferredFailure).ConfigureAwait(false);
+                    await ReportListingOutputFailureAsync(deferredFailure).ConfigureAwait(false);
                 if (printStatus == 0 && !outputClosed && style == VariableDisplayStyle.Assignment && !HasPendingExpansionError)
                     printStatus = await EvaluateFunctionsAsync().ConfigureAwait(false);
                 return await FinalizeResultAsync(EvaluationResult.FromExitCode(printStatus), declarationNegated).ConfigureAwait(false);
@@ -2783,12 +2785,12 @@ public sealed partial class Evaluation : IFileTester
             int GetListingWriteStatus(DescriptorWriteResult result, int status, bool preserveStatusOnClosedOutput) =>
                 result.IsError && (!preserveStatusOnClosedOutput || !GetStdOutDescriptor().IsClosed) ? 1 : status;
 
-            Task<DescriptorWriteResult> WriteListingRowAsync(ReadOnlyMemory<byte> output, bool shellClosed) => shellClosed
+            Task<DescriptorWriteResult> WriteListingRowAsync(ReadOnlyMemory<byte> output, bool deferErrorReport) => deferErrorReport
                 ? ExecuteWriteAsync(GetStdOutDescriptor(), output)
                 : WriteBuiltinOutputAsync(ShellValue.FromText(commandName), output,
                     GetBuiltinDiagnosticPrefix(declarationScope.Context));
 
-            Task ReportNamedListingOutputFailureAsync(DescriptorWriteResult result) => ReportBuiltinWriteFailureAsync(
+            Task ReportListingOutputFailureAsync(DescriptorWriteResult result) => ReportBuiltinWriteFailureAsync(
                 ShellValue.FromText(commandName), result, GetBuiltinDiagnosticPrefix(declarationScope.Context));
 
             async Task<int> EvaluateFunctionsAsync()
@@ -2886,21 +2888,28 @@ public sealed partial class Evaluation : IFileTester
                         await ReportExpansionDiagnosticAsync(ShellValue.FromText(commandName), ShellValue.FromText("output limit exceeded")).ConfigureAwait(false);
                         return 1;
                     }
-                    var result = await WriteListingRowAsync(output.ToMemory(), namedClosedOutput).ConfigureAwait(false);
+                    // An operand-free failure ends enumeration before the error report is written.
+                    var result = await WriteListingRowAsync(output.ToMemory(), noOperands || namedClosedOutput).ConfigureAwait(false);
                     if (namedClosedOutput && result.IsError)
                     {
                         functionStatus = 1;
                         if (options.Print)
                             deferredFailure = result;
                         else
-                            await ReportNamedListingOutputFailureAsync(result).ConfigureAwait(false);
+                            await ReportListingOutputFailureAsync(result).ConfigureAwait(false);
                         continue;
                     }
                     if (!result.CanAcceptMore)
-                        return GetListingWriteStatus(result, functionStatus, preserveStatusOnClosedOutput);
+                    {
+                        functionStatus = GetListingWriteStatus(result, functionStatus, preserveStatusOnClosedOutput);
+                        if (!noOperands)
+                            return functionStatus;
+                        deferredFailure = result;
+                        break;
+                    }
                 }
                 if (deferredFailure.IsError)
-                    await ReportNamedListingOutputFailureAsync(deferredFailure).ConfigureAwait(false);
+                    await ReportListingOutputFailureAsync(deferredFailure).ConfigureAwait(false);
                 return functionStatus;
 
                 IEnumerable<ShellValue> GetListedFunctionNames(MemoryCapacity listingMemory)
