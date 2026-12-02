@@ -1952,10 +1952,10 @@ internal static partial class WordExpansion
                         if (!FunctionDefinitionFormatter.TryAppendSourceWithCaptures(expression, boundsScan, spelling,
                                 scope.Effects.Memory.Budget, scope.Effects.CancellationToken))
                             throw new ByteMemoryBuilder.LimitExceededException();
-                        await ReportUnclosedOffsetAsync(ShellValue.FromBytes(spelling.ToMemory())).ConfigureAwait(false);
+                        await ReportUnclosedOffsetAsync(ShellValue.FromBytes(spelling.ToMemory()), scope).ConfigureAwait(false);
                     }
                     else
-                        await ReportUnclosedOffsetAsync(expression.ToValue()).ConfigureAwait(false);
+                        await ReportUnclosedOffsetAsync(expression.ToValue(), scope).ConfigureAwait(false);
                     return;
                 }
 
@@ -2026,7 +2026,7 @@ internal static partial class WordExpansion
             {
                 if (length < 0)
                 {
-                    await ReportInvalidLengthAsync().ConfigureAwait(false);
+                    await ReportInvalidLengthAsync(expression, separator, lengthScan, scope).ConfigureAwait(false);
                     return;
                 }
                 var count = (int)Math.Min(length ?? int.MaxValue, int.MaxValue);
@@ -2058,7 +2058,7 @@ internal static partial class WordExpansion
                 {
                     if (FindScalarBoundary(value.Span, amount) is not { } end || end < scalarStart)
                     {
-                        await ReportInvalidLengthAsync().ConfigureAwait(false);
+                        await ReportInvalidLengthAsync(expression, separator, lengthScan, scope).ConfigureAwait(false);
                         return;
                     }
                     selectedBytes = end - scalarStart;
@@ -2321,7 +2321,7 @@ internal static partial class WordExpansion
                         {
                             join = ParameterFieldJoin.Space;
                             if (indexedCompound && output.IsParameterOperand && !indirect && source is ParameterSource.Positional)
-                                fields = OmitUnquotedEmptyFields(fields);
+                                fields = OmitUnquotedEmptyFields(fields, cancellationToken);
                         }
                     }
                 }
@@ -2379,7 +2379,7 @@ internal static partial class WordExpansion
                 _ => null,
             };
 
-            IEnumerable<ShellValue> OmitUnquotedEmptyFields(IEnumerable<ShellValue> fields)
+            static IEnumerable<ShellValue> OmitUnquotedEmptyFields(IEnumerable<ShellValue> fields, CancellationToken cancellationToken)
             {
                 foreach (var field in fields)
                 {
@@ -2406,7 +2406,8 @@ internal static partial class WordExpansion
                 while (iterator.MoveNext());
             }
 
-            async Task ReportInvalidLengthAsync()
+            static async Task ReportInvalidLengthAsync(ShellSource expression, int separator, ShellScanContext? lengthScan,
+                ScopedEvaluation scope)
             {
                 var detail = ShellValue.FromText("substring expression < 0");
                 if (scope.Effects.GetStdErrDescriptor().IsClosed)
@@ -2422,7 +2423,7 @@ internal static partial class WordExpansion
                 {
                     using var rendered = new ByteMemoryBuilder(0, scope.Effects.Memory.Budget);
                     if (!FunctionDefinitionFormatter.TryAppendSourceWithCaptures(spelling, lengthScan, rendered,
-                            scope.Effects.Memory.Budget, cancellationToken))
+                            scope.Effects.Memory.Budget, scope.Effects.CancellationToken))
                         throw new ByteMemoryBuilder.LimitExceededException();
                     await scope.Effects.ReportParameterFatalExpansionAsync(ShellValue.FromBytes(rendered.ToMemory()), detail, scope,
                             ExpansionFailureKind.Arithmetic).ConfigureAwait(false);
@@ -2432,7 +2433,7 @@ internal static partial class WordExpansion
                     .ConfigureAwait(false);
             }
 
-            Task ReportUnclosedOffsetAsync(ShellValue spelling) => scope.Effects.ReportParameterExpansionFailureAsync(
+            static Task ReportUnclosedOffsetAsync(ShellValue spelling, ScopedEvaluation scope) => scope.Effects.ReportParameterExpansionFailureAsync(
                 [ShellValue.FromText("bad substitution")], [ShellValue.FromText("no closing `)' in "), spelling],
                 scope, ExpansionFailureKind.WordSyntax);
 
