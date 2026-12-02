@@ -1575,6 +1575,7 @@ public sealed partial class Evaluation : IFileTester
                 AppendTraceWord(trace, commandValue);
             var preparation = await AwaitWordExpansionAsync(PrepareCommandAsync(
                 commandWords, commandValue, scope, declaration == null ? trace : null)).ConfigureAwait(false);
+            using var executableLease = new PreparedExecutableLease(this, preparation);
             using var functionBorrow = new FunctionBinding.Borrow(preparation is PreparedCommand.Executable
                 { Resolution: CommandResolution.Function selectedFunction } ? selectedFunction.Binding : null);
             if (_state.TryConsumeExpansionError(out var preparationError))
@@ -8390,17 +8391,42 @@ public sealed partial class Evaluation : IFileTester
             RedirectionLifetime RedirectionLifetime)
             : PreparedCommand(Completion, RedirectionLifetime);
 
-        public sealed record Executable(
-            CommandWords Words,
-            ShellValue CommandValue,
-            string CommandName,
-            CommandResolution Resolution,
-            ExecOptions? ExecutionOptions,
-            CommandCompletion Completion,
-            RedirectionLifetime RedirectionLifetime)
-            : PreparedCommand(Completion, RedirectionLifetime)
+        public sealed record Executable : PreparedCommand
         {
+            private (CommandWords Words, ShellValue Value, string Name, CommandResolution Resolution) _target;
+            internal CommandWords Words => _target.Words;
+            internal ShellValue CommandValue => _target.Value;
+            internal string CommandName => _target.Name;
+            internal CommandResolution Resolution => _target.Resolution;
+            internal ExecOptions? ExecutionOptions { get; }
+            internal bool IsReusable { get; init; }
             internal bool InvokedByBuiltinWrapper { get; init; }
+
+            internal Executable(CommandWords words, ShellValue value, string name, CommandResolution resolution,
+                ExecOptions? executionOptions, CommandCompletion completion, RedirectionLifetime redirectionLifetime)
+                : base(completion, redirectionLifetime)
+            {
+                ExecutionOptions = executionOptions;
+                SelectTarget(words, value, name, resolution);
+            }
+
+            internal void SelectTarget(CommandWords words, ShellValue value, string name, CommandResolution resolution) =>
+                _target = (words, value, name, resolution);
+
+            internal void ClearTarget() => _target = default;
+        }
+    }
+
+    /// <summary>Keeps the selected command alive through invocation and descriptor cleanup.</summary>
+    private readonly struct PreparedExecutableLease(Evaluation evaluation, PreparedCommand preparation) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (preparation is not PreparedCommand.Executable { IsReusable: true } executable)
+                return;
+
+            executable.ClearTarget();
+            Interlocked.CompareExchange(ref evaluation._settledExecutableCommand, executable, null);
         }
     }
 

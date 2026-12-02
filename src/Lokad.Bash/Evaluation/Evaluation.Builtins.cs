@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
@@ -10,6 +11,8 @@ namespace Lokad.Bash.Evaluation;
 
 public sealed partial class Evaluation
 {
+    private PreparedCommand.Executable? _settledExecutableCommand;
+
     private enum ShortOptionField { Operand, Terminator, Help, Flags }
 
     private static ShortOptionField ClassifyShortOptionField(ReadOnlySpan<byte> bytes)
@@ -99,8 +102,13 @@ public sealed partial class Evaluation
             return await PrepareCommandWrapperAsync(sourceWords, commandValue, scope, trace, resolution, commandName)
                 .ConfigureAwait(false);
 
-        return new PreparedCommand.Executable(sourceWords, commandValue, commandName, resolution,
-            ExecutionOptions: null, CommandCompletion.Continue, RedirectionLifetime.Command);
+        var executable = Interlocked.Exchange(ref _settledExecutableCommand, null);
+        if (executable == null)
+            return new PreparedCommand.Executable(sourceWords, commandValue, commandName, resolution,
+                executionOptions: null, CommandCompletion.Continue, RedirectionLifetime.Command) { IsReusable = true };
+
+        executable.SelectTarget(sourceWords, commandValue, commandName, resolution);
+        return executable;
     }
 
     private async ValueTask<PreparedCommand> PrepareCommandWrapperAsync(
