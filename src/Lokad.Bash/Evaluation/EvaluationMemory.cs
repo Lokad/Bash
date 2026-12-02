@@ -19,6 +19,7 @@ internal sealed class EvaluationMemory
     private MemoryCapacity _memory;
     private IMemoryBudget _budget;
     private Command? _command;
+    private Command? _settledCommand;
     private long _retainedBytes;
     private long? _initialRetainedBytes;
     private bool _refused;
@@ -58,8 +59,9 @@ internal sealed class EvaluationMemory
             _initialRetainedBytes ??= retained;
             _retainedBytes = retained;
         }
-        var command = new Command(this, scope, _command,
-            _memory.Bytes - _retainedBytes);
+        var command = _settledCommand ?? new Command(this);
+        _settledCommand = null;
+        command.Begin(scope, _command, _memory.Bytes - _retainedBytes);
         _command = command;
         return command;
     }
@@ -113,6 +115,7 @@ internal sealed class EvaluationMemory
 
     public void Finish(bool retainVariables)
     {
+        _settledCommand = null;
         if (retainVariables)
             _memory.DetachReservation();
         else
@@ -150,22 +153,32 @@ internal sealed class EvaluationMemory
         public long Bytes { get; set; }
     }
 
-    internal sealed class Command(EvaluationMemory owner, ScopedEvaluation scope, Command? parent, long baseline) : IDisposable
+    internal sealed class Command(EvaluationMemory owner) : IDisposable
     {
+        private ScopedEvaluation _scope;
+        private Command? _parent;
+        private long _baseline;
         private CaptureDocumentReads? _documentReads;
-        internal CancellationToken CancellationToken => scope.Effects.CancellationToken;
-        internal ScopedEvaluation Scope => scope;
+        internal CancellationToken CancellationToken => _scope.Effects.CancellationToken;
+        internal ScopedEvaluation Scope => _scope;
         internal EvaluationState.GlobIgnorePrefix? PreparedGlobIgnorePrefix { get; set; }
         internal bool ExpandingGlobIgnorePrefix { get; set; }
         internal List<ShellValue>? ExpandingForItemList { get; set; }
         internal long ExpandingForItemValueBytes { get; set; }
         internal CaptureDocumentReads DocumentReads => _documentReads ??= new CaptureDocumentReads(owner.Budget);
 
+        internal void Begin(ScopedEvaluation scope, Command? parent, long baseline)
+        {
+            _scope = scope;
+            _parent = parent;
+            _baseline = baseline;
+        }
+
         internal void PrepareRetainedStorage(long bytes)
         {
             var staged = ExpandingForItemList is { } items
                 ? MemoryCapacity.ArrayBackingBytes<ShellValue>(items.Capacity) + ExpandingForItemValueBytes : 0;
-            var required = checked(baseline + RetainedBytes(scope) + staged + bytes);
+            var required = checked(_baseline + RetainedBytes(_scope) + staged + bytes);
             if (required > owner._memory.Bytes)
                 owner.Charge(required - owner._memory.Bytes);
         }
@@ -175,7 +188,7 @@ internal sealed class EvaluationMemory
         {
             if (!ReferenceEquals(owner._command, this))
                 return false;
-            var required = checked(RetainedBytes(scope) + Math.Max(baseline, scratchBytes));
+            var required = checked(RetainedBytes(_scope) + Math.Max(_baseline, scratchBytes));
             var knownRetirement = MemoryCapacity.ArrayBackingBytes<ShellValue>(items?.Capacity ?? 0) + stagedValueBytes;
             var priorUsage = owner._memory.Bytes - knownRetirement;
             if (required >= priorUsage)
@@ -196,8 +209,8 @@ internal sealed class EvaluationMemory
         internal void ResetWorkspace(long liveWorkspaceBytes)
         {
             RetireDocumentReads();
-            var retained = RetainedBytes(scope);
-            owner.ResizeWorkspace(retained, checked(baseline + retained + liveWorkspaceBytes));
+            var retained = RetainedBytes(_scope);
+            owner.ResizeWorkspace(retained, checked(_baseline + retained + liveWorkspaceBytes));
             if (owner._refused)
             {
                 owner._memory.ReleaseUnusedCapacity();
@@ -216,7 +229,19 @@ internal sealed class EvaluationMemory
         public void Dispose()
         {
             try { ResetWorkspace(); }
-            finally { owner._command = parent; }
+            finally { owner._command = _parent; }
+
+            if (owner._settledCommand != null)
+                return;
+
+            // A sibling can reuse the administrative record after its workspace has settled.
+            _scope = default;
+            _parent = null;
+            PreparedGlobIgnorePrefix = null;
+            ExpandingGlobIgnorePrefix = false;
+            ExpandingForItemList = null;
+            ExpandingForItemValueBytes = 0;
+            owner._settledCommand = this;
         }
     }
 }

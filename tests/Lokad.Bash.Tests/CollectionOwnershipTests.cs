@@ -10,6 +10,47 @@ namespace Lokad.Bash.Tests;
 public sealed class CollectionOwnershipTests
 {
     [Fact]
+    public void ReusedCommandStartsWithItsOwnScopeAndEmptyScratch()
+    {
+        var budget = new MemoryGovernor(128 * 1024);
+        var evaluation = new Eval(Parser.Parse(":"));
+        var memory = evaluation.Memory;
+        memory.Budget = budget;
+        var scope = new ScopedEvaluation(evaluation, Variables.CreateEmpty(), default);
+        var childScope = scope with { Variables = Variables.CreateEmpty() };
+        try
+        {
+            using var parent = memory.BeginCommand(scope);
+            memory.Charge(512);
+            var parentBytes = memory.Workspace.Bytes;
+            var child = memory.BeginCommand(childScope);
+            CaptureDocumentReads reads;
+            using (child)
+            {
+                reads = child.DocumentReads;
+                child.PreparedGlobIgnorePrefix = new(ShellValue.FromText("prefix"), [], Dotglob: true);
+                child.ExpandingGlobIgnorePrefix = true;
+                child.ExpandingForItemList = [ShellValue.FromText("field")];
+                child.ExpandingForItemValueBytes = 5;
+                memory.Charge(256);
+            }
+
+            Assert.Same(parent, memory.ActiveCommand);
+            Assert.Equal(parentBytes, memory.Workspace.Bytes);
+            using var sibling = memory.BeginCommand(scope);
+            Assert.Same(child, sibling);
+            Assert.Same(scope.Variables, sibling.Scope.Variables);
+            Assert.NotSame(reads, sibling.DocumentReads);
+            Assert.Null(sibling.PreparedGlobIgnorePrefix);
+            Assert.False(sibling.ExpandingGlobIgnorePrefix);
+            Assert.Null(sibling.ExpandingForItemList);
+            Assert.Equal(0, sibling.ExpandingForItemValueBytes);
+        }
+        finally { memory.Finish(retainVariables: false); }
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    [Fact]
     public void RefusedCaseConversionPreservesThePreviousScalar()
     {
         var variables = Variables.CreateEmpty();
