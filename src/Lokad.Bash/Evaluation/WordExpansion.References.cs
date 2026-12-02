@@ -551,7 +551,7 @@ internal static partial class WordExpansion
         return ShellValue.FromBytes(bytes);
     }
 
-    internal static Task<ResolvedVariableReference?> ResolveCompoundElementAsync(
+    internal static ValueTask<ResolvedVariableReference?> ResolveCompoundElementAsync(
         VariableReference reference, ShellValue expandedSubscript, ShellValue value, AssignmentOperator operation,
         ScopedEvaluation scope, Variables targetVariables, bool initializesArrayNameref) =>
         ResolveReferenceAsync(reference, ReferenceUse.CompoundAssign, scope, ExpansionPurpose.ArithmeticSource,
@@ -561,7 +561,7 @@ internal static partial class WordExpansion
         bool InitializesArrayNameref);
 
     /// <summary>Reads a selected binding through ordinary nameref/array expansion rules.</summary>
-    internal static Task<ResolvedVariableReference?> ResolveReadReferenceAsync(VariableReference reference, ScopedEvaluation scope) =>
+    internal static ValueTask<ResolvedVariableReference?> ResolveReadReferenceAsync(VariableReference reference, ScopedEvaluation scope) =>
         ResolveReferenceAsync(reference, ReferenceUse.BindingRead, scope, ExpansionPurpose.ArithmeticSource);
 
     /// <summary>Selects the binding before evaluating any selector on the reference it denotes.</summary>
@@ -634,12 +634,12 @@ internal static partial class WordExpansion
     }
 
     /// <summary>Selects a builtin destination once, while expanding its selector in the active command scope.</summary>
-    internal static Task<ResolvedVariableReference?> ResolveBuiltinReferenceAsync(
+    internal static ValueTask<ResolvedVariableReference?> ResolveBuiltinReferenceAsync(
         VariableReference reference, ScopedEvaluation scope, Variables destination, Variables indexVariables) =>
         ResolveBuiltinReferenceAsync(reference, scope, destination, indexVariables, ShellValue.Empty, authoredName: default,
             literalAssociativeSubscript: false);
 
-    internal static Task<ResolvedVariableReference?> ResolveBuiltinReferenceAsync(
+    internal static ValueTask<ResolvedVariableReference?> ResolveBuiltinReferenceAsync(
         VariableReference reference, ScopedEvaluation scope, Variables destination, Variables indexVariables, ShellValue command,
         BindingName authoredName, bool literalAssociativeSubscript) =>
         ResolveReferenceAsync(reference, ReferenceUse.BuiltinAssign, scope,
@@ -647,21 +647,21 @@ internal static partial class WordExpansion
             literalAssociativeSubscript);
 
     /// <summary>Separates array storage selection from the binding supplying negative-index bounds.</summary>
-    internal static Task<ResolvedVariableReference?> ResolveDeclarationReferenceAsync(
+    internal static ValueTask<ResolvedVariableReference?> ResolveDeclarationReferenceAsync(
         VariableReference reference, ScopedEvaluation scope, Variables targetVariables, Variables indexVariables) =>
         ResolveDeclarationReferenceAsync(reference, scope, targetVariables, indexVariables, diagnosticName: default);
 
-    internal static Task<ResolvedVariableReference?> ResolveDeclarationReferenceAsync(
+    internal static ValueTask<ResolvedVariableReference?> ResolveDeclarationReferenceAsync(
         VariableReference reference, ScopedEvaluation scope, Variables targetVariables, Variables indexVariables, BindingName diagnosticName) =>
         ResolveReferenceAsync(reference, ReferenceUse.DeclarationAssign, scope,
             ExpansionPurpose.ArithmeticSource, null, targetVariables, indexVariables, null, ShellValue.Empty, diagnosticName);
 
     /// <summary>Checks the arithmetic selector reached by a rejected local nameref declaration.</summary>
-    internal static Task<ResolvedVariableReference?> ResolveRejectedNamerefSelectorAsync(
+    internal static ValueTask<ResolvedVariableReference?> ResolveRejectedNamerefSelectorAsync(
         VariableReference reference, ScopedEvaluation scope) =>
         ResolveReferenceAsync(reference, ReferenceUse.RejectedNamerefDeclaration, scope, ExpansionPurpose.ArithmeticSource);
 
-    private static Task<ResolvedVariableReference?> ResolveReferenceAsync(
+    private static ValueTask<ResolvedVariableReference?> ResolveReferenceAsync(
         VariableReference reference,
         ReferenceUse use,
         ScopedEvaluation scope,
@@ -669,7 +669,7 @@ internal static partial class WordExpansion
         ResolveReferenceAsync(reference, use, scope, arithmeticPurpose, null, scope.Variables, scope.Variables);
 
     /// <summary>Resolves a typed location, retaining staged keys and applying the arithmetic selector pass.</summary>
-    private static Task<ResolvedVariableReference?> ResolveReferenceAsync(
+    private static ValueTask<ResolvedVariableReference?> ResolveReferenceAsync(
         VariableReference reference,
         ReferenceUse use,
         ScopedEvaluation scope,
@@ -680,7 +680,7 @@ internal static partial class WordExpansion
         ResolveReferenceAsync(reference, use, scope, arithmeticPurpose, compound, targetVariables, indexVariables,
             null, ShellValue.Empty);
 
-    private static Task<ResolvedVariableReference?> ResolveReferenceAsync(
+    private static ValueTask<ResolvedVariableReference?> ResolveReferenceAsync(
         VariableReference reference,
         ReferenceUse use,
         ScopedEvaluation scope,
@@ -693,7 +693,7 @@ internal static partial class WordExpansion
         ResolveReferenceAsync(reference, use, scope, arithmeticPurpose, compound, targetVariables, indexVariables,
             preparedSubscript, command, authoredName: default);
 
-    private static Task<ResolvedVariableReference?> ResolveReferenceAsync(
+    private static ValueTask<ResolvedVariableReference?> ResolveReferenceAsync(
         VariableReference reference,
         ReferenceUse use,
         ScopedEvaluation scope,
@@ -707,7 +707,7 @@ internal static partial class WordExpansion
         ResolveReferenceAsync(reference, use, scope, arithmeticPurpose, compound, targetVariables, indexVariables,
             preparedSubscript, command, authoredName, savedProjection: null, literalAssociativeSubscript: false);
 
-    private static async Task<ResolvedVariableReference?> ResolveReferenceAsync(
+    private static async ValueTask<ResolvedVariableReference?> ResolveReferenceAsync(
         VariableReference reference,
         ReferenceUse use,
         ScopedEvaluation scope,
