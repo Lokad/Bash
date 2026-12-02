@@ -95,8 +95,12 @@ public static partial class PrintfFormatting
                 {
                     if (timeClosers != null && index >= indexedTimeEnd)
                         ReleaseTimeIndex();
-                    await ApplySpecificationAsync(specification, index - 1).ConfigureAwait(false);
-                    await ReportPendingDiagnosticsAsync().ConfigureAwait(false);
+                    if (specification.Conversion == 'n' && allowAssignments)
+                        await PublishCountAsync().ConfigureAwait(false);
+                    else
+                        ApplySpecification(specification, index - 1);
+                    if (_pendingDiagnostics is { Count: > 0 })
+                        await ReportPendingDiagnosticsAsync().ConfigureAwait(false);
                 }
             }
 
@@ -405,7 +409,32 @@ public static partial class PrintfFormatting
                 timeIndexMemory = null;
             }
 
-            async ValueTask ApplySpecificationAsync(FormatSpecification specification, int conversionOffset)
+            ShellValue GetValueArgument() => TryGetArgument(out var argument) ? argument : ShellValue.Empty;
+
+            async ValueTask PublishCountAsync()
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var variable = GetValueArgument();
+                if (variable.IsEmpty)
+                    return;
+
+                if (!VariableNames.IsValidVariableName(variable.Bytes.Span))
+                {
+                    AddFatalDiagnostic(new Diagnostic("`", variable, "': not a valid identifier"));
+                    return;
+                }
+
+                await ReportPendingDiagnosticsAsync().ConfigureAwait(false);
+                if (_stop)
+                    return;
+
+                ReleaseTemporaryOutput();
+                if (!await assignCount(new PrintfVariableAssignment(
+                        variable.ToUtf8String(), _output.Length - _cycleOutputStart + _cycleCountAdjustment)).ConfigureAwait(false))
+                    _stop = true;
+            }
+
+            void ApplySpecification(FormatSpecification specification, int conversionOffset)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 switch (specification.Conversion)
@@ -429,28 +458,6 @@ public static partial class PrintfFormatting
                     case 'Q':
                         AppendQuotedString(specification);
                         return;
-                    case 'n' when allowAssignments:
-                        {
-                            var variable = GetValueArgument();
-                            if (variable.IsEmpty)
-                                return;
-
-                            if (!VariableNames.IsValidVariableName(variable.Bytes.Span))
-                            {
-                                AddFatalDiagnostic(new Diagnostic("`", variable, "': not a valid identifier"));
-                                return;
-                            }
-
-                            await ReportPendingDiagnosticsAsync().ConfigureAwait(false);
-                            if (_stop)
-                                return;
-
-                            ReleaseTemporaryOutput();
-                            if (!await assignCount(new PrintfVariableAssignment(
-                                    variable.ToUtf8String(), _output.Length - _cycleOutputStart + _cycleCountAdjustment)).ConfigureAwait(false))
-                                _stop = true;
-                            return;
-                        }
                     case 'T' when specification.TimeFormat is { } configuredFormat:
                         {
                             long seconds;
@@ -675,9 +682,6 @@ public static partial class PrintfFormatting
                         AppendPadding(padding, (byte)' ');
                 }
 
-                ShellValue GetValueArgument() =>
-                    TryGetArgument(out var argument) ? argument : ShellValue.Empty;
-
                 void ApplyInteger(FormatSpecification specification, ulong value, FormattedNumberSign sign)
                 {
                     // A 64-bit unsigned value needs at most 22 octal digits.
@@ -825,14 +829,14 @@ public static partial class PrintfFormatting
                     var flags = numberSpecification.Flags;
                     var sign = number.Sign switch
                     {
-                        FormattedNumberSign.Negative => "-",
+                        FormattedNumberSign.Negative => (byte)'-',
                         FormattedNumberSign.Positive
-                            when (flags & FormatFlags.PlusSign) != 0 => "+",
+                            when (flags & FormatFlags.PlusSign) != 0 => (byte)'+',
                         FormattedNumberSign.Positive
-                            when (flags & FormatFlags.SpaceSign) != 0 => " ",
-                        _ => string.Empty
+                            when (flags & FormatFlags.SpaceSign) != 0 => (byte)' ',
+                        _ => (byte)0
                     };
-                    var length = sign.Length + number.Prefix.Length + number.Text.Length + trailingBytes.Length;
+                    var length = (sign == 0 ? 0 : 1) + number.Prefix.Length + number.Text.Length + trailingBytes.Length;
                     var paddingLength = Math.Max(0L, GetFieldWidth(numberSpecification.Width, length) - length);
                     if (length + paddingLength > _output.RemainingLength)
                     {
@@ -848,16 +852,20 @@ public static partial class PrintfFormatting
                     if (!left && !zero)
                         AppendPadding(padding, (byte)' ');
 
-                    AppendText(sign);
-                    AppendText(number.Prefix);
+                    if (sign != 0)
+                        AppendByte(sign);
+                    if (number.Prefix.Length != 0)
+                        AppendText(number.Prefix);
                     if (zero)
                         AppendPadding(padding, (byte)'0');
-                    AppendText(number.Text.BeforeZeros);
-                    AppendPadding(number.Text.Zeros, (byte)'0');
-                    if (trailingBytes.IsEmpty)
-                        AppendText(number.Text.AfterZeros);
-                    else
+                    if (number.Text.BeforeZeros.Length != 0)
+                        AppendText(number.Text.BeforeZeros);
+                    if (number.Text.Zeros != 0)
+                        AppendPadding(number.Text.Zeros, (byte)'0');
+                    if (!trailingBytes.IsEmpty)
                         TryAppendBytes(_output, trailingBytes);
+                    else if (number.Text.AfterZeros.Length != 0)
+                        AppendText(number.Text.AfterZeros);
 
                     if (left)
                         AppendPadding(padding, (byte)' ');
