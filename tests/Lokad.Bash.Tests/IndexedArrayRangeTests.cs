@@ -341,6 +341,65 @@ public sealed class IndexedArrayRangeTests
         }
     }
 
+    [Theory]
+    [InlineData(2)]
+    [InlineData(int.MaxValue)]
+    public void ValuesFrom_WindowImmediatelyBeforeSparseMaximumChecksMutationAfterYield(int count)
+    {
+        var array = new IndexedArray(isInitialized: true);
+        var gap = IndexedArrayIndex.FromUnsigned(63);
+        var maximum = IndexedArrayIndex.FromUnsigned(64);
+        var malformed = ShellValue.FromByte(0xff);
+        array.Set(default, ShellValue.FromText("first"));
+        array.Set(maximum, null);
+        var selected = array.ValuesFrom(gap, count);
+        array.Set(maximum, malformed);
+
+        using (var unchangedPositions = selected.GetEnumerator())
+        {
+            Assert.True(unchangedPositions.MoveNext());
+            Assert.Equal(malformed, unchangedPositions.Current);
+            array.Set(maximum, null);
+            Assert.False(unchangedPositions.MoveNext());
+        }
+
+        using var changedPositions = selected.GetEnumerator();
+        Assert.True(changedPositions.MoveNext());
+        Assert.Equal(ShellValue.Empty, changedPositions.Current);
+        array.Set(gap, malformed);
+        Assert.Throws<InvalidOperationException>(() => changedPositions.MoveNext());
+        Assert.Equal(new[] { malformed, ShellValue.Empty }, selected);
+    }
+
+    [Fact]
+    public void ValuesFrom_WindowImmediatelyBeforeSparseMaximumAvoidsTheOrderedView()
+    {
+        var array = new IndexedArray(isInitialized: true);
+        Assert.True(IndexedArrayIndex.TryCreate(long.MaxValue - 1, out var gap));
+        Assert.True(IndexedArrayIndex.TryCreate(long.MaxValue, out var maximum));
+        var malformed = ShellValue.FromByte(0xff);
+        array.Set(default, ShellValue.FromText("first"));
+        array.Set(IndexedArrayIndex.FromUnsigned(4096), ShellValue.FromText("middle"));
+        array.Set(maximum, malformed);
+
+        var actual = ShellValue.Empty;
+        var hasValue = false;
+        var hasAnother = false;
+        const int iterations = 256;
+        AllocationAssert.SustainedReuse(ReadWindow, iterations, maximumBytes: 240L * iterations);
+        Assert.True(hasValue);
+        Assert.Equal(malformed, actual);
+        Assert.False(hasAnother);
+
+        void ReadWindow()
+        {
+            using var iterator = array.ValuesFrom(gap, int.MaxValue).GetEnumerator();
+            hasValue = iterator.MoveNext();
+            actual = hasValue ? iterator.Current : ShellValue.Empty;
+            hasAnother = iterator.MoveNext();
+        }
+    }
+
     [Fact]
     public void ValuesFrom_MultivalueWindowAtTheSparseMaximumUsesItsExistingEntry()
     {

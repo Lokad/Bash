@@ -300,9 +300,20 @@ internal sealed class IndexedArray
             yield break;
         }
 
-        foreach (var occupied in PositionsInRange(range))
+        var onlyMaximum = range.Start + 1 == range.End && range.Start != -_positionOffset
+            && !_elements.ContainsKey(range.Start);
+        using var positions = (onlyMaximum ? _positions : PositionsInRange(range)).GetEnumerator();
+        if (onlyMaximum)
         {
-            yield return _elements[occupied].GetValueOrDefault();
+            yield return _elements[range.End].GetValueOrDefault();
+            // Keep the ordered enumerator's mutation check on resumption.
+            _ = positions.MoveNext();
+            yield break;
+        }
+
+        while (positions.MoveNext())
+        {
+            yield return _elements[positions.Current].GetValueOrDefault();
             if (--count == 0)
                 yield break;
         }
