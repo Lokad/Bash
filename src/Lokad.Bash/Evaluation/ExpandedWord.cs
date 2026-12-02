@@ -154,75 +154,98 @@ internal sealed class ExpandedWord(IReadOnlyList<ExpandedSegment> segments, bool
     internal static (ShellValue Value, GlobMask? Mask) JoinPatternWithSpaces(
         IReadOnlyList<ExpandedWord> words, EvaluationMemory memory)
     {
-        var value = JoinValuesWithSpaces(words, memory);
-        var mask = CreateGlobActivity(words, value.Bytes.Length, memory, out var onlyQuoted);
-        if (onlyQuoted)
-            return (value, null);
-        return (value, mask == null ? GlobMask.AllActive : new GlobMask(mask));
+        if (words.Count == 0)
+            return (ShellValue.Empty, null);
+        if (words.Count == 1)
+        {
+            var segments = words[0].Segments;
+            if (segments.Count == 0)
+                return (ShellValue.Empty, null);
+            if (segments.Count == 1)
+            {
+                var segment = segments[0];
+                return (segment.Content, segment.IsGlobQuoted || segment.Content.IsEmpty ? null : GlobMask.AllActive);
+            }
+        }
+
+        var length = MeasurePattern(words, out var hasActive, out var hasQuoted);
+        var bytes = AllocateValue(length, memory);
+        if (!hasActive || !hasQuoted)
+        {
+            CopyJoinedValueTo(words, bytes);
+            return (ShellValue.FromBytes(bytes), hasActive ? GlobMask.AllActive : null);
+        }
+
+        var mask = AllocateActivity(bytes.Length, memory);
+        CopyMixedPattern(words, bytes, mask);
+        return (ShellValue.FromBytes(bytes), new GlobMask(mask));
     }
 
     /// <summary>Builds owned activity bytes for an already joined operand.</summary>
     internal static byte[]? CreateGlobActivity(IReadOnlyList<ExpandedWord> words, int length,
-        EvaluationMemory memory, out bool onlyQuoted)
+        EvaluationMemory memory)
     {
-        onlyQuoted = HasOnlyQuotedContent(words);
-        if (onlyQuoted)
+        MeasurePattern(words, out var hasActive, out var hasQuoted);
+        if (!hasActive || !hasQuoted)
             return null;
 
-        byte[]? mask = null;
+        var mask = AllocateActivity(length, memory);
+        CopyMixedPattern(words, default, mask);
+        return mask;
+    }
+
+    private static long MeasurePattern(IReadOnlyList<ExpandedWord> words, out bool hasActive, out bool hasQuoted)
+    {
+        hasActive = hasQuoted = false;
+        // A space contributes to the joined length but carries no pattern or replacement syntax.
+        long length = Math.Max(0, words.Count - 1);
+        for (var index = 0; index < words.Count; index++)
+        {
+            var segments = words[index].Segments;
+            for (var part = 0; part < segments.Count; part++)
+            {
+                var segment = segments[part];
+                var count = segment.Content.Bytes.Length;
+                length += count;
+                hasActive |= count != 0 && !segment.IsGlobQuoted;
+                hasQuoted |= count != 0 && segment.IsGlobQuoted;
+            }
+        }
+        return length;
+    }
+
+    private static byte[] AllocateActivity(int length, EvaluationMemory memory)
+    {
+        if (length >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
+            throw new ByteMemoryBuilder.LimitExceededException();
+        memory.Charge(checked(2L * length));
+        return new byte[length];
+    }
+
+    private static void CopyMixedPattern(IReadOnlyList<ExpandedWord> words, Span<byte> bytes, Span<byte> activity)
+    {
+        var copyBytes = !bytes.IsEmpty;
         var position = 0;
         for (var index = 0; index < words.Count; index++)
         {
             if (index > 0)
             {
-                if (mask != null)
-                    mask[position] = GlobMask.Active;
-                position++;
+                if (copyBytes)
+                    bytes[position] = (byte)' ';
+                activity[position++] = GlobMask.Active;
             }
-            position = words[index].AppendGlobMask(length, position, memory, ref mask);
-        }
-        return mask;
-
-        static bool HasOnlyQuotedContent(IReadOnlyList<ExpandedWord> words)
-        {
-            // Inserted spaces carry no pattern or replacement syntax.
-            for (var index = 0; index < words.Count; index++)
+            var segments = words[index].Segments;
+            for (var part = 0; part < segments.Count; part++)
             {
-                var segments = words[index].Segments;
-                for (var part = 0; part < segments.Count; part++)
-                {
-                    var segment = segments[part];
-                    if (!segment.IsGlobQuoted && !segment.Content.IsEmpty)
-                        return false;
-                }
+                var segment = segments[part];
+                var content = segment.Content.Bytes.Span;
+                if (copyBytes)
+                    content.CopyTo(bytes[position..]);
+                if (!segment.IsGlobQuoted)
+                    activity.Slice(position, content.Length).Fill(GlobMask.Active);
+                position += content.Length;
             }
-            return true;
         }
-    }
-
-    private int AppendGlobMask(int length, int position, EvaluationMemory memory, ref byte[]? mask)
-    {
-        for (var index = 0; index < Segments.Count; index++)
-        {
-            var segment = Segments[index];
-            var count = segment.Content.Bytes.Length;
-            if (segment.IsGlobQuoted)
-            {
-                if (count != 0 && mask == null)
-                {
-                    // Every position before the first quoted byte is active.
-                    if (length >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
-                        throw new ByteMemoryBuilder.LimitExceededException();
-                    memory.Charge(checked(2L * length));
-                    mask = new byte[length];
-                    mask.AsSpan(0, position).Fill(GlobMask.Active);
-                }
-            }
-            else if (mask != null)
-                mask.AsSpan(position, count).Fill(GlobMask.Active);
-            position += count;
-        }
-        return position;
     }
 }
 

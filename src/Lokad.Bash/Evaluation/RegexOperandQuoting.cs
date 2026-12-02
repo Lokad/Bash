@@ -53,7 +53,7 @@ internal readonly struct RegexOperandQuoting
         if (firstOpen < 0 || firstOpen >= lastClose)
             return new RegexOperandQuoting(value, words, null, -1);
 
-        var activity = ExpandedWord.CreateGlobActivity(words, bytes.Length, memory, out _);
+        var activity = ExpandedWord.CreateGlobActivity(words, bytes.Length, memory);
         if (activity == null)
             return new RegexOperandQuoting(value, words, null, -1);
 

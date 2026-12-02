@@ -311,6 +311,54 @@ public sealed class PatternTraversalTests
     }
 
     [Fact]
+    public void PatternJoinReadsLateActiveAggregateSegmentsDuringSizingAndCopying()
+    {
+        const int fields = 32;
+        var quoted = new ObservedSegments(new(ShellValue.FromBytes(new byte[] { 0xff, (byte)'*' }), isGlobQuoted: true));
+        var active = new ObservedSegments(new(ShellValue.FromText("?"), isGlobQuoted: false));
+        var words = new ExpandedWord[fields + 2];
+        Array.Fill(words, new ExpandedWord(quoted), 0, fields);
+        words[fields] = new ExpandedWord([], isEmptyAggregateField: true);
+        words[fields + 1] = new ExpandedWord(active);
+
+        var governor = new MemoryGovernor(64 * 1024);
+        var memory = new EvaluationMemory(governor);
+        try
+        {
+            var (value, mask) = ExpandedWord.JoinPatternWithSpaces(words, memory);
+            Assert.Equal(2 * fields, quoted.Reads);
+            Assert.Equal(2, active.Reads);
+
+            byte[] expectedBytes = [.. Enumerable.Repeat(new byte[] { 0xff, (byte)'*', (byte)' ' }, fields)
+                .SelectMany(field => field), (byte)' ', (byte)'?'];
+            byte[] expectedMask = [.. Enumerable.Repeat(new byte[] { 0, 0, GlobMask.Active }, fields)
+                .SelectMany(field => field), GlobMask.Active, GlobMask.Active];
+            Assert.Equal(expectedBytes, value.Bytes.ToArray());
+            Assert.Equal(expectedMask, Assert.IsType<GlobMask>(mask).Memory.ToArray());
+        }
+        finally { memory.Finish(retainVariables: false); }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    private sealed class ObservedSegments(ExpandedSegment segment) : IReadOnlyList<ExpandedSegment>
+    {
+        public int Reads { get; private set; }
+        public int Count => 1;
+        public ExpandedSegment this[int index]
+        {
+            get
+            {
+                Assert.Equal(0, index);
+                Reads++;
+                return segment;
+            }
+        }
+
+        public IEnumerator<ExpandedSegment> GetEnumerator() => Enumerable.Repeat(segment, 1).GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Fact]
     public void FullyQuotedPatternJoinRetainsSpacesAndEmptyFields()
     {
         ExpandedWord[] words = [
