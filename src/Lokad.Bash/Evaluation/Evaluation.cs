@@ -7586,6 +7586,7 @@ public sealed partial class Evaluation : IFileTester
     private ValueTask<DescriptorWriteResult> CompleteClosedWriteAsync() =>
         CompleteWriteAsync(destination: null, content: ReadOnlyMemory<byte>.Empty);
 
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<DescriptorWriteResult> CompleteWriteAsync(FileDescriptor? destination, ReadOnlyMemory<byte> content)
     {
         CheckCancellation();
