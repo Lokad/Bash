@@ -1245,7 +1245,7 @@ internal static partial class WordExpansion
                 if (invalidQuotedBracket)
                 {
                     await scope.Effects.ReportFatalExpansionAsync(ShellValue.FromText("$["),
-                        ShellValue.FromText("bad substitution: no closing ']'"), ExpansionFailureKind.Arithmetic)
+                        ShellValue.FromText("bad substitution: no closing ']'"), ExpansionFailureKind.Arithmetic, scope)
                         .ConfigureAwait(false);
                     return null;
                 }
@@ -1541,7 +1541,7 @@ internal static partial class WordExpansion
                         await scope.Effects.ReportFatalExpansionAsync(
                             [ShellValue.FromText("bad substitution")],
                             [ShellValue.FromText("no closing `}' in "), ShellValue.FromBytes(content.Bytes)],
-                            ExpansionFailureKind.Parameter)
+                            ExpansionFailureKind.Parameter, scope)
                             .ConfigureAwait(false);
                         return null;
                     }

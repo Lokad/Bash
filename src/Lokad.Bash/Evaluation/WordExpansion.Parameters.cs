@@ -1337,7 +1337,7 @@ internal static partial class WordExpansion
         Task ReportSubstitutionFailureAsync(string message, ExpansionFailureKind kind) =>
             scope.Effects.ReportFatalExpansionAsync(
                 [ShellValue.FromText("${"), ShellValue.FromBytes(content.Bytes), ShellValue.FromText("}")],
-                [ShellValue.FromText(message)], kind);
+                [ShellValue.FromText(message)], kind, scope);
 
         async Task ReportBadSubstitutionAsync(bool renderCaptures)
         {
@@ -2411,7 +2411,7 @@ internal static partial class WordExpansion
                 var detail = ShellValue.FromText("substring expression < 0");
                 if (scope.Effects.GetStdErrDescriptor().IsClosed)
                 {
-                    await scope.Effects.ReportFatalExpansionAsync(ShellValue.Empty, detail, ExpansionFailureKind.Arithmetic)
+                    await scope.Effects.ReportFatalExpansionAsync(ShellValue.Empty, detail, ExpansionFailureKind.Arithmetic, scope)
                         .ConfigureAwait(false);
                     return;
                 }

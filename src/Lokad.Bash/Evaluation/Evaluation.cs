@@ -6110,8 +6110,8 @@ public sealed partial class Evaluation : IFileTester
         return string.Empty;
     }
 
-    private Task ReportInvalidTextValueAsync() => ReportFatalExpansionAsync(ShellValue.FromText("shell"),
-        ShellValue.FromText("text value must be valid UTF-8"), ExpansionFailureKind.Parameter);
+    private Task ReportInvalidTextValueAsync() => ReportFatalExpansionAsync([ShellValue.FromText("shell")],
+        [ShellValue.FromText("text value must be valid UTF-8")], ExpansionFailureKind.Parameter, scope: null, prefix: default);
 
     private async Task<T> AwaitWordExpansionAsync<T>(Task<T> expansion)
     {
@@ -6250,7 +6250,7 @@ public sealed partial class Evaluation : IFileTester
                     ReleaseIgnorePatterns(ref ignorePatterns);
                     ReleaseJoinedPathname(Memory.Workspace.Bytes - beforeJoining);
                     await ReportFatalExpansionAsync(ShellValue.FromText("shell"),
-                        ShellValue.FromText("pathname pattern must be valid UTF-8"), ExpansionFailureKind.Parameter)
+                        ShellValue.FromText("pathname pattern must be valid UTF-8"), ExpansionFailureKind.Parameter, scope)
                         .ConfigureAwait(false);
                     return false;
                 }
@@ -6431,11 +6431,12 @@ public sealed partial class Evaluation : IFileTester
     }
 
     /// <summary>Reports the first fatal expansion through the active stderr mapping without decoding message bytes.</summary>
-    internal Task ReportFatalExpansionAsync(ShellValue name, ShellValue message, ExpansionFailureKind kind) =>
-        ReportFatalExpansionAsync([name], [message], kind);
+    internal Task ReportFatalExpansionAsync(ShellValue name, ShellValue message, ExpansionFailureKind kind, ScopedEvaluation scope) =>
+        ReportFatalExpansionAsync([name], [message], kind, scope);
 
-    internal Task ReportFatalExpansionAsync(ReadOnlySpan<ShellValue> name, ReadOnlySpan<ShellValue> message, ExpansionFailureKind kind) =>
-        ReportFatalExpansionAsync(name, message, kind, default);
+    internal Task ReportFatalExpansionAsync(ReadOnlySpan<ShellValue> name, ReadOnlySpan<ShellValue> message,
+        ExpansionFailureKind kind, ScopedEvaluation scope) =>
+        ReportFatalExpansionAsync(name, message, kind, scope, default);
 
     /// <summary>Reports a rejected assignment with the lexical coordinate of the reached command.</summary>
     internal Task ReportAssignmentTargetFailureAsync(ShellValue name, string message, ScopedEvaluation scope) =>
@@ -6443,12 +6444,12 @@ public sealed partial class Evaluation : IFileTester
 
     internal Task ReportAssignmentTargetFailureAsync(ReadOnlySpan<ShellValue> name, ReadOnlySpan<ShellValue> message,
         ScopedEvaluation scope) =>
-        ReportFatalExpansionAsync(name, message, ExpansionFailureKind.AssignmentTarget,
+        ReportFatalExpansionAsync(name, message, ExpansionFailureKind.AssignmentTarget, scope,
             GetCommandDiagnosticPrefix(scope));
 
     internal Task ReportInvalidNamerefElementTargetAsync(ShellValue target, ScopedEvaluation scope) =>
         ReportFatalExpansionAsync([ShellValue.FromText("`"), target, ShellValue.FromText("'")],
-            [ShellValue.FromText("not a valid identifier")], ExpansionFailureKind.AssignmentTarget,
+            [ShellValue.FromText("not a valid identifier")], ExpansionFailureKind.AssignmentTarget, scope,
             GetCommandDiagnosticPrefix(scope), canResumeUntestedUnit: true);
 
     internal Task ReportArrayReadFailureAsync(ReadOnlySpan<ShellValue> subject, ScopedEvaluation scope, bool length)
@@ -6461,9 +6462,8 @@ public sealed partial class Evaluation : IFileTester
         {
             // Selection precedes command execution and leaves the previous PIPESTATUS visible.
             var status = _state.LastExitCode is { } previous && previous != 0 ? previous : 1;
-            SetFatalExpansionError(new ExpansionFailure(ExpansionFailureKind.ArrayRead, status)
-                { UseInheritedPipelineExitAction = !scope.AfterPipelineExitReset && UsesInheritedPipelineExitAction(scope) });
-            RetireStagedForItemsAfterExpansionFailure(scope);
+            PublishExpansionFailure(new ExpansionFailure(ExpansionFailureKind.ArrayRead, status)
+                { UseInheritedPipelineExitAction = !scope.AfterPipelineExitReset && UsesInheritedPipelineExitAction(scope) }, scope);
         }
         else if (length)
             return ReportParameterExpansionFailureAsync(subject, message, scope, ExpansionFailureKind.Arithmetic);
@@ -6495,29 +6495,27 @@ public sealed partial class Evaluation : IFileTester
     }
 
     internal Task ReportIntegerAssignmentFailureAsync(ReadOnlySpan<ShellValue> name, ReadOnlySpan<ShellValue> message,
-        ScopedEvaluation scope) => ReportFatalExpansionAsync(name, message, ExpansionFailureKind.IntegerAssignment,
+        ScopedEvaluation scope) => ReportFatalExpansionAsync(name, message, ExpansionFailureKind.IntegerAssignment, scope,
             GetBuiltinDiagnosticPrefix(scope.Context));
 
     internal Task ReportNamerefAssignmentFailureAsync(ReadOnlySpan<ShellValue> name, ReadOnlySpan<ShellValue> message,
-        ExpansionFailureKind kind, ScopedEvaluation scope) => ReportFatalExpansionAsync(name, message, kind,
+        ExpansionFailureKind kind, ScopedEvaluation scope) => ReportFatalExpansionAsync(name, message, kind, scope,
             kind == ExpansionFailureKind.AssignmentTarget ? GetCommandDiagnosticPrefix(scope) : GetBuiltinDiagnosticPrefix(scope.Context));
 
     private Task ReportFatalExpansionAsync(ReadOnlySpan<ShellValue> name, ReadOnlySpan<ShellValue> message,
-        ExpansionFailureKind kind, SyntaxDiagnosticPrefix prefix) =>
-        ReportFatalExpansionAsync(name, message, kind, prefix, canResumeUntestedUnit: false);
+        ExpansionFailureKind kind, ScopedEvaluation? scope, SyntaxDiagnosticPrefix prefix) =>
+        ReportFatalExpansionAsync(name, message, kind, scope, prefix, canResumeUntestedUnit: false);
 
     private Task ReportFatalExpansionAsync(ReadOnlySpan<ShellValue> name, ReadOnlySpan<ShellValue> message,
-        ExpansionFailureKind kind, SyntaxDiagnosticPrefix prefix, bool canResumeUntestedUnit)
+        ExpansionFailureKind kind, ScopedEvaluation? scope, SyntaxDiagnosticPrefix prefix, bool canResumeUntestedUnit)
     {
         if (_state.FatalExpansion.HasValue)
             return Task.CompletedTask;
 
-        if (kind == ExpansionFailureKind.IntegerAssignment)
-            SetFatalExpansionError(GetIntegerAssignmentFailure());
-        else if (canResumeUntestedUnit)
-            SetFatalExpansionError(new ExpansionFailure(kind, 1) { CanResumeUntestedUnit = true });
-        else
-            SetFatalExpansionError(kind);
+        var failure = kind == ExpansionFailureKind.IntegerAssignment ? GetIntegerAssignmentFailure()
+            : canResumeUntestedUnit ? new ExpansionFailure(kind, 1) { CanResumeUntestedUnit = true }
+            : new ExpansionFailure(kind);
+        PublishExpansionFailure(failure, scope);
         return WriteDiagnosticAsync(name, message, _builtinDiagnostics, ClosedStderrHandling.AttemptWrite, prefix);
     }
 
@@ -6551,10 +6549,10 @@ public sealed partial class Evaluation : IFileTester
 
     internal Task ReportParameterFatalExpansionAsync(ShellValue subject, ShellValue message, ScopedEvaluation scope,
         ExpansionFailureKind kind) =>
-        ReportFatalExpansionAsync([subject], [message], kind, GetParameterExpansionDiagnosticPrefix(scope));
+        ReportFatalExpansionAsync([subject], [message], kind, scope, GetParameterExpansionDiagnosticPrefix(scope));
 
     internal Task ReportBraceExpansionFailureAsync(ShellValue message, ScopedEvaluation scope) =>
-        ReportFatalExpansionAsync([ShellValue.FromText("bad substitution")], [message], ExpansionFailureKind.WordSyntax,
+        ReportFatalExpansionAsync([ShellValue.FromText("bad substitution")], [message], ExpansionFailureKind.WordSyntax, scope,
             GetCommandDiagnosticPrefix(scope));
 
     private Task ReportUnitExpansionFailureAsync(ReadOnlySpan<ShellValue> subject, ReadOnlySpan<ShellValue> message, ScopedEvaluation scope,
@@ -6596,8 +6594,14 @@ public sealed partial class Evaluation : IFileTester
             {
                 UnwindsLoadedReader = scope.InNestedCommandUnits && (!_state.ErrexitEnabled || failure.ExitsCommandString)
             };
+        PublishExpansionFailure(failure, scope);
+    }
+
+    private void PublishExpansionFailure(ExpansionFailure failure, ScopedEvaluation? scope)
+    {
         SetFatalExpansionError(failure);
-        RetireStagedForItemsAfterExpansionFailure(scope);
+        if (scope is { } active)
+            RetireStagedForItemsAfterExpansionFailure(active);
     }
 
     private Task WriteExpansionFailureDiagnosticAsync(ReadOnlySpan<ShellValue> subject, ReadOnlySpan<ShellValue> message,
@@ -6661,9 +6665,8 @@ public sealed partial class Evaluation : IFileTester
         {
             exitCode = loadedUnits || _state.ForkKind == ShellForkKind.CommandSubstitution ? 1 : 2;
         }
-        SetFatalExpansionError(new ExpansionFailure(ExpansionFailureKind.ParameterDefaultAssignment, exitCode)
-            { CanResumeUntestedUnit = canResume });
-        RetireStagedForItemsAfterExpansionFailure(scope);
+        PublishExpansionFailure(new ExpansionFailure(ExpansionFailureKind.ParameterDefaultAssignment, exitCode)
+            { CanResumeUntestedUnit = canResume }, scope);
         // Publish in the reached bindings before a function can restore its locals.
         // An in-process loaded reader publishes its own status after unwinding.
         if (canResume && (!loadedUnits || _state.ForkKind != null))

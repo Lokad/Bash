@@ -57,7 +57,7 @@ public sealed partial class Evaluation
         if (!CanReadPromptParameter(scope))
         {
             await ReportFatalExpansionAsync(ShellValue.FromText("shell"),
-                ShellValue.FromText("prompt expansion nesting exceeds the expansion limit"), ExpansionFailureKind.Parameter)
+                ShellValue.FromText("prompt expansion nesting exceeds the expansion limit"), ExpansionFailureKind.Parameter, scope)
                 .ConfigureAwait(false);
             return value;
         }

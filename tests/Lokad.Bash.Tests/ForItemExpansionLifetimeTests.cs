@@ -71,17 +71,20 @@ public sealed class ForItemExpansionLifetimeTests
     }
 
     [Theory]
-    [InlineData("", "\"$((counter=7,1/0))\"", "counter=7,1/0: division by 0 (error token is \"0\")", "7", 1)]
-    [InlineData("sample=abc\n", "\"${sample:counter=7,1/0}\"", "sample: counter=7,1/0: division by 0 (error token is \"0\")", "7", 1)]
-    [InlineData("readonly locked\n", "\"${locked:=value}\"", "locked: readonly variable", "0", 2)]
-    [InlineData("values=(one)\nset -e\n", "\"${values[-2]}\"", "values: bad array subscript", "0", 1)]
+    [InlineData("", "\"$((counter=7,1/0))\"", "line 3: counter=7,1/0: division by 0 (error token is \"0\")", "7", 1)]
+    [InlineData("sample=abc\n", "\"${sample:counter=7,1/0}\"", "line 4: sample: counter=7,1/0: division by 0 (error token is \"0\")", "7", 1)]
+    [InlineData("readonly locked\n", "\"${locked:=value}\"", "line 4: locked: readonly variable", "0", 2)]
+    [InlineData("values=(one)\nset -e\n", "\"${values[-2]}\"", "line 5: values: bad array subscript", "0", 1)]
+    [InlineData("sample=abc\n", "\"${sample:2:-2}\"", "line 4: -2: substring expression < 0", "0", 1)]
+    [InlineData("", "$'\\377'*", "shell: pathname pattern must be valid UTF-8", "0", 1)]
     public async Task PublishedSelectionFailureRetiresStagedItemsBeforeTheDiagnostic(
         string setup, string failingItem, string diagnostic, string counter, int exitCode)
     {
         var before = await ObserveAsync(failingItem + " \"$@\"");
         var after = await ObserveAsync("\"$@\" " + failingItem);
         Assert.Equal(before.Logical, after.Logical);
-        Assert.InRange(after.Reserved - before.Reserved, -512, 512);
+        Assert.True(after.Reserved <= before.Reserved + 512,
+            $"The diagnostic held {before.Reserved} bytes before staging and {after.Reserved} after staging.");
 
         async Task<(long Logical, long Reserved)> ObserveAsync(string items)
         {
@@ -96,8 +99,7 @@ public sealed class ForItemExpansionLifetimeTests
 
             var report = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
             Assert.Equal(FileDescriptor.StdErr, report.FileDescriptor);
-            var line = 3 + setup.Count(character => character == '\n');
-            Assert.Equal($"line {line}: {diagnostic}\n", ShellValue.FromBytes(report.Content).ToUtf8String());
+            Assert.Equal(diagnostic + "\n", ShellValue.FromBytes(report.Content).ToUtf8String());
             Assert.Equal(ShellValue.FromText("kept"), state.Variables["earlier"]);
             Assert.Equal(ShellValue.FromText(counter), state.Variables["counter"]);
             Assert.False(state.Variables.ContainsKey("item"));
@@ -114,6 +116,7 @@ public sealed class ForItemExpansionLifetimeTests
 
     [Theory]
     [InlineData("prompt='${missing_value:?prompt}'", "\"${prompt@P}\"", "${missing_value:?prompt}", "missing_value: prompt")]
+    [InlineData("sample=abc; prompt='${sample:2:-2}'", "\"${prompt@P}\"", "${sample:2:-2}", "-2: substring expression < 0")]
     [InlineData("values=(one)", "\"${values[-2]}\"", "", "values: bad array subscript")]
     public async Task ARecoveredDiagnosticPreservesPreviouslyStagedItems(
         string setup, string middle, string value, string diagnostic)

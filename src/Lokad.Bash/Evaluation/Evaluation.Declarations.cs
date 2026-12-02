@@ -145,7 +145,7 @@ public sealed partial class Evaluation
                             AddAssignment(new PreparedDeclarationOperand(declaredValue, null, assignment.Operator, CompoundApplied: false));
                             continue;
                         }
-                        await ReportFatalExpansionAsync(diagnosticSubject, diagnosticMessage, ExpansionFailureKind.AssignmentTarget,
+                        await ReportFatalExpansionAsync(diagnosticSubject, diagnosticMessage, ExpansionFailureKind.AssignmentTarget, scope,
                             GetCommandDiagnosticPrefix(scope)).ConfigureAwait(false);
                         break;
                     }

@@ -422,7 +422,7 @@ public sealed partial class Evaluation
                 // Sparse storage deliberately excludes Bash's signed-overflow positions.
                 if (lastIndex == long.MaxValue || !IndexedArrayIndex.TryCreate(lastIndex + 1, out var position))
                 {
-                    await ReportFatalExpansionAsync(name.ToValue(), ShellValue.FromText("array index overflow"), ExpansionFailureKind.Assignment).ConfigureAwait(false);
+                    await ReportFatalExpansionAsync(name.ToValue(), ShellValue.FromText("array index overflow"), ExpansionFailureKind.Assignment, scope).ConfigureAwait(false);
                     return false;
                 }
                 target = new WordExpansion.ResolvedVariableReference.Indexed(name, position)

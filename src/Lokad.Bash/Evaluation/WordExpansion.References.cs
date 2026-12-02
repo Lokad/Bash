@@ -848,7 +848,8 @@ internal static partial class WordExpansion
                         await scope.Effects.ReportAssignmentTargetFailureAsync(reference.Name.ToValue(), "readonly variable", scope).ConfigureAwait(false);
                     else
                         await scope.Effects.ReportFatalExpansionAsync(reference.Name.ToValue(), ShellValue.FromText("readonly variable"),
-                            use == ReferenceUse.Assign ? ExpansionFailureKind.Assignment : ExpansionFailureKind.AssignmentTarget).ConfigureAwait(false);
+                            use == ReferenceUse.Assign ? ExpansionFailureKind.Assignment : ExpansionFailureKind.AssignmentTarget, scope)
+                            .ConfigureAwait(false);
                     return null;
                 }
                 convertedNameref = true;
