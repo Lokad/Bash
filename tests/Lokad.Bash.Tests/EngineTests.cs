@@ -688,13 +688,17 @@ public class EngineTests
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
-    [Fact]
-    public async Task ExpectedSourceCloseFailureAllowsRecovery()
+    [Theory]
+    [InlineData("")]
+    [InlineData("from_source=unexpected")]
+    public async Task ExpectedSourceCloseFailureAllowsRecoveryWithoutExecutingTheBody(string source)
     {
         var state = new Eval(Parser.Parse("source /input || recover"));
         var visitor = new TestOperationVisitor([0]) { RecordAppends = true };
         visitor.EnqueueOpenFileDescriptor(9);
-        visitor.EnqueueReadResult(ReadResult.EndOfFile);
+        visitor.EnqueueReadResult(source.Length == 0
+            ? ReadResult.EndOfFile
+            : ReadResult.Success(Utf8Text.Encode(source), [], reachedEoF: true));
         visitor.EnqueueCloseDescriptorResult(new OperationError("source close failed\n"));
         visitor.EnqueueAppendResult(DescriptorWriteResult.Open);
 
@@ -702,6 +706,7 @@ public class EngineTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(["recover"], visitor.CommandNames);
+        Assert.False(state.Variables.ContainsKey("from_source"));
         Assert.Equal("shell: /input: source close failed\n"u8.ToArray(), Assert.Single(visitor.Appends).Content);
         Assert.Equal([new FileDescriptor(9)], visitor.ClosedDescriptors);
         Assert.Empty(state.GetDescriptorsForCleanup());
