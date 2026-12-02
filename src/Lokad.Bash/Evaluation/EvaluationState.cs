@@ -1046,7 +1046,7 @@ internal sealed partial class EvaluationState
 
     /// <summary>Commits the current scope's changed bindings through their temporary restoration boundaries.</summary>
     public IReadOnlyCollection<FileDescriptor> PreserveRedirectionTable(
-        EvaluationMemory? memory, OrderedDescriptorSet? pending, IReadOnlySet<FileDescriptor>? borrowed)
+        EvaluationMemory? memory, OrderedDescriptorSet pending, IReadOnlySet<FileDescriptor>? borrowed)
     {
         var preserved = _redirections.Preserve(memory, pending, borrowed);
         if (TraceDescriptor is { } selected && CurrentRedirectionTable?.Resolve(selected).IsClosed == true)

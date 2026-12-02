@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
 
@@ -270,7 +269,7 @@ internal struct RedirectionState
     /// the scope that temporarily owns it, then removes the committed scope.
     /// </summary>
     public IReadOnlyCollection<FileDescriptor> Preserve(
-        EvaluationMemory? memory, OrderedDescriptorSet? pending, IReadOnlySet<FileDescriptor>? borrowed)
+        EvaluationMemory? memory, OrderedDescriptorSet pending, IReadOnlySet<FileDescriptor>? borrowed)
     {
         var committedTable = CurrentTable
             ?? throw new InvalidOperationException("A redirection table is required for preservation.");
@@ -279,7 +278,7 @@ internal struct RedirectionState
         {
             var binding = committedTable.ResolveBinding(logicalDescriptor);
             var handle = binding.Handle;
-            var acquired = (pending?.Contains(handle) ?? OwnsHandle(handle)) && borrowed?.Contains(handle) != true;
+            var acquired = pending.Contains(handle) && borrowed?.Contains(handle) != true;
             SetPersistentDescriptor(logicalDescriptor, binding, memory, includeCurrent: false,
                 acquired);
         }
@@ -433,9 +432,6 @@ internal struct RedirectionState
             PrepareHandles(owner, 0, null, publication: false);
         return owner.RemovePrepared(descriptor);
     }
-
-    private readonly bool OwnsHandle(FileDescriptor handle) => _openedDescriptors.Contains(handle)
-        || _frames.Any(frame => frame.Opened.Contains(handle));
 
     /// <summary>Retires handle indexes after final cleanup, preserving retained logical mappings.</summary>
     public void RetireHandles()

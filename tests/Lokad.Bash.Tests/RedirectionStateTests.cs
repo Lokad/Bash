@@ -105,7 +105,11 @@ public sealed class RedirectionStateTests
         using var owner = counted.CreateScope();
         var memory = new EvaluationMemory(owner);
 
-        Assert.Throws<MemoryBudgetExceededException>(() => state.Preserve(memory, null, null));
+        var pending = new OrderedDescriptorSet();
+        pending.PrepareAdditional(1, null);
+        pending.AddPrepared(acquired);
+
+        Assert.Throws<MemoryBudgetExceededException>(() => state.Preserve(memory, pending, null));
 
         Assert.Equal(original, root.StdOut);
         Assert.Same(child, state.CurrentTable);

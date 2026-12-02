@@ -534,8 +534,11 @@ public sealed class DescriptorMemoryTests
         state.Push(child, new DescriptorHandleOwner(opened), new HashSet<LogicalDescriptor> { number }, null);
         using var owner = new MemoryGovernor(0).CreateScope();
 
+        var pending = new OrderedDescriptorSet();
+        pending.PrepareAdditional(1, null);
+        pending.AddPrepared(opened[0]);
         var before = state.OwnedMemoryBytes;
-        Assert.Throws<MemoryBudgetExceededException>(() => state.Preserve(new EvaluationMemory(owner), null, null));
+        Assert.Throws<MemoryBudgetExceededException>(() => state.Preserve(new EvaluationMemory(owner), pending, null));
         Assert.Equal(before, state.OwnedMemoryBytes);
         Assert.Same(child, state.CurrentTable);
         Assert.Equal(FileDescriptor.StdOut, root.Resolve(number));
@@ -557,8 +560,13 @@ public sealed class DescriptorMemoryTests
         state.Push(child, new DescriptorHandleOwner(opened), numbers.ToHashSet(), null);
         using var owner = new MemoryGovernor(64 * 1024).CreateScope();
 
+        var pending = new OrderedDescriptorSet();
+        pending.PrepareAdditional(opened.Length, null);
+        foreach (var handle in opened)
+            pending.AddPrepared(handle);
+
         var metadata = state.OwnedMemoryBytes - root.OwnedMemoryBytes - child.OwnedMemoryBytes;
-        Assert.Throws<MemoryBudgetExceededException>(() => state.Preserve(new EvaluationMemory(owner), null, null));
+        Assert.Throws<MemoryBudgetExceededException>(() => state.Preserve(new EvaluationMemory(owner), pending, null));
         Assert.Same(child, state.CurrentTable);
         var beforePop = state.OwnedMemoryBytes;
         var retained = opened.Where((_, index) => !root.Resolve(numbers[index]).IsClosed).ToArray();
