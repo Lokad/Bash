@@ -209,6 +209,10 @@ The caller-side input-file form expands its target, reads bounded bytes through
 the host and closes the temporary redirection before value expansion resumes.
 An open failure under errexit ends the caller's expansion. Ambiguous targets
 return a substitution failure status through the ordinary expansion path.
+A reported read failure discards partial input, returns status 1 and preserves
+the read diagnostic if closing also fails. A reported close failure after a
+completed read emits the close diagnostic and returns status 1 with the
+normalized capture still available to the caller.
 When earlier commands run in a capture, a reached terminal input-file unit
 borrows bounded input windows and writes their raw bytes to the child's current
 stdout. Capture normalization happens after the child and its EXIT action
