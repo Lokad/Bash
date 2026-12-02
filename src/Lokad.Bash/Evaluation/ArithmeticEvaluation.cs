@@ -805,10 +805,13 @@ public static partial class ArithmeticEvaluation
 
             static bool TryPeekBinary(Parser<TTarget> parser, out BinaryToken binary)
             {
-                var token = parser.PeekToken(out var kind);
-                binary = parser._operand.Syntax is { } syntax && syntax.TryGetToken(parser._index, out var cached)
-                    ? cached.Binary
-                    : GetBinaryToken(token, kind, parser.Span[(parser._index + token.Length)..], parser._cancellationToken);
+                if (parser.TryPeekCachedToken(out var cached))
+                    binary = cached.Binary;
+                else
+                {
+                    var token = parser.ReadTokenAtCursor(out var kind);
+                    binary = GetBinaryToken(token, kind, parser.Span[(parser._index + token.Length)..], parser._cancellationToken);
+                }
                 return binary.Length != 0;
             }
         }
@@ -1308,22 +1311,45 @@ public static partial class ArithmeticEvaluation
         // Prepared sources share the same token boundaries as dynamic operands.
         private ReadOnlySpan<byte> PeekToken(out ArithmeticTokenKind kind)
         {
+            if (!TryPeekCachedToken(out var cached))
+                return ReadTokenAtCursor(out kind);
+            kind = cached.Shape.Kind;
+            return Span.Slice(_index, cached.Shape.Length);
+        }
+
+        private bool TryPeekCachedToken(out CachedToken token)
+        {
             SkipWhitespace();
-            var token = _operand.Syntax is { } syntax && syntax.TryGetToken(_index, out var cached)
-                ? cached.Shape : ReadTokenShape(Span[_index..], _cancellationToken);
+            token = default;
+            return _operand.Syntax?.TryGetToken(_index, out token) == true;
+        }
+
+        private ReadOnlySpan<byte> ReadTokenAtCursor(out ArithmeticTokenKind kind)
+        {
+            var token = ReadTokenShape(Span[_index..], _cancellationToken);
             kind = token.Kind;
             return Span.Slice(_index, token.Length);
         }
 
         private bool TryMatchAssignmentOperator(out AssignmentOperator op)
         {
-            var token = PeekToken(out _);
-            var assignment = _operand.Syntax is { } syntax && syntax.TryGetToken(_index, out var cached)
-                ? cached.Assignment : GetAssignment(token);
+            AssignmentOperator? assignment;
+            int length;
+            if (TryPeekCachedToken(out var cached))
+            {
+                assignment = cached.Assignment;
+                length = cached.Shape.Length;
+            }
+            else
+            {
+                var token = ReadTokenAtCursor(out _);
+                assignment = GetAssignment(token);
+                length = token.Length;
+            }
             op = assignment.GetValueOrDefault();
             if (!assignment.HasValue)
                 return false;
-            ConsumeToken(token.Length);
+            ConsumeToken(length);
             return true;
         }
 
