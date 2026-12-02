@@ -11,7 +11,7 @@ public sealed partial class Evaluation
     private async Task<EvaluationResult> EvaluateBuiltinGetoptsAsync(
         IReadOnlyList<ShellValue> words, ScopedEvaluation scope, Variables.CommandBindings? bindings, bool negated)
     {
-        using var diagnostics = new BuiltinDiagnosticScope(this);
+        using var diagnostics = BeginBuiltinDiagnostics();
         var command = ShellValue.FromText("getopts");
         var operand = 1;
         if (words.Count > operand)

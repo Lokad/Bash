@@ -9,8 +9,18 @@ namespace Lokad.Bash.Evaluation;
 public sealed partial class Evaluation
 {
     private BuiltinDiagnosticScope? _builtinDiagnostics;
+    private BuiltinDiagnosticScope? _settledBuiltinDiagnostics;
 
     internal bool BuiltinDiagnosticsOpen => _builtinDiagnostics?.Result.CanAcceptMore != false;
+
+    private BuiltinDiagnosticScope BeginBuiltinDiagnostics()
+    {
+        var scope = _settledBuiltinDiagnostics ?? new BuiltinDiagnosticScope(this);
+        _settledBuiltinDiagnostics = null;
+        scope.Begin(_builtinDiagnostics);
+        _builtinDiagnostics = scope;
+        return scope;
+    }
 
     private enum ClosedStderrHandling { AttemptWrite, Discard }
     private enum BuiltinHelpLayout { Standard, Control }
@@ -152,20 +162,24 @@ public sealed partial class Evaluation
     /// Retains the first diagnostic closure or failure within a builtin invocation.
     /// The evaluator owns this state serially; child evaluations have their own diagnostic scope.
     /// </summary>
-    private sealed class BuiltinDiagnosticScope : IDisposable
+    private sealed class BuiltinDiagnosticScope(Evaluation owner) : IDisposable
     {
-        private readonly Evaluation _owner;
-        private readonly BuiltinDiagnosticScope? _previous;
+        private BuiltinDiagnosticScope? _previous;
 
-        public BuiltinDiagnosticScope(Evaluation owner)
+        internal void Begin(BuiltinDiagnosticScope? previous)
         {
-            _owner = owner;
-            _previous = owner._builtinDiagnostics;
-            owner._builtinDiagnostics = this;
+            _previous = previous;
+            Result = DescriptorWriteResult.Open;
         }
 
-        public DescriptorWriteResult Result { get; set; } = DescriptorWriteResult.Open;
+        public DescriptorWriteResult Result { get; set; }
 
-        public void Dispose() => _owner._builtinDiagnostics = _previous;
+        public void Dispose()
+        {
+            owner._builtinDiagnostics = _previous;
+            _previous = null;
+            Result = default;
+            owner._settledBuiltinDiagnostics ??= this;
+        }
     }
 }

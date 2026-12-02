@@ -18,7 +18,7 @@ public sealed partial class Evaluation
         IReadOnlyList<ShellValue> arguments, ScopedEvaluation scope, Variables.CommandBindings? callbackPrefixes, bool negated)
     {
         const int ReadBatchRecords = 128;
-        using var diagnostics = new BuiltinDiagnosticScope(this);
+        using var diagnostics = BeginBuiltinDiagnostics();
         DescriptorBinding? selectedInput = null;
         var delimiter = (byte)'\n';
         var trimDelimiter = false;

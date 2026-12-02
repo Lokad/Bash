@@ -80,7 +80,7 @@ public sealed partial class Evaluation
 
         var format = operands[operandIndex++];
         var scope = new ScopedEvaluation(this, targetVars, context) { SelectorBindings = bindings };
-        using var diagnostics = new BuiltinDiagnosticScope(this);
+        using var diagnostics = BeginBuiltinDiagnostics();
         ReadOnlyMemory<byte> borrowedOutput = default;
         var borrowsOutput = !outputReference.HasValue
             && PrintfFormatting.TryBorrowStringOutput(format, operands, operandIndex, out borrowedOutput);

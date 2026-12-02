@@ -57,7 +57,7 @@ public sealed partial class Evaluation
     private async Task<EvaluationResult> EvaluateBuiltinReadAsync(
         IReadOnlyList<ShellValue> words, ScopedEvaluation scope, Variables.CommandBindings? bindings, bool negated)
     {
-        using var diagnostics = new BuiltinDiagnosticScope(this);
+        using var diagnostics = BeginBuiltinDiagnostics();
         static string Usage() => "read: usage: " + BuiltinDocumentation.For(BuiltinKind.Read).Synopsis("read");
         var command = words[0];
         var options = new ShortOptionCursor(words);

@@ -25,6 +25,29 @@ public sealed class PrintfTargetBindingTests
         Assert.Contains("invalid format character", result.StdErr, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task SettledDiagnosticScopeStartsTheNextBuiltinOpen()
+    {
+        var state = new Eval(Parser.Parse("printf '%d' nope; printf '%d' next"));
+
+        var first = Assert.IsType<WriteOperation>(await state.GetNextStep());
+        Assert.Equal(FileDescriptor.StdErr, first.FileDescriptor);
+        first.SetResult(DescriptorWriteResult.Failure(new OperationError("Synthetic diagnostic failure\n")));
+
+        var second = Assert.IsType<WriteOperation>(await state.GetNextStep());
+        Assert.Equal(FileDescriptor.StdErr, second.FileDescriptor);
+        Assert.True(second.Content.Span.IndexOf("next"u8) >= 0);
+        second.SetResult(DescriptorWriteResult.Open);
+
+        var output = Assert.IsType<WriteOperation>(await state.GetNextStep());
+        Assert.Equal(FileDescriptor.StdOut, output.FileDescriptor);
+        Assert.Equal("0"u8.ToArray(), output.Content.ToArray());
+        output.SetResult(DescriptorWriteResult.Open);
+
+        Assert.Null(await state.GetNextStep());
+        Assert.Equal(1, state.LastExitCode);
+    }
+
     [Theory]
     [InlineData(32, true, false, 2)]
     [InlineData(4096, false, false, 2)]

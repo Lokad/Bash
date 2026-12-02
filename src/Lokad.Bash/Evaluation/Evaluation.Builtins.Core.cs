@@ -93,7 +93,7 @@ public sealed partial class Evaluation
         outputMemory?.Dispose();
         if (write.IsError)
         {
-            using var diagnostics = new BuiltinDiagnosticScope(this);
+            using var diagnostics = BeginBuiltinDiagnostics();
             await ReportBuiltinWriteFailureAsync(ShellValue.FromText("echo"), write, GetBuiltinDiagnosticPrefix(context))
                 .ConfigureAwait(false);
         }
