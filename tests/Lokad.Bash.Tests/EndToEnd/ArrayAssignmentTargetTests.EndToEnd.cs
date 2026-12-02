@@ -11,13 +11,14 @@ public sealed class ArrayAssignmentTargetTestsEndToEnd
     public async Task BareSelectorUsesTheReachedArrayKind(bool prepared)
     {
         const string script = """
-            i=1; a[i]=first
-            i=2; a[i]=second
+            store() { a[i]=$1; }
+            i=1; store first
+            i=2; store second
             a[${i}]+=!
             printf '<%s:%s>' "${a[1]}" "${a[2]}"
             unset a
             declare -A a
-            a[i]=literal
+            store literal
             printf '<%s:%s>' "${a[i]}" "${a[2]-missing}"
             """;
         await using var host = new TestHost();

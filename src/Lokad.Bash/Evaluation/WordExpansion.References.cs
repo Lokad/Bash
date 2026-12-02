@@ -378,11 +378,16 @@ internal static partial class WordExpansion
 
     /// <summary>Applies a direct assignment after its RHS has expanded in the active scope.</summary>
     internal static async Task<bool> TryAssignAsync(
-        ShellSource source, ShellValue value, AssignmentOperator operation, ScopedEvaluation scope, SimpleCommand command)
+        AssignmentWord assignment, ShellValue value, ScopedEvaluation scope, SimpleCommand command)
     {
-        if (!VariableReference.TryParse(source, scope.Effects.Memory, out var reference))
+        var prepared = assignment.BareElement;
+        VariableReference reference;
+        if (prepared != null)
+            reference = prepared.Reference;
+        else if (!VariableReference.TryParse(assignment.Target, scope.Effects.Memory, out reference))
             return false;
 
+        var operation = assignment.Operator;
         scope.ExposeCaptureAssignment(reference.Name);
         if (reference.Kind == VariableReferenceKind.Name)
         {
@@ -391,7 +396,8 @@ internal static partial class WordExpansion
             if (action.Action != NamerefAssignmentAction.Assign)
                 return action.Action == NamerefAssignmentAction.Handled;
         }
-        var target = await ResolveReferenceAsync(reference, ReferenceUse.DirectAssign, scope, ExpansionPurpose.ArithmeticSource)
+        var target = await ResolveReferenceAsync(reference, ReferenceUse.DirectAssign, scope, ExpansionPurpose.ArithmeticSource,
+                prepared?.Index)
             .ConfigureAwait(false);
         if (!scope.CanExpand || target == null)
             return false;
@@ -665,8 +671,11 @@ internal static partial class WordExpansion
         VariableReference reference,
         ReferenceUse use,
         ScopedEvaluation scope,
-        ExpansionPurpose arithmeticPurpose) =>
-        ResolveReferenceAsync(reference, use, scope, arithmeticPurpose, null, scope.Variables, scope.Variables);
+        ExpansionPurpose arithmeticPurpose,
+        ArithmeticOperand? preparedBareIndex = null) =>
+        ResolveReferenceAsync(reference, use, scope, arithmeticPurpose, null, scope.Variables, scope.Variables,
+            preparedSubscript: null, command: ShellValue.Empty, authoredName: default, savedProjection: null,
+            literalAssociativeSubscript: false, preparedBareIndex: preparedBareIndex);
 
     /// <summary>Resolves a typed location, retaining staged keys and applying the arithmetic selector pass.</summary>
     private static ValueTask<ResolvedVariableReference?> ResolveReferenceAsync(
@@ -720,7 +729,8 @@ internal static partial class WordExpansion
         BindingName authoredName,
         VariableBinding? savedProjection,
         bool literalAssociativeSubscript,
-        ResolvedVariableReference.Scalar? preparedScalar = null)
+        ResolvedVariableReference.Scalar? preparedScalar = null,
+        ArithmeticOperand? preparedBareIndex = null)
     {
         if (!scope.CanExpand)
             return null;
@@ -949,6 +959,7 @@ internal static partial class WordExpansion
             : GetOperandSyntax(purpose);
         // Indexed compound items have a word-expansion pass before replacement, then an
         // arithmetic-source pass against the array being built. Associative keys are already final.
+        ArithmeticOperand? directIndex = null;
         ShellValue expanded;
         if (preparedSubscript is { } prepared)
             expanded = prepared.Value;
@@ -958,13 +969,14 @@ internal static partial class WordExpansion
             expanded = selector.Subscript.ToValue();
         else if (use == ReferenceUse.DirectAssign && !associative && !scope.EchoSelectorOperands
             && scope.HereDocumentReads == null && scope.ExpansionOrigin != LegacySubstitutionOrigin.HereDocument
-            && VariableNames.IsValidVariableName(selector.Subscript.AsSpan()))
+            && (preparedBareIndex != null || VariableNames.IsValidVariableName(selector.Subscript.AsSpan())))
         {
             // These borrowed bytes need no shell expansion. Arithmetic still reads the current binding below.
             if (!scope.CanExpand)
                 return null;
             scope.Effects.CancellationToken.ThrowIfCancellationRequested();
-            expanded = selector.Subscript.ToValue();
+            directIndex = preparedBareIndex;
+            expanded = directIndex?.Value ?? selector.Subscript.ToValue();
         }
         else
             expanded = await ExpandSubscriptAsync(selector.Subscript, scope, purpose,
@@ -981,9 +993,9 @@ internal static partial class WordExpansion
         else
         {
             // Index arithmetic starts after expansion of the selector's source bytes.
-            var operand = preparedSubscript is { QuoteForArithmetic: true }
+            var operand = directIndex ?? (preparedSubscript is { QuoteForArithmetic: true }
                 ? ArithmeticOperand.FromExpandedIndex(QuoteExpandedArithmeticIndex(expanded, scope))
-                : ArithmeticOperand.FromValue(expanded);
+                : ArithmeticOperand.FromValue(expanded));
             // A literal index does not need another recursive arithmetic frame during promotion.
             var evaluated = scope.Arithmetic is { IsIntegerPromotion: true }
                 && ArithmeticEvaluation.TryParseIntegerLiteral(operand.Value.Bytes.Span, scope.Effects.CancellationToken, out var literal)

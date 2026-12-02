@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Lokad.Bash.Evaluation;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
 
@@ -14,11 +15,15 @@ public readonly struct AssignmentWord
 
     /// <summary>Creates a scalar or element assignment with an unexpanded RHS.</summary>
     public AssignmentWord(ShellSource target, Word value, AssignmentOperator operation)
+        : this(target, value, operation, preparedBareElement: null) { }
+
+    private AssignmentWord(ShellSource target, Word value, AssignmentOperator operation, PreparedBareElement? preparedBareElement)
     {
         Target = target;
         Value = value;
         Operator = operation;
         ArrayValues = null;
+        BareElement = preparedBareElement;
     }
 
     /// <summary>Creates a compound assignment. The caller must not mutate the item list.</summary>
@@ -28,6 +33,24 @@ public readonly struct AssignmentWord
         Value = EmptyWord;
         Operator = operation;
         ArrayValues = arrayValues;
+    }
+
+    internal sealed record PreparedBareElement(VariableReference Reference, ArithmeticOperand Index);
+
+    internal PreparedBareElement? BareElement { get; }
+
+    internal static AssignmentWord FromParsedElement(ShellSource target, int nameLength, Word value,
+        AssignmentOperator operation, MemoryCapacity? memory)
+    {
+        var subscript = target.Slice(nameLength + 1, target.Length - nameLength - 2);
+        if (!VariableNames.IsValidVariableName(subscript.AsSpan()))
+            return new AssignmentWord(target, value, operation);
+
+        // The name and operand belong to the immutable assignment syntax.
+        memory?.Grow(checked(256L + 4L * nameLength));
+        var reference = VariableReference.ForElement(target.Slice(0, nameLength).ToUtf8String(), subscript);
+        var index = ArithmeticOperand.FromSyntax(subscript, new ArithmeticEvaluation.LexicalSyntax(subscript, memory));
+        return new AssignmentWord(target, value, operation, new PreparedBareElement(reference, index));
     }
 
     /// <summary>Splits an authored scalar assignment without interpreting quoted or expanded names.</summary>

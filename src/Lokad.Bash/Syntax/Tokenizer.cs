@@ -977,7 +977,10 @@ internal sealed class Tokenizer
         target[nameLength] = (byte)'[';
         selector.CopyTo(target.AsSpan(nameLength + 1));
         target[^1] = (byte)']';
-        assignment = new AssignmentWord(ShellSource.FromBytes(target), element.Value, element.Operator);
+        var targetSource = ShellSource.FromBytes(target);
+        assignment = groupSubscript
+            ? AssignmentWord.FromParsedElement(targetSource, nameLength, element.Value, element.Operator, _scanContext.SyntaxMemory)
+            : new AssignmentWord(targetSource, element.Value, element.Operator);
         return true;
     }
 

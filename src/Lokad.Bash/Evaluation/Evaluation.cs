@@ -5523,7 +5523,7 @@ public sealed partial class Evaluation : IFileTester
                 if (_state.HasPendingExpansionError)
                     return DirectAssignmentResult.Failed;
             }
-            if (!await WordExpansion.TryAssignAsync(assignment.Target, value, assignment.Operator, scope, simpleCommand).ConfigureAwait(false))
+            if (!await WordExpansion.TryAssignAsync(assignment, value, scope, simpleCommand).ConfigureAwait(false))
                 return DirectAssignmentResult.Failed;
             if (_state.PendingTraceDescriptor.HasValue)
                 await ApplyTraceDescriptorAsync(scope).ConfigureAwait(false);
