@@ -4,6 +4,23 @@ namespace Lokad.Bash.Tests;
 
 public sealed class ArithmeticWorkQueueTests
 {
+    [Fact]
+    public async Task ResumedRootCanQueueItsFirstNestedOperand()
+    {
+        var work = new ArithmeticWorkQueue();
+        var releaseRoot = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = work.RunAsync(async () =>
+        {
+            await releaseRoot.Task;
+            return await work.Enqueue(() => Task.FromResult<long?>(17));
+        });
+
+        Assert.False(pending.IsCompleted);
+        releaseRoot.SetResult();
+
+        Assert.Equal(17, await pending.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
