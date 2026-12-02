@@ -104,6 +104,7 @@ public sealed partial class Evaluation : IFileTester
     private readonly OrderedDescriptorSet _pendingDescriptorCleanup = new();
     // One serialized cleanup batch; capacity is prepared alongside pending ownership before acquisition.
     private readonly OrderedDescriptorSet _descriptorCloseBuffer = new();
+    private RedirectionScope? _inactiveRedirectionScope;
     // This execution owner survives workspace retirement through Engine's final closes.
     private (IMemoryBudget Budget, MemoryCapacity Capacity)? _descriptorCleanupMemory;
     private Dictionary<FileDescriptor, PipeInputWriter>? _pipeInputs;
@@ -5633,7 +5634,7 @@ public sealed partial class Evaluation : IFileTester
     /// Opens a lexical redirection scope and records ownership of every descriptor it creates.
     /// The command's execution policy determines which bindings can reach the enclosing scope.
     /// </summary>
-    private async Task<RedirectionScope> OpenRedirectionScopeAsync(
+    private async ValueTask<RedirectionScope> OpenRedirectionScopeAsync(
         IReadOnlyList<Redirection> redirections,
         ScopedEvaluation scope,
         RedirectionPersistence persistence,
@@ -5642,7 +5643,7 @@ public sealed partial class Evaluation : IFileTester
         bool reportMoveRestorationFailure)
     {
         if (redirections.Count == 0)
-            return new RedirectionScope(this, active: false, [], []);
+            return InactiveRedirectionScope;
 
         if (_state.CurrentRedirectionTable == null)
             throw new InvalidOperationException("Redirection setup requires an enclosing descriptor table.");
@@ -5679,7 +5680,7 @@ public sealed partial class Evaluation : IFileTester
                     .CloseAsync(operationFailed: true).ConfigureAwait(false);
             }
             if (error is MemoryBudgetExceededException)
-                return new RedirectionScope(this, active: false, [], []);
+                return InactiveRedirectionScope;
             throw;
         }
         finally
@@ -7573,8 +7574,8 @@ public sealed partial class Evaluation : IFileTester
     /// <summary>
     /// Emits an append operation, retaining downstream closure and any known failure cause.
     /// </summary>
-    internal Task<DescriptorWriteResult> ExecuteWriteAsync(FileDescriptor fileDescriptor, ReadOnlyMemory<byte> content) =>
-        CompleteWriteAsync(fileDescriptor, content).AsTask();
+    internal ValueTask<DescriptorWriteResult> ExecuteWriteAsync(FileDescriptor fileDescriptor, ReadOnlyMemory<byte> content) =>
+        CompleteWriteAsync(fileDescriptor, content);
 
     /// <summary>Settles queued diagnostics for an output the shell has already closed.</summary>
     private ValueTask<DescriptorWriteResult> CompleteClosedWriteAsync() =>
@@ -8382,6 +8383,9 @@ public sealed partial class Evaluation : IFileTester
         Command,
         Evaluation
     }
+
+    private RedirectionScope InactiveRedirectionScope =>
+        _inactiveRedirectionScope ??= new RedirectionScope(this, active: false, [], []);
 
     internal sealed class RedirectionScope(
         Evaluation owner,
