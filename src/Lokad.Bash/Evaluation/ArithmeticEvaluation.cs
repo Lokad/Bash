@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.Bash.Commands;
@@ -262,6 +263,7 @@ public static partial class ArithmeticEvaluation
 
     internal abstract class Parser<TTarget>
     {
+        private const int InlineFrameCapacity = 4;
         private static readonly ArithmeticOperand EmptyOperand = ArithmeticOperand.FromValue(ShellValue.Empty);
         private ArithmeticOperand _operand = EmptyOperand;
         private ShellValue _expression;
@@ -359,7 +361,9 @@ public static partial class ArithmeticEvaluation
             // Grammar calls suspend here instead of growing the CLR stack at each precedence level.
             // Only binding and publication await effects; completed adapters stay synchronous.
             using var frameMemory = _memory == null ? null : new MemoryCapacity(_memory.Budget, 0);
-            var frames = new List<IEnumerator<ParseStep>>();
+            InlineFrames frames = default;
+            List<IEnumerator<ParseStep>>? overflowFrames = null;
+            var frameCount = 0;
             var admittedFrames = 0;
             AdmitNextFrame();
             // Prepared operands without comma, assignment, ternary or selectors
@@ -368,17 +372,17 @@ public static partial class ArithmeticEvaluation
                 ? TryParseBinary(ArithmeticPrecedence.LogicalOr)
                 : TryParseExpression();
             if (root != null)
-                frames.Add(root.GetEnumerator());
+                PushFrame(root);
             try
             {
-                while (frames.Count != 0)
+                while (frameCount != 0)
                 {
                     _cancellationToken.ThrowIfCancellationRequested();
                     // A production can construct its child while advancing. Prepay that slot
                     // before MoveNext and reuse it for subsequent calls at the same depth.
-                    if (frames.Count == admittedFrames)
+                    if (frameCount == admittedFrames)
                         AdmitNextFrame();
-                    var frame = frames[^1];
+                    var frame = PeekFrame();
                     if (!frame.MoveNext())
                     {
                         DisposeTopFrame();
@@ -391,7 +395,7 @@ public static partial class ArithmeticEvaluation
                             if (_nextProduction is { } production)
                             {
                                 _nextProduction = null;
-                                frames.Add(production.GetEnumerator());
+                                PushFrame(production);
                             }
                             break;
                         case ParseStep.Bind:
@@ -411,7 +415,7 @@ public static partial class ArithmeticEvaluation
             }
             finally
             {
-                while (frames.Count != 0)
+                while (frameCount != 0)
                     DisposeTopFrame();
             }
 
@@ -432,17 +436,40 @@ public static partial class ArithmeticEvaluation
                 const int estimatedFrameBytes = 192;
                 // Admit iterator state, including temporary child state retained by a production.
                 frameMemory.Grow(estimatedFrameBytes);
-                frameMemory.PrepareListCapacity(frames, 1);
+                if (frameCount >= InlineFrameCapacity)
+                    frameMemory.PrepareListCapacity(overflowFrames ??= new(), 1);
                 admittedFrames++;
             }
 
+            void PushFrame(IEnumerable<ParseStep> production)
+            {
+                var frame = production.GetEnumerator();
+                if (frameCount < InlineFrameCapacity)
+                    frames[frameCount] = frame;
+                else
+                    (overflowFrames ??= new()).Add(frame);
+                frameCount++;
+            }
+
+            IEnumerator<ParseStep> PeekFrame() => overflowFrames is { Count: > 0 } overflow
+                ? overflow[^1]
+                : frames[frameCount - 1] ?? throw new InvalidOperationException("Missing arithmetic parser frame.");
+
             void DisposeTopFrame()
             {
-                var index = frames.Count - 1;
-                var frame = frames[index];
-                frames.RemoveAt(index);
+                var frame = PeekFrame();
+                if (--frameCount < InlineFrameCapacity)
+                    frames[frameCount] = null;
+                else if (overflowFrames is { } overflow)
+                    overflow.RemoveAt(overflow.Count - 1);
                 frame.Dispose();
             }
+        }
+
+        [InlineArray(InlineFrameCapacity)]
+        private struct InlineFrames
+        {
+            private IEnumerator<ParseStep>? _element;
         }
 
         // The driver returns child results through _parsed and binding results through _bound.
