@@ -194,6 +194,40 @@ public sealed class ArithmeticBindingTests
     }
 
     [Fact]
+    public async Task PostfixFrameWaitsForPublicationBeforeReusingItsReadState()
+    {
+        var published = new TaskCompletionSource<ArithmeticError?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var operations = new List<string>();
+        var stored = 7L;
+        var operand = ArithmeticOperand.FromValue(ShellValue.FromText("value++,value+other++"));
+        var pending = ArithmeticEvaluation.EvaluateAsync<string>(operand, Bind, Write).AsTask();
+
+        Assert.False(pending.IsCompleted);
+        Assert.Equal(["read:value", "write:value:8"], operations);
+        stored = 8;
+        published.SetResult(null);
+
+        Assert.Equal(new ArithmeticResult(11, null), await pending.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(["read:value", "write:value:8", "read:value", "read:other", "write:other:4"], operations);
+
+        ValueTask<ArithmeticBinding<string>> Bind(ArithmeticReference reference, ArithmeticReferenceUse use)
+        {
+            Assert.Equal(ArithmeticReferenceUse.Read, use);
+            var name = reference.Syntax.Name.ToValue().ToUtf8String();
+            operations.Add($"read:{name}");
+            return ValueTask.FromResult<ArithmeticBinding<string>>(
+                new ArithmeticBinding<string>.Bound(name, name == "value" ? stored : 3));
+        }
+
+        ValueTask<ArithmeticError?> Write(ArithmeticReference reference, string target, long value)
+        {
+            Assert.Equal(reference.Syntax.Name.ToValue().ToUtf8String(), target);
+            operations.Add($"write:{target}:{value}");
+            return target == "value" ? new ValueTask<ArithmeticError?>(published.Task) : ValueTask.FromResult<ArithmeticError?>(null);
+        }
+    }
+
+    [Fact]
     public async Task BindingFailure_StopsBeforeRightHandEffects()
     {
         var failure = new ArithmeticError(ArithmeticErrorKind.InvalidTarget, ShellValue.FromText("left"));

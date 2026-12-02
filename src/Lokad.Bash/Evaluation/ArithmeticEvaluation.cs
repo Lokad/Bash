@@ -286,6 +286,7 @@ public static partial class ArithmeticEvaluation
         private ArithmeticReferenceUse _requestedUse;
         private ArithmeticBinding<TTarget>.Bound? _writeBinding;
         private long _requestedValue;
+        private ReferenceRead? _settledReferenceRead;
 
         protected Parser() { }
 
@@ -847,7 +848,12 @@ public static partial class ArithmeticEvaluation
                 var postfix = TryMatch("++"u8) || TryMatch("--"u8);
                 var trailing = postfix ? null : PrepareTrailingReference();
                 if (Error == null)
-                    return ReadReference(this, identifier, postfix, trailing);
+                {
+                    var read = _settledReferenceRead ?? new ReferenceRead(this);
+                    _settledReferenceRead = null;
+                    read.Begin(identifier, postfix, trailing);
+                    return read;
+                }
 
                 _parsed = default;
                 return null;
@@ -966,44 +972,90 @@ public static partial class ArithmeticEvaluation
                 parser._parsed = default;
             }
 
-            static IEnumerator<ParseStep> ReadReference(Parser<TTarget> parser, ArithmeticReference identifier, bool postfix,
-                IEnumerator<ParseStep>? trailingReference)
+        }
+
+        /// <summary>Drives a reached unary reference until its read, optional write and trailing syntax settle.</summary>
+        private sealed class ReferenceRead(Parser<TTarget> parser) : IEnumerator<ParseStep>
+        {
+            private enum Stage { Read, Bound, Written, Complete }
+            private Stage _stage;
+            private ArithmeticReference _reference;
+            private bool _postfix;
+            private IEnumerator<ParseStep>? _trailing;
+
+            public ParseStep Current { get; private set; }
+            object System.Collections.IEnumerator.Current => Current;
+            void System.Collections.IEnumerator.Reset() => throw new NotSupportedException();
+
+            internal void Begin(ArithmeticReference reference, bool postfix, IEnumerator<ParseStep>? trailing)
             {
-                ArithmeticBinding<TTarget>.Bound? selected = null;
-                if (!parser.IsSuppressed)
+                _reference = reference;
+                _postfix = postfix;
+                _trailing = trailing;
+                _stage = Stage.Read;
+            }
+
+            public bool MoveNext()
+            {
+                switch (_stage)
                 {
-                    yield return parser.Bind(identifier, ArithmeticReferenceUse.Read);
-                    selected = parser._bound;
-                    if (selected == null)
-                    {
-                        parser._parsed = default;
-                        yield break;
-                    }
+                    case Stage.Read when parser.IsSuppressed:
+                        return PublishValue(null);
+                    case Stage.Read:
+                        Current = parser.Bind(_reference, ArithmeticReferenceUse.Read);
+                        _stage = Stage.Bound;
+                        return true;
+                    case Stage.Bound when parser._bound is { } binding:
+                        return PublishValue(binding);
+                    case Stage.Written when parser.Error == null:
+                        return Complete();
+                    case Stage.Complete:
+                        return false;
                 }
+
+                parser._parsed = default;
+                return false;
+            }
+
+            private bool PublishValue(ArithmeticBinding<TTarget>.Bound? selected)
+            {
                 var currentValue = selected?.Value ?? 0;
                 parser._parsed = new ParseResult(true, currentValue);
-                if (postfix)
+                if (_postfix)
                 {
                     var op = parser.Span[parser._index - 1] == (byte)'+' ? BinaryOperator.Add : BinaryOperator.Subtract;
                     if (!parser.TryApplyBinary(op, currentValue, 1, out var assigned))
                     {
                         parser._parsed = default;
-                        yield break;
+                        return false;
                     }
                     if (selected != null)
                     {
-                        yield return parser.Write(identifier, selected, assigned);
-                        if (parser.Error != null)
-                        {
-                            parser._parsed = default;
-                            yield break;
-                        }
+                        Current = parser.Write(_reference, selected, assigned);
+                        _stage = Stage.Written;
+                        return true;
                     }
-                    trailingReference = parser.PrepareTrailingReference();
                 }
+                return Complete();
+            }
 
-                if (trailingReference != null)
-                    yield return parser.Call(trailingReference);
+            private bool Complete()
+            {
+                _stage = Stage.Complete;
+                var trailing = _postfix ? parser.PrepareTrailingReference() : _trailing;
+                if (trailing == null)
+                    return false;
+                Current = parser.Call(trailing);
+                return true;
+            }
+
+            public void Dispose()
+            {
+                // A suspended binding or trailing parse keeps this frame until the driver pops it.
+                _reference = default;
+                _trailing = null;
+                _stage = Stage.Complete;
+                parser._settledReferenceRead ??= this;
             }
         }
 
