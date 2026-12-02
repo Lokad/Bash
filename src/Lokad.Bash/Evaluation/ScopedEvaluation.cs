@@ -320,8 +320,21 @@ internal sealed class ArithmeticContext
     internal ArithmeticContext(bool isIntegerPromotion, ArithmeticOperand? storedExpression)
     {
         Depth = 1;
+        BeginRoot(isIntegerPromotion, storedExpression);
+    }
+
+    internal void BeginRoot(bool isIntegerPromotion, ArithmeticOperand? storedExpression)
+    {
         IsIntegerPromotion = isIntegerPromotion;
         StoredExpression = storedExpression;
+    }
+
+    internal void ClearRoot()
+    {
+        StoredExpression = null;
+        IsIntegerPromotion = false;
+        // A late completion wakeup belongs to the old queue.
+        _work = null;
     }
 
     private ArithmeticContext(ArithmeticContext parent, int depth, bool readThroughElement, ArithmeticOperand? storedExpression)
@@ -334,9 +347,9 @@ internal sealed class ArithmeticContext
     }
 
     internal int Depth { get; }
-    internal bool IsIntegerPromotion { get; }
+    internal bool IsIntegerPromotion { get; private set; }
     internal bool ReadThroughElement { get; }
-    internal ArithmeticOperand? StoredExpression { get; }
+    internal ArithmeticOperand? StoredExpression { get; private set; }
 
     internal ArithmeticWorkQueue Work => LazyInitializer.EnsureInitialized(ref (_root ?? this)._work);
 

@@ -245,8 +245,7 @@ internal static partial class WordExpansion
         if (scope.Arithmetic is { } parent)
             return EnqueueNestedAsync(expression, scope, failureMode, assignOutput, command, parent);
 
-        var root = new ArithmeticContext(failureMode == ArithmeticFailureMode.Promotion, expression.IsStoredValue ? expression : null);
-        return root.RunAsync(EvaluateCoreAsync(expression, scope with { Arithmetic = root }, failureMode, assignOutput, command));
+        return EvaluateCoreAsync(expression, scope, failureMode, assignOutput, command);
 
         static ValueTask<long?> EnqueueNestedAsync(ArithmeticOperand expression, ScopedEvaluation scope,
             ArithmeticFailureMode failureMode, ArithmeticOutputAssignment? assignOutput, ShellValue command, ArithmeticContext parent)
@@ -293,7 +292,16 @@ internal static partial class WordExpansion
             var parser = Interlocked.Exchange(ref _idle, null) ?? new ScopedArithmeticParser();
             try
             {
-                return await parser.EvaluateOperandAsync(expression, scope, failureMode, assignOutput, command).ConfigureAwait(false);
+                ArithmeticContext? root = null;
+                if (scope.Arithmetic == null)
+                {
+                    root = parser.BeginRoot(failureMode == ArithmeticFailureMode.Promotion,
+                        expression.IsStoredValue ? expression : null);
+                    scope = scope with { Arithmetic = root };
+                }
+
+                var evaluation = parser.EvaluateOperandAsync(expression, scope, failureMode, assignOutput, command);
+                return await (root == null ? evaluation : root.RunAsync(evaluation)).ConfigureAwait(false);
             }
             finally
             {
@@ -306,6 +314,7 @@ internal static partial class WordExpansion
     /// <summary>Keeps binding state with the parser for the lifetime of one arithmetic operand.</summary>
     private sealed class ScopedArithmeticParser : ArithmeticEvaluation.Parser<ArithmeticTarget>
     {
+        private ArithmeticContext? _root;
         private ScopedEvaluation _scope;
         private ArithmeticFailureMode _failureMode;
         private ArithmeticOutputAssignment? _assignOutput;
@@ -313,6 +322,14 @@ internal static partial class WordExpansion
         private bool _literalLetSelectors;
         private bool _isStoredValue;
         private bool _referenceFailureReported;
+
+        public ArithmeticContext BeginRoot(bool promotion, ArithmeticOperand? storedExpression)
+        {
+            if (_root == null)
+                return _root = new ArithmeticContext(promotion, storedExpression);
+            _root.BeginRoot(promotion, storedExpression);
+            return _root;
+        }
 
         public async ValueTask<long?> EvaluateOperandAsync(ArithmeticOperand expression, ScopedEvaluation scope,
             ArithmeticFailureMode failureMode, ArithmeticOutputAssignment? assignOutput, ShellValue command)
@@ -338,6 +355,7 @@ internal static partial class WordExpansion
         public void Clear()
         {
             ClearParse();
+            _root?.ClearRoot();
             _scope = default;
             _failureMode = default;
             _assignOutput = null;

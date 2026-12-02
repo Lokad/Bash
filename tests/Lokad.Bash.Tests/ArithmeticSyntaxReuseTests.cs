@@ -94,14 +94,16 @@ public sealed class ArithmeticSyntaxReuseTests
             (( values[0] / 0 ))
             printf '%s\n' "$?" "$((expression + 1))" "$((++values[0]))" "$((values[1]))"
             (( 8 / 0 ))
-            printf '%s\n' "$?" "$((2))"
+            status=$?
+            expression='values[0] + 8'
+            printf '%s\n' "$status" "$((2))" "$((expression + 1))"
             """;
         await using var host = new TestHost();
 
         var result = await host.RunAsync(source, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("1\n11\n5\n7\n1\n2\n", host.StandardOutput.TextContent);
+        Assert.Equal("1\n11\n5\n7\n1\n2\n14\n", host.StandardOutput.TextContent);
         Assert.Equal(2, host.StandardError.TextContent.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
     }
 
