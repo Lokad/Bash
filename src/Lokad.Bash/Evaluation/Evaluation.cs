@@ -5545,7 +5545,7 @@ public sealed partial class Evaluation : IFileTester
         var createsGlobalArray = false;
         if (destination.IsArrayNameref)
         {
-            var selected = await SelectArrayNamerefDestinationAsync(name, compoundTarget.Name).ConfigureAwait(false);
+            var selected = await SelectArrayNamerefDestinationAsync(name, compoundTarget.Name, scope).ConfigureAwait(false);
             if (selected is not { } target)
                 return DirectAssignmentResult.Failed;
             (destination, createsGlobalArray) = target;
@@ -5573,54 +5573,56 @@ public sealed partial class Evaluation : IFileTester
             destination, kind, createsGlobalArray ? AssignmentOperator.Replace : assignment.Operator, items,
             AssignmentContext.Direct, scope, scope, compoundTarget.Name, initializeReadonly: false).ConfigureAwait(false)
             ? DirectAssignmentResult.Assigned : DirectAssignmentResult.Failed;
+    }
 
-        async Task<(VariableBinding Binding, bool CreatesGlobalArray)?> SelectArrayNamerefDestinationAsync(BindingName initial, BindingName source)
+    private async Task<(VariableBinding Binding, bool CreatesGlobalArray)?> SelectArrayNamerefDestinationAsync(
+        BindingName initial, BindingName source, ScopedEvaluation scope)
+    {
+        var variables = scope.Variables;
+        var binding = new VariableBinding(VariableReference.ForName(initial), variables);
+        if (!WordExpansion.TryFollowArrayNamerefProjections(ref binding, scope, BindingResolution.Referent,
+                WordExpansion.MissingProjectedLiteral.RetainNameref))
         {
-            var variables = scope.Variables;
-            var binding = new VariableBinding(VariableReference.ForName(initial), variables);
-            if (!WordExpansion.TryFollowArrayNamerefProjections(ref binding, scope, BindingResolution.Referent,
-                    WordExpansion.MissingProjectedLiteral.RetainNameref))
-            {
-                await ReportCircularNameReferenceAsync(source, scope).ConfigureAwait(false);
-                SetFatalExpansionError(ExpansionFailureKind.AssignmentTarget);
-                return null;
-            }
-            if (binding.IsArrayNameref && variables.GetArrayMetadata(binding.Name) is { } array)
-            {
-                if (!array.IsInitialized)
-                    return await DetachAsync(binding).ConfigureAwait(false) ? (binding, false) : null;
-
-                var spelling = array.Kind == ArrayKind.Indexed
-                    ? WordExpansion.GetIndexedArrayNamerefSpelling(array.MaxIndex)
-                    : binding.Name.ToValue();
-                if (spelling.IsEmpty)
-                    return (new VariableBinding(VariableReference.ForName(source),
-                        scope.Context.GetGlobalBindingOwner(source, variables)), true);
-                await ReportInvalidNamerefElementTargetAsync(spelling, scope).ConfigureAwait(false);
-                return null;
-            }
-
-            if (binding.IsUnsetNameref)
+            await ReportCircularNameReferenceAsync(source, scope).ConfigureAwait(false);
+            SetFatalExpansionError(ExpansionFailureKind.AssignmentTarget);
+            return null;
+        }
+        if (binding.IsArrayNameref && variables.GetArrayMetadata(binding.Name) is { } array)
+        {
+            if (!array.IsInitialized)
                 return await DetachAsync(binding).ConfigureAwait(false) ? (binding, false) : null;
-            if (binding.TryGetInvalidNameref(out var invalid) || binding.Reference.Kind != VariableReferenceKind.Name)
-            {
-                var subject = binding.Reference.Kind == VariableReferenceKind.Name ? invalid : binding.Reference.ToValue(Memory);
-                await ReportInvalidNamerefElementTargetAsync(subject, scope).ConfigureAwait(false);
-                return null;
-            }
-            return (binding, false);
-            async Task<bool> DetachAsync(VariableBinding selected)
-            {
-                await ReportRemovingNamerefAsync(source, GetCommandDiagnosticPrefix(scope)).ConfigureAwait(false);
-                if (!scope.CanExpand)
-                    return false;
-                // The unassigned array loses the flag even if readonly rejects the later write.
-                if (selected.IsArrayNameref)
-                    variables.UpdateBindingAttributes(selected.Name, BindingAttributes.None, BindingAttributes.ArrayNameref);
-                else
-                    variables.TryRemoveNamerefAttribute(selected.Name);
-                return true;
-            }
+
+            var spelling = array.Kind == ArrayKind.Indexed
+                ? WordExpansion.GetIndexedArrayNamerefSpelling(array.MaxIndex)
+                : binding.Name.ToValue();
+            if (spelling.IsEmpty)
+                return (new VariableBinding(VariableReference.ForName(source),
+                    scope.Context.GetGlobalBindingOwner(source, variables)), true);
+            await ReportInvalidNamerefElementTargetAsync(spelling, scope).ConfigureAwait(false);
+            return null;
+        }
+
+        if (binding.IsUnsetNameref)
+            return await DetachAsync(binding).ConfigureAwait(false) ? (binding, false) : null;
+        if (binding.TryGetInvalidNameref(out var invalid) || binding.Reference.Kind != VariableReferenceKind.Name)
+        {
+            var subject = binding.Reference.Kind == VariableReferenceKind.Name ? invalid : binding.Reference.ToValue(Memory);
+            await ReportInvalidNamerefElementTargetAsync(subject, scope).ConfigureAwait(false);
+            return null;
+        }
+        return (binding, false);
+
+        async Task<bool> DetachAsync(VariableBinding selected)
+        {
+            await ReportRemovingNamerefAsync(source, GetCommandDiagnosticPrefix(scope)).ConfigureAwait(false);
+            if (!scope.CanExpand)
+                return false;
+            // The unassigned array loses the flag even if readonly rejects the later write.
+            if (selected.IsArrayNameref)
+                variables.UpdateBindingAttributes(selected.Name, BindingAttributes.None, BindingAttributes.ArrayNameref);
+            else
+                variables.TryRemoveNamerefAttribute(selected.Name);
+            return true;
         }
     }
 
