@@ -77,6 +77,9 @@ public static partial class ArithmeticEvaluation
 
     internal sealed record NameUpdate(WordExpansion.ResolvedVariableReference.Scalar Name, BinaryOperator Operator, bool Postfix);
 
+    internal sealed record NameAssignment(WordExpansion.ResolvedVariableReference.Scalar Name, AssignmentOperator Operator,
+        long Operand, int OperandStart);
+
     private static bool IsArithmeticBlank(byte value) => value is (byte)' ' or (byte)'\t' or (byte)'\n';
 
     private static int SkipArithmeticBlanks(ReadOnlySpan<byte> bytes, int start, CancellationToken cancellationToken)
@@ -243,6 +246,7 @@ public static partial class ArithmeticEvaluation
         internal WordExpansion.ResolvedVariableReference.Scalar? SingleName { get; }
         internal NameComparison? Comparison { get; }
         internal NameUpdate? Update { get; }
+        internal NameAssignment? Assignment { get; }
         internal bool CanStartWithBinary { get; }
 
         public LexicalSyntax(ShellSource source, MemoryCapacity? memory)
@@ -332,7 +336,11 @@ public static partial class ArithmeticEvaluation
             CanStartWithBinary = canStartWithBinary;
             Comparison = PrepareComparison(bytes, tokens, references, memory);
             if (Comparison == null)
+            {
                 Update = PrepareUpdate(bytes, tokens, references, memory);
+                if (Update == null)
+                    Assignment = PrepareNameAssignment(bytes, tokens, references, memory);
+            }
 
             void RememberBlanks(int start, int end)
             {
@@ -400,6 +408,28 @@ public static partial class ArithmeticEvaluation
                 return null;
             memory?.Grow(64);
             return new NameUpdate(name, increment ? BinaryOperator.Add : BinaryOperator.Subtract, postfix);
+        }
+
+        private static NameAssignment? PrepareNameAssignment(ReadOnlySpan<byte> bytes, Dictionary<int, CachedToken>? tokens,
+            Dictionary<int, CachedReference>? references, MemoryCapacity? memory)
+        {
+            if (tokens?.Count != 3 || references?.Count != 1)
+                return null;
+
+            var start = SkipArithmeticBlanks(bytes, 0, CancellationToken.None);
+            if (!references.TryGetValue(start, out var reference) || reference.PreparedScalar is not { } name)
+                return null;
+            var operatorStart = SkipArithmeticBlanks(bytes, reference.End, CancellationToken.None);
+            if (!tokens.TryGetValue(operatorStart, out var operation) || operation.Assignment is not { } assignment)
+                return null;
+            var operandStart = SkipArithmeticBlanks(bytes, operatorStart + operation.Shape.Length, CancellationToken.None);
+            if (!tokens.TryGetValue(operandStart, out var operand)
+                || operand is not { Shape.Kind: ArithmeticTokenKind.Number, NumberError: null }
+                || SkipArithmeticBlanks(bytes, operandStart + operand.Shape.Length, CancellationToken.None) != bytes.Length)
+                return null;
+
+            memory?.Grow(64);
+            return new NameAssignment(name, assignment, operand.Number, operandStart);
         }
 
         public bool TryGetToken(int start, out CachedToken token)

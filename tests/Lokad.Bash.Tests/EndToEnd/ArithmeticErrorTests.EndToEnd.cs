@@ -49,6 +49,7 @@ public sealed class ArithmeticErrorTestsEndToEnd
     [InlineData(": \\\n\"$((8/0))\"", 3, "8/0: division by 0 (error token is \"0\")", 0, "<1><3>")]
     [InlineData(": first \\\n\"$((8/0))\"", 2, "8/0: division by 0 (error token is \"0\")", 0, "<1><3>")]
     [InlineData("((8/\n0))", 3, "((: 8/\n0: division by 0 (error token is \"\n0\")", 0, "<1><3>")]
+    [InlineData("((target/=0 \t ))", 2, "((: target/=0 \t : division by 0 (error token is \"0 \t \")", 0, "<1><3>")]
     [InlineData("declare -i value=target=4", 2, "target: readonly variable", 1, "")]
     public async Task ArithmeticDiagnosticFollowsTheReachedSourceLocation(
         string command, int line, string message, int exitCode, string output)

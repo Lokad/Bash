@@ -344,6 +344,8 @@ public static partial class ArithmeticEvaluation
             var syntax = _operand.Syntax;
             if (syntax?.LiteralValue is { } literal)
                 return new ArithmeticResult(literal, null);
+            if (syntax?.Assignment is { } assignment)
+                return await EvaluateNameAssignmentAsync(assignment).ConfigureAwait(false);
             var comparison = syntax?.Comparison;
             var update = syntax?.Update;
             if ((syntax?.SingleName ?? comparison?.Name ?? update?.Name) is { } name)
@@ -605,6 +607,24 @@ public static partial class ArithmeticEvaluation
             yield break;
         }
 
+        private async ValueTask<ArithmeticResult> EvaluateNameAssignmentAsync(NameAssignment assignment)
+        {
+            var reference = new ArithmeticReference(VariableReference.ForName(assignment.Name.Name), null, assignment.Name);
+            var use = assignment.Operator == AssignmentOperator.Assign ? ArithmeticReferenceUse.Assign : ArithmeticReferenceUse.Read;
+            var binding = await BindReferenceAsync(reference, use).ConfigureAwait(false);
+            _cancellationToken.ThrowIfCancellationRequested();
+            if (binding.Error is { } error)
+                return new ArithmeticResult(0, error);
+
+            var selected = binding.Selected.GetValueOrDefault();
+            if (!TryApplyAssignment(assignment.Operator, selected.Value, assignment.Operand, out var value))
+                return new ArithmeticResult(0, CreateError(ArithmeticErrorKind.DivisionByZero, assignment.OperandStart));
+
+            var writeError = await AssignTargetAsync(reference, selected.Target, value).ConfigureAwait(false);
+            _cancellationToken.ThrowIfCancellationRequested();
+            return new ArithmeticResult(writeError == null ? value : 0, writeError);
+        }
+
         private IEnumerator<ParseStep> TryParseAssignment()
         {
             var saved = (_index, _lastTokenStart);
@@ -652,31 +672,11 @@ public static partial class ArithmeticEvaluation
                     yield break;
                 }
             }
-            var value = rhs;
-            if (op != AssignmentOperator.Assign)
+            if (!TryApplyAssignment(op, binding?.Value ?? 0, rhs, out var value))
             {
-                var current = binding?.Value ?? 0;
-                var applied = op switch
-                {
-                    AssignmentOperator.Add => TryApplyBinary(BinaryOperator.Add, current, rhs, out value),
-                    AssignmentOperator.Subtract => TryApplyBinary(BinaryOperator.Subtract, current, rhs, out value),
-                    AssignmentOperator.Multiply => TryApplyBinary(BinaryOperator.Multiply, current, rhs, out value),
-                    AssignmentOperator.Divide => TryApplyBinary(BinaryOperator.Divide, current, rhs, out value),
-                    AssignmentOperator.Remainder => TryApplyBinary(BinaryOperator.Remainder, current, rhs, out value),
-                    AssignmentOperator.LeftShift => TryApplyBinary(BinaryOperator.LeftShift, current, rhs, out value),
-                    AssignmentOperator.RightShift => TryApplyBinary(BinaryOperator.RightShift, current, rhs, out value),
-                    AssignmentOperator.BitwiseAnd => TryApplyBinary(BinaryOperator.BitwiseAnd, current, rhs, out value),
-                    AssignmentOperator.BitwiseXor => TryApplyBinary(BinaryOperator.BitwiseXor, current, rhs, out value),
-                    AssignmentOperator.BitwiseOr => TryApplyBinary(BinaryOperator.BitwiseOr, current, rhs, out value),
-                    _ => throw new NotSupportedException($"Unsupported assignment operator '{op}'.")
-                };
-
-                if (!applied)
-                {
-                    Error = CreateError(ArithmeticErrorKind.DivisionByZero, CurrentTokenStart());
-                    _parsed = default;
-                    yield break;
-                }
+                Error = CreateError(ArithmeticErrorKind.DivisionByZero, CurrentTokenStart());
+                _parsed = default;
+                yield break;
             }
 
             if (IsSuppressed)
@@ -697,6 +697,31 @@ public static partial class ArithmeticEvaluation
             }
             yield return Write(reference, target, value);
             _parsed = Error == null ? new ParseResult(true, value) : default;
+        }
+
+        private bool TryApplyAssignment(AssignmentOperator op, long current, long operand, out long value)
+        {
+            if (op == AssignmentOperator.Assign)
+            {
+                value = operand;
+                return true;
+            }
+
+            var binary = op switch
+            {
+                AssignmentOperator.Add => BinaryOperator.Add,
+                AssignmentOperator.Subtract => BinaryOperator.Subtract,
+                AssignmentOperator.Multiply => BinaryOperator.Multiply,
+                AssignmentOperator.Divide => BinaryOperator.Divide,
+                AssignmentOperator.Remainder => BinaryOperator.Remainder,
+                AssignmentOperator.LeftShift => BinaryOperator.LeftShift,
+                AssignmentOperator.RightShift => BinaryOperator.RightShift,
+                AssignmentOperator.BitwiseAnd => BinaryOperator.BitwiseAnd,
+                AssignmentOperator.BitwiseXor => BinaryOperator.BitwiseXor,
+                AssignmentOperator.BitwiseOr => BinaryOperator.BitwiseOr,
+                _ => throw new NotSupportedException($"Unsupported assignment operator '{op}'.")
+            };
+            return TryApplyBinary(binary, current, operand, out value);
         }
 
         private bool TryReadFinalAssignmentLiteral(out long value)
