@@ -53,7 +53,7 @@ public sealed class ArithmeticOperandTests
                 Assert.Equal((BindingName)name, parsed.Syntax.Name);
                 Assert.Equal(subscript.Length == 0 ? "" : "0", parsed.Syntax.Subscript.ToUtf8String());
                 Assert.Equal(expandedSelector, parsed.ExpandedSubscript);
-                return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>.Bound(name, 7));
+                return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>(name, 7));
             }
         }
     }
@@ -97,7 +97,7 @@ public sealed class ArithmeticOperandTests
                 Assert.Equal((BindingName)"map", reference.Syntax.Name);
                 Assert.Equal("$key", reference.Syntax.Subscript.ToUtf8String());
                 Assert.Equal(new ExpandedArraySubscript(key, QuoteForArithmetic: true), reference.ExpandedSubscript);
-                return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>.Bound("map", 7));
+                return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>("map", 7));
             }
         }
     }

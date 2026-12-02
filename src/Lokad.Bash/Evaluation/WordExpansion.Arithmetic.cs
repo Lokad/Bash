@@ -354,7 +354,7 @@ internal static partial class WordExpansion
             if (!_scope.CanExpand)
             {
                 _referenceFailureReported = true;
-                return new ArithmeticBinding<ArithmeticTarget>.Failure(
+                return new ArithmeticBinding<ArithmeticTarget>(
                     new ArithmeticError(ArithmeticErrorKind.InvalidTarget, selected.Syntax.Name.ToValue()));
             }
             // Bad read subscripts diagnose and yield zero. A later write may select a newly created array.
@@ -374,7 +374,7 @@ internal static partial class WordExpansion
                     var name = (target.Location?.Name ?? selected.Syntax.Name).ToValue();
                     await _scope.Effects.ReportUnboundParameterAsync([name], _scope, hereDocument: false).ConfigureAwait(false);
                     _referenceFailureReported = true;
-                    return new ArithmeticBinding<ArithmeticTarget>.Failure(new ArithmeticError(ArithmeticErrorKind.InvalidTarget, name));
+                    return new ArithmeticBinding<ArithmeticTarget>(new ArithmeticError(ArithmeticErrorKind.InvalidTarget, name));
                 }
             }
             if (!stored.IsEmpty)
@@ -393,13 +393,13 @@ internal static partial class WordExpansion
                     if (nested is not { } number)
                     {
                         _referenceFailureReported = true;
-                        return new ArithmeticBinding<ArithmeticTarget>.Failure(
+                        return new ArithmeticBinding<ArithmeticTarget>(
                             new ArithmeticError(ArithmeticErrorKind.InvalidExpression, stored));
                     }
                     value = number;
                 }
             }
-            return new ArithmeticBinding<ArithmeticTarget>.Bound(target, value);
+            return new ArithmeticBinding<ArithmeticTarget>(target, value);
         }
 
         protected override async ValueTask<ArithmeticError?> AssignTargetAsync(ArithmeticReference selected, ArithmeticTarget binding, long value)

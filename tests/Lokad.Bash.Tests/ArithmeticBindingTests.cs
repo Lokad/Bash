@@ -30,7 +30,7 @@ public sealed class ArithmeticBindingTests
             operand, (_, _) =>
             {
                 binds++;
-                return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>.Bound("value", 7));
+                return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>("value", 7));
             }, static (_, _, _) => throw new InvalidOperationException("Unexpected write"), workspace, CancellationToken.None).AsTask();
     }
 
@@ -53,7 +53,7 @@ public sealed class ArithmeticBindingTests
         if (cancel)
             cancellation.Cancel();
         var held = governor.ReservedBytes;
-        selected.SetResult(new ArithmeticBinding<string>.Bound("value", 7));
+        selected.SetResult(new ArithmeticBinding<string>("value", 7));
 
         if (cancel)
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
@@ -90,7 +90,7 @@ public sealed class ArithmeticBindingTests
             (_, _, _) => throw new InvalidOperationException("Unexpected write")).AsTask();
 
         Assert.False(pending.IsCompleted);
-        selected.SetResult(new ArithmeticBinding<string>.Bound("value", 7));
+        selected.SetResult(new ArithmeticBinding<string>("value", 7));
         Assert.Equal(new ArithmeticResult(7, null), await pending.WaitAsync(TimeSpan.FromSeconds(5)));
 
         ValueTask<ArithmeticBinding<string>> Bind(ArithmeticReference reference, ArithmeticReferenceUse use)
@@ -115,7 +115,7 @@ public sealed class ArithmeticBindingTests
         ValueTask<ArithmeticBinding<string>> Bind(ArithmeticReference reference, ArithmeticReferenceUse use)
         {
             operations.Add($"bind:{reference.Syntax.Name.ToValue().ToUtf8String()}:{use}");
-            return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>.Bound(reference.Syntax.Name.ToValue().ToUtf8String(), 0));
+            return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>(reference.Syntax.Name.ToValue().ToUtf8String(), 0));
         }
 
         ValueTask<ArithmeticError?> Write(ArithmeticReference reference, string target, long value)
@@ -136,7 +136,7 @@ public sealed class ArithmeticBindingTests
 
         Assert.False(pending.IsCompleted);
         Assert.Empty(writes);
-        selected.SetResult(new ArithmeticBinding<string>.Bound("selected-left", 10));
+        selected.SetResult(new ArithmeticBinding<string>("selected-left", 10));
         var result = await pending.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(new ArithmeticResult(17, null), result);
@@ -152,7 +152,7 @@ public sealed class ArithmeticBindingTests
                 return new ValueTask<ArithmeticBinding<string>>(selected.Task);
             }
             Assert.Equal(ArithmeticReferenceUse.Assign, use);
-            return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>.Bound(reference.Syntax.Name.ToValue().ToUtf8String(), 0));
+            return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>(reference.Syntax.Name.ToValue().ToUtf8String(), 0));
         }
 
         ValueTask<ArithmeticError?> Write(ArithmeticReference reference, string target, long value)
@@ -182,7 +182,7 @@ public sealed class ArithmeticBindingTests
         {
             if (use == ArithmeticReferenceUse.Read)
                 reads++;
-            return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>.Bound(reference.Syntax.Name.ToValue().ToUtf8String(), stored));
+            return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>(reference.Syntax.Name.ToValue().ToUtf8String(), stored));
         }
 
         ValueTask<ArithmeticError?> Write(ArithmeticReference reference, string target, long value)
@@ -216,7 +216,7 @@ public sealed class ArithmeticBindingTests
             var name = reference.Syntax.Name.ToValue().ToUtf8String();
             operations.Add($"read:{name}");
             return ValueTask.FromResult<ArithmeticBinding<string>>(
-                new ArithmeticBinding<string>.Bound(name, name == "value" ? stored : 3));
+                new ArithmeticBinding<string>(name, name == "value" ? stored : 3));
         }
 
         ValueTask<ArithmeticError?> Write(ArithmeticReference reference, string target, long value)
@@ -240,7 +240,7 @@ public sealed class ArithmeticBindingTests
         ValueTask<ArithmeticBinding<string>> Bind(ArithmeticReference reference, ArithmeticReferenceUse use)
         {
             Assert.Equal("left", reference.Syntax.Name.ToValue().ToUtf8String());
-            return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>.Failure(failure));
+            return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>(failure));
         }
     }
 
@@ -274,7 +274,7 @@ public sealed class ArithmeticBindingTests
             Assert.Equal("target", reference.Syntax.Name.ToValue().ToUtf8String());
             Assert.Equal(ArithmeticReferenceUse.Assign, use);
             return ValueTask.FromResult<ArithmeticBinding<string>>(
-                new ArithmeticBinding<string>.Bound(reference.Syntax.Name.ToValue().ToUtf8String(), 0));
+                new ArithmeticBinding<string>(reference.Syntax.Name.ToValue().ToUtf8String(), 0));
         }
     }
 }

@@ -562,7 +562,7 @@ public sealed class ExecutionLifetimeTests
         {
             if (++reads == 500)
                 cancellation.Cancel();
-            return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>.Bound("value", 1));
+            return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>("value", 1));
         }
     }
 

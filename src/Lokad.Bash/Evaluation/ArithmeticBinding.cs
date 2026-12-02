@@ -11,12 +11,22 @@ internal enum ArithmeticReferenceUse
 /// A selected arithmetic location and value, or a binding failure. Selection may perform shell effects.
 /// Read bindings must not reject a later readonly write before its right-hand side has executed.
 /// </summary>
-internal abstract record ArithmeticBinding<TTarget>
+internal readonly struct ArithmeticBinding<TTarget>
 {
-    private ArithmeticBinding() { }
+    private readonly Bound _binding;
 
-    internal sealed record Bound(TTarget Target, long Value) : ArithmeticBinding<TTarget>;
-    internal sealed record Failure(ArithmeticError Error) : ArithmeticBinding<TTarget>;
+    internal ArithmeticBinding(TTarget target, long value) : this(new Bound(target, value)) { }
+
+    private ArithmeticBinding(Bound binding) => _binding = binding;
+
+    internal ArithmeticBinding(ArithmeticError error) => Error = error;
+
+    internal Bound? Selected => Error == null ? _binding : null;
+    internal ArithmeticError? Error { get; }
+
+    internal readonly record struct Bound(TTarget Target, long Value);
+
+    public static implicit operator ArithmeticBinding<TTarget>(Bound binding) => new(binding);
 }
 
 /// <summary>A completed arithmetic value or a failure with no usable numeric result.</summary>

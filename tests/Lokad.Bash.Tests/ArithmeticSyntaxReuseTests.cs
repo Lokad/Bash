@@ -290,7 +290,7 @@ public sealed class ArithmeticSyntaxReuseTests
             {
                 var name = reference.Syntax.ToValue(null).ToUtf8String();
                 trace.Add($"bind:{name}:{use}");
-                return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>.Bound(name,
+                return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>(name,
                     use == ArithmeticReferenceUse.Read && values.TryGetValue(name, out var value) ? value : 0));
             }
             ValueTask<ArithmeticError?> Write(ArithmeticReference reference, string target, long value)
@@ -313,8 +313,8 @@ public sealed class ArithmeticSyntaxReuseTests
         var second = ArithmeticEvaluation.EvaluateAsync(operand, (_, _) => new ValueTask<ArithmeticBinding<string>>(secondBinding.Task), NoWrite).AsTask();
         Assert.False(first.IsCompleted);
         Assert.False(second.IsCompleted);
-        secondBinding.SetResult(new ArithmeticBinding<string>.Bound("second", 40));
-        firstBinding.SetResult(new ArithmeticBinding<string>.Bound("first", 4));
+        secondBinding.SetResult(new ArithmeticBinding<string>("second", 40));
+        firstBinding.SetResult(new ArithmeticBinding<string>("first", 4));
         Assert.Equal(new ArithmeticResult(5, null), await first);
         Assert.Equal(new ArithmeticResult(41, null), await second);
 

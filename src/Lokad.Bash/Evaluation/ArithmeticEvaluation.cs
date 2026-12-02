@@ -116,10 +116,10 @@ public static partial class ArithmeticEvaluation
             {
                 var target = reference.Syntax.ToValue(null);
                 if (!target.TryGetUtf8Text(out name))
-                    return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>.Failure(
+                    return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>(
                         new ArithmeticError(ArithmeticErrorKind.InvalidTarget, target)));
             }
-            return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>.Bound(
+            return ValueTask.FromResult<ArithmeticBinding<string>>(new ArithmeticBinding<string>(
                 name, use == ArithmeticReferenceUse.Read ? resolveVariable(name) : 0));
         }
 
@@ -402,9 +402,9 @@ public static partial class ArithmeticEvaluation
                             break;
                         case ParseStep.Bind:
                             var result = await BindReferenceAsync(_requestedReference, _requestedUse).ConfigureAwait(false);
-                            _bound = result as ArithmeticBinding<TTarget>.Bound;
-                            if (result is ArithmeticBinding<TTarget>.Failure failure)
-                                Error = failure.Error;
+                            _bound = result.Selected;
+                            if (result.Error is { } bindingError)
+                                Error = bindingError;
                             break;
                         case ParseStep.Write when _writeBinding is { } binding:
                             _writeBinding = null;
@@ -656,12 +656,12 @@ public static partial class ArithmeticEvaluation
                 yield return Bind(reference, ArithmeticReferenceUse.Assign);
                 binding = _bound;
             }
-            if (binding == null)
+            if (binding is not { } target)
             {
                 _parsed = default;
                 yield break;
             }
-            yield return Write(reference, binding, value);
+            yield return Write(reference, target, value);
             _parsed = Error == null ? new ParseResult(true, value) : default;
         }
 
@@ -890,8 +890,7 @@ public static partial class ArithmeticEvaluation
                             yield break;
                         }
                         yield return parser.Bind(reference, ArithmeticReferenceUse.Read);
-                        var binding = parser._bound;
-                        if (binding == null || !parser.TryApplyBinary(op, binding.Value, 1, out var assigned))
+                        if (parser._bound is not { } binding || !parser.TryApplyBinary(op, binding.Value, 1, out var assigned))
                         {
                             parser._parsed = default;
                             yield break;
@@ -1036,9 +1035,9 @@ public static partial class ArithmeticEvaluation
                         parser._parsed = default;
                         return false;
                     }
-                    if (selected != null)
+                    if (selected is { } binding)
                     {
-                        Current = parser.Write(_reference, selected, assigned);
+                        Current = parser.Write(_reference, binding, assigned);
                         _stage = Stage.Written;
                         return true;
                     }
