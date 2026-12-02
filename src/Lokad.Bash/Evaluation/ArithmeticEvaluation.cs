@@ -774,8 +774,12 @@ public static partial class ArithmeticEvaluation
                         parser._suppressedEvaluation++;
                     try
                     {
-                        yield return parser.Call(parser.TryParseBinary(token.Operator == BinaryOperator.Power
-                            ? token.Precedence : token.Precedence + 1));
+                        var right = parser.TryParseBinary(token.Operator == BinaryOperator.Power
+                            ? token.Precedence : token.Precedence + 1);
+                        if (right != null)
+                            yield return parser.Call(right);
+                        else
+                            parser._cancellationToken.ThrowIfCancellationRequested();
                     }
                     finally
                     {
