@@ -111,6 +111,14 @@ internal readonly record struct VariableReference
         if (!VariableNames.IsValidVariableName(nameSource.AsSpan()))
             return false;
 
+        // A bare identifier cannot contain nested brackets, quote changes or delimiter reads.
+        var selector = text.AsSpan()[opening..];
+        if (selector.Length > 2 && selector[^1] == (byte)']' && VariableNames.IsValidVariableName(selector[1..^1]))
+        {
+            reference = ForElement(nameSource.ToUtf8String(), text.Slice(opening + 1, selector.Length - 2));
+            return true;
+        }
+
         BindingName? name = null;
         if (literalAssociativeVariables != null)
             name = (BindingName)nameSource.ToUtf8String();

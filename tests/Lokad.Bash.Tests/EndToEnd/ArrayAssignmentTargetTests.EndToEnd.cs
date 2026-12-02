@@ -7,6 +7,29 @@ namespace Lokad.Bash.Tests.EndToEnd;
 public sealed class ArrayAssignmentTargetTestsEndToEnd
 {
     [Theory]
+    [BothExecutionModes]
+    public async Task BareSelectorUsesTheReachedArrayKind(bool prepared)
+    {
+        const string script = """
+            i=1; a[i]=first
+            i=2; a[i]=second
+            a[${i}]+=!
+            printf '<%s:%s>' "${a[1]}" "${a[2]}"
+            unset a
+            declare -A a
+            a[i]=literal
+            printf '<%s:%s>' "${a[i]}" "${a[2]-missing}"
+            """;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("<first:second!><literal:missing>", host.StandardOutput.TextContent);
+        Assert.Equal("", host.StandardError.TextContent);
+    }
+
+    [Theory]
     [InlineData("arr[-1]=x", "line 1: arr[-1]: bad array subscript\n", true)]
     [InlineData("arr[1/0]=x", "line 1: 1/0: division by 0 (error token is \"0\")\n", false)]
     [InlineData("arr[$((1/0))]=x", "line 1: 1/0: division by 0 (error token is \"0\")\n", true)]
