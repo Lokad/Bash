@@ -58,6 +58,45 @@ public sealed class DescriptorOwnershipLifetimeTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Fact]
+    public async Task PreservationClosesSupersededOpensBeforeTheReplacedBinding()
+    {
+        const string script = """
+            exec 3>previous
+            exec 8>first 8>second 8>kept 3>replacement
+            printf ready >marker
+            printf kept >&8
+            printf new >&3
+            """;
+        var governor = new MemoryGovernor(1024 * 1024);
+        using var owner = governor.CreateScope();
+        await using var host = new RecordingCloseHost { MemoryBudget = owner };
+        FileDescriptor[]? beforeMarker = null;
+        host.BeforeWritableOpen = path =>
+        {
+            if (path.Path == "/marker")
+                beforeMarker = host.Closed.ToArray();
+        };
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        var result = await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, deadline.Token);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal("ready", host.ReadFile("/marker"));
+        Assert.Equal("kept", host.ReadFile("/kept"));
+        Assert.Equal("new", host.ReadFile("/replacement"));
+        Assert.Empty(host.ReadFile("/previous"));
+        Assert.Empty(host.ReadFile("/first"));
+        Assert.Empty(host.ReadFile("/second"));
+        Assert.Equal(6, host.Opened.Count);
+        Assert.Equal(host.Opened.OrderBy(handle => handle.Id), host.Closed.OrderBy(handle => handle.Id));
+        Assert.Equal(0, host.OpenFileCount);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+        Assert.Equal(new[] { host.Opened[2], host.Opened[1], host.Opened[0] }, beforeMarker);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
