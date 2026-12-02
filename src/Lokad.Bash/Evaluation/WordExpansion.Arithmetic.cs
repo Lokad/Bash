@@ -42,21 +42,14 @@ internal static partial class WordExpansion
         var budget = scope.Effects.Memory;
         // Bash expands the whole arithmetic word if any of these bytes require expansion.
         var expandSubscripts = source.AsSpan().IndexOfAny("$`~\u0001"u8) >= 0;
-        if (scanContext == null)
-        {
-            scanContext = CreateExpansionScanContext(scope, syntax is { ExtendedQuotesDisabled: true });
-            if (syntax is { Captures: { } captures } && source.Bytes.Equals(syntax.Source.Bytes)
-                && scanContext.ExtendedQuotesDisabled == syntax.ExtendedQuotesDisabled
-                && scanContext.LegacyOrigin != LegacySubstitutionOrigin.HereDocument && documentRead == ArithmeticDocumentRead.None)
-                scanContext.BorrowCommandSubstitutionLookahead(source, captures);
-        }
-        if (documentRead != ArithmeticDocumentRead.None)
-            scanContext.PreserveDelimiterLookahead = true;
-        var word = Tokenizer.ReadArithmeticWord(source, GetOperandSyntax(purpose), scanContext);
+        var word = scanContext == null && documentRead == ArithmeticDocumentRead.None
+            && scope.ExpansionOrigin != LegacySubstitutionOrigin.HereDocument
+            && syntax is { ParameterWord: { } prepared } && source.Bytes.Equals(syntax.Source.Bytes)
+            ? prepared : ReadOperandWord();
         if (documentRead is ArithmeticDocumentRead.Operand or ArithmeticDocumentRead.SelectorParentheses)
-            await EchoScannedCaptureDocumentsAsync(source, scanContext, scope).ConfigureAwait(false);
+            await EchoScannedCaptureDocumentsAsync(source, GetScanContext(), scope).ConfigureAwait(false);
         if (documentRead is ArithmeticDocumentRead.Delimiters or ArithmeticDocumentRead.SelectorParentheses)
-            await EchoArithmeticDelimiterDocumentsAsync(source, scanContext, scope).ConfigureAwait(false);
+            await EchoArithmeticDelimiterDocumentsAsync(source, GetScanContext(), scope).ConfigureAwait(false);
         using var bytes = new ByteMemoryBuilder(0, budget.Workspace);
         Dictionary<int, ArithmeticOperand.Subscript>? subscripts = null;
         var firstPart = 0;
@@ -74,7 +67,7 @@ internal static partial class WordExpansion
             var subscript = selector.Slice(1, selector.Length - 2);
             var selectorPurpose = expandSubscripts || IsAssociativeTarget() ? ExpansionPurpose.Scalar : purpose;
             var selectorWord = subscript.Length == 0 ? new Word([])
-                : Tokenizer.ReadExpansionWord(subscript, GetOperandSyntax(selectorPurpose), ShellQuoteKind.None, scanContext);
+                : Tokenizer.ReadExpansionWord(subscript, GetOperandSyntax(selectorPurpose), ShellQuoteKind.None, GetScanContext());
             var builder = await ExpandAsync(selectorWord, selectorPurpose, 0, selectorWord.Parts.Count)
                 .ConfigureAwait(false);
             if (!scope.CanExpand)
@@ -106,6 +99,27 @@ internal static partial class WordExpansion
         }
         var lexical = syntax?.Syntax != null && value.Bytes.Span.SequenceEqual(source.AsSpan()) ? syntax.Syntax : null;
         return new ArithmeticOperand(value, subscripts, lexical);
+
+        Word ReadOperandWord()
+        {
+            var context = GetScanContext();
+            if (documentRead != ArithmeticDocumentRead.None)
+                context.PreserveDelimiterLookahead = true;
+            return Tokenizer.ReadArithmeticWord(source, GetOperandSyntax(purpose), context);
+        }
+
+        ShellScanContext GetScanContext()
+        {
+            if (scanContext == null)
+            {
+                scanContext = CreateExpansionScanContext(scope, syntax is { ExtendedQuotesDisabled: true });
+                if (syntax is { Captures: { } captures } && source.Bytes.Equals(syntax.Source.Bytes)
+                    && scanContext.ExtendedQuotesDisabled == syntax.ExtendedQuotesDisabled
+                    && scanContext.LegacyOrigin != LegacySubstitutionOrigin.HereDocument && documentRead == ArithmeticDocumentRead.None)
+                    scanContext.BorrowCommandSubstitutionLookahead(source, captures);
+            }
+            return scanContext;
+        }
 
         void AppendFields(IReadOnlyList<ExpandedWord> fields)
         {

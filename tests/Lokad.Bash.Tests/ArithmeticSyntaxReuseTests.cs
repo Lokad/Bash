@@ -8,6 +8,32 @@ namespace Lokad.Bash.Tests;
 public sealed class ArithmeticSyntaxReuseTests
 {
     [Fact]
+    public async Task PreparedArithmeticWordReadsEachEvaluatorsCurrentParameter()
+    {
+        Assert.NotNull(new ArithmeticSource(ShellSource.FromText("sum+=${#value}")).ParameterWord);
+        var syntax = Parser.Parse("""
+            value=$1
+            sum=0
+            ((sum+=${#value}))
+            printf '<%s>' "$sum"
+            """);
+
+        await CheckAsync("a", "<1>");
+        await CheckAsync("longer", "<6>");
+
+        async Task CheckAsync(string value, string expected)
+        {
+            await using var host = new TestHost();
+            var evaluation = new Evaluation.Evaluation(syntax);
+            evaluation.ReplacePositionalParameters([ShellValue.FromText(value)]);
+            var result = await new Engine().RunAsync(evaluation, host);
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(expected, host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.Content.ToArray());
+        }
+    }
+
+    [Fact]
     public void ReachedCaseReusesTheCompleteRenderedOperand()
     {
         var source = ShellSource.FromText("$(( $(case x in x) "

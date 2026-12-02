@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
+using Lokad.Bash.Helpers;
 using Lokad.Bash.Syntax;
 using Lokad.Bash.Memory;
 
@@ -13,6 +14,7 @@ internal sealed class ArithmeticSource
     public ShellSource Source { get; }
     public ArithmeticEvaluation.LexicalSyntax? Syntax { get; }
     public ArithmeticOperand? DirectOperand { get; }
+    internal Word? ParameterWord { get; }
     // A later operand reader may decode authored spelling that this reader preserved.
     internal bool ExtendedQuotesDisabled { get; init; }
     internal IReadOnlyList<ShellScanContext.CaptureRead>? Captures { get; init; }
@@ -31,10 +33,40 @@ internal sealed class ArithmeticSource
         var markerOffset = bytes.IndexOfAny(markers);
         if (markerOffset >= 0
             && (bytes[markerOffset] != (byte)'[' || bytes[(markerOffset + 1)..].ContainsAny(markers[1..])))
+        {
+            if (bytes[markerOffset] == (byte)'$' && HasOnlySimpleParameterReads(source))
+                ParameterWord = Tokenizer.ReadArithmeticWord(source, ExpansionWordSyntax.ArithmeticSource,
+                    new ShellScanContext { SyntaxMemory = memory });
             return;
+        }
         Syntax = new ArithmeticEvaluation.LexicalSyntax(source, memory);
         if (markerOffset < 0)
             DirectOperand = ArithmeticOperand.FromSyntax(source, Syntax);
+    }
+
+    // With no selectors, quotes, captures or edited spelling, both arithmetic readers
+    // tokenize ordinary named parameters and lengths identically.
+    private static bool HasOnlySimpleParameterReads(ShellSource source)
+    {
+        var bytes = source.AsSpan();
+        var next = 0;
+        while (next < bytes.Length)
+        {
+            var relative = bytes[next..].IndexOfAny("$'\"\\`[]{}~\r\n\0\u0001"u8);
+            if (relative < 0)
+                break;
+            var start = next + relative;
+            if (bytes[start] != (byte)'$'
+                || !BracedParameterScanner.TryScanPlainExpansion(source, start, out var end, out var payload))
+                return false;
+            var name = payload.AsSpan();
+            if (name.StartsWith("#"u8))
+                name = name[1..];
+            if (!VariableNames.IsValidVariableName(name))
+                return false;
+            next = end + 1;
+        }
+        return next != 0;
     }
 
     internal static ArithmeticSource FromScannedOperand(ShellSource source, ShellScanContext context) =>
