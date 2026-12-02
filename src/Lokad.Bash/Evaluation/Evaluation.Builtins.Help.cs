@@ -9,6 +9,8 @@ namespace Lokad.Bash.Evaluation;
 
 public sealed partial class Evaluation
 {
+    private readonly record struct HelpTopicRange(ReadOnlyMemory<byte> Topic, int Start, int Length);
+
     private enum BuiltinHelpFormat { Catalog, Detailed, Description, Synopsis, Manual }
 
     /// <summary>Prints builtin documentation through the current command's stdout and redirections.</summary>
@@ -60,30 +62,35 @@ public sealed partial class Evaluation
             MemoryCapacity? patternMemory = null;
             try
             {
-                ReadOnlyMemory<byte> previousTopic = default;
-                var previousStart = 0;
-                var previousLength = 0;
+                HelpTopicRange? recent = null;
+                HelpTopicRange? earlier = null;
                 for (var index = firstPattern; index < words.Count; index++)
                 {
                     _cancellationToken.ThrowIfCancellationRequested();
                     var topic = words[index];
-                    if (index != firstPattern && topic.Bytes.Span.SequenceEqual(previousTopic.Span))
+                    if (recent is not { } last || !topic.Bytes.Span.SequenceEqual(last.Topic.Span))
                     {
-                        if (output != null && previousLength != 0)
+                        if (earlier is { } other && topic.Bytes.Span.SequenceEqual(other.Topic.Span))
+                            (recent, earlier) = (earlier, recent);
+                        else
                         {
-                            // Read the source range after the builder admits any required growth.
-                            var destination = output.AppendSpan(previousLength);
-                            output.ToMemory().Span.Slice(previousStart, previousLength).CopyTo(destination);
+                            var start = output?.Length ?? 0;
+                            matched |= AppendTopics(topic);
+                            if (output == null && matched)
+                                break;
+                            earlier = recent;
+                            recent = new(topic.Bytes, start, (output?.Length ?? 0) - start);
+                            continue;
                         }
-                        continue;
                     }
 
-                    previousTopic = topic.Bytes;
-                    previousStart = output?.Length ?? 0;
-                    matched |= AppendTopics(topic);
-                    if (output == null && matched)
-                        break;
-                    previousLength = (output?.Length ?? 0) - previousStart;
+                    var range = recent.GetValueOrDefault();
+                    if (output != null && range.Length != 0)
+                    {
+                        // Read the source range after the builder admits any required growth.
+                        var destination = output.AppendSpan(range.Length);
+                        output.ToMemory().Span.Slice(range.Start, range.Length).CopyTo(destination);
+                    }
                 }
             }
             finally { patternMemory?.Dispose(); }

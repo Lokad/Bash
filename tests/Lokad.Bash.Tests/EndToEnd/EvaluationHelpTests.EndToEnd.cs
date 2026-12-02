@@ -58,6 +58,8 @@ public sealed class EvaluationHelpTestsEndToEnd
         + "typeset: typeset [-aAcfFgiIlnprux] [name[=value] ...]\ntype: type [-aftpP] [--] [name ...]\n"
         + "typeset: typeset [-aAcfFgiIlnprux] [name[=value] ...]\ntrue: true\ntype: type [-aftpP] [--] [name ...]\n"
         + "typeset: typeset [-aAcfFgiIlnprux] [name[=value] ...]\n")]
+    [InlineData("help -s 'tr?e' '[f]alse' 'tr?e' '[f]alse' missing 'tr?e'",
+        "true: true\nfalse: false\ntrue: true\nfalse: false\ntrue: true\n")]
     [InlineData("help -s apply_patch true", "true: true\n")]
     [InlineData("help -m true", "NAME\n    true - Return success.\n\nSYNOPSIS\n    true\n\nDESCRIPTION\n    Return success.\n\n")]
     [InlineData("help -m '['", "NAME\n    [ - Evaluate string, integer and file predicates; return 0 for true, 1 for false, or 2 for invalid syntax.\n\n"
@@ -109,7 +111,8 @@ public sealed class EvaluationHelpTestsEndToEnd
     {
         const string diagnostic =
             "line 1: help: no help topics match `last missing'.  Try `help help' or `man -k last missing' or `info last missing'.\n";
-        var result = await EvaluationTestHelper.RunAsync("help -s first_missing 'last missing'" + (merged ? " 2>&1" : ""));
+        const string source = "help -s 'f\\irst_missing' 'last missing' 'f\\irst_missing' 'last missing'";
+        var result = await EvaluationTestHelper.RunAsync(source + (merged ? " 2>&1" : ""));
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(merged ? diagnostic : "", result.StdOut);
