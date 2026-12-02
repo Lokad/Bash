@@ -6,6 +6,39 @@ namespace Lokad.Bash.Tests;
 
 public sealed class ArithmeticBindingTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreparedSingleNameAwaitsOneReadAndObservesCancellation(bool cancel)
+    {
+        var source = ShellSource.FromText(" value \t");
+        var syntax = new ArithmeticEvaluation.LexicalSyntax(source, null);
+        Assert.NotNull(syntax.SingleName);
+        using var cancellation = new CancellationTokenSource();
+        var selected = new TaskCompletionSource<ArithmeticBinding<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+
+        var pending = ArithmeticEvaluation.EvaluateAsync<string>(ArithmeticOperand.FromSyntax(source, syntax),
+            (reference, use) =>
+            {
+                Assert.Equal("value", reference.Syntax.Name.ToValue().ToUtf8String());
+                Assert.Equal(ArithmeticReferenceUse.Read, use);
+                reads++;
+                return new ValueTask<ArithmeticBinding<string>>(selected.Task);
+            }, static (_, _, _) => throw new InvalidOperationException("Unexpected write"), null, cancellation.Token).AsTask();
+
+        Assert.False(pending.IsCompleted);
+        if (cancel)
+            cancellation.Cancel();
+        selected.SetResult(new ArithmeticBinding<string>("value", 7));
+
+        if (cancel)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        else
+            Assert.Equal(new ArithmeticResult(7, null), await pending);
+        Assert.Equal(1, reads);
+    }
+
     [Fact]
     public async Task FrameAdmissionRefusesGroupedWorkBeforeSelectingTheBinding()
     {

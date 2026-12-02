@@ -235,6 +235,7 @@ public static partial class ArithmeticEvaluation
         private readonly Dictionary<int, CachedReference>? _references;
         private readonly Dictionary<int, int>? _blanks;
         public long? LiteralValue { get; }
+        internal WordExpansion.ResolvedVariableReference.Scalar? SingleName { get; }
         internal bool CanStartWithBinary { get; }
 
         public LexicalSyntax(ShellSource source, MemoryCapacity? memory)
@@ -307,6 +308,8 @@ public static partial class ArithmeticEvaluation
                             PreparedScalar = new WordExpansion.ResolvedVariableReference.Scalar(reference.Syntax.Name)
                                 { IsWholeBindingRead = true },
                         };
+                        if (tokens.Count == 1 && SkipArithmeticBlanks(bytes, next, CancellationToken.None) == bytes.Length)
+                            SingleName = reference.PreparedScalar;
                     }
                     (references ??= new()).Add(index, reference);
                     // No execution can pass a malformed reference. Avoid rescanning its

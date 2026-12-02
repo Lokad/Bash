@@ -343,6 +343,14 @@ public static partial class ArithmeticEvaluation
             _cancellationToken.ThrowIfCancellationRequested();
             if (_operand.Syntax?.LiteralValue is { } literal)
                 return new ArithmeticResult(literal, null);
+            if (_operand.Syntax?.SingleName is { } name)
+            {
+                // The complete operand is one read. Use the same reached binder without grammar frames.
+                var reference = new ArithmeticReference(VariableReference.ForName(name.Name), null, name);
+                var binding = await BindReferenceAsync(reference, ArithmeticReferenceUse.Read).ConfigureAwait(false);
+                _cancellationToken.ThrowIfCancellationRequested();
+                return new ArithmeticResult(binding.Selected?.Value ?? 0, binding.Error);
+            }
             SkipWhitespace();
             if (IsAtEnd)
                 return new ArithmeticResult(0, null);
