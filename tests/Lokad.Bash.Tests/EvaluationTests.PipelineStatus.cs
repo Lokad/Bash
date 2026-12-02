@@ -340,6 +340,43 @@ public partial class EvaluationTests
     }
 
     [Fact]
+    public void RepeatedOwnedPipelineStatusReusesStorage()
+    {
+        var variables = Variables.CreateEmpty();
+        variables.SetPipelineStatus(0, default, CancellationToken.None);
+        var previous = variables.IndexedArrays[Variables.PipelineStatusName];
+
+        AllocationAssert.SustainedReuse(() => variables.SetPipelineStatus(0, default, CancellationToken.None),
+            iterations: 64, maximumBytes: 0);
+        Assert.Throws<OperationCanceledException>(() =>
+            variables.SetPipelineStatus(0, default, new CancellationToken(canceled: true)));
+        Assert.Same(previous, variables.IndexedArrays[Variables.PipelineStatusName]);
+
+        variables.SetPipelineStatus(1, default, CancellationToken.None);
+        Assert.Equal(ShellValue.FromText("0"), Assert.Single(previous.PresentValues));
+        Assert.Equal(ShellValue.FromText("1"), Assert.Single(variables.IndexedArrays[Variables.PipelineStatusName].PresentValues));
+    }
+
+    [Fact]
+    public void RepeatedBorrowedPipelineStatusPublishesOwnedStorage()
+    {
+        var caller = Variables.CreateEmpty();
+        caller.SetPipelineStatus(0, default, CancellationToken.None);
+        var governor = new MemoryGovernor(128 * 1024);
+        using var owner = governor.CreateScope();
+        var memory = new EvaluationMemory(owner);
+        var command = Variables.CreateCommandScope(caller, memory, CancellationToken.None);
+
+        command.SetPipelineStatus(0, default, CancellationToken.None);
+        caller.SetPipelineStatus(1, default, CancellationToken.None);
+
+        Assert.False(command.IsBorrowedBinding(Variables.PipelineStatusName));
+        Assert.Equal(ShellValue.FromText("0"), Assert.Single(command.IndexedArrays[Variables.PipelineStatusName].PresentValues));
+        memory.Finish(retainVariables: false);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
     public void PipelineStatusOverwritesOnlyPreservedPositionsReachedByTheAppend()
     {
         var previous = new IndexedArray(isInitialized: true);

@@ -478,6 +478,11 @@ internal sealed class IndexedArray
         return array;
     }
 
+    /// <summary>Checks for the same initialized singleton and backing as a fresh status array.</summary>
+    internal bool HasCompactStatus(ShellValue status) =>
+        IsInitialized && !IsCallerArray && _entryCapacity == 1 && _positionOffset == 0 && _maximumIndex == 0
+        && _elements.TryGetValue(0, out var value) && value is { } previous && previous.Bytes.Equals(status.Bytes);
+
     /// <summary>Replaces foreground status values using the caller's admitted result backing.</summary>
     internal static IndexedArray FromForegroundStatuses(
         Variables.ForegroundStatuses statuses, IndexedArray? previous, CancellationToken cancellationToken)

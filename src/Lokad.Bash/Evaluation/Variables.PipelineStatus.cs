@@ -33,6 +33,14 @@ public sealed partial class Variables
         // Only the replacement is published. Reading the previous shape and attributes
         // does not require a command-local copy of the old array.
         TryGetBinding(name, detachBorrowed: false, out var slot);
+        if (slot is IndexedSlot { DirectoryListing: null, RemovedDirectoryListingIndex: null } indexed
+            && statuses.SingleStatus is int status and >= 0 and <= 9
+            && !IsBorrowedBinding(name)
+            && indexed.Value.HasCompactStatus(ShellValue.FromInteger(status)))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return;
+        }
         if (slot is NamerefSlot)
         {
             if (TryResolveBinding(name, selectOwner: null, out var target)
@@ -72,6 +80,8 @@ public sealed partial class Variables
         internal ForegroundStatuses(IReadOnlyList<int> pipeline) => _pipeline = pipeline;
 
         internal int Count => _pipeline?.Count ?? 1;
+
+        internal int? SingleStatus => _pipeline == null ? _status : null;
 
         internal int this[int index] => _pipeline is { } pipeline ? pipeline[index] : _status;
     }
