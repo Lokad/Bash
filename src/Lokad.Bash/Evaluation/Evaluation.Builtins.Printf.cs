@@ -90,8 +90,8 @@ public sealed partial class Evaluation
             // Expanded operands remain alive until the host settles the write.
             var result = outputMemory == null
                 ? (Output: borrowedOutput, ExitCode: 0, DiscardedSuffix: false)
-                : await FormatAsync(this, format, operands, operandIndex, outputReference.HasValue, outputMemory,
-                    scope, diagnostics).ConfigureAwait(false);
+                : await new BuiltinPrintfFormatter(format, operands, operandIndex, outputReference.HasValue, outputMemory,
+                    scope, diagnostics).RunAsync().ConfigureAwait(false);
             var exitCode = result.ExitCode;
 
             if (outputReference is { } destination && !HasPendingExpansionError && diagnostics.Result.CanAcceptMore)
@@ -139,34 +139,6 @@ public sealed partial class Evaluation
             truncatedMemory?.Dispose();
         }
 
-        static ValueTask<(ReadOnlyMemory<byte> Output, int ExitCode, bool DiscardedSuffix)> FormatAsync(
-            Evaluation evaluation, ShellValue format, IReadOnlyList<ShellValue> operands, int firstArgument,
-            bool assignOutput, IMemoryScope outputMemory, ScopedEvaluation scope, BuiltinDiagnosticScope diagnostics)
-        {
-            return PrintfFormatting.EvaluateAsync(format, operands, firstArgument, evaluation.Options.Timestamp,
-                assignOutput, outputMemory, AssignCountAsync,
-                evaluation.GetStdErrDescriptor().IsClosed ? null : ReportDiagnosticAsync, evaluation._cancellationToken);
-
-            async ValueTask<bool> AssignCountAsync(PrintfVariableAssignment assignment)
-            {
-                // A rejected binding is recoverable for %n; an expansion failure stops later conversions.
-                await evaluation.AssignBuiltinAsync(VariableReference.ForName(assignment.Name), ShellValue.FromInteger(assignment.Count),
-                    scope, scope.SelectorBindings, BuiltinAssignmentKind.PrintfCount, ShellValue.FromText("printf"),
-                    expansionWriteTarget: null).ConfigureAwait(false);
-                return !evaluation.HasPendingExpansionError && diagnostics.Result.CanAcceptMore;
-            }
-
-            async ValueTask<bool> ReportDiagnosticAsync(PrintfFormatting.Diagnostic diagnostic)
-            {
-                var prefix = diagnostic == PrintfFormatting.Diagnostic.MemoryRefusal
-                    ? default : GetBuiltinDiagnosticPrefix(scope.Context);
-                await evaluation.WriteDiagnosticAsync([ShellValue.FromText("printf")],
-                    [ShellValue.FromText(diagnostic.Prefix), diagnostic.Operand, ShellValue.FromText(diagnostic.Suffix)],
-                    diagnostics, ClosedStderrHandling.AttemptWrite, prefix).ConfigureAwait(false);
-                return diagnostics.Result.CanAcceptMore;
-            }
-        }
-
         static Task<EvaluationResult> ReportUsageAsync(Evaluation evaluation, EvaluationContext context,
             bool negated, bool missingDestination) => FinishInvalidInvocationAsync(evaluation, negated,
             evaluation.WriteDiagnosticUnlessStderrClosedAsync([ShellValue.FromText("printf")],
@@ -181,5 +153,32 @@ public sealed partial class Evaluation
                 .ConfigureAwait(false);
         }
 
+    }
+
+    /// <summary>Keeps the reached shell bindings and diagnostic scope through formatting.</summary>
+    private sealed class BuiltinPrintfFormatter(ShellValue format, IReadOnlyList<ShellValue> operands, int firstArgument,
+        bool assignOutput, IMemoryScope outputMemory, ScopedEvaluation scope, BuiltinDiagnosticScope diagnostics)
+        : PrintfFormatting.Formatter(format, operands, firstArgument, scope.Effects.Options.Timestamp,
+            allowAssignments: true, assignOutput, outputMemory, !scope.Effects.GetStdErrDescriptor().IsClosed,
+            scope.Effects._cancellationToken)
+    {
+        protected override async ValueTask<bool> AssignCountAsync(PrintfVariableAssignment assignment)
+        {
+            // A rejected binding is recoverable for %n; an expansion failure stops later conversions.
+            await scope.Effects.AssignBuiltinAsync(VariableReference.ForName(assignment.Name), ShellValue.FromInteger(assignment.Count),
+                scope, scope.SelectorBindings, BuiltinAssignmentKind.PrintfCount, ShellValue.FromText("printf"),
+                expansionWriteTarget: null).ConfigureAwait(false);
+            return !scope.Effects.HasPendingExpansionError && diagnostics.Result.CanAcceptMore;
+        }
+
+        protected override async ValueTask<bool> ReportDiagnosticAsync(PrintfFormatting.Diagnostic diagnostic)
+        {
+            var prefix = diagnostic == PrintfFormatting.Diagnostic.MemoryRefusal
+                ? default : GetBuiltinDiagnosticPrefix(scope.Context);
+            await scope.Effects.WriteDiagnosticAsync([ShellValue.FromText("printf")],
+                [ShellValue.FromText(diagnostic.Prefix), diagnostic.Operand, ShellValue.FromText(diagnostic.Suffix)],
+                diagnostics, ClosedStderrHandling.AttemptWrite, prefix).ConfigureAwait(false);
+            return diagnostics.Result.CanAcceptMore;
+        }
     }
 }

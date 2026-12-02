@@ -11,10 +11,9 @@ namespace Lokad.Bash.Formatting;
 
 public static partial class PrintfFormatting
 {
-    private sealed partial class Formatter
+    partial class Formatter
     {
-        public async ValueTask<(ReadOnlyMemory<byte> Output, int ExitCode, bool DiscardedSuffix)> RunAsync(
-            Func<PrintfVariableAssignment, ValueTask<bool>> assignCount)
+        public async ValueTask<(ReadOnlyMemory<byte> Output, int ExitCode, bool DiscardedSuffix)> RunAsync()
         {
             var format = _format;
             var diagnosticOutputClosed = false;
@@ -53,8 +52,8 @@ public static partial class PrintfFormatting
                 ReleaseTemporaryOutput();
                 try { await ReportPendingDiagnosticsAsync().ConfigureAwait(false); }
                 catch (MemoryBudgetExceededException) { } // Report the refusal without retrying a queued record.
-                if (reportDiagnostic != null && !diagnosticOutputClosed)
-                    await reportDiagnostic(Diagnostic.MemoryRefusal).ConfigureAwait(false);
+                if (hasDiagnosticSink && !diagnosticOutputClosed)
+                    await ReportDiagnosticAsync(Diagnostic.MemoryRefusal).ConfigureAwait(false);
                 return (ReadOnlyMemory<byte>.Empty, 1, false);
             }
             finally
@@ -429,7 +428,7 @@ public static partial class PrintfFormatting
                     return;
 
                 ReleaseTemporaryOutput();
-                if (!await assignCount(new PrintfVariableAssignment(
+                if (!await AssignCountAsync(new PrintfVariableAssignment(
                         variable.ToUtf8String(), _output.Length - _cycleOutputStart + _cycleCountAdjustment)).ConfigureAwait(false))
                     _stop = true;
             }
@@ -921,7 +920,7 @@ public static partial class PrintfFormatting
 
             async ValueTask ReportPendingDiagnosticsAsync()
             {
-                if (reportDiagnostic == null || diagnosticOutputClosed || _pendingDiagnostics is not { Count: > 0 } pending)
+                if (!hasDiagnosticSink || diagnosticOutputClosed || _pendingDiagnostics is not { Count: > 0 } pending)
                     return;
 
                 ReleaseTemporaryOutput();
@@ -929,7 +928,7 @@ public static partial class PrintfFormatting
                 {
                     foreach (var diagnostic in pending)
                     {
-                        if (!await reportDiagnostic(diagnostic).ConfigureAwait(false))
+                        if (!await ReportDiagnosticAsync(diagnostic).ConfigureAwait(false))
                         {
                             diagnosticOutputClosed = true;
                             _stop = true;

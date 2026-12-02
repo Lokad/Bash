@@ -12,7 +12,7 @@ public static partial class PrintfFormatting
         bool Invalid,
         bool RangeError);
 
-    private sealed partial class Formatter
+    partial class Formatter
     {
         private readonly record struct FloatingPointFormatResult
         {

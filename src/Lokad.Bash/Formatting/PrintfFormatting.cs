@@ -72,16 +72,8 @@ public static partial class PrintfFormatting
         ShellValue format, IReadOnlyList<ShellValue> arguments, DateTimeOffset timestamp, bool assignOutput, IMemoryBudget memoryBudget,
         Func<PrintfVariableAssignment, ValueTask<bool>> assignCount,
         Func<Diagnostic, ValueTask<bool>>? reportDiagnostic, CancellationToken cancellationToken) =>
-        EvaluateAsync(format, arguments, firstArgument: 0, timestamp, assignOutput, memoryBudget, assignCount,
-            reportDiagnostic, cancellationToken);
-
-    /// <summary>Borrows the expanded operand suffix through conversion and its callbacks.</summary>
-    internal static ValueTask<(ReadOnlyMemory<byte> Output, int ExitCode, bool DiscardedSuffix)> EvaluateAsync(
-        ShellValue format, IReadOnlyList<ShellValue> arguments, int firstArgument, DateTimeOffset timestamp, bool assignOutput,
-        IMemoryBudget memoryBudget, Func<PrintfVariableAssignment, ValueTask<bool>> assignCount,
-        Func<Diagnostic, ValueTask<bool>>? reportDiagnostic, CancellationToken cancellationToken) =>
-        new Formatter(format, arguments, firstArgument, timestamp, allowAssignments: true, assignOutput, memoryBudget,
-            reportDiagnostic, cancellationToken).RunAsync(assignCount);
+        new CallbackFormatter(format, arguments, timestamp, allowAssignments: true, assignOutput,
+            memoryBudget, assignCount, reportDiagnostic, cancellationToken).RunAsync();
 
     /// <summary>Formats command output, rejecting the shell-only <c>%n</c> assignment.</summary>
     /// <remarks>
@@ -130,8 +122,8 @@ public static partial class PrintfFormatting
         ShellValue format, IReadOnlyList<ShellValue> arguments, DateTimeOffset timestamp, bool allowAssignments, IMemoryBudget memoryBudget,
         Func<PrintfVariableAssignment, ValueTask<bool>> assignCount, Func<Diagnostic, ValueTask<bool>>? reportDiagnostic)
     {
-        var pending = new Formatter(format, arguments, firstArgument: 0, timestamp, allowAssignments, assignOutput: false,
-            memoryBudget, reportDiagnostic, CancellationToken.None).RunAsync(assignCount);
+        var pending = new CallbackFormatter(format, arguments, timestamp, allowAssignments, assignOutput: false,
+            memoryBudget, assignCount, reportDiagnostic, CancellationToken.None).RunAsync();
         // These callbacks never suspend; do not block the synchronous formatting API.
         if (!pending.IsCompleted)
             throw new InvalidOperationException("Synchronous printf callbacks must complete synchronously.");
@@ -258,12 +250,25 @@ public static partial class PrintfFormatting
         public void Dispose() => _bytes.Dispose();
     }
 
-    private sealed partial class Formatter(
+    private sealed class CallbackFormatter(ShellValue format, IReadOnlyList<ShellValue> arguments,
+        DateTimeOffset timestamp, bool allowAssignments, bool assignOutput, IMemoryBudget memoryBudget,
+        Func<PrintfVariableAssignment, ValueTask<bool>> assignCount,
+        Func<Diagnostic, ValueTask<bool>>? reportDiagnostic, CancellationToken cancellationToken)
+        : Formatter(format, arguments, firstArgument: 0, timestamp, allowAssignments, assignOutput, memoryBudget,
+            reportDiagnostic != null, cancellationToken)
+    {
+        protected override ValueTask<bool> AssignCountAsync(PrintfVariableAssignment assignment) => assignCount(assignment);
+
+        protected override ValueTask<bool> ReportDiagnosticAsync(Diagnostic diagnostic) =>
+            reportDiagnostic?.Invoke(diagnostic) ?? ValueTask.FromResult(true);
+    }
+
+    internal abstract partial class Formatter(
         ShellValue formatValue,
         IReadOnlyList<ShellValue> arguments,
         int firstArgument,
         DateTimeOffset timestamp,
-        bool allowAssignments, bool assignOutput, IMemoryBudget memoryBudget, Func<Diagnostic, ValueTask<bool>>? reportDiagnostic,
+        bool allowAssignments, bool assignOutput, IMemoryBudget memoryBudget, bool hasDiagnosticSink,
         CancellationToken cancellationToken)
     {
         private readonly ReadOnlyMemory<byte> _format = formatValue.Bytes;
@@ -280,6 +285,12 @@ public static partial class PrintfFormatting
         private bool _conversionError;
         private bool _failed;
         private bool _stop;
+
+        /// <summary>Publishes a reached count assignment. Returning false stops conversion.</summary>
+        protected abstract ValueTask<bool> AssignCountAsync(PrintfVariableAssignment assignment);
+
+        /// <summary>Reports a reached diagnostic through its settled write. Returning false stops conversion.</summary>
+        protected abstract ValueTask<bool> ReportDiagnosticAsync(Diagnostic diagnostic);
 
         private bool TryGetArgument(out ShellValue argument)
         {
@@ -305,7 +316,7 @@ public static partial class PrintfFormatting
 
         private void AddDiagnostic(Diagnostic diagnostic)
         {
-            if (reportDiagnostic == null)
+            if (!hasDiagnosticSink)
                 return;
             var pending = _pendingDiagnostics ??= [];
             (_diagnosticMemory ??= new MemoryCapacity(memoryBudget, 0)).PrepareListCapacity(pending, 1);

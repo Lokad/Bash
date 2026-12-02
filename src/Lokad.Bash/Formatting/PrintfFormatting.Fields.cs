@@ -2,7 +2,7 @@ namespace Lokad.Bash.Formatting;
 
 public static partial class PrintfFormatting
 {
-    private sealed partial class Formatter
+    partial class Formatter
     {
         private enum FormattedNumberSign
         {
