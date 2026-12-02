@@ -6024,7 +6024,7 @@ public sealed partial class Evaluation : IFileTester
         if (scope.CanExpand && !await WordExpansion.CheckWordSyntaxAsync(word, scope).ConfigureAwait(false))
             return (0, string.Empty);
         var (count, field) = await CollectRedirectionFieldsAsync(word, scope).ConfigureAwait(false);
-        return (count, count == 1 ? await DecodeExpandedValueAsync(field).ConfigureAwait(false) : string.Empty);
+        return (count, count == 1 ? await DecodeExpandedValueAsync(field, scope).ConfigureAwait(false) : string.Empty);
     }
 
     /// <summary>Builds the ambiguity diagnostic before restoring the redirection frame.</summary>
@@ -6091,14 +6091,16 @@ public sealed partial class Evaluation : IFileTester
             CheckCancellation();
             if (!System.Text.Unicode.Utf8.IsValid(value.Bytes.Span))
             {
-                await ReportInvalidTextValueAsync().ConfigureAwait(false);
+                await ReportInvalidTextValueAsync(scope).ConfigureAwait(false);
                 return (0, ShellValue.Empty);
             }
         }
         return (values.Count, ShellValue.Empty);
     }
 
-    private async Task<string> DecodeExpandedValueAsync(ShellValue value)
+    private Task<string> DecodeExpandedValueAsync(ShellValue value) => DecodeExpandedValueAsync(value, scope: null);
+
+    private async Task<string> DecodeExpandedValueAsync(ShellValue value, ScopedEvaluation? scope)
     {
         if (_state.HasPendingExpansionError)
             return string.Empty;
@@ -6106,12 +6108,12 @@ public sealed partial class Evaluation : IFileTester
         if (value.TryGetUtf8Text(out var text))
             return text;
 
-        await ReportInvalidTextValueAsync().ConfigureAwait(false);
+        await ReportInvalidTextValueAsync(scope).ConfigureAwait(false);
         return string.Empty;
     }
 
-    private Task ReportInvalidTextValueAsync() => ReportFatalExpansionAsync([ShellValue.FromText("shell")],
-        [ShellValue.FromText("text value must be valid UTF-8")], ExpansionFailureKind.Parameter, scope: null, prefix: default);
+    private Task ReportInvalidTextValueAsync(ScopedEvaluation? scope) => ReportFatalExpansionAsync([ShellValue.FromText("shell")],
+        [ShellValue.FromText("text value must be valid UTF-8")], ExpansionFailureKind.Parameter, scope, prefix: default);
 
     private async Task<T> AwaitWordExpansionAsync<T>(Task<T> expansion)
     {

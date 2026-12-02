@@ -77,6 +77,7 @@ public sealed class ForItemExpansionLifetimeTests
     [InlineData("values=(one)\nset -e\n", "\"${values[-2]}\"", "line 5: values: bad array subscript", "0", 1)]
     [InlineData("sample=abc\n", "\"${sample:2:-2}\"", "line 4: -2: substring expression < 0", "0", 1)]
     [InlineData("", "$'\\377'*", "shell: pathname pattern must be valid UTF-8", "0", 1)]
+    [InlineData("", "\"$(< $'\\377')\"", "shell: text value must be valid UTF-8", "0", 1)]
     public async Task PublishedSelectionFailureRetiresStagedItemsBeforeTheDiagnostic(
         string setup, string failingItem, string diagnostic, string counter, int exitCode)
     {
