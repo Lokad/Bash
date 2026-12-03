@@ -20,14 +20,25 @@ public sealed partial class Variables
     }
 
     /// <summary>Publishes one completed command status without allocating an input list.</summary>
-    internal void SetPipelineStatus(int status, Evaluation.EvaluationContext context, CancellationToken cancellationToken) =>
+    internal void SetPipelineStatus(int status, in Evaluation.EvaluationContext context, CancellationToken cancellationToken)
+    {
+        if (_commandSource == null && IsUnchangedCompactStatus(_ownedPipelineStatus, status))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return;
+        }
         SetPipelineStatuses(new ForegroundStatuses(status), context, cancellationToken);
+    }
 
     /// <summary>Publishes completed foreground statuses from the caller's admitted storage.</summary>
-    internal void SetPipelineStatuses(IReadOnlyList<int> statuses, Evaluation.EvaluationContext context, CancellationToken cancellationToken) =>
+    internal void SetPipelineStatuses(IReadOnlyList<int> statuses, in Evaluation.EvaluationContext context, CancellationToken cancellationToken) =>
         SetPipelineStatuses(new ForegroundStatuses(statuses), context, cancellationToken);
 
-    private void SetPipelineStatuses(ForegroundStatuses statuses, Evaluation.EvaluationContext context, CancellationToken cancellationToken)
+    private static bool IsUnchangedCompactStatus(VariableSlot? slot, int status) =>
+        status is >= 0 and <= 9 && slot is IndexedSlot { DirectoryListing: null, RemovedDirectoryListingIndex: null } indexed
+        && indexed.Value.HasCompactStatus(ShellValue.FromInteger(status));
+
+    private void SetPipelineStatuses(ForegroundStatuses statuses, in Evaluation.EvaluationContext context, CancellationToken cancellationToken)
     {
         var name = PipelineStatusName;
         var owner = this;
@@ -35,14 +46,13 @@ public sealed partial class Variables
         // does not require a command-local copy of the old array.
         var slot = _ownedPipelineStatus;
         if (_commandSource != null)
-            TryGetBinding(name, detachBorrowed: false, out slot);
-        if (slot is IndexedSlot { DirectoryListing: null, RemovedDirectoryListingIndex: null } indexed
-            && statuses.SingleStatus is int status and >= 0 and <= 9
-            && !IsBorrowedBinding(name)
-            && indexed.Value.HasCompactStatus(ShellValue.FromInteger(status)))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            return;
+            TryGetBinding(name, detachBorrowed: false, out slot);
+            if (statuses.SingleStatus is int status && IsUnchangedCompactStatus(slot, status) && !IsBorrowedBinding(name))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return;
+            }
         }
         if (slot is NamerefSlot)
         {
