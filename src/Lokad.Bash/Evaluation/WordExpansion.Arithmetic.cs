@@ -373,18 +373,25 @@ internal static partial class WordExpansion
 
         var cancellation = scope.Effects.CancellationToken;
         cancellation.ThrowIfCancellationRequested();
-        // A plain assignment uses the prepared RHS without evaluating the old destination value.
-        var current = 0L;
-        if ((binary != null || update != null || assignment?.Operator != ArithmeticEvaluation.AssignmentOperator.Assign)
-            && !TryReadPreparedInteger(scope.Variables, selected.Name, cancellation, out current))
-            return false;
-        cancellation.ThrowIfCancellationRequested();
+        var variables = scope.Variables;
         if (binary != null)
         {
-            var left = binary.ConstantFirst ? binary.Constant : current;
-            var right = binary.ConstantFirst ? current : binary.Constant;
+            if (!TryReadPreparedInteger(variables, selected.Name, cancellation, out var operand))
+                return false;
+            cancellation.ThrowIfCancellationRequested();
+            var left = binary.ConstantFirst ? binary.Constant : operand;
+            var right = binary.ConstantFirst ? operand : binary.Constant;
             return ArithmeticEvaluation.TryApplyIntegerBinary(binary.Operator, left, right, suppressed: false, out value);
         }
+
+        if (!Variables.OwnedScalar.TrySelect(variables, selected.Name, out var target))
+            return false;
+        // A plain assignment uses the prepared RHS without evaluating the old destination value.
+        var current = 0L;
+        if ((update != null || assignment?.Operator != ArithmeticEvaluation.AssignmentOperator.Assign)
+            && !TryReadStoredInteger(target.Value, cancellation, out current))
+            return false;
+        cancellation.ThrowIfCancellationRequested();
 
         long assigned;
         if (update != null)
@@ -398,7 +405,7 @@ internal static partial class WordExpansion
             var operand = expandedValue ?? assignment.Operand;
             if (assignment.OperandName is { } operandName)
             {
-                if (!TryReadPreparedInteger(scope.Variables, operandName.Name, cancellation, out operand))
+                if (!TryReadPreparedInteger(variables, operandName.Name, cancellation, out operand))
                     return false;
                 cancellation.ThrowIfCancellationRequested();
             }
@@ -409,9 +416,7 @@ internal static partial class WordExpansion
         else
             return false;
 
-        if (!scope.Variables.TryReplaceOwnedScalar(selected.Name, ShellValue.FromInteger(assigned),
-                scope.Effects.Memory, scope.Effects.AllexportEnabled))
-            return false;
+        target.Replace(ShellValue.FromInteger(assigned), scope.Effects.Memory, scope.Effects.AllexportEnabled);
         cancellation.ThrowIfCancellationRequested();
         return true;
     }

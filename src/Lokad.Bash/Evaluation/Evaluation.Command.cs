@@ -292,9 +292,9 @@ public sealed partial class Evaluation
             case IfCommand ifCommand:
                 return EvaluateIfAsync(ifCommand, scope, negated);
             case WhileCommand whileCommand:
-                return new(EvaluateLoopAsync(LoopKind.While, whileCommand.Condition, whileCommand.Body, scope, negated));
+                return EvaluateLoopAsync(LoopKind.While, whileCommand.Condition, whileCommand.Body, scope, negated);
             case UntilCommand untilCommand:
-                return new(EvaluateLoopAsync(LoopKind.Until, untilCommand.Condition, untilCommand.Body, scope, negated));
+                return EvaluateLoopAsync(LoopKind.Until, untilCommand.Condition, untilCommand.Body, scope, negated);
             case ForCommand forCommand:
                 return new(EvaluateForAsync(forCommand, scope, negated));
             case FunctionDefinition functionDefinition:

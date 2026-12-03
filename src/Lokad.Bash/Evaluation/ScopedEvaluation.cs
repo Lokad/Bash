@@ -112,36 +112,61 @@ internal readonly record struct CommandCoordinates(CommandLocations? Locations, 
 
     internal CommandCoordinates At(ICommand command, CommandLocation location)
     {
-        int? redirectionOpenLine = command switch
+        int line;
+        int? redirectionOpenLine = location.RedirectionOpenLine == 0 ? null : Offset + location.RedirectionOpenLine;
+        var enclosingExecutionLine = EnclosingExecutionLine;
+        switch (command)
         {
-            FunctionDefinition => location.FunctionBraceLine == 0 ? FunctionBraceBeforeUnit.GetValueOrDefault() : Offset + location.FunctionBraceLine,
-            RedirectedCommand { Body: GroupCommand or ForCommand or WhileCommand or UntilCommand or IfCommand or CaseCommand }
-                when (EnclosingExecutionLine ?? CompoundOpenLine) is { } enclosingLine => enclosingLine,
-            _ when location.RedirectionOpenLine != 0 => Offset + location.RedirectionOpenLine,
-            RedirectedCommand { Body: ArithmeticForCommand } => Offset + location.StartLine,
-            RedirectedCommand when location.CompoundHereDocumentLine != 0 => Offset + location.CompoundHereDocumentLine,
-            RedirectedCommand when UnitReadLine != 0 => UnitReadLine,
-            RedirectedCommand => Offset + location.EndLine,
-            _ => null
-        };
+            case SimpleCommand or ArithmeticForCommand or ConditionalCommand:
+                line = Offset + location.CommandLine;
+                break;
+            case ArithmeticCommand:
+                line = Offset + location.EndLine;
+                break;
+            case ForCommand loop:
+                line = Offset + location.CommandLine;
+                if (loop.InvalidName.IsEmpty)
+                    enclosingExecutionLine = line;
+                break;
+            case CaseCommand:
+                line = Offset + location.CommandLine;
+                enclosingExecutionLine = line;
+                break;
+            case FunctionDefinition:
+                line = Offset + location.StartLine;
+                redirectionOpenLine = location.FunctionBraceLine == 0
+                    ? FunctionBraceBeforeUnit.GetValueOrDefault() : Offset + location.FunctionBraceLine;
+                break;
+            case RedirectedCommand redirected:
+                line = GetRedirectionOpenLine(redirected.Body, location, redirectionOpenLine);
+                redirectionOpenLine = line;
+                break;
+            default:
+                line = Offset + location.StartLine;
+                break;
+        }
         return this with
         {
-            Line = command switch
-            {
-                SimpleCommand or ForCommand or ArithmeticForCommand or CaseCommand or ConditionalCommand => Offset + location.CommandLine,
-                ArithmeticCommand => Offset + location.EndLine,
-                RedirectedCommand when redirectionOpenLine is { } openLine => openLine,
-                _ => Offset + location.StartLine
-            },
+            Line = line,
             EndLine = Offset + location.EndLine,
-            EnclosingExecutionLine = command is ForCommand { InvalidName.IsEmpty: true } or CaseCommand
-                ? Offset + location.CommandLine : EnclosingExecutionLine,
+            EnclosingExecutionLine = enclosingExecutionLine,
             LastWordLine = Offset + (location.LastWordLine != 0 ? location.LastWordLine : location.EndLine),
             RedirectionDiagnosticLine = location.RedirectionDiagnosticLine == 0 ? 0 : Offset + location.RedirectionDiagnosticLine,
             RedirectionOpenLine = redirectionOpenLine,
             CompoundHereDocumentLine = location.CompoundHereDocumentLine == 0 ? 0 : Offset + location.CompoundHereDocumentLine
         };
     }
+
+    private int GetRedirectionOpenLine(ICommand body, CommandLocation location, int? openLine) => body switch
+    {
+        GroupCommand or ForCommand or WhileCommand or UntilCommand or IfCommand or CaseCommand
+            when (EnclosingExecutionLine ?? CompoundOpenLine) is { } enclosingLine => enclosingLine,
+        _ when openLine.HasValue => openLine.GetValueOrDefault(),
+        ArithmeticForCommand => Offset + location.StartLine,
+        _ when location.CompoundHereDocumentLine != 0 => Offset + location.CompoundHereDocumentLine,
+        _ when UnitReadLine != 0 => UnitReadLine,
+        _ => Offset + location.EndLine
+    };
 }
 
 /// <summary>
@@ -218,8 +243,19 @@ internal readonly record struct ScopedEvaluation(
     /// <summary>A generated array-reader callback checks failures that also request loop control.</summary>
     internal bool InArrayReaderCallback { get; init; }
 
+    private readonly int _innerReaderRedirectionDepth;
+    private readonly bool _hasInnerReaderRedirectionDepth;
+
     /// <summary>The descriptor depth at the inner reader's entry for ordinary errexit.</summary>
-    internal int? InnerReaderRedirectionDepth { get; init; }
+    internal int? InnerReaderRedirectionDepth
+    {
+        get => _hasInnerReaderRedirectionDepth ? _innerReaderRedirectionDepth : null;
+        init
+        {
+            _innerReaderRedirectionDepth = value.GetValueOrDefault();
+            _hasInnerReaderRedirectionDepth = value.HasValue;
+        }
+    }
 
     /// <summary>Reader entries within the current command substitution.</summary>
     internal CaptureReaderFrame? CaptureReader { get; init; }
@@ -230,8 +266,19 @@ internal readonly record struct ScopedEvaluation(
     /// <summary>Identifies a reached command from an eval reader for expansion diagnostics.</summary>
     internal bool InEvalReader { get; init; }
 
+    private readonly int _loadedSyntaxFunctionDepth;
+    private readonly bool _hasLoadedSyntaxFunctionDepth;
+
     /// <summary>Inherited syntax status and the function scope active when the reader entered.</summary>
-    internal int? LoadedSyntaxFunctionDepth { get; init; }
+    internal int? LoadedSyntaxFunctionDepth
+    {
+        get => _hasLoadedSyntaxFunctionDepth ? _loadedSyntaxFunctionDepth : null;
+        init
+        {
+            _loadedSyntaxFunctionDepth = value.GetValueOrDefault();
+            _hasLoadedSyntaxFunctionDepth = value.HasValue;
+        }
+    }
 
     /// <summary>Records whether a loaded reader was invoked as a tested command.</summary>
     internal bool LoadedReaderIgnoresErrexit { get; init; }

@@ -8,7 +8,7 @@ public sealed partial class Evaluation
     /// <summary>
     /// Evaluates while/until loops with proper flow-control handling.
     /// </summary>
-    private async Task<EvaluationResult> EvaluateLoopAsync(
+    private async ValueTask<EvaluationResult> EvaluateLoopAsync(
         LoopKind kind,
         ICommand condition,
         ICommand body,

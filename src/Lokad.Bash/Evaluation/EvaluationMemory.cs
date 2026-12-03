@@ -146,15 +146,20 @@ internal sealed class EvaluationMemory
             : initial + (1L << BitOperations.Log2((ulong)(retained - initial)));
     }
 
-    private void ResizeWorkspace(long retained, long bytes)
+    private void ResizeWorkspace(long retained, long bytes, bool trimExcess = false)
     {
         if (retained == _retainedBytes)
         {
-            _memory.Resize(bytes);
+            if (trimExcess)
+                _memory.ResizeAndTrim(bytes);
+            else
+                _memory.Resize(bytes);
             return;
         }
         _memory.ResizeWithRetainedBaseline(bytes, GrowthBaseline(retained));
         _retainedBytes = retained;
+        if (trimExcess)
+            _memory.TrimExcess();
     }
 
     private static long RetainedBytes(in ScopedEvaluation scope) =>
@@ -249,14 +254,12 @@ internal sealed class EvaluationMemory
         {
             RetireDocumentReads();
             var retained = GetRetainedBytes();
-            owner.ResizeWorkspace(retained, checked(_baseline + retained + liveWorkspaceBytes));
+            owner.ResizeWorkspace(retained, checked(_baseline + retained + liveWorkspaceBytes), trimExcess: !owner._refused);
             if (owner._refused)
             {
                 owner._memory.ReleaseUnusedCapacity();
                 owner._refused = false;
             }
-            else
-                owner._memory.TrimExcess();
         }
 
         private long GetRetainedBytes() => RetainedBytes(_bindings.Effects, _bindings.Variables, _bindings.Locals);

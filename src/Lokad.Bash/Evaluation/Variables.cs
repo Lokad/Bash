@@ -1613,13 +1613,38 @@ public sealed partial class Variables
     /// <summary>Replaces an already owned ordinary scalar using the regular value setter.</summary>
     internal bool TryReplaceOwnedScalar(BindingName name, ShellValue value, EvaluationMemory memory, bool export)
     {
-        if (_commandSource != null || !_bindings.TryGetValue(name, out var slot)
-            || slot is not ScalarSlot scalar || scalar.GetType() != typeof(ScalarSlot)
-            || (scalar.Attributes & (BindingAttributes.Readonly | BindingAttributes.Integer | BindingAttributes.ArrayNameref)) != 0)
+        if (!OwnedScalar.TrySelect(this, name, out var scalar))
             return false;
 
-        SetAssignedScalar(name, value, memory, prefixOperator: null, export, scalar);
+        scalar.Replace(value, memory, export);
         return true;
+    }
+
+    /// <summary>One synchronous read and write of an owned ordinary scalar without resolving its name again.</summary>
+    internal readonly struct OwnedScalar
+    {
+        private readonly Variables _owner;
+        private readonly BindingName _name;
+        private readonly ScalarSlot _slot;
+
+        private OwnedScalar(Variables owner, BindingName name, ScalarSlot slot) =>
+            (_owner, _name, _slot) = (owner, name, slot);
+
+        internal static bool TrySelect(Variables owner, BindingName name, out OwnedScalar selected)
+        {
+            selected = default;
+            if (owner._commandSource != null || !owner._bindings.TryGetValue(name, out var slot)
+                || slot is not ScalarSlot scalar || scalar.GetType() != typeof(ScalarSlot)
+                || (scalar.Attributes & (BindingAttributes.Readonly | BindingAttributes.Integer | BindingAttributes.ArrayNameref)) != 0)
+                return false;
+            selected = new OwnedScalar(owner, name, scalar);
+            return true;
+        }
+
+        internal ShellValue Value => _slot.Value;
+
+        internal void Replace(ShellValue value, EvaluationMemory memory, bool export) =>
+            _owner.SetAssignedScalar(_name, value, memory, prefixOperator: null, export, _slot);
     }
 
     internal bool TrySetResolvedScalar(BindingName name, ShellValue value, EvaluationMemory memory) =>

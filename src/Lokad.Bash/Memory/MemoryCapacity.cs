@@ -95,12 +95,11 @@ public sealed class MemoryCapacity : IDisposable
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         ArgumentOutOfRangeException.ThrowIfNegative(bytes);
-        return TryResizeValidated(bytes, retainedBaseline);
+        return TryResizeValidated(bytes, retainedBaseline, _reservation?.Bytes ?? 0);
     }
 
-    private bool TryResizeValidated(long bytes, long retainedBaseline)
+    private bool TryResizeValidated(long bytes, long retainedBaseline, long previous)
     {
-        var previous = _reservation?.Bytes ?? 0;
         if (bytes > previous)
         {
             var ceiling = _growthCeiling;
@@ -152,7 +151,21 @@ public sealed class MemoryCapacity : IDisposable
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         ArgumentOutOfRangeException.ThrowIfNegative(bytes);
-        if (!TryResizeValidated(checked(Bytes + bytes), _retainedBaseline))
+        if (!TryResizeValidated(checked(Bytes + bytes), _retainedBaseline, _reservation?.Bytes ?? 0))
+            throw new MemoryBudgetExceededException();
+    }
+
+    /// <summary>Settles logical usage and trims excess credit after a command.</summary>
+    internal void ResizeAndTrim(long bytes)
+    {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        ArgumentOutOfRangeException.ThrowIfNegative(bytes);
+        var prepaid = _reservation?.Bytes ?? 0;
+        if (!TryResizeValidated(bytes, _retainedBaseline, prepaid))
+            throw new MemoryBudgetExceededException();
+        if (bytes > prepaid)
+            prepaid = _reservation?.Bytes ?? 0;
+        if (!TryTrimExcess(CapacityIncrementBytes, prepaid))
             throw new MemoryBudgetExceededException();
     }
 
@@ -255,7 +268,11 @@ public sealed class MemoryCapacity : IDisposable
     private bool TryTrimExcess(long retainedCredit)
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
-        var prepaid = _reservation?.Bytes ?? 0;
+        return TryTrimExcess(retainedCredit, _reservation?.Bytes ?? 0);
+    }
+
+    private bool TryTrimExcess(long retainedCredit, long prepaid)
+    {
         if (prepaid == 0)
         {
             CheckEmptyCapacityLifetime();
