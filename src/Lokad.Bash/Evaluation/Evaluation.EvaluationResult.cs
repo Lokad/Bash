@@ -7,7 +7,7 @@ public partial class Evaluation
     private enum DirectAssignmentResult { Assigned, Failed, DiscardUnit }
 
     /// <summary> Enumerates the flow-control outcomes produced by evaluation. </summary>
-    private enum FlowControlKind
+    private enum FlowControlKind : byte
     {
         None,
         Break,
@@ -16,7 +16,7 @@ public partial class Evaluation
         Exit
     }
 
-    private enum ExitCause
+    private enum ExitCause : byte
     {
         Completion,
         ExtraArguments,
@@ -31,7 +31,10 @@ public partial class Evaluation
     /// <summary> Represents the exit code and flow-control outcome of evaluating a node. </summary>
     private readonly struct EvaluationResult(int exitCode, FlowControlKind flow, int level, bool testedStatus)
     {
+        public RedirectionScope? DeferredErrexit { get; private init; }
         public int ExitCode { get; private init; } = exitCode;
+        // Loop unwinding and here-document recovery use this field on different flow outcomes.
+        private int FlowDetail { get; init; } = level;
 
         /// <summary>
         /// Gets the flow-control outcome emitted by the evaluated node.
@@ -61,12 +64,10 @@ public partial class Evaluation
         /// than 1 indicates the flow must propagate outward to enclosing loops; a value of 0 is used for
         /// non-loop flow kinds (return/exit/none).
         /// </remarks>
-        public int Level { get; private init; } = level;
+        private int Level => FlowDetail;
 
         /// <summary>A compound command can finish with a failure whose status was already tested.</summary>
         public bool TestedStatus { get; private init; } = testedStatus;
-
-        public RedirectionScope? DeferredErrexit { get; private init; }
 
         /// <summary>EXIT still needs the loaded reader's binding policy. Without a saved redirection, the outer reader runs it.</summary>
         public bool DefersLoadedErrexit { get; private init; }
@@ -75,7 +76,6 @@ public partial class Evaluation
         public bool PendingExpressionStatus { get; init; }
 
         private ExitCause Cause { get; init; }
-        private int RejectedCommandLine { get; init; }
 
         /// <summary>Unwinds through the active command unit to its outer script reader.</summary>
         public bool DiscardsCommandUnit => Cause == ExitCause.ExtraArguments || DiscardsLoadedCommandUnit;
@@ -88,8 +88,8 @@ public partial class Evaluation
         public bool ResetsReaderStatus => Cause == ExitCause.HereDocumentWordSyntax;
 
         /// <summary>A reached simple command can leave its reader at an earlier line than the completed unit.</summary>
-        public int ReaderLineAdjustment(int unitEndLine) => RejectedCommandLine != 0 && unitEndLine != 0
-            ? Math.Min(0, RejectedCommandLine - unitEndLine) : 0;
+        public int ReaderLineAdjustment(int unitEndLine) => DiscardsHereDocumentUnit && FlowDetail != 0 && unitEndLine != 0
+            ? Math.Min(0, FlowDetail - unitEndLine) : 0;
 
         /// <summary>Runs EXIT after restoring the inner reader of a direct pipeline builtin.</summary>
         public bool ExitsNestedPipelineReader => Cause == ExitCause.NestedPipelineReader;
@@ -102,9 +102,6 @@ public partial class Evaluation
 
         public EvaluationResult WithExitCode(int exitCode) =>
             this with { ExitCode = exitCode };
-
-        public EvaluationResult WithLevel(int level) =>
-            this with { Level = level };
 
         public EvaluationResult WithTestedStatus(bool tested) =>
             this with { TestedStatus = tested };
@@ -120,7 +117,7 @@ public partial class Evaluation
             {
                 if (Level <= 1)
                     return false;
-                outward = WithLevel(Level - 1);
+                outward = this with { FlowDetail = Level - 1 };
                 return true;
             }
             return Flow != FlowControlKind.None;
@@ -155,7 +152,7 @@ public partial class Evaluation
             Exit(exitCode) with
             {
                 Cause = resetsReaderStatus ? ExitCause.HereDocumentWordSyntax : ExitCause.HereDocumentSyntax,
-                RejectedCommandLine = rejectedCommandLine
+                FlowDetail = rejectedCommandLine
             };
 
         public static EvaluationResult InvalidLoopCount(int exitCode) =>
