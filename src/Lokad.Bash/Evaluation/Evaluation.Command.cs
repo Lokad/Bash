@@ -426,7 +426,8 @@ public sealed partial class Evaluation
                 {
                     if (renderedReader != null)
                     {
-                        var input = EnsureRenderedInput(renderedReader, RenderedCaptureInput.Tracking.CommandUnits);
+                        var input = EnsureRenderedListInput(renderedReader, RenderedCaptureInput.Tracking.CommandUnits,
+                            listScope, ref renderedInput, ref renderedOwner);
                         if (input.TryGetUnit(step.Command, out var unit))
                         {
                             var owner = renderedOwner ?? throw new InvalidOperationException("Missing rendered source owner.");
@@ -459,7 +460,8 @@ public sealed partial class Evaluation
                 if (index != 0 && authoredReader == null && renderedReader != null
                     && _state.HasOption(ShellOption.Verbose) && !GetStdErrDescriptor().IsClosed)
                 {
-                    var input = EnsureRenderedInput(renderedReader, RenderedCaptureInput.Tracking.Verbose);
+                    var input = EnsureRenderedListInput(renderedReader, RenderedCaptureInput.Tracking.Verbose,
+                        listScope, ref renderedInput, ref renderedOwner);
                     if (input.TryGetUnit(step.Command, out var read))
                         await WriteVerboseSourceAsync(input.Source, read, input.Spelling).ConfigureAwait(false);
                 }
@@ -508,17 +510,18 @@ public sealed partial class Evaluation
             renderedInput?.Dispose();
             renderedOwner?.Release();
         }
+    }
 
-        RenderedCaptureInput EnsureRenderedInput(ParsedScript script, RenderedCaptureInput.Tracking tracking)
-        {
-            if (renderedInput != null)
-                return renderedInput;
-            if (script.ExtendedQuotesDisabled)
-                renderedOwner = CreateRenderedReaderOwner(listScope);
-            renderedInput = new RenderedCaptureInput(renderedOwner?.Budget ?? Memory.Budget, tracking);
-            renderedInput.Render(script, CancellationToken);
-            return renderedInput;
-        }
+    private RenderedCaptureInput EnsureRenderedListInput(ParsedScript script, RenderedCaptureInput.Tracking tracking,
+        in ScopedEvaluation scope, ref RenderedCaptureInput? input, ref SourceMemory? owner)
+    {
+        if (input != null)
+            return input;
+        if (script.ExtendedQuotesDisabled)
+            owner = CreateRenderedReaderOwner(scope);
+        input = new RenderedCaptureInput(owner?.Budget ?? Memory.Budget, tracking);
+        input.Render(script, CancellationToken);
+        return input;
     }
 
     private ScopedEvaluation BeginPreparedCommandUnit(in ScopedEvaluation scope, ICommand command, bool beginsExecutionUnit) =>
