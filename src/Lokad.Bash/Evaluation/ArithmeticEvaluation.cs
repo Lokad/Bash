@@ -752,8 +752,8 @@ public static partial class ArithmeticEvaluation
             var saved = (_index, _lastTokenStart);
             var hasReference = TryParseReference(out var reference);
             var afterReference = (_index, _lastTokenStart);
-            if (hasReference && TryMatchAssignmentOperator(out var op, out var hasAtomicRight))
-                return ParseAssignment(reference, op, hasAtomicRight);
+            if (hasReference && TryMatchAssignmentOperator(out var op, out var atomicRight))
+                return ParseAssignment(reference, op, atomicRight);
             if (Error != null)
             {
                 _parsed = default;
@@ -765,7 +765,7 @@ public static partial class ArithmeticEvaluation
             return TryParseConditional(rejectAssignment: true);
         }
 
-        private IEnumerator<ParseStep> ParseAssignment(ArithmeticReference reference, AssignmentOperator op, bool hasAtomicRight)
+        private IEnumerator<ParseStep> ParseAssignment(ArithmeticReference reference, AssignmentOperator op, ArithmeticTokenKind atomicRight)
         {
             ArithmeticBinding<TTarget>.Bound? binding = null;
             if (op != AssignmentOperator.Assign && !IsSuppressed)
@@ -783,11 +783,32 @@ public static partial class ArithmeticEvaluation
                 _parsed = new ParseResult(true, rhs);
             else
             {
-                if (hasAtomicRight)
+                if (atomicRight != ArithmeticTokenKind.End)
                 {
                     if (!TryEnterNestedProduction())
                         yield break;
-                    try { yield return Call(TryParseUnary()); }
+                    try
+                    {
+                        if (atomicRight == ArithmeticTokenKind.Number)
+                            yield return Call(TryParseUnary());
+                        else if (!TryParseReference(out var operand) || Error != null)
+                        {
+                            Error ??= CreateError(ArithmeticErrorKind.OperandExpected, CurrentTokenStart());
+                            _parsed = default;
+                        }
+                        else
+                        {
+                            // Preparation established the closing token. Read only the reached binding.
+                            SkipWhitespace();
+                            if (IsSuppressed)
+                                _parsed = new ParseResult(true, 0);
+                            else
+                            {
+                                yield return Bind(operand, ArithmeticReferenceUse.Read);
+                                _parsed = _bound is { } selected ? new ParseResult(true, selected.Value) : default;
+                            }
+                        }
+                    }
                     finally { _nestedParseDepth--; }
                 }
                 else
@@ -1478,7 +1499,7 @@ public static partial class ArithmeticEvaluation
             return Span.Slice(_index, token.Length);
         }
 
-        private bool TryMatchAssignmentOperator(out AssignmentOperator op, out bool hasAtomicRight)
+        private bool TryMatchAssignmentOperator(out AssignmentOperator op, out ArithmeticTokenKind atomicRight)
         {
             AssignmentOperator? assignment;
             int length;
@@ -1486,14 +1507,14 @@ public static partial class ArithmeticEvaluation
             {
                 assignment = cached.Assignment;
                 length = cached.Shape.Length;
-                hasAtomicRight = cached.HasAtomicAssignmentRight;
+                atomicRight = cached.AtomicAssignmentRight;
             }
             else
             {
                 var token = ReadTokenAtCursor(out _);
                 assignment = GetAssignment(token);
                 length = token.Length;
-                hasAtomicRight = false;
+                atomicRight = ArithmeticTokenKind.End;
             }
             op = assignment.GetValueOrDefault();
             if (!assignment.HasValue)

@@ -69,7 +69,7 @@ public static partial class ArithmeticEvaluation
         BinaryToken Binary, AssignmentOperator? Assignment)
     {
         internal ParseProduction GroupProduction { get; init; }
-        internal bool HasAtomicAssignmentRight { get; init; }
+        internal ArithmeticTokenKind AtomicAssignmentRight { get; init; }
     }
     internal readonly record struct CachedReference(VariableReference Syntax, int End, int Bracket, bool IsIncomplete)
     {
@@ -400,7 +400,7 @@ public static partial class ArithmeticEvaluation
                 (tokens ??= new()).Add(index, new CachedToken(shape, numberError, value,
                     GetBinaryToken(token, shape.Kind, bytes[end..], CancellationToken.None), assignment)
                 {
-                    HasAtomicAssignmentRight = assignment.HasValue && IsAtomicAssignmentRight(bytes, end),
+                    AtomicAssignmentRight = assignment.HasValue ? ReadAtomicAssignmentRight(bytes, end) : ArithmeticTokenKind.End,
                 });
                 if (shape.Kind == ArithmeticTokenKind.Operator && token.Length == 2
                     && token[0] == token[1] && token[0] is (byte)'+' or (byte)'-')
@@ -463,15 +463,15 @@ public static partial class ArithmeticEvaluation
         internal ParseProduction GetGroupProduction(int start) => _onlyScalarReferences && TryGetToken(start, out var token)
             ? token.GroupProduction : ParseProduction.Expression;
 
-        private static bool IsAtomicAssignmentRight(ReadOnlySpan<byte> bytes, int start)
+        private static ArithmeticTokenKind ReadAtomicAssignmentRight(ReadOnlySpan<byte> bytes, int start)
         {
             start = SkipArithmeticBlanks(bytes, start, CancellationToken.None);
             var token = ReadTokenShape(bytes[start..], CancellationToken.None);
             if (token.Kind is not (ArithmeticTokenKind.Identifier or ArithmeticTokenKind.Number))
-                return false;
+                return ArithmeticTokenKind.End;
 
             var end = SkipArithmeticBlanks(bytes, start + token.Length, CancellationToken.None);
-            return end == bytes.Length || bytes[end] == (byte)')';
+            return end == bytes.Length || bytes[end] == (byte)')' ? token.Kind : ArithmeticTokenKind.End;
         }
 
         private static NameBinary? PrepareBinary(ReadOnlySpan<byte> bytes, Dictionary<int, CachedToken>? tokens,

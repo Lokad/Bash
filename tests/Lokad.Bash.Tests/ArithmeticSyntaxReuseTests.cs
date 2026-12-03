@@ -540,6 +540,42 @@ public sealed class ArithmeticSyntaxReuseTests
     }
 
     [Fact]
+    public async Task GroupedAssignmentKeepsLeftBindingWhileRightReadSuspends()
+    {
+        var source = new ArithmeticSource(ShellSource.FromText("(left += right)"));
+        var operand = Assert.IsType<ArithmeticOperand>(source.DirectOperand);
+        var right = new TaskCompletionSource<ArithmeticBinding<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var trace = new List<string>();
+        var pending = ArithmeticEvaluation.EvaluateAsync<string>(operand, Read, Write).AsTask();
+        try
+        {
+            Assert.False(pending.IsCompleted);
+            Assert.Equal(new[] { "left", "right" }, trace);
+        }
+        finally
+        {
+            right.TrySetResult(new ArithmeticBinding<string>("right", 5));
+        }
+
+        Assert.Equal(new ArithmeticResult(8, null), await pending.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(new[] { "left", "right", "left=8" }, trace);
+
+        ValueTask<ArithmeticBinding<string>> Read(ArithmeticReference reference, ArithmeticReferenceUse use)
+        {
+            Assert.Equal(ArithmeticReferenceUse.Read, use);
+            var name = reference.Syntax.ToValue(null).ToUtf8String();
+            trace.Add(name);
+            return name == "right" ? new(right.Task) : new(new ArithmeticBinding<string>(name, 3));
+        }
+
+        ValueTask<ArithmeticError?> Write(ArithmeticReference reference, string target, long value)
+        {
+            trace.Add($"{target}={value}");
+            return ValueTask.FromResult<ArithmeticError?>(null);
+        }
+    }
+
+    [Fact]
     public async Task SharedSourceKeepsConcurrentBindingStateIndependent()
     {
         var source = new ArithmeticSource(ShellSource.FromText("value + 1"));
