@@ -2088,8 +2088,28 @@ public sealed partial class Evaluation : IFileTester
             return CompleteCommandResult(functionResult, executable.Completion, commandInvoked: true);
         }
 
+        ValueTask<EvaluationResult> InvokeBuiltinAsync(PreparedCommand.Executable executable,
+            CommandResolution.EvaluatorBuiltin evaluatorBuiltin, ShellValue? argumentZero, bool hasStatusPrefix)
+        {
+            if (prefixNames != null || scope.Context.CaptureEnvironment != null || directPipelineStage
+                || commandRedirections.IsActive || executable.ExecutionOptions != null)
+                return InvokeScopedBuiltinAsync(executable, evaluatorBuiltin, argumentZero, hasStatusPrefix);
+
+            var body = InvokeBuiltinBody(executable, evaluatorBuiltin.Kind, scope, bindings: null, captureBindings: null);
+            return body.IsCompletedSuccessfully && !_state.PendingTraceDescriptor.HasValue
+                ? new(CompleteCommandResult(body.Result, executable.Completion, commandInvoked: true))
+                : CompleteUnscopedBuiltinAsync(body, executable);
+        }
+
+        async ValueTask<EvaluationResult> CompleteUnscopedBuiltinAsync(
+            ValueTask<EvaluationResult> body, PreparedCommand.Executable executable)
+        {
+            var result = await CompleteBuiltinBodyAsync(body, executable, scope).ConfigureAwait(false);
+            return CompleteCommandResult(result, executable.Completion, commandInvoked: true);
+        }
+
         [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-        async ValueTask<EvaluationResult> InvokeBuiltinAsync(PreparedCommand.Executable executable,
+        async ValueTask<EvaluationResult> InvokeScopedBuiltinAsync(PreparedCommand.Executable executable,
             CommandResolution.EvaluatorBuiltin evaluatorBuiltin, ShellValue? argumentZero, bool hasStatusPrefix)
         {
             // A piped builtin handles failures from its body after argument and redirection preparation.
@@ -2192,79 +2212,85 @@ public sealed partial class Evaluation : IFileTester
             using var clearedExports = executable.ExecutionOptions is { ClearEnvironment: true }
                 ? ClearExecExports(builtinScope, commandVars) : null;
 
-            var builtinResult = evaluatorBuiltin.Kind switch
+            var body = InvokeBuiltinBody(executable, evaluatorBuiltin.Kind, builtinScope, bindings, captureBindings);
+            var builtinResult = await CompleteBuiltinBodyAsync(body, executable, builtinScope).ConfigureAwait(false);
+            if (scriptFunction != null)
+                CompletePromotions(scriptFunction, enclosingFunction, commandVars, bindings);
+            clearedExports?.Commit();
+            return CompleteCommandResult(builtinResult, executable.Completion, commandInvoked: true);
+        }
+
+        ValueTask<EvaluationResult> InvokeBuiltinBody(PreparedCommand.Executable executable, BuiltinKind kind,
+            in ScopedEvaluation builtinScope, Variables.CommandBindings? bindings, Variables.CommandBindings? captureBindings) =>
+            kind switch
             {
-                BuiltinKind.Colon or BuiltinKind.True or BuiltinKind.False => FinalizeResult(
-                    EvaluationResult.FromExitCode(evaluatorBuiltin.Kind == BuiltinKind.False ? 1 : 0), false),
-                BuiltinKind.Break or BuiltinKind.Continue => await EvaluateBuiltinLoopControlAsync(
-                    evaluatorBuiltin.Kind, byteOperands, builtinScope, false).ConfigureAwait(false),
-                BuiltinKind.Exit => await EvaluateBuiltinExitAsync(byteOperands, builtinScope, executable.Completion).ConfigureAwait(false),
-                BuiltinKind.Test => await EvaluateBuiltinTestAsync(commandName, byteOperands,
+                BuiltinKind.Colon or BuiltinKind.True or BuiltinKind.False => new(FinalizeResult(
+                    EvaluationResult.FromExitCode(kind == BuiltinKind.False ? 1 : 0), false)),
+                BuiltinKind.Break or BuiltinKind.Continue => new(EvaluateBuiltinLoopControlAsync(
+                    kind, byteOperands, builtinScope, false)),
+                BuiltinKind.Exit => new(EvaluateBuiltinExitAsync(byteOperands, builtinScope, executable.Completion)),
+                BuiltinKind.Test => new(EvaluateBuiltinTestAsync(commandName, byteOperands,
                     builtinScope with { Variables = commandVars, SelectorBindings = bindings, AfterPipelineExitReset = true },
-                    false).ConfigureAwait(false),
-                BuiltinKind.Echo => await EvaluateBuiltinEchoAsync(
-                    TakeEchoContent(ref echoContent), echoMemory, builtinScope.Context, false).ConfigureAwait(false),
-                BuiltinKind.Type => await EvaluateBuiltinTypeAsync(byteOperands, commandVars, builtinScope.Context, false).ConfigureAwait(false),
-                BuiltinKind.Help => await AwaitWordExpansionAsync(EvaluateBuiltinHelpAsync(byteOperands, builtinScope.Context, false)).ConfigureAwait(false),
-                BuiltinKind.Printf => await AwaitWordExpansionAsync(EvaluateBuiltinPrintfAsync(
-                    byteOperands, commandVars, bindings ?? captureBindings, builtinScope.Context, false)).ConfigureAwait(false),
-                BuiltinKind.Read => await AwaitWordExpansionAsync(EvaluateBuiltinReadAsync(
-                    byteOperands, new ScopedEvaluation(this, commandVars, builtinScope.Context), bindings, false)).ConfigureAwait(false),
-                BuiltinKind.Mapfile => await AwaitWordExpansionAsync(EvaluateBuiltinMapfileAsync(
+                    false)),
+                BuiltinKind.Echo => new(EvaluateBuiltinEchoAsync(
+                    TakeEchoContent(ref echoContent), echoMemory, builtinScope.Context, false)),
+                BuiltinKind.Type => new(EvaluateBuiltinTypeAsync(byteOperands, commandVars, builtinScope.Context, false)),
+                BuiltinKind.Help => new(AwaitWordExpansionAsync(
+                    EvaluateBuiltinHelpAsync(byteOperands, builtinScope.Context, false))),
+                BuiltinKind.Printf => AwaitWordExpansionAsync(EvaluateBuiltinPrintfAsync(
+                    byteOperands, commandVars, bindings ?? captureBindings, builtinScope.Context, false)),
+                BuiltinKind.Read => new(AwaitWordExpansionAsync(EvaluateBuiltinReadAsync(
+                    byteOperands, new ScopedEvaluation(this, commandVars, builtinScope.Context), bindings, false))),
+                BuiltinKind.Mapfile => new(AwaitWordExpansionAsync(EvaluateBuiltinMapfileAsync(
                     byteOperands, builtinScope with { Variables = commandVars },
-                    executable.InvokedByBuiltinWrapper ? bindings : null, false))
-                    .ConfigureAwait(false),
+                    executable.InvokedByBuiltinWrapper ? bindings : null, false))),
                 BuiltinKind.Export or BuiltinKind.Readonly or BuiltinKind.Declare or BuiltinKind.Local =>
-                    await AwaitWordExpansionAsync(declaration is { } prepared
+                    new(AwaitWordExpansionAsync(declaration is { } prepared
                         ? EvaluateBuiltinDeclarationAsync(prepared.Options, prepared.Operands, commandVars,
                             bindings ?? captureBindings, builtinScope, false)
-                        : throw new InvalidOperationException("Declaration was not prepared.")).ConfigureAwait(false),
-                BuiltinKind.Set when byteOperands.Count == 1 => await AwaitWordExpansionAsync(EvaluateBuiltinDeclarationAsync(
-                    new DeclarationOptions(BuiltinKind.Set), [], commandVars, bindings, builtinScope, false)).ConfigureAwait(false),
-                BuiltinKind.Set => await EvaluateBuiltinSetAsync(byteOperands, commandVars, builtinScope.Context, false).ConfigureAwait(false),
-                BuiltinKind.Shopt => await EvaluateBuiltinShoptAsync(byteOperands, commandVars, builtinScope.Context, false).ConfigureAwait(false),
-                BuiltinKind.Unset => await AwaitWordExpansionAsync(EvaluateBuiltinUnsetAsync(byteOperands, commandVars, builtinScope, bindings, false)).ConfigureAwait(false),
-                BuiltinKind.Eval or BuiltinKind.Source => await EvaluateBuiltinScriptingAsync(evaluatorBuiltin.Kind,
+                        : throw new InvalidOperationException("Declaration was not prepared."))),
+                BuiltinKind.Set when byteOperands.Count == 1 => new(AwaitWordExpansionAsync(
+                    EvaluateBuiltinDeclarationAsync(new DeclarationOptions(BuiltinKind.Set), [], commandVars, bindings, builtinScope, false))),
+                BuiltinKind.Set => new(EvaluateBuiltinSetAsync(byteOperands, commandVars, builtinScope.Context, false)),
+                BuiltinKind.Shopt => new(EvaluateBuiltinShoptAsync(byteOperands, commandVars, builtinScope.Context, false)),
+                BuiltinKind.Unset => new(AwaitWordExpansionAsync(
+                    EvaluateBuiltinUnsetAsync(byteOperands, commandVars, builtinScope, bindings, false))),
+                BuiltinKind.Eval or BuiltinKind.Source => new(EvaluateBuiltinScriptingAsync(kind,
                     commandName, byteOperands, builtinScope with
                     {
                         Variables = commandVars,
                         InDirectPipelineReader = builtinScope.InDirectPipelineReader
                             || directPipelineStage && executable.Completion == CommandCompletion.Continue
-                    }, false).ConfigureAwait(false),
-                BuiltinKind.Trap => await AwaitWordExpansionAsync(EvaluateBuiltinTrapAsync(byteOperands, builtinScope.Context))
-                    .ConfigureAwait(false),
-                BuiltinKind.Return => await AwaitWordExpansionAsync(
-                    EvaluateBuiltinReturnAsync(byteOperands, builtinScope, false)).ConfigureAwait(false),
-                BuiltinKind.Let => await EvaluateBuiltinLetAsync(byteOperands, commandVars, bindings, builtinScope.Context, false).ConfigureAwait(false),
-                BuiltinKind.Getopts => await AwaitWordExpansionAsync(EvaluateBuiltinGetoptsAsync(
-                    byteOperands, builtinScope with { Variables = commandVars }, bindings, false)).ConfigureAwait(false),
-                BuiltinKind.Cd => await EvaluateBuiltinCdAsync(byteOperands, commandVars, bindings, builtinScope.Context, false)
-                    .ConfigureAwait(false),
-                BuiltinKind.Pwd => await EvaluateBuiltinPwdAsync(executable.CommandValue, pwdOptions, builtinScope.Context, false)
-                    .ConfigureAwait(false),
-                BuiltinKind.Dirs => await EvaluateBuiltinDirsAsync(byteOperands, commandVars, builtinScope.Context, false)
-                    .ConfigureAwait(false),
-                BuiltinKind.Pushd => await EvaluateBuiltinPushdAsync(byteOperands, commandVars, bindings, builtinScope.Context, false)
-                    .ConfigureAwait(false),
-                BuiltinKind.Popd => await EvaluateBuiltinPopdAsync(byteOperands, commandVars, bindings, builtinScope.Context, false)
-                    .ConfigureAwait(false),
-                BuiltinKind.Caller => await EvaluateBuiltinCallerAsync(byteOperands, commandVars, builtinScope.Context, false)
-                    .ConfigureAwait(false),
-                BuiltinKind.Shift => await AwaitWordExpansionAsync(EvaluateBuiltinShiftAsync(
-                    byteOperands, commandVars, builtinScope, false)).ConfigureAwait(false),
-                BuiltinKind.Hash => await EvaluateBuiltinHashAsync(byteOperands, builtinScope.Context).ConfigureAwait(false),
+                    }, false)),
+                BuiltinKind.Trap => new(AwaitWordExpansionAsync(EvaluateBuiltinTrapAsync(byteOperands, builtinScope.Context))),
+                BuiltinKind.Return => new(AwaitWordExpansionAsync(
+                    EvaluateBuiltinReturnAsync(byteOperands, builtinScope, false))),
+                BuiltinKind.Let => new(EvaluateBuiltinLetAsync(byteOperands, commandVars, bindings, builtinScope.Context, false)),
+                BuiltinKind.Getopts => new(AwaitWordExpansionAsync(EvaluateBuiltinGetoptsAsync(
+                    byteOperands, builtinScope with { Variables = commandVars }, bindings, false))),
+                BuiltinKind.Cd => new(EvaluateBuiltinCdAsync(byteOperands, commandVars, bindings, builtinScope.Context, false)),
+                BuiltinKind.Pwd => new(EvaluateBuiltinPwdAsync(executable.CommandValue, pwdOptions, builtinScope.Context, false)),
+                BuiltinKind.Dirs => new(EvaluateBuiltinDirsAsync(byteOperands, commandVars, builtinScope.Context, false)),
+                BuiltinKind.Pushd => new(EvaluateBuiltinPushdAsync(byteOperands, commandVars, bindings, builtinScope.Context, false)),
+                BuiltinKind.Popd => new(EvaluateBuiltinPopdAsync(byteOperands, commandVars, bindings, builtinScope.Context, false)),
+                BuiltinKind.Caller => new(EvaluateBuiltinCallerAsync(byteOperands, commandVars, builtinScope.Context, false)),
+                BuiltinKind.Shift => AwaitWordExpansionAsync(EvaluateBuiltinShiftAsync(
+                    byteOperands, commandVars, builtinScope, false)),
+                BuiltinKind.Hash => new(EvaluateBuiltinHashAsync(byteOperands, builtinScope.Context)),
                 _ => throw new InvalidOperationException($"Builtin '{commandName}' has no evaluator dispatch.")
             };
+
+        async ValueTask<EvaluationResult> CompleteBuiltinBodyAsync(
+            ValueTask<EvaluationResult> body, PreparedCommand.Executable executable, ScopedEvaluation builtinScope)
+        {
+            var builtinResult = await body.ConfigureAwait(false);
             if (_state.PendingTraceDescriptor.HasValue)
                 await ApplyTraceDescriptorAsync(builtinScope).ConfigureAwait(false);
             if (directPipelineStage && executable.Completion == CommandCompletion.Continue
                 && builtinResult.Flow is FlowControlKind.None or FlowControlKind.Return)
                 builtinResult = await RunExitTrapAsync(builtinScope with { Variables = commandVars }, builtinResult)
                     .ConfigureAwait(false);
-            if (scriptFunction != null)
-                CompletePromotions(scriptFunction, enclosingFunction, commandVars, bindings);
-            clearedExports?.Commit();
-            return CompleteCommandResult(builtinResult, executable.Completion, commandInvoked: true);
+            return builtinResult;
         }
 
         async ValueTask<EvaluationResult> InvokeHostAsync(PreparedCommand.Executable executable, ShellValue? argumentZero)

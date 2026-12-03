@@ -45,14 +45,14 @@ and warmup and sampling protocol.
 
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Positional shifts, scale 64 | `232958f` | 262,144 shifts | 672 | 352 | 1.909× |
-| Positional shifts, scale 256 | `232958f` | 262,144 shifts | 588 | 340 | 1.729× |
-| Sparse indexed-array windows, scale 16 | `9592c38` | 16,384 windows | 109 | 74 | 1.473× |
+| Positional shifts, scale 64 | `d37ad78` | 262,144 shifts | 650 | 354 | 1.836× |
+| Positional shifts, scale 256 | `d37ad78` | 262,144 shifts | 568 | 342 | 1.661× |
 | Arithmetic and branching | `661b1d3` | 262,144 loop iterations | 392 | 292 | 1.342× |
 | Raw operand control | `661b1d3` | 131,072 loop visits | 185 | 140 | 1.321× |
+| Sparse indexed-array windows, scale 16 | `d37ad78` | 16,384 windows | 99 | 75 | 1.320× |
 | Quoted literal operands | `661b1d3` | 786,432 operand expansions | 602 | 467 | 1.289× |
-| Formatted output | `51fd5dc` | 65,536 formatted records | 248 | 194 | 1.278× |
-| Function calls | `51fd5dc` | 262,144 calls with three arguments | 699 | 607 | 1.152× |
+| Formatted output | `d37ad78` | 65,536 formatted records | 239 | 191 | 1.251× |
+| Function calls | `d37ad78` | 262,144 calls with three arguments | 663 | 601 | 1.103× |
 | Indexed insertion | `db96f66` | 262,144 assignments | 365 | 343 | 1.064× |
 | Sparse indexed-array windows, scale 64 | `9592c38` | 65,536 windows | 363 | 361 | 1.006× |
 | Array aggregation | `db96f66` | 262,144 insertions and aggregation terms | 541 | 557 | 0.971× |
