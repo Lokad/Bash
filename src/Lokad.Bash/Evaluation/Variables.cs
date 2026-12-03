@@ -137,7 +137,7 @@ public sealed partial class Variables
             ShellOptionsSlot => 0, // Borrow bytes outside the binding.
             IBashCommandSlot command => EstimateBashCommandValues(command.StoredValue, command.RetainedExport),
             ScalarSlot scalar => EstimateValueBytes(scalar.Value),
-            IndexedSlot indexed => indexed.Value.EstimatedMemoryBytes + (indexed.DirectoryListing?.EstimatedMemoryBytes ?? 0),
+            IndexedSlot indexed => indexed.EstimatedStorageBytes,
             AssociativeSlot associative => associative.Value.EstimatedMemoryBytes,
             NamerefSlot reference => EstimateValueBytes(reference.Value.Value),
             _ => 0
@@ -2195,8 +2195,12 @@ public sealed partial class Variables
     private void SetExistingIndexedElement(BindingName name, IndexedArrayIndex index, ShellValue? value,
         EvaluationMemory? memory, long prepaidBytes, IndexedSlot indexed)
     {
-        using (TrackBindingMemory(name))
+        var previous = indexed.EstimatedStorageBytes;
+        try
+        {
             indexed.Value.Set(index, value, memory, prepaidBytes);
+        }
+        finally { UpdateBindingMemory(previous, indexed.EstimatedStorageBytes); }
         RefreshShellBinding(name);
         if (index.Value == 0)
             ResetGetoptsPosition(name);

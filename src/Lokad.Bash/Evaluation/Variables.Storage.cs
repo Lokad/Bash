@@ -293,6 +293,7 @@ public sealed partial class Variables
     private sealed class IndexedSlot(IndexedArray value) : VariableSlot
     {
         public IndexedArray Value { get; } = value;
+        public long EstimatedStorageBytes => Value.EstimatedMemoryBytes + (DirectoryListing?.EstimatedMemoryBytes ?? 0);
         public long CallerNameBindingVersion { get; set; }
         public EvaluationState.DirectoryStackListing? DirectoryListing { get; set; }
         public long? RemovedDirectoryListingIndex { get; set; }
