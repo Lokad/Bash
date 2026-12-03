@@ -180,6 +180,31 @@ public sealed class EvaluationVariableBuiltinsTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
     }
 
+    [Theory]
+    [BothExecutionModes("""
+        drive() {
+            shift
+            printf '<%s:%s:%s:%s>\n' "$?" "${PIPESTATUS[0]}" "$#" "$_"
+        }
+        drive first second
+        shift() { printf 'shadow\n'; }
+        drive only
+        unset -f shift
+        drive first second
+        """, "<0:0:1:shift>\nshadow\n<0:0:1:shift>\n<0:0:1:shift>\n", 0)]
+    public async Task RepeatedArgumentlessShiftObservesTheCurrentFunctionBinding(
+        bool prepared, string script, string expectedOutput, int expectedStatus)
+    {
+        await using var host = new TestHost();
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Syntax.Parser.Parse(script)), host)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(expectedStatus, result.ExitCode);
+        Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+    }
+
     [Fact]
     public async Task Evaluation_ShiftBuiltin_RemovesExplicitCount()
     {
