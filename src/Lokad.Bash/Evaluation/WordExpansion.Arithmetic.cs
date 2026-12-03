@@ -290,6 +290,8 @@ internal static partial class WordExpansion
                 return ValueTask.FromResult<long?>(value);
             }
         }
+        else if (assignOutput == null && TryEvaluatePreparedOperation(expression, scope, out var preparedValue))
+            return ValueTask.FromResult<long?>(preparedValue);
         return EvaluateCoreAsync(expression, scope, failureMode, assignOutput, command);
 
         static ValueTask<long?> EnqueueNestedAsync(ArithmeticOperand expression, ScopedEvaluation scope,
@@ -324,6 +326,69 @@ internal static partial class WordExpansion
         static ValueTask<long?> EvaluateCoreAsync(ArithmeticOperand expression, ScopedEvaluation scope,
             ArithmeticFailureMode failureMode, ArithmeticOutputAssignment? assignOutput, ShellValue command) =>
             scope.Effects.Memory.ArithmeticParsers.EvaluateAsync(expression, scope, failureMode, assignOutput, command);
+    }
+
+    private static bool TryEvaluatePreparedOperation(ArithmeticOperand expression, ScopedEvaluation scope, out long value)
+    {
+        value = 0;
+        var binary = expression.Syntax?.Binary;
+        var update = expression.Syntax?.Update;
+        var assignment = expression.ExpandedAssignment?.Template ?? expression.Syntax?.Assignment;
+        var selected = binary?.Name ?? update?.Name ?? assignment?.Name;
+        if (selected == null || !scope.CanExpand)
+            return false;
+        // A prepared write can complete here only when it has no separate bindings to publish.
+        if (binary == null && (scope.SelectorBindings != null || scope.ExpansionWriteTarget != null
+            || scope.AssignsCaptureArithmetic && scope.Context.CaptureEnvironment != null
+            || assignment?.Operator == ArithmeticEvaluation.AssignmentOperator.Assign))
+            return false;
+
+        var cancellation = scope.Effects.CancellationToken;
+        cancellation.ThrowIfCancellationRequested();
+        if (!TryReadPreparedInteger(scope.Variables, selected.Name, cancellation, out var current))
+            return false;
+        cancellation.ThrowIfCancellationRequested();
+        if (binary != null)
+        {
+            var left = binary.ConstantFirst ? binary.Constant : current;
+            var right = binary.ConstantFirst ? current : binary.Constant;
+            return ArithmeticEvaluation.TryApplyIntegerBinary(binary.Operator, left, right, suppressed: false, out value);
+        }
+
+        long assigned;
+        if (update != null)
+        {
+            if (!ArithmeticEvaluation.TryApplyIntegerBinary(update.Operator, current, 1, suppressed: false, out assigned))
+                return false;
+            value = update.Postfix ? current : assigned;
+        }
+        else if (assignment != null)
+        {
+            var operand = expression.ExpandedAssignment?.Value ?? assignment.Operand;
+            if (assignment.OperandName is { } operandName)
+            {
+                if (!TryReadPreparedInteger(scope.Variables, operandName.Name, cancellation, out operand))
+                    return false;
+                cancellation.ThrowIfCancellationRequested();
+            }
+            if (!ArithmeticEvaluation.TryApplyIntegerAssignment(assignment.Operator, current, operand, suppressed: false, out assigned))
+                return false;
+            value = assigned;
+        }
+        else
+            return false;
+
+        if (!scope.Variables.TryReplaceOwnedScalar(selected.Name, ShellValue.FromInteger(assigned),
+                scope.Effects.Memory, scope.Effects.AllexportEnabled))
+            return false;
+        cancellation.ThrowIfCancellationRequested();
+        return true;
+    }
+
+    private static bool TryReadPreparedInteger(Variables variables, BindingName name, CancellationToken cancellation, out long number)
+    {
+        number = 0;
+        return variables.TryReadPlainScalar(name, out var stored) && TryReadStoredInteger(stored, cancellation, out number);
     }
 
     private static bool TryReadStoredInteger(ShellValue value, CancellationToken cancellation, out long number)

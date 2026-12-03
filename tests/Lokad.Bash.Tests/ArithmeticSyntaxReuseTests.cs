@@ -83,6 +83,28 @@ public sealed class ArithmeticSyntaxReuseTests
     }
 
     [Fact]
+    public async Task PreparedIntegerOperationsPreserveWrappingAndReturnedValues()
+    {
+        var syntax = Parser.Parse("""
+            n=9223372036854775807
+            rhs=7
+            printf '<%s:%s:%s:%s:%s>' "$((n++))" "$n" "$((n+=rhs))" "$((rhs--))" "$rhs"
+            n=-1
+            ((++n))
+            printf '<%s:%s>' "$?" "$n"
+            ((n++))
+            printf '<%s:%s>' "$?" "$n"
+            """);
+        await using var host = new TestHost();
+        var result = await new Engine().RunAsync(new Evaluation.Evaluation(syntax), host);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<9223372036854775807:-9223372036854775808:-9223372036854775801:7:6><1:0><1:1>",
+            host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+    }
+
+    [Fact]
     public async Task PreparedIndexUsesLiveScalarAndEvaluatesStoredExpressions()
     {
         var syntax = Parser.Parse("""

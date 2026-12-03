@@ -147,6 +147,96 @@ public static partial class ArithmeticEvaluation
         CancellationToken cancellationToken) =>
         new CallbackParser<TTarget>(expression, bindReference, assignTarget, memory, cancellationToken).EvaluateAsync();
 
+    internal static bool TryApplyIntegerAssignment(AssignmentOperator op, long current, long operand, bool suppressed, out long value)
+    {
+        if (op == AssignmentOperator.Assign)
+        {
+            value = operand;
+            return true;
+        }
+
+        var binary = op switch
+        {
+            AssignmentOperator.Add => BinaryOperator.Add,
+            AssignmentOperator.Subtract => BinaryOperator.Subtract,
+            AssignmentOperator.Multiply => BinaryOperator.Multiply,
+            AssignmentOperator.Divide => BinaryOperator.Divide,
+            AssignmentOperator.Remainder => BinaryOperator.Remainder,
+            AssignmentOperator.LeftShift => BinaryOperator.LeftShift,
+            AssignmentOperator.RightShift => BinaryOperator.RightShift,
+            AssignmentOperator.BitwiseAnd => BinaryOperator.BitwiseAnd,
+            AssignmentOperator.BitwiseXor => BinaryOperator.BitwiseXor,
+            AssignmentOperator.BitwiseOr => BinaryOperator.BitwiseOr,
+            _ => throw new NotSupportedException($"Unsupported assignment operator '{op}'.")
+        };
+        return TryApplyIntegerBinary(binary, current, operand, suppressed, out value);
+    }
+
+    internal static bool TryApplyIntegerBinary(BinaryOperator op, long left, long right, bool suppressed, out long value)
+    {
+        if (op == BinaryOperator.Power)
+        {
+            if (right < 0)
+            {
+                value = 0;
+                return false;
+            }
+
+            value = 1;
+            var factor = left;
+            var remaining = right;
+            while (remaining != 0)
+            {
+                if ((remaining & 1) != 0)
+                    value = unchecked(value * factor);
+
+                remaining >>= 1;
+                if (remaining != 0)
+                    factor = unchecked(factor * factor);
+            }
+
+            return true;
+        }
+
+        if (op is BinaryOperator.Divide or BinaryOperator.Remainder && right == 0)
+        {
+            // Skipped branches still compute values for exponent validation.
+            // Bash substitutes a divisor of one without reporting an error here.
+            if (!suppressed)
+            {
+                value = 0;
+                return false;
+            }
+            right = 1;
+        }
+
+        // CLR division traps on MinValue / -1 even unchecked; Bash wraps.
+        // Long shifts use the low six count bits, including for negative counts.
+        value = op switch
+        {
+            BinaryOperator.LogicalOr => left != 0 || right != 0 ? 1 : 0,
+            BinaryOperator.LogicalAnd => left != 0 && right != 0 ? 1 : 0,
+            BinaryOperator.Equal => left == right ? 1 : 0,
+            BinaryOperator.NotEqual => left != right ? 1 : 0,
+            BinaryOperator.Less => left < right ? 1 : 0,
+            BinaryOperator.LessOrEqual => left <= right ? 1 : 0,
+            BinaryOperator.Greater => left > right ? 1 : 0,
+            BinaryOperator.GreaterOrEqual => left >= right ? 1 : 0,
+            BinaryOperator.Add => unchecked(left + right),
+            BinaryOperator.Subtract => unchecked(left - right),
+            BinaryOperator.Multiply => unchecked(left * right),
+            BinaryOperator.Divide => left == long.MinValue && right == -1 ? long.MinValue : left / right,
+            BinaryOperator.Remainder => right == -1 ? 0 : left % right,
+            BinaryOperator.LeftShift => left << unchecked((int)right),
+            BinaryOperator.RightShift => left >> unchecked((int)right),
+            BinaryOperator.BitwiseAnd => left & right,
+            BinaryOperator.BitwiseXor => left ^ right,
+            BinaryOperator.BitwiseOr => left | right,
+            _ => throw new NotSupportedException($"Unsupported binary operator '{op}'.")
+        };
+        return true;
+    }
+
     /// <summary>Parses Bash integer constants modulo 2^64, without decoding byte-valued operands.</summary>
     internal static bool TryParseIntegerLiteral<T>(ReadOnlySpan<T> text, out long value) where T : IBinaryInteger<T> =>
         TryParseIntegerLiteral(text, CancellationToken.None, out value);
@@ -712,30 +802,8 @@ public static partial class ArithmeticEvaluation
             _parsed = Error == null ? new ParseResult(true, value) : default;
         }
 
-        private bool TryApplyAssignment(AssignmentOperator op, long current, long operand, out long value)
-        {
-            if (op == AssignmentOperator.Assign)
-            {
-                value = operand;
-                return true;
-            }
-
-            var binary = op switch
-            {
-                AssignmentOperator.Add => BinaryOperator.Add,
-                AssignmentOperator.Subtract => BinaryOperator.Subtract,
-                AssignmentOperator.Multiply => BinaryOperator.Multiply,
-                AssignmentOperator.Divide => BinaryOperator.Divide,
-                AssignmentOperator.Remainder => BinaryOperator.Remainder,
-                AssignmentOperator.LeftShift => BinaryOperator.LeftShift,
-                AssignmentOperator.RightShift => BinaryOperator.RightShift,
-                AssignmentOperator.BitwiseAnd => BinaryOperator.BitwiseAnd,
-                AssignmentOperator.BitwiseXor => BinaryOperator.BitwiseXor,
-                AssignmentOperator.BitwiseOr => BinaryOperator.BitwiseOr,
-                _ => throw new NotSupportedException($"Unsupported assignment operator '{op}'.")
-            };
-            return TryApplyBinary(binary, current, operand, out value);
-        }
+        private bool TryApplyAssignment(AssignmentOperator op, long current, long operand, out long value) =>
+            TryApplyIntegerAssignment(op, current, operand, IsSuppressed, out value);
 
         private bool TryReadFinalAssignmentLiteral(out long value)
         {
@@ -1306,70 +1374,8 @@ public static partial class ArithmeticEvaluation
             }
         }
 
-        private bool TryApplyBinary(BinaryOperator op, long left, long right, out long value)
-        {
-            if (op == BinaryOperator.Power)
-            {
-                if (right < 0)
-                {
-                    value = 0;
-                    return false;
-                }
-
-                value = 1;
-                var factor = left;
-                var remaining = right;
-                while (remaining != 0)
-                {
-                    if ((remaining & 1) != 0)
-                        value = unchecked(value * factor);
-
-                    remaining >>= 1;
-                    if (remaining != 0)
-                        factor = unchecked(factor * factor);
-                }
-
-                return true;
-            }
-
-            if (op is BinaryOperator.Divide or BinaryOperator.Remainder && right == 0)
-            {
-                // Skipped branches still compute values for exponent validation.
-                // Bash substitutes a divisor of one without reporting an error here.
-                if (!IsSuppressed)
-                {
-                    value = 0;
-                    return false;
-                }
-                right = 1;
-            }
-
-            // CLR division traps on MinValue / -1 even unchecked; Bash wraps.
-            // Long shifts use the low six count bits, including for negative counts.
-            value = op switch
-            {
-                BinaryOperator.LogicalOr => left != 0 || right != 0 ? 1 : 0,
-                BinaryOperator.LogicalAnd => left != 0 && right != 0 ? 1 : 0,
-                BinaryOperator.Equal => left == right ? 1 : 0,
-                BinaryOperator.NotEqual => left != right ? 1 : 0,
-                BinaryOperator.Less => left < right ? 1 : 0,
-                BinaryOperator.LessOrEqual => left <= right ? 1 : 0,
-                BinaryOperator.Greater => left > right ? 1 : 0,
-                BinaryOperator.GreaterOrEqual => left >= right ? 1 : 0,
-                BinaryOperator.Add => unchecked(left + right),
-                BinaryOperator.Subtract => unchecked(left - right),
-                BinaryOperator.Multiply => unchecked(left * right),
-                BinaryOperator.Divide => left == long.MinValue && right == -1 ? long.MinValue : left / right,
-                BinaryOperator.Remainder => right == -1 ? 0 : left % right,
-                BinaryOperator.LeftShift => left << unchecked((int)right),
-                BinaryOperator.RightShift => left >> unchecked((int)right),
-                BinaryOperator.BitwiseAnd => left & right,
-                BinaryOperator.BitwiseXor => left ^ right,
-                BinaryOperator.BitwiseOr => left | right,
-                _ => throw new NotSupportedException($"Unsupported binary operator '{op}'.")
-            };
-            return true;
-        }
+        private bool TryApplyBinary(BinaryOperator op, long left, long right, out long value) =>
+            TryApplyIntegerBinary(op, left, right, IsSuppressed, out value);
 
         private bool IsNextTokenValid()
         {
