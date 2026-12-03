@@ -80,7 +80,7 @@ public static partial class ArithmeticEvaluation
     internal sealed record NameAssignment(WordExpansion.ResolvedVariableReference.Scalar Name, AssignmentOperator Operator,
         long Operand, int OperandStart, WordExpansion.ResolvedVariableReference.Scalar? OperandName);
 
-    internal static NameAssignment? PrepareLengthAssignment(ShellSource source, int expansionStart, int expansionEnd,
+    internal static NameAssignment? PrepareParameterAssignment(ShellSource source, int expansionStart, int expansionEnd,
         MemoryCapacity? memory)
     {
         var bytes = source.AsSpan();

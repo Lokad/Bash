@@ -110,6 +110,25 @@ public sealed class ArithmeticSyntaxReuseTests
     }
 
     [Fact]
+    public async Task PreparedArithmeticAssignmentReadsTheCurrentFunctionArguments()
+    {
+        Assert.NotNull(new ArithmeticSource(ShellSource.FromText("total+=$#")).PositionalCountAssignment);
+        var syntax = Parser.Parse("""
+            step() { ((total+=$#)); }
+            total=0
+            step
+            step one two three
+            step final
+            printf '<%s:%s>' "$total" "$#"
+            """);
+        await using var host = new TestHost();
+        var result = await new Engine().RunAsync(new Evaluation.Evaluation(syntax), host);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<4:0>", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+    }
+
+    [Fact]
     public async Task PreparedArithmeticWordReadsEachEvaluatorsCurrentParameter()
     {
         var arithmetic = new ArithmeticSource(ShellSource.FromText("sum+=${#value}"));

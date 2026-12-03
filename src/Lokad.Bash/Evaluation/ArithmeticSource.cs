@@ -15,6 +15,7 @@ internal sealed class ArithmeticSource
     public ArithmeticEvaluation.LexicalSyntax? Syntax { get; }
     public ArithmeticOperand? DirectOperand { get; }
     internal bool IsPositionalCount { get; }
+    internal ArithmeticEvaluation.NameAssignment? PositionalCountAssignment { get; }
     internal ParameterLength? LengthExpansion { get; }
     internal Word? ParameterWord { get; }
     // A later operand reader may decode authored spelling that this reader preserved.
@@ -43,6 +44,12 @@ internal sealed class ArithmeticSource
         if (markerOffset >= 0
             && (bytes[markerOffset] != (byte)'[' || bytes[(markerOffset + 1)..].ContainsAny(markers[1..])))
         {
+            if (bytes[markerOffset..].StartsWith("$#"u8)
+                && ArithmeticEvaluation.PrepareParameterAssignment(source, markerOffset, markerOffset + 2, memory) is { } assignment)
+            {
+                PositionalCountAssignment = assignment;
+                return;
+            }
             if (bytes[markerOffset] == (byte)'$' && HasOnlySimpleParameterReads(source, out var length))
             {
                 ParameterWord = Tokenizer.ReadArithmeticWord(source, ExpansionWordSyntax.ArithmeticSource,
@@ -53,7 +60,7 @@ internal sealed class ArithmeticSource
                     var name = source[(bounds.Start + 3)..(bounds.End - 1)];
                     memory?.Grow(checked(96L + 4L * name.Length));
                     LengthExpansion = new ParameterLength(name.ToUtf8String(), bounds.Start, bounds.End,
-                        ArithmeticEvaluation.PrepareLengthAssignment(source, bounds.Start, bounds.End, memory));
+                        ArithmeticEvaluation.PrepareParameterAssignment(source, bounds.Start, bounds.End, memory));
                 }
             }
             return;

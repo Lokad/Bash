@@ -30,14 +30,18 @@ internal static partial class WordExpansion
             return null;
         if (syntax?.DirectOperand is { } direct)
             return direct;
-        if (syntax is { IsPositionalCount: true } or { LengthExpansion: not null }
+        if (syntax is { IsPositionalCount: true } or { PositionalCountAssignment: not null } or { LengthExpansion: not null }
             && scanContext == null && documentRead == ArithmeticDocumentRead.None
             && scope.ExpansionOrigin != LegacySubstitutionOrigin.HereDocument && source.Bytes.Equals(syntax.Source.Bytes))
         {
             if (syntax.IsPositionalCount)
-                return PreparePositionalCount(scope);
+                return PrepareNumericParameter(source, 0, 2, scope.Variables.PositionalParameters.Count, assignment: null, scope);
+            if (syntax.PositionalCountAssignment is { } countAssignment)
+                return PrepareNumericParameter(source, countAssignment.OperandStart, countAssignment.OperandStart + 2,
+                    scope.Variables.PositionalParameters.Count, countAssignment, scope);
             if (syntax.LengthExpansion is { } length && scope.Variables.TryReadPlainScalar(length.Name, out var value))
-                return PrepareParameterLength(source, length, value, scope);
+                return PrepareNumericParameter(source, length.Start, length.End,
+                    CountParameterCharacters(value, scope), length.Assignment, scope);
         }
         if (source.Length == 0)
             return ArithmeticOperand.FromValue(ShellValue.Empty);
@@ -45,31 +49,22 @@ internal static partial class WordExpansion
         return await ExpandDynamicArithmeticAsync(source, syntax, scope, purpose, scanContext, documentRead).ConfigureAwait(false);
     }
 
-    private static ArithmeticOperand PreparePositionalCount(ScopedEvaluation scope)
-    {
-        var count = scope.Variables.PositionalParameters.Count;
-        Span<byte> buffer = stackalloc byte[24];
-        var digits = NumberFormatting.FormatNumber(count, buffer);
-        scope.Effects.Memory.Charge(MemoryCapacity.ArrayBackingBytes<byte>(digits.Length));
-        return ArithmeticOperand.FromValue(ShellValue.FromBytes(digits.ToArray()));
-    }
-
-    private static ArithmeticOperand PrepareParameterLength(
-        ShellSource source, ArithmeticSource.ParameterLength length, ShellValue value, ScopedEvaluation scope)
+    private static ArithmeticOperand PrepareNumericParameter(
+        ShellSource source, int start, int end, int count,
+        ArithmeticEvaluation.NameAssignment? assignment, ScopedEvaluation scope)
     {
         Span<byte> number = stackalloc byte[24];
-        var count = CountParameterCharacters(value, scope);
         var digits = NumberFormatting.FormatNumber(count, number);
-        var size = (long)length.Start + digits.Length + source.Length - length.End;
+        var size = (long)start + digits.Length + source.Length - end;
         if (size >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
             throw new ByteMemoryBuilder.LimitExceededException();
         scope.Effects.Memory.Charge(MemoryCapacity.ArrayBackingBytes<byte>((int)size));
         var expanded = new byte[(int)size];
-        source.AsSpan()[..length.Start].CopyTo(expanded);
-        digits.CopyTo(expanded.AsSpan(length.Start));
-        source.AsSpan()[length.End..].CopyTo(expanded.AsSpan(length.Start + digits.Length));
+        source.AsSpan()[..start].CopyTo(expanded);
+        digits.CopyTo(expanded.AsSpan(start));
+        source.AsSpan()[end..].CopyTo(expanded.AsSpan(start + digits.Length));
         var expandedValue = ShellValue.FromBytes(expanded);
-        return length.Assignment is { } assignment
+        return assignment != null
             ? ArithmeticOperand.FromExpandedAssignment(expandedValue, assignment, count)
             : ArithmeticOperand.FromValue(expandedValue);
     }
