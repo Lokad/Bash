@@ -42,29 +42,29 @@ redirected stdout pipe. Both builds used the interpreter source from
 
 The December 3 jq VM runs used the same .NET 11 runtime and pinned Bash.
 Each launch discarded six warmup batches unless indicated.
-The interpreter in `dcd1c4e` matches the benchmark source in `f278ee0`.
-The preceding interpreter in `4b55357` matches `53d2530`.
+The interpreter in `999f69f` matches the benchmark source in `7a6d4ba`.
+The preceding interpreter in `dcd1c4e` matches `f278ee0`.
 
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
 | Raw operand control | `f1bae13` | 131,072 loop visits | 154 | 146 | 1.055× |
-| Positional shifts, scale 16 | `f278ee0` | 262,144 shifts | 459 | 444 | 1.034× |
-| Arithmetic and branching, scale 16 | `f278ee0` | 262,144 loop iterations | 390 | 388 | 1.005× |
-| Formatted output, scale 16 | `f278ee0` | 65,536 formatted records | 188 | 192 | 0.979× |
-| Small prefix assignments, scale 64 | `f278ee0` | 131,072 prefix commands against eight bindings | 343 | 356 | 0.963× |
+| Arithmetic and branching, scale 16 | `7a6d4ba` | 262,144 loop iterations | 391 | 387 | 1.010× |
+| Positional shifts, scale 16 | `7a6d4ba` | 262,144 shifts | 454 | 453 | 1.002× |
 | Small prefix assignments | `f278ee0` | 262,144 prefix commands against eight bindings | 619 | 644 | 0.961× |
 | Small prefix assignments, scale 16 | `f278ee0` | 65,536 prefix commands against eight bindings | 236 | 246 | 0.959× |
+| Small prefix assignments, scale 64 | `7a6d4ba` | 131,072 prefix commands against eight bindings | 342 | 357 | 0.958× |
 | Function calls, scale 16 | `f278ee0` | 65,536 calls with three arguments | 169 | 178 | 0.949× |
 | Arithmetic and branching, scale 64 | `f278ee0` | 262,144 loop iterations | 290 | 312 | 0.929× |
 | Formatted output, scale 64 | `f278ee0` | 65,536 formatted records | 174 | 190 | 0.916× |
 | Formatted operand control | `5813c16` | 131,072 loop visits | 176 | 193 | 0.912× |
 | Arithmetic and branching | `f278ee0` | 262,144 loop iterations | 262 | 290 | 0.903× |
 | IFS splitting, scale 16 | `f278ee0` | 262,144 IFS-separated fields | 229 | 256 | 0.895× |
-| Positional shifts, scale 64 | `f278ee0` | 262,144 shifts | 309 | 348 | 0.888× |
+| Formatted output, scale 16 | `7a6d4ba` | 65,536 formatted records | 181 | 204 | 0.887× |
 | Compound arithmetic control, scale 16 | `dc61491` | 262,144 loop iterations | 341 | 386 | 0.883× |
 | Function calls, scale 64 | `f278ee0` | 131,072 calls with three arguments | 272 | 310 | 0.877× |
 | Formatted output | `f278ee0` | 65,536 formatted records | 170 | 194 | 0.876× |
 | Indexed insertion | `f1bae13` | 262,144 assignments | 311 | 356 | 0.874× |
+| Positional shifts, scale 64 | `7a6d4ba` | 262,144 shifts | 307 | 353 | 0.870× |
 | Function calls | `f278ee0` | 262,144 calls with three arguments | 523 | 603 | 0.867× |
 | Wide prefix assignments, scale 16 | `f278ee0` | 8,192 prefix commands against 256 bindings | 204 | 238 | 0.857× |
 | Positional shifts, scale 256 | `f278ee0` | 524,288 shifts | 553 | 677 | 0.817× |
@@ -101,10 +101,10 @@ The preceding interpreter in `4b55357` matches `53d2530`.
 | Global literal replacement | `a6ce9d0` | 32,768 replacements | 107 | 418 | 0.256× |
 | Sparse indexed-array windows | `49aff58` | 262,144 windows | 702 | 4,816 | 0.146× |
 
-Rows without an explicit scale use 256. Across three windows on
-`f278ee0`, scale-16 shift medians ranged from 459 to 465 managed ms
-and ratios from 1.029× to 1.071×. Scale-16 branching medians ranged
-from 390 to 403 managed ms and ratios from 0.998× to 1.010×.
+Rows without an explicit scale use 256. Paired scale-16 shift medians
+fell from 462 managed ms on `f278ee0` to 454 ms on `7a6d4ba`. The new
+launch ratios ranged from 0.978× to 1.009×. Both interpreters took 391
+managed ms for scale-16 branching in the same window.
 
 The formatted-output and raw-output rows, formatted operand control,
 scale-64 branching, scale-256 shifts, function calls with three arguments,
