@@ -617,7 +617,19 @@ public static partial class ArithmeticEvaluation
                 return new ArithmeticResult(0, error);
 
             var selected = binding.Selected.GetValueOrDefault();
-            if (!TryApplyAssignment(assignment.Operator, selected.Value, assignment.Operand, out var value))
+            var operand = assignment.Operand;
+            if (assignment.OperandName is { } name)
+            {
+                // Read the RHS after capturing the left value, including any effects of a stored expression.
+                var rhsReference = new ArithmeticReference(VariableReference.ForName(name.Name), null, name);
+                var rhs = await BindReferenceAsync(rhsReference, ArithmeticReferenceUse.Read).ConfigureAwait(false);
+                _cancellationToken.ThrowIfCancellationRequested();
+                if (rhs.Error is { } rhsError)
+                    return new ArithmeticResult(0, rhsError);
+                operand = rhs.Selected.GetValueOrDefault().Value;
+            }
+
+            if (!TryApplyAssignment(assignment.Operator, selected.Value, operand, out var value))
                 return new ArithmeticResult(0, CreateError(ArithmeticErrorKind.DivisionByZero, assignment.OperandStart));
 
             var writeError = await AssignTargetAsync(reference, selected.Target, value).ConfigureAwait(false);

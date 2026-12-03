@@ -33,6 +33,29 @@ public sealed class ArithmeticSyntaxReuseTests
     }
 
     [Fact]
+    public async Task PreparedCompoundAssignmentReadsTheLeftValueBeforeTheNamedOperand()
+    {
+        Assert.NotNull(new ArithmeticSource(ShellSource.FromText("total+=operand")).Syntax?.Assignment?.OperandName);
+        var syntax = Parser.Parse("""
+            step() { ((total+=operand)); }
+            total=2
+            operand='total=100,3'
+            step
+            printf '<%s>' "$total"
+            unset operand
+            target='total=200,4'
+            declare -n operand=target
+            step
+            printf '<%s>' "$total"
+            """);
+        await using var host = new TestHost();
+        var result = await new Engine().RunAsync(new Evaluation.Evaluation(syntax), host);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<5><9>", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+    }
+
+    [Fact]
     public async Task PreparedPositionalCountReadsTheCurrentArgumentsAfterEachShift()
     {
         var syntax = Parser.Parse("""

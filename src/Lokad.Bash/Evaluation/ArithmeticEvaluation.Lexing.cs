@@ -78,7 +78,7 @@ public static partial class ArithmeticEvaluation
     internal sealed record NameUpdate(WordExpansion.ResolvedVariableReference.Scalar Name, BinaryOperator Operator, bool Postfix);
 
     internal sealed record NameAssignment(WordExpansion.ResolvedVariableReference.Scalar Name, AssignmentOperator Operator,
-        long Operand, int OperandStart);
+        long Operand, int OperandStart, WordExpansion.ResolvedVariableReference.Scalar? OperandName);
 
     private static bool IsArithmeticBlank(byte value) => value is (byte)' ' or (byte)'\t' or (byte)'\n';
 
@@ -413,7 +413,7 @@ public static partial class ArithmeticEvaluation
         private static NameAssignment? PrepareNameAssignment(ReadOnlySpan<byte> bytes, Dictionary<int, CachedToken>? tokens,
             Dictionary<int, CachedReference>? references, MemoryCapacity? memory)
         {
-            if (tokens?.Count != 3 || references?.Count != 1)
+            if (tokens?.Count != 3 || references is not { Count: 1 or 2 })
                 return null;
 
             var start = SkipArithmeticBlanks(bytes, 0, CancellationToken.None);
@@ -424,12 +424,21 @@ public static partial class ArithmeticEvaluation
                 return null;
             var operandStart = SkipArithmeticBlanks(bytes, operatorStart + operation.Shape.Length, CancellationToken.None);
             if (!tokens.TryGetValue(operandStart, out var operand)
-                || operand is not { Shape.Kind: ArithmeticTokenKind.Number, NumberError: null }
                 || SkipArithmeticBlanks(bytes, operandStart + operand.Shape.Length, CancellationToken.None) != bytes.Length)
                 return null;
 
+            WordExpansion.ResolvedVariableReference.Scalar? operandName = null;
+            if (operand is not { Shape.Kind: ArithmeticTokenKind.Number, NumberError: null })
+            {
+                // A plain assignment selects its destination after evaluating an effectful RHS.
+                if (assignment == AssignmentOperator.Assign || !references.TryGetValue(operandStart, out var right)
+                    || right.PreparedScalar is not { } rhs)
+                    return null;
+                operandName = rhs;
+            }
+
             memory?.Grow(64);
-            return new NameAssignment(name, assignment, operand.Number, operandStart);
+            return new NameAssignment(name, assignment, operand.Number, operandStart, operandName);
         }
 
         public bool TryGetToken(int start, out CachedToken token)
