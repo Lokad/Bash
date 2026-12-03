@@ -17,6 +17,27 @@ public sealed class EvaluationParameterOperatorTestsEndToEnd
         Assert.Empty(result.StdErr);
     }
 
+    [Theory]
+    [BothExecutionModes]
+    public async Task StandalonePatternAssignmentsPreserveControlAndMalformedBytes(bool prepared)
+    {
+        const string script = """
+            value=$'a\001b\177a\377'
+            replaced=${value//a/x}
+            trimmed=${value#?}
+            printf '<%s:%s>\n' "$replaced" "$trimmed"
+            """;
+
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal(Convert.FromHexString("3C7801627F78FF3A01627F61FF3E0A"), host.StandardOutput.Content.ToArray());
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
     // Pattern operations preserve shell bytes and allow later operands to execute.
     [Theory]
     [InlineData("a=$'\\377'", "${a%%x}", "FF6166746572")]
