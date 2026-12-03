@@ -8693,13 +8693,6 @@ public sealed partial class Evaluation : IFileTester
     /// <summary>Expands a reached command or loop operand once before numeric evaluation.</summary>
     private ValueTask<long?> EvaluateArithmeticCommandOperandAsync(ArithmeticSource expression, in ScopedEvaluation scope, bool loopClause)
     {
-        if (expression.IsPositionalCount && !loopClause && !Tracing
-            && scope.ExpansionOrigin != LegacySubstitutionOrigin.HereDocument)
-        {
-            CheckCancellation();
-            return ValueTask.FromResult<long?>(scope.CanExpand ? scope.Variables.PositionalParameters.Count : null);
-        }
-
         var preparation = WordExpansion.PrepareArithmeticAsync(expression, scope, ExpansionPurpose.ArithmeticSource);
         return AwaitWordExpansionAsync(preparation.IsCompletedSuccessfully && !Tracing
             ? EvaluateExpandedArithmeticCommandOperandAsync(preparation.Result, expression.Source, scope, loopClause)

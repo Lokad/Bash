@@ -293,26 +293,31 @@ public sealed partial class Evaluation
         in ScopedEvaluation scope,
         bool negated)
     {
-        if (words.Count > 1 && words[1].Bytes.Span.SequenceEqual("--help"u8))
-            return new(WriteControlHelpAsync(words[0], BuiltinKind.Shift, "shift", negated));
-
         const string outOfRange = "shift count out of range";
-        var first = words.Count > 1 && words[1].Bytes.Span.SequenceEqual("--"u8) ? 2 : 1;
+        var operandCount = words.Count;
         var count = 1L;
-        if (first < words.Count)
+        if (operandCount > 1)
         {
-            if (!TryParseControlNumber(words[first], out count))
-                return ReportShiftCountErrorAsync(words[first], "numeric argument required", scope.Context, negated);
-            if (words.Count - first > 1)
-                return new(DiscardForExtraControlArgumentsAsync(ShellValue.FromText("shift"), scope.Context));
-            // Bash reports the original first operand for a negative count, including a leading --.
-            if (count < 0)
-                return ReportShiftCountErrorAsync(words[1], outOfRange, scope.Context, negated);
+            var firstOperand = words[1];
+            if (firstOperand.Bytes.Span.SequenceEqual("--help"u8))
+                return new(WriteControlHelpAsync(words[0], BuiltinKind.Shift, "shift", negated));
+
+            var first = firstOperand.Bytes.Span.SequenceEqual("--"u8) ? 2 : 1;
+            if (first < operandCount)
+            {
+                if (!TryParseControlNumber(words[first], out count))
+                    return ReportShiftCountErrorAsync(words[first], "numeric argument required", scope.Context, negated);
+                if (operandCount - first > 1)
+                    return new(DiscardForExtraControlArgumentsAsync(ShellValue.FromText("shift"), scope.Context));
+                // Bash reports the original first operand for a negative count, including a leading --.
+                if (count < 0)
+                    return ReportShiftCountErrorAsync(firstOperand, outOfRange, scope.Context, negated);
+            }
         }
 
         var shifted = variables.TryShiftPositionalParameters(count);
         if (!shifted && _state.HasOption(ShellOption.ShiftVerbose))
-            return ReportShiftCountErrorAsync(words.Count > 1 ? words[1] : null, outOfRange, scope.Context, negated);
+            return ReportShiftCountErrorAsync(operandCount > 1 ? words[1] : null, outOfRange, scope.Context, negated);
         return new(FinalizeResult(EvaluationResult.FromExitCode(shifted ? 0 : 1), negated));
     }
 

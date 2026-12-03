@@ -21,6 +21,7 @@ public sealed partial class Variables
     private bool _globalPositionalsReplaced;
 
     internal long PositionalMemoryBytes => _positional.EstimatedMemoryBytes;
+    internal int PositionalParameterCount => _positional.Count;
     internal bool GlobalPositionalsReplaced => _globalPositionalsReplaced;
 
     /// <summary>

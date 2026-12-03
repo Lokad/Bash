@@ -350,6 +350,12 @@ public sealed partial class Evaluation
         _state.PreparationDiagnosticName = ArithmeticDiagnosticName;
         if (!deferExpressionStatus)
             PreparePipelineStatusStorage(1);
+        if (command.Syntax.IsPositionalCount && !Tracing
+            && scope.ExpansionOrigin != LegacySubstitutionOrigin.HereDocument)
+        {
+            CheckCancellation();
+            return new(FinalizeArithmeticCommand(scope.CanExpand ? scope.Variables.PositionalParameterCount : null, negated));
+        }
         var operand = EvaluateArithmeticCommandOperandAsync(
             command.Syntax, scope with { AssignsCaptureArithmetic = true }, loopClause: false);
         return operand.IsCompletedSuccessfully
