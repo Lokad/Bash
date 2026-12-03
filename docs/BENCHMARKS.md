@@ -38,11 +38,25 @@ redirected stdout pipe. Both builds used the interpreter source from
 | Raw byte output | 4.690× | 312 | 159 | 1.962× |
 | Formatted output | 4.714× | 390 | 185 | 2.108× |
 
+## Hot interpreter checkpoint
+
+The December 3 jq VM run used interpreter revision `aff1c8c` with the
+same .NET 11 runtime, pinned Bash, and warmup and sampling protocol.
+
+| Workload, scale 256 | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
+| --- | ---: | ---: | ---: | ---: |
+| Positional shifts | 262,144 shifts | 760 | 336 | 2.262× |
+| Raw operand control | 131,072 loop visits | 217 | 140 | 1.550× |
+| Quoted literal operands | 786,432 operand expansions | 690 | 477 | 1.447× |
+| Arithmetic and branching | 262,144 loop iterations | 430 | 306 | 1.405× |
+
 ## Setup overhead
 
 The separate fresh-process `:` control includes launching the engine,
 preparing the empty command, and exiting. The initial baseline's pooled
 median was **169.71 ms** for Lokad.Bash and **1.31 ms** for GNU Bash.
+The hot interpreter checkpoint's corresponding 12-launch medians were
+**169.99 ms** and **1.22 ms**. Setup is outside the ratios.
 
 ## Refresh the comparison
 
