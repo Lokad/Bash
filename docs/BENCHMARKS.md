@@ -40,21 +40,16 @@ redirected stdout pipe. Both builds used the interpreter source from
 
 ## Hot interpreter checkpoint
 
-The December 3 jq VM runs used the same .NET 11 runtime, pinned Bash,
-and warmup and sampling protocol.
+The December 3 jq VM runs used the same .NET 11 runtime and pinned Bash.
+Each launch discarded six warmup batches unless indicated.
 
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Unicode patterns, scale 16 | `14f8f2b` | 12,288 pattern operations | 90 | 64 | 1.406× |
-| Malformed-byte patterns, scale 16 | `14f8f2b` | 131,072 pattern selections | 316 | 225 | 1.404× |
-| No-match patterns, scale 16 | `14f8f2b` | 4,096 pattern operations | 85 | 65 | 1.308× |
-| Positional shifts, scale 16 | `14f8f2b` | 262,144 shifts | 564 | 440 | 1.282× |
-| Formatted output | `05e38cc` | 65,536 formatted records | 230 | 183 | 1.257× |
-| Small prefix assignments, scale 64 | `05e38cc` | 131,072 prefix commands against eight bindings | 430 | 353 | 1.218× |
+| Positional shifts, scale 16 | `1822568` | 262,144 shifts | 569 | 459 | 1.240× |
+| Formatted output | `14f8f2b` | 65,536 formatted records | 224 | 184 | 1.217× |
 | Arithmetic and branching, scale 16 | `14f8f2b` | 262,144 loop iterations | 483 | 397 | 1.217× |
 | Small prefix assignments, scale 16 | `05e38cc` | 65,536 prefix commands against eight bindings | 316 | 260 | 1.215× |
 | Small prefix assignments | `e7a4f90` | 262,144 prefix commands against eight bindings | 796 | 660 | 1.206× |
-| Global literal replacement, scale 16 | `14f8f2b` | 32,768 replacements | 102 | 85 | 1.200× |
 | Formatted output, scale 16 | `e7a4f90` | 65,536 formatted records | 248 | 209 | 1.187× |
 | IFS splitting, scale 16 | `05e38cc` | 262,144 IFS-separated fields | 337 | 285 | 1.182× |
 | Raw byte output | `05e38cc` | 65,536 two-byte records | 204 | 174 | 1.172× |
@@ -62,31 +57,37 @@ and warmup and sampling protocol.
 | Quoted literal operands, scale 16 | `05e38cc` | 196,608 operand expansions | 181 | 156 | 1.160× |
 | Arithmetic and branching, scale 64 | `14f8f2b` | 262,144 loop iterations | 358 | 309 | 1.159× |
 | Function calls, scale 16 | `05e38cc` | 65,536 calls with three arguments | 221 | 191 | 1.157× |
+| Small prefix assignments, scale 64 | `14f8f2b` | 131,072 prefix commands against eight bindings | 416 | 360 | 1.156× |
 | Sparse indexed-array windows, scale 16 | `60a71b6` | 32,768 windows | 169 | 148 | 1.142× |
 | IFS splitting, scale 64 | `f1bae13` | 262,144 IFS-separated fields | 211 | 185 | 1.141× |
 | Raw byte output, scale 64 | `14f8f2b` | 65,536 two-byte records | 188 | 166 | 1.133× |
 | Quoted literal operands, scale 64 | `05e38cc` | 196,608 operand expansions | 137 | 122 | 1.123× |
-| Positional shifts, scale 64 | `14f8f2b` | 262,144 shifts | 384 | 347 | 1.107× |
 | Arithmetic and branching | `d72f89d` | 262,144 loop iterations | 320 | 290 | 1.103× |
 | Function calls | `d37ad78` | 262,144 calls with three arguments | 663 | 601 | 1.103× |
 | Raw byte output, scale 16 | `14f8f2b` | 65,536 two-byte records | 198 | 184 | 1.076× |
 | Array aggregation, scale 16 | `05e38cc` | 131,072 insertions and aggregation terms | 378 | 352 | 1.074× |
 | Function calls, scale 64 | `05e38cc` | 131,072 calls with three arguments | 331 | 310 | 1.068× |
+| Positional shifts, scale 64 | `1822568` | 262,144 shifts | 380 | 358 | 1.061× |
 | Raw operand control | `f1bae13` | 131,072 loop visits | 154 | 146 | 1.055× |
 | Quoted literal operands | `f1bae13` | 786,432 operand expansions | 508 | 486 | 1.045× |
-| Positional shifts, scale 256 | `14f8f2b` | 262,144 shifts | 348 | 339 | 1.027× |
+| Positional shifts, scale 256 | `1822568` | 262,144 shifts | 346 | 338 | 1.024× |
 | Wide prefix assignments, scale 16 | `05e38cc` | 8,192 prefix commands against 256 bindings | 244 | 241 | 1.012× |
 | Array aggregation | `db96f66` | 262,144 insertions and aggregation terms | 541 | 557 | 0.971× |
 | Array aggregation, scale 64 | `05e38cc` | 131,072 insertions and aggregation terms | 259 | 273 | 0.949× |
+| Parameter slicing and length, scale 16 | `14f8f2b` | 262,144 loop iterations | 650 | 688 | 0.945× |
 | Wide prefix assignments | `dfdefce` | 32,768 temporary prefixes after 524,288 scalar assignments | 1,156 | 1,224 | 0.944× |
 | Wide function calls, scale 16 | `05e38cc` | 131,072 calls with 16 arguments | 480 | 513 | 0.936× |
 | Formatted operand control | `f1bae13` | 131,072 loop visits | 168 | 180 | 0.933× |
 | Sparse indexed-array windows, scale 64 | `d37ad78` | 131,072 windows | 660 | 718 | 0.919× |
 | Wide prefix assignments, scale 64 | `0ffd67d` | 32,768 prefix commands against 1,024 bindings | 907 | 998 | 0.909× |
+| Unicode patterns, scale 16 | `1822568` | 49,152 pattern operations | 225 | 252 | 0.893× |
 | Indexed insertion | `f1bae13` | 262,144 assignments | 311 | 356 | 0.874× |
-| Malformed-byte patterns, scale 64 | `14f8f2b` | 131,072 pattern selections | 315 | 365 | 0.863× |
+| Malformed-byte patterns, scale 16 | `1822568` | 131,072 pattern selections | 194 | 228 | 0.851× |
+| Malformed-byte patterns, scale 64 | `037a964` | 131,072 pattern selections | 297 | 369 | 0.805× |
+| No-match patterns, scale 16 | `1822568` | 8,192 pattern operations | 97 | 139 | 0.698× |
 | Unicode parameter slicing, scale 16 | `0ffd67d` | 131,072 three-scalar slices | 251 | 370 | 0.678× |
 | Global literal replacement, scale 64 | `a6ce9d0` | 32,768 replacements | 106 | 157 | 0.675× |
+| Global literal replacement, scale 16 | `1822568` | 32,768 replacements | 58 | 86 | 0.674× |
 | Wide function calls, scale 64 | `05e38cc` | 16,384 calls with 64 arguments | 90 | 136 | 0.662× |
 | Unicode patterns, scale 64 | `a6ce9d0` | 12,288 pattern operations | 94 | 192 | 0.490× |
 | Malformed-byte patterns | `0ffd67d` | 131,072 pattern selections | 450 | 986 | 0.456× |
@@ -96,10 +97,16 @@ and warmup and sampling protocol.
 Rows without an explicit scale use 256. The scale-16 formatted-output
 case also measured 249 ms against 197 ms (1.264×) on `e7a4f90`
 in a separate VM window. Across the pattern comparisons, the scale-16
-malformed-byte case moved from 2.622× on `e7a4f90` to 1.404× on
-`14f8f2b` at the same work count. In paired runs, scale-64 shifts
+malformed-byte case moved from 2.622× on `e7a4f90` to 0.851× on
+`1822568` at the same work count. In paired runs, scale-64 shifts
 went from 1.581× on `d72f89d` to 1.086× on `cd62821`, and scale-16
 shifts went from 1.343× on `cd62821` to 1.237× on `60a71b6`.
+
+In the six-warmup no-match run, managed samples were still falling during
+measurement. The runner from `b1ad59b` repeated the same workload body
+at 8,192 operations per batch. With 24 and 40 discarded batches, the
+medians were 0.712× and 0.698×. The scale-16 literal replacement row
+uses 24 discarded batches.
 
 Unmatched prefix and suffix patterns on `d72f89d` stayed below the managed
 timing floor. The conservative upper bounds were **≤0.544×**, **≤0.341×**
@@ -133,10 +140,13 @@ done
 dotnet "$tool" verify-native "$catalog" "$native"
 ```
 
-Choose an exact case ID and enough repetitions for both engines' timed
-batches to reach 50 ms. If all managed samples stay below 50 ms and all
-Bash samples reach it, the runner records an upper bound using 50 ms
-divided by the shortest Bash sample. Create `vm.json` with `quietDedicated`
+Choose an exact case ID and enough repetitions (up to 4,096) for both
+engines' timed batches to reach 50 ms. If all managed samples stay below
+50 ms and all Bash samples reach it, the runner records an upper bound
+using 50 ms divided by the shortest Bash sample. The optional final
+argument increases the discarded warmup batches from six to as many as
+64. Increase warmup and rerun if samples are still trending during the
+measured batches. Create `vm.json` with `quietDedicated`
 set to `true` and record `machineLabel`, `isolation`, `backgroundLoad`
 and `powerPolicy`.
 
@@ -146,9 +156,9 @@ dotnet "$tool" hot-check "$catalog" "$native" "$case_id"
 dotnet "$tool" measure-hot "$catalog" "$native" "$case_id" vm.json 128
 ```
 
-Keep the case, repetitions, runtime and reference fixed when comparing
-revisions. Keep the raw launch samples and report the measured commit with
-the ratios. [Historical fresh-process campaign][full-report].
+Keep the case, repetitions, warmup count, runtime and reference fixed when
+comparing revisions. Keep the raw launch samples and report the measured
+commit with the ratios. [Historical fresh-process campaign][full-report].
 
 [pins]: ../tests/Lokad.Bash.Tests/Conformance/cases.json
 [full-report]: https://github.com/Lokad/Bash/blob/e29ef3678510a3fae4ed76bf2e12222ef7f36441/BENCHMARKS.md
