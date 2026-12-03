@@ -783,7 +783,15 @@ public static partial class ArithmeticEvaluation
                 _parsed = new ParseResult(true, rhs);
             else
             {
-                yield return Call(TryParseNested(hasAtomicRight ? ParseProduction.Unary : ParseProduction.Assignment));
+                if (hasAtomicRight)
+                {
+                    if (!TryEnterNestedProduction())
+                        yield break;
+                    try { yield return Call(TryParseUnary()); }
+                    finally { _nestedParseDepth--; }
+                }
+                else
+                    yield return Call(TryParseNested(ParseProduction.Assignment));
                 if (!_parsed.TryGet(out rhs) || !IsNextTokenValid())
                 {
                     _parsed = default;
@@ -1144,7 +1152,10 @@ public static partial class ArithmeticEvaluation
                 {
                     var production = parser._operand.Syntax?.GetGroupProduction(parser._index) ?? ParseProduction.Expression;
                     parser.ConsumeToken(1);
-                    yield return parser.Call(parser.TryParseNested(production));
+                    if (!parser.TryEnterNestedProduction())
+                        yield break;
+                    try { yield return parser.Call(parser.StartProduction(production)); }
+                    finally { parser._nestedParseDepth--; }
                     if (!parser._parsed.Success)
                         yield break;
                     if (parser.TryMatch(")"u8))
@@ -1372,34 +1383,44 @@ public static partial class ArithmeticEvaluation
             }
         }
 
-        // Bound recursive grammar edges, including unselected arms, not flat operator chains.
-        private IEnumerator<ParseStep> TryParseNested(ParseProduction production)
+        // Bound recursive grammar edges, including unselected arms.
+        private bool TryEnterNestedProduction()
         {
-            if (_nestedParseDepth >= ShellSourceCursor.MaximumNestedExpansionDepth)
+            if (_nestedParseDepth < ShellSourceCursor.MaximumNestedExpansionDepth)
             {
-                Error = new ArithmeticError(ArithmeticErrorKind.NestingLimit, _expression);
-                _parsed = default;
-                yield break;
+                _nestedParseDepth++;
+                return true;
             }
 
-            _nestedParseDepth++;
+            Error = new ArithmeticError(ArithmeticErrorKind.NestingLimit, _expression);
+            _parsed = default;
+            return false;
+        }
+
+        private IEnumerator<ParseStep> TryParseNested(ParseProduction production)
+        {
+            if (!TryEnterNestedProduction())
+                yield break;
+
             try
             {
-                yield return Call(production switch
-                {
-                    ParseProduction.Expression => TryParseExpression(),
-                    ParseProduction.Assignment => TryParseAssignment(),
-                    ParseProduction.Conditional => TryParseConditional(),
-                    ParseProduction.Binary => TryParseBinary(ArithmeticPrecedence.LogicalOr),
-                    ParseProduction.Unary => TryParseUnary(),
-                    _ => throw new NotSupportedException($"Unsupported parse production '{production}'.")
-                });
+                yield return Call(StartProduction(production));
             }
             finally
             {
                 _nestedParseDepth--;
             }
         }
+
+        private IEnumerator<ParseStep>? StartProduction(ParseProduction production) => production switch
+        {
+            ParseProduction.Expression => TryParseExpression(),
+            ParseProduction.Assignment => TryParseAssignment(),
+            ParseProduction.Conditional => TryParseConditional(),
+            ParseProduction.Binary => TryParseBinary(ArithmeticPrecedence.LogicalOr),
+            ParseProduction.Unary => TryParseUnary(),
+            _ => throw new NotSupportedException($"Unsupported parse production '{production}'.")
+        };
 
         private bool TryApplyBinary(BinaryOperator op, long left, long right, out long value) =>
             TryApplyIntegerBinary(op, left, right, IsSuppressed, out value);
