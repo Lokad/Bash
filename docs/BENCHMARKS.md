@@ -42,28 +42,27 @@ redirected stdout pipe. Both builds used the interpreter source from
 
 The December 3 jq VM runs used the same .NET 11 runtime and pinned Bash.
 Each launch discarded six warmup batches unless indicated.
-The interpreter in `4b55357` matches the benchmark source in `53d2530`.
-Each row gives the source revision measured for that workload.
+The interpreter in `dcd1c4e` matches the benchmark source in `f278ee0`.
+The preceding interpreter in `4b55357` matches `53d2530`.
 
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Positional shifts, scale 16 | `53d2530` | 262,144 shifts | 481 | 446 | 1.078× |
 | Raw operand control | `f1bae13` | 131,072 loop visits | 154 | 146 | 1.055× |
-| Arithmetic and branching, scale 16 | `53d2530` | 262,144 loop iterations | 398 | 390 | 1.021× |
-| Small prefix assignments, scale 16 | `53d2530` | 65,536 prefix commands against eight bindings | 240 | 244 | 0.984× |
+| Positional shifts, scale 16 | `f278ee0` | 262,144 shifts | 459 | 446 | 1.029× |
+| Arithmetic and branching, scale 16 | `f278ee0` | 262,144 loop iterations | 402 | 403 | 0.998× |
 | Small prefix assignments, scale 64 | `53d2530` | 131,072 prefix commands against eight bindings | 349 | 357 | 0.978× |
 | Small prefix assignments | `53d2530` | 262,144 prefix commands against eight bindings | 625 | 643 | 0.972× |
+| Arithmetic and branching | `53d2530` | 262,144 loop iterations | 276 | 287 | 0.962× |
 | Function calls, scale 16 | `53d2530` | 65,536 calls with three arguments | 171 | 178 | 0.961× |
 | Arithmetic and branching, scale 64 | `53d2530` | 262,144 loop iterations | 300 | 313 | 0.958× |
-| Arithmetic and branching | `53d2530` | 262,144 loop iterations | 276 | 291 | 0.948× |
+| Small prefix assignments, scale 16 | `f278ee0` | 65,536 prefix commands against eight bindings | 235 | 247 | 0.951× |
 | Formatted output, scale 16 | `53d2530` | 65,536 formatted records | 183 | 197 | 0.929× |
 | Formatted operand control | `5813c16` | 131,072 loop visits | 176 | 193 | 0.912× |
-| Positional shifts, scale 64 | `53d2530` | 262,144 shifts | 319 | 350 | 0.911× |
 | Wide prefix assignments, scale 16 | `8a91e10` | 8,192 prefix commands against 256 bindings | 215 | 239 | 0.900× |
 | Function calls, scale 64 | `53d2530` | 131,072 calls with three arguments | 277 | 309 | 0.896× |
 | Unicode patterns, scale 16 | `1822568` | 49,152 pattern operations | 225 | 252 | 0.893× |
-| Positional shifts, scale 256 | `56645d1` | 524,288 shifts | 606 | 679 | 0.892× |
 | Formatted output, scale 64 | `53d2530` | 65,536 formatted records | 172 | 193 | 0.891× |
+| Positional shifts, scale 64 | `f278ee0` | 262,144 shifts | 309 | 348 | 0.888× |
 | Formatted output | `49aff58` | 65,536 formatted records | 175 | 197 | 0.888× |
 | Function calls | `53d2530` | 262,144 calls with three arguments | 529 | 597 | 0.886× |
 | Array aggregation, scale 16 | `0546e25` | 131,072 insertions and aggregation terms | 295 | 334 | 0.883× |
@@ -73,6 +72,7 @@ Each row gives the source revision measured for that workload.
 | Parameter slicing and length, scale 16 | `8a91e10` | 262,144 loop iterations | 585 | 685 | 0.854× |
 | Malformed-byte patterns, scale 16 | `1822568` | 131,072 pattern selections | 194 | 228 | 0.851× |
 | IFS splitting, scale 64 | `56645d1` | 262,144 IFS-separated fields | 151 | 178 | 0.848× |
+| Positional shifts, scale 256 | `53d2530` | 524,288 shifts | 576 | 681 | 0.846× |
 | Wide prefix assignments, scale 64 | `53d2530` | 32,768 prefix commands against 1,024 bindings | 811 | 981 | 0.827× |
 | Wide function calls, scale 16 | `8a91e10` | 131,072 calls with 16 arguments | 426 | 515 | 0.827× |
 | Raw byte output, scale 16 | `0546e25` | 65,536 two-byte records | 148 | 179 | 0.827× |
@@ -101,11 +101,11 @@ Each row gives the source revision measured for that workload.
 | Global literal replacement | `a6ce9d0` | 32,768 replacements | 107 | 418 | 0.256× |
 | Sparse indexed-array windows | `49aff58` | 262,144 windows | 702 | 4,816 | 0.146× |
 
-Rows without an explicit scale use 256. Scale-16 shifts and branching
-measured 1.061× and 0.993× in the first `53d2530` window. Their repeat
-launch ratios ranged from 1.055× to 1.085× and from 0.980× to 1.059×.
-Scale-256 branching and scale-16 function-call launch ranges also crossed
-parity.
+Rows without an explicit scale use 256. Paired scale-16 medians on
+`53d2530` and `f278ee0` fell from 481 to 459 ms for shifts and from
+417 to 402 ms for branching. The new shift and branch launch ratios ranged
+from 1.009× to 1.042× and from 0.990× to 1.036×. Scale-16 function-call
+launch ratios ranged from 0.939× to 1.011× on `53d2530`.
 
 The formatted-output and raw-output rows, formatted operand control,
 scale-64 branching, scale-256 shifts, function calls with three arguments,
