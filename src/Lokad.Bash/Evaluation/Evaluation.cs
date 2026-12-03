@@ -1461,15 +1461,19 @@ public sealed partial class Evaluation : IFileTester
                 : EvaluateAssignmentCommandAsync(command, scope, command.Assignments, reached.PipelineStage,
                     reached.PublishesStatus, defersCaptureExportRefresh: false);
         }
-        if (command is { Words: [{ PreparedBuiltin: { } builtin }], Assignments.Count: 0,
+        if (command is { Words: PreparedSimpleCommandWords { Count: > 0 } words, Assignments.Count: 0,
                 DeclarationAssignments.Count: 0, Redirections.Count: 0 }
-            && builtin.Kind is BuiltinKind.Colon or BuiltinKind.True or BuiltinKind.False or BuiltinKind.Shift
+            && words[0].PreparedBuiltin is { } builtin
+            && (words.Count == 1 && builtin.Kind is BuiltinKind.Colon or BuiltinKind.True or BuiltinKind.False or BuiltinKind.Shift
+                || words.HasLiteralPositionalArguments)
             && !reached.PipelineStage && scope.Context.CaptureEnvironment == null
             && !Tracing && !_state.HasOption(ShellOption.Keyword) && scope.CanExpand
             && !_state.MightShadowBuiltin(builtin.Kind))
         {
             CheckCancellation();
-            return EvaluateBareControlBuiltinAsync(builtin, scope, reached.PublishesStatus);
+            var operands = words.HasLiteralPositionalArguments
+                ? PrepareLiteralPositionalArguments(words, builtin.NameValue) : builtin.NameOnlyOperands;
+            return EvaluateBareControlBuiltinAsync(builtin, operands, scope, reached.PublishesStatus);
         }
         var syntax = WordExpansion.CheckWordSyntaxAsync(command.Words, scope);
         return syntax.IsCompletedSuccessfully
@@ -1477,16 +1481,30 @@ public sealed partial class Evaluation : IFileTester
             : AwaitSimpleCommandSyntaxAsync(syntax, reached, scope);
     }
 
-    // These builtins only need the selected name when used without operands.
+    private ShellValue[] PrepareLiteralPositionalArguments(PreparedSimpleCommandWords words, ShellValue name)
+    {
+        Memory.Charge(MemoryCapacity.ArrayBackingBytes<ShellValue>(words.Count));
+        var operands = new ShellValue[words.Count];
+        operands[0] = name;
+        for (var index = 1; index < operands.Length; index++)
+        {
+            CheckCancellation();
+            if (words[index].LiteralFields is not [{ Segments: [var segment] }])
+                throw new InvalidOperationException("Missing prepared literal positional argument.");
+            operands[index] = segment.Content;
+        }
+        return operands;
+    }
+
     // Command entry, status publication and flow still belong to their usual boundaries.
     private async ValueTask<EvaluationResult> EvaluateBareControlBuiltinAsync(
-        BuiltinRegistration builtin, ScopedEvaluation scope, bool publishesStatus)
+        BuiltinRegistration builtin, IReadOnlyList<ShellValue> operands, ScopedEvaluation scope, bool publishesStatus)
     {
         using var diagnosticName = new EvaluationState.CommandDiagnosticScope(_state, builtin.NameValue);
         EvaluationResult result;
         try
         {
-            result = await InvokeControlBuiltinAsync(builtin.Kind, builtin.NameOnlyOperands, scope.Variables, scope)
+            result = await InvokeControlBuiltinAsync(builtin.Kind, operands, scope.Variables, scope)
                 .ConfigureAwait(false);
         }
         catch (MemoryBudgetExceededException)
@@ -1494,15 +1512,18 @@ public sealed partial class Evaluation : IFileTester
             await ReportMemoryRefusalAsync(builtin.Name).ConfigureAwait(false);
             result = FinalizeResult(EvaluationResult.FromExitCode(1), negated: false);
         }
-        return await CompleteSimpleCommandAsync(result, closeError: null, builtin.NameValue, scope,
+        return await CompleteSimpleCommandAsync(result, closeError: null, operands[^1], scope,
             publishesStatus, publishesStatus).ConfigureAwait(false);
     }
 
     private ValueTask<EvaluationResult> InvokeControlBuiltinAsync(BuiltinKind kind,
         IReadOnlyList<ShellValue> operands, Variables variables, in ScopedEvaluation scope) =>
-        kind == BuiltinKind.Shift
-            ? AwaitWordExpansionAsync(EvaluateBuiltinShiftAsync(operands, variables, scope, negated: false))
-            : new(FinalizeResult(EvaluationResult.FromExitCode(kind == BuiltinKind.False ? 1 : 0), negated: false));
+        kind switch
+        {
+            BuiltinKind.Set => new(EvaluateBuiltinSetAsync(operands, variables, scope.Context, negated: false)),
+            BuiltinKind.Shift => AwaitWordExpansionAsync(EvaluateBuiltinShiftAsync(operands, variables, scope, negated: false)),
+            _ => new(FinalizeResult(EvaluationResult.FromExitCode(kind == BuiltinKind.False ? 1 : 0), negated: false))
+        };
 
     private async ValueTask<EvaluationResult> AwaitSimpleCommandSyntaxAsync(
         ValueTask<bool> syntax, ReachedSimpleCommand reached, ScopedEvaluation scope)
@@ -2324,7 +2345,7 @@ public sealed partial class Evaluation : IFileTester
                         : throw new InvalidOperationException("Declaration was not prepared."))),
                 BuiltinKind.Set when byteOperands.Count == 1 => new(AwaitWordExpansionAsync(
                     EvaluateBuiltinDeclarationAsync(new DeclarationOptions(BuiltinKind.Set), [], commandVars, bindings, builtinScope, false))),
-                BuiltinKind.Set => new(EvaluateBuiltinSetAsync(byteOperands, commandVars, builtinScope.Context, false)),
+                BuiltinKind.Set => InvokeControlBuiltinAsync(kind, byteOperands, commandVars, builtinScope),
                 BuiltinKind.Shopt => new(EvaluateBuiltinShoptAsync(byteOperands, commandVars, builtinScope.Context, false)),
                 BuiltinKind.Unset => new(AwaitWordExpansionAsync(
                     EvaluateBuiltinUnsetAsync(byteOperands, commandVars, builtinScope, bindings, false))),
