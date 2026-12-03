@@ -45,8 +45,9 @@ Each launch discarded six warmup batches unless indicated.
 
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Positional shifts, scale 16 | `c6b3325` | 262,144 shifts | 554 | 469 | 1.181× |
+| Positional shifts, scale 16 | `c6b3325` | 262,144 shifts | 544 | 438 | 1.242× |
 | Formatted output, scale 64 | `5813c16` | 65,536 formatted records | 219 | 187 | 1.171× |
+| Arithmetic and branching, scale 16 | `5bdca73` | 262,144 loop iterations | 487 | 418 | 1.165× |
 | Function calls, scale 16 | `05e38cc` | 65,536 calls with three arguments | 221 | 191 | 1.157× |
 | Small prefix assignments, scale 16 | `c6b3325` | 65,536 prefix commands against eight bindings | 282 | 244 | 1.156× |
 | Formatted output, scale 16 | `17b71df` | 131,072 formatted records | 451 | 393 | 1.148× |
@@ -57,13 +58,12 @@ Each launch discarded six warmup batches unless indicated.
 | Raw byte output, scale 64 | `14f8f2b` | 65,536 two-byte records | 188 | 166 | 1.133× |
 | IFS splitting, scale 16 | `17b71df` | 262,144 IFS-separated fields | 305 | 271 | 1.125× |
 | Quoted literal operands, scale 64 | `05e38cc` | 196,608 operand expansions | 137 | 122 | 1.123× |
-| Arithmetic and branching, scale 16 | `c6b3325` | 262,144 loop iterations | 464 | 415 | 1.118× |
 | Arithmetic and branching | `d72f89d` | 262,144 loop iterations | 320 | 290 | 1.103× |
 | Function calls | `d37ad78` | 262,144 calls with three arguments | 663 | 601 | 1.103× |
+| Positional shifts, scale 64 | `c6b3325` | 262,144 shifts | 378 | 351 | 1.077× |
 | Raw byte output, scale 16 | `14f8f2b` | 65,536 two-byte records | 198 | 184 | 1.076× |
 | Array aggregation, scale 16 | `05e38cc` | 131,072 insertions and aggregation terms | 378 | 352 | 1.074× |
 | Function calls, scale 64 | `05e38cc` | 131,072 calls with three arguments | 331 | 310 | 1.068× |
-| Positional shifts, scale 64 | `17b71df` | 262,144 shifts | 381 | 358 | 1.064× |
 | Raw operand control | `f1bae13` | 131,072 loop visits | 154 | 146 | 1.055× |
 | Arithmetic and branching, scale 64 | `c6b3325` | 262,144 loop iterations | 337 | 321 | 1.050× |
 | Raw byte output | `e43aecb` | 65,536 two-byte records | 179 | 171 | 1.047× |
@@ -111,8 +111,11 @@ from 327 to 305 ms at scale 16 and from 187 to 173 ms at scale 64.
 At scale 64, the `17b71df` launch ratios ranged from 0.983× to 1.006×.
 
 Inline foreground status and smaller parser frames lowered the paired
-scale-16 branching median from 474 to 464 ms. The compound arithmetic
-control fell from 838 to 802 ms.
+scale-16 branching median from 474 to 464 ms. In a separate pair, binary
+entry for grouped arithmetic and wider parser frames lowered the compound
+control from 822 / 389 ms (2.113×) on `c6b3325` to 750 / 397 ms (1.889×)
+on `5bdca73`. In the standard branching case, both engines took longer
+on the `5bdca73` run and managed launch medians overlapped.
 
 In the six-warmup no-match run, managed samples were still falling during
 measurement. The runner from `b1ad59b` repeated the same workload body
