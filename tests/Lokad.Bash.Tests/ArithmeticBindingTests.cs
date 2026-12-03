@@ -12,11 +12,13 @@ public sealed class ArithmeticBindingTests
     [InlineData("value < 10", 1, false)]
     [InlineData("10 < value", 0, false)]
     [InlineData("value == 7", 1, true)]
+    [InlineData("value & 2", 2, false)]
+    [InlineData("3 - value", -4, false)]
     public async Task PreparedReadAwaitsOneBindingAndObservesCancellation(string expression, long expected, bool cancel)
     {
         var source = ShellSource.FromText(expression);
         var syntax = new ArithmeticEvaluation.LexicalSyntax(source, null);
-        Assert.NotNull(syntax.SingleName ?? syntax.Comparison?.Name);
+        Assert.NotNull(syntax.SingleName ?? syntax.Binary?.Name);
         using var cancellation = new CancellationTokenSource();
         var selected = new TaskCompletionSource<ArithmeticBinding<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var reads = 0;

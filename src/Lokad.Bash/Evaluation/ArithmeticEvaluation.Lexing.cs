@@ -72,7 +72,7 @@ public static partial class ArithmeticEvaluation
         internal WordExpansion.ResolvedVariableReference.Scalar? PreparedScalar { get; init; }
     }
 
-    internal sealed record NameComparison(WordExpansion.ResolvedVariableReference.Scalar Name, BinaryOperator Operator,
+    internal sealed record NameBinary(WordExpansion.ResolvedVariableReference.Scalar Name, BinaryOperator Operator,
         long Constant, bool ConstantFirst);
 
     internal sealed record NameUpdate(WordExpansion.ResolvedVariableReference.Scalar Name, BinaryOperator Operator, bool Postfix);
@@ -272,7 +272,7 @@ public static partial class ArithmeticEvaluation
         private readonly Dictionary<int, int>? _blanks;
         public long? LiteralValue { get; }
         internal WordExpansion.ResolvedVariableReference.Scalar? SingleName { get; }
-        internal NameComparison? Comparison { get; }
+        internal NameBinary? Binary { get; }
         internal NameUpdate? Update { get; }
         internal NameAssignment? Assignment { get; }
         internal bool CanStartWithBinary { get; }
@@ -362,8 +362,8 @@ public static partial class ArithmeticEvaluation
             _references = references;
             _blanks = blanks;
             CanStartWithBinary = canStartWithBinary;
-            Comparison = PrepareComparison(bytes, tokens, references, memory);
-            if (Comparison == null)
+            Binary = PrepareBinary(bytes, tokens, references, memory);
+            if (Binary == null)
             {
                 Update = PrepareUpdate(bytes, tokens, references, memory);
                 if (Update == null)
@@ -379,7 +379,7 @@ public static partial class ArithmeticEvaluation
             }
         }
 
-        private static NameComparison? PrepareComparison(ReadOnlySpan<byte> bytes, Dictionary<int, CachedToken>? tokens,
+        private static NameBinary? PrepareBinary(ReadOnlySpan<byte> bytes, Dictionary<int, CachedToken>? tokens,
             Dictionary<int, CachedReference>? references, MemoryCapacity? memory)
         {
             if (tokens?.Count != 3 || references?.Count != 1)
@@ -389,7 +389,12 @@ public static partial class ArithmeticEvaluation
             var first = tokens[firstStart];
             var operatorStart = SkipArithmeticBlanks(bytes, firstStart + first.Shape.Length, CancellationToken.None);
             if (!tokens.TryGetValue(operatorStart, out var operation)
-                || operation.Binary.Precedence is not (ArithmeticPrecedence.Equality or ArithmeticPrecedence.Relational))
+                || operation.Binary.Length != operation.Shape.Length
+                || operation.Binary.Operator is not (
+                    BinaryOperator.Equal or BinaryOperator.NotEqual or BinaryOperator.Less or BinaryOperator.LessOrEqual
+                    or BinaryOperator.Greater or BinaryOperator.GreaterOrEqual or BinaryOperator.Add or BinaryOperator.Subtract
+                    or BinaryOperator.Multiply or BinaryOperator.LeftShift or BinaryOperator.RightShift
+                    or BinaryOperator.BitwiseAnd or BinaryOperator.BitwiseXor or BinaryOperator.BitwiseOr))
                 return null;
 
             var lastStart = SkipArithmeticBlanks(bytes, operatorStart + operation.Shape.Length, CancellationToken.None);
@@ -405,7 +410,7 @@ public static partial class ArithmeticEvaluation
                 return null;
 
             memory?.Grow(64);
-            return new NameComparison(name, operation.Binary.Operator, constant.Number, constantFirst);
+            return new NameBinary(name, operation.Binary.Operator, constant.Number, constantFirst);
         }
 
         private static NameUpdate? PrepareUpdate(ReadOnlySpan<byte> bytes, Dictionary<int, CachedToken>? tokens,

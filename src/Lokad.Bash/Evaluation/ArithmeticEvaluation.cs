@@ -348,9 +348,9 @@ public static partial class ArithmeticEvaluation
             if ((expandedAssignment?.Template ?? syntax?.Assignment) is { } assignment)
                 return await EvaluateNameAssignmentAsync(assignment, expandedAssignment?.Value ?? assignment.Operand)
                     .ConfigureAwait(false);
-            var comparison = syntax?.Comparison;
+            var binary = syntax?.Binary;
             var update = syntax?.Update;
-            if ((syntax?.SingleName ?? comparison?.Name ?? update?.Name) is { } name)
+            if ((syntax?.SingleName ?? binary?.Name ?? update?.Name) is { } name)
             {
                 // Prepared forms use the same binding and publication as the grammar driver.
                 var reference = new ArithmeticReference(VariableReference.ForName(name.Name), null, name);
@@ -369,12 +369,12 @@ public static partial class ArithmeticEvaluation
                     var updated = update.Postfix ? value : assigned;
                     return new ArithmeticResult(writeError == null ? updated : 0, writeError);
                 }
-                if (comparison == null)
+                if (binary == null)
                     return new ArithmeticResult(value, null);
-                var left = comparison.ConstantFirst ? comparison.Constant : value;
-                var right = comparison.ConstantFirst ? value : comparison.Constant;
-                var success = TryApplyBinary(comparison.Operator, left, right, out var compared);
-                return new ArithmeticResult(success ? compared : 0, Error);
+                var left = binary.ConstantFirst ? binary.Constant : value;
+                var right = binary.ConstantFirst ? value : binary.Constant;
+                var success = TryApplyBinary(binary.Operator, left, right, out var computed);
+                return new ArithmeticResult(success ? computed : 0, Error);
             }
             SkipWhitespace();
             if (IsAtEnd)
