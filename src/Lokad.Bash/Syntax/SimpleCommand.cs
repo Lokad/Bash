@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Lokad.Bash.Evaluation;
 
@@ -34,15 +35,17 @@ public sealed record SimpleCommand(
         new Dictionary<Word, AssignmentWord>();
 }
 
-/// <summary>Parser-owned words with the final value of an entirely literal, unused operand tail.</summary>
+/// <summary>Parser-owned words with preparation for literal command operands.</summary>
 internal sealed class PreparedSimpleCommandWords : List<Word>
 {
     internal ShellValue? LiteralTail { get; private set; }
+    internal bool HasLiteralPositionalArguments { get; private set; }
 
     internal void Prepare()
     {
         this[0].PrepareBuiltin();
-        if (Count == 1 || this[0].PreparedBuiltin?.Kind is not (BuiltinKind.Colon or BuiltinKind.True or BuiltinKind.False))
+        var kind = this[0].PreparedBuiltin?.Kind;
+        if (Count == 1 || kind is not (BuiltinKind.Colon or BuiltinKind.True or BuiltinKind.False or BuiltinKind.Set))
             return;
 
         var last = ShellValue.Empty;
@@ -51,8 +54,13 @@ internal sealed class PreparedSimpleCommandWords : List<Word>
             if (this[index].LiteralFields is not [var field]
                 || field.Segments is not [var segment] || GlobPattern.RequiresExpansion(field))
                 return;
+            if (kind == BuiltinKind.Set && index == 1 && !segment.Content.Bytes.Span.SequenceEqual("--"u8))
+                return;
             last = segment.Content;
         }
-        LiteralTail = last;
+        if (kind == BuiltinKind.Set)
+            HasLiteralPositionalArguments = true;
+        else
+            LiteralTail = last;
     }
 }

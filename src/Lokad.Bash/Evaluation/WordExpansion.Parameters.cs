@@ -95,7 +95,107 @@ internal static partial class WordExpansion
         }
     }
 
-    private static async Task ExpandBracedParameterAsync(
+    private static BracedParameterExpression ParseBracedParameterExpression(ShellSource content, EvaluationMemory memory)
+    {
+        var modifier = ParameterModifier.None;
+        var start = 0;
+        if (content.Length > 1 && content[0] is (byte)'#' or (byte)'!'
+            && (VariableNames.IsNamePart((char)content[1])
+                || content.Length == 2 && IsSpecial(content[1]) && (content[0] == (byte)'#' || content[1] != (byte)'-')
+                || content[0] == (byte)'!' && content[1] is (byte)'@' or (byte)'*' or (byte)'#' or (byte)'?'))
+        {
+            modifier = content[0] == (byte)'#' ? ParameterModifier.Length : ParameterModifier.Indirect;
+            start = 1;
+        }
+        var end = ReadPrimaryEnd(start);
+        if (end < 0)
+            return new(ShellSource.Empty, BracedParameterOperatorKind.IncompleteSubscript, ShellSource.Empty, false, modifier);
+        if (end == start)
+            return Invalid();
+        if (modifier == ParameterModifier.Indirect
+            && GetSpecialParameterKind(content.AsSpan(start, end - start)) == SpecialParameterKind.BackgroundProcess)
+            return Invalid();
+        if (end == content.Length)
+            return Make(BracedParameterOperatorKind.None, end, false);
+        if (modifier == ParameterModifier.Length)
+            return Invalid();
+
+        var current = content[end];
+        if (modifier == ParameterModifier.Indirect && end == content.Length - 1
+            && current is (byte)'@' or (byte)'*' && VariableNames.IsNameStart((char)content[start]))
+            return Make(current == (byte)'@' ? BracedParameterOperatorKind.NamesAt : BracedParameterOperatorKind.NamesStar,
+                content.Length, false);
+
+        var usesColon = current == (byte)':' && end + 1 < content.Length && content[end + 1] is (byte)'-' or (byte)'+' or (byte)'=' or (byte)'?';
+        var operation = usesColon ? content[end + 1] : current;
+        var wordStart = end + (usesColon ? 2 : 1);
+        var kind = operation switch
+        {
+            (byte)'-' => BracedParameterOperatorKind.UseDefault,
+            (byte)'+' => BracedParameterOperatorKind.UseAlternate,
+            (byte)'=' => BracedParameterOperatorKind.AssignDefault,
+            (byte)'?' => BracedParameterOperatorKind.ErrorIfUnset,
+            (byte)':' => BracedParameterOperatorKind.Substring,
+            (byte)'/' => BracedParameterOperatorKind.Replace,
+            (byte)'^' => BracedParameterOperatorKind.UpperFirst,
+            (byte)',' => BracedParameterOperatorKind.LowerFirst,
+            (byte)'@' => BracedParameterOperatorKind.Transform,
+            (byte)'#' => BracedParameterOperatorKind.RemovePrefixShortest,
+            (byte)'%' => BracedParameterOperatorKind.RemoveSuffixShortest,
+            _ => BracedParameterOperatorKind.Invalid,
+        };
+        if (kind == BracedParameterOperatorKind.Invalid)
+            return Invalid();
+        if (wordStart < content.Length && content[wordStart] == operation)
+        {
+            kind = operation switch
+            {
+                (byte)'#' => BracedParameterOperatorKind.RemovePrefixLongest,
+                (byte)'%' => BracedParameterOperatorKind.RemoveSuffixLongest,
+                (byte)'^' => BracedParameterOperatorKind.UpperAll,
+                (byte)',' => BracedParameterOperatorKind.LowerAll,
+                _ => kind,
+            };
+            if (operation is (byte)'#' or (byte)'%' or (byte)'^' or (byte)',')
+                wordStart++;
+        }
+        return Make(kind, wordStart, usesColon);
+
+        BracedParameterExpression Make(BracedParameterOperatorKind kind, int wordStart, bool usesColon) =>
+            new(content.Slice(start, end - start), kind, content.Slice(wordStart), usesColon, modifier);
+
+        BracedParameterExpression Invalid() =>
+            new(ShellSource.Empty, BracedParameterOperatorKind.Invalid, ShellSource.Empty, false, ParameterModifier.None);
+
+        int ReadPrimaryEnd(int position)
+        {
+            if (position >= content.Length)
+                return position;
+            var first = content[position];
+            if (VariableNames.IsNameStart((char)first))
+            {
+                while (++position < content.Length && VariableNames.IsNamePart((char)content[position])) { }
+                if (position < content.Length && content[position] == (byte)'[')
+                {
+                    if (ArraySubscriptScanner.StartsWithLiteralAggregate(content.AsSpan()[position..]))
+                        return position + 3;
+                    return ArraySubscriptScanner.TryScan(new ShellScanContext { SyntaxMemory = memory.Workspace },
+                        content, position, out var closing) ? closing + 1 : -1;
+                }
+                return position;
+            }
+            if (first is >= (byte)'0' and <= (byte)'9')
+            {
+                while (++position < content.Length && content[position] is >= (byte)'0' and <= (byte)'9') { }
+                return position;
+            }
+            return IsSpecial(first) ? position + 1 : position;
+        }
+
+        static bool IsSpecial(byte value) => value is (byte)'@' or (byte)'*' or (byte)'#' or (byte)'?' or (byte)'-' or (byte)'$' or (byte)'!';
+    }
+
+    private static Task ExpandBracedParameterAsync(
         ShellSource content,
         ShellScanContext? scanContext,
         bool extendedQuotesDisabledAtRead,
@@ -111,7 +211,53 @@ internal static partial class WordExpansion
         ShellSource deferredDocumentEcho,
         IReadOnlyList<Range>? selectorDelimiters)
     {
-        var parsed = ParseBracedParameterExpression(content);
+        var memory = scope.Effects.Memory;
+        var parsed = ParseBracedParameterExpression(content, memory);
+        VariableReference? preparedReference = null;
+        if (output.Purpose == ExpansionPurpose.Assignment && quoteContext == ExpansionQuoteContext.Unquoted
+            && closure == ParameterClosure.Closed && deferredDocumentEcho.IsEmpty && selectorDelimiters == null
+            && parsed.Modifier == ParameterModifier.None
+            && parsed.Kind is BracedParameterOperatorKind.RemovePrefixShortest or BracedParameterOperatorKind.RemovePrefixLongest
+                or BracedParameterOperatorKind.RemoveSuffixShortest or BracedParameterOperatorKind.RemoveSuffixLongest
+            && scope.CanExpand && VariableNames.IsValidVariableName(parsed.Name.AsSpan())
+            && TryReadVerbatimPatternOperand(parsed.Word, out var direct)
+            && VariableReference.TryParse(parsed.Name, memory, out var reference))
+        {
+            preparedReference = reference;
+            if (scope.Variables.TryReadPlainScalar(reference.Name, out var value) && !value.IsEmpty)
+            {
+                var cancellationToken = scope.Effects.CancellationToken;
+                var pattern = ShellPattern.FromUnescaped(direct, GlobMask.AllActive, memory, cancellationToken);
+                using var scratch = new MemoryCapacity(memory.Budget, 0);
+                output.AppendExpansion(ProjectPatternRemoval(value, pattern, parsed.Kind, scratch, cancellationToken),
+                    allowWordSplitting, globQuoted);
+                return Task.CompletedTask;
+            }
+        }
+
+        return ExpandPreparedBracedParameterAsync(content, parsed, preparedReference, scanContext, extendedQuotesDisabledAtRead,
+            scope, output, allowWordSplitting, globQuoted, quoteContext, assignmentTildes, segment, originalWord,
+            closure, deferredDocumentEcho, selectorDelimiters);
+    }
+
+    private static async Task ExpandPreparedBracedParameterAsync(
+        ShellSource content,
+        BracedParameterExpression parsed,
+        VariableReference? preparedReference,
+        ShellScanContext? scanContext,
+        bool extendedQuotesDisabledAtRead,
+        ScopedEvaluation scope,
+        ExpandedWordBuilder output,
+        bool allowWordSplitting,
+        bool globQuoted,
+        ExpansionQuoteContext quoteContext,
+        bool assignmentTildes,
+        ShellSource segment,
+        Word? originalWord,
+        ParameterClosure closure,
+        ShellSource deferredDocumentEcho,
+        IReadOnlyList<Range>? selectorDelimiters)
+    {
         if (parsed.Kind is BracedParameterOperatorKind.Invalid or BracedParameterOperatorKind.IncompleteSubscript)
         {
             if (parsed.Kind == BracedParameterOperatorKind.IncompleteSubscript && quoteContext == ExpansionQuoteContext.Unquoted)
@@ -445,19 +591,8 @@ internal static partial class WordExpansion
                 EmitTransformedFields(RemoveField);
                 return;
 
-                ShellValue RemoveField(ShellValue value, MemoryCapacity scratch)
-                {
-                    if (pattern == null)
-                        return value;
-                    var slice = ApplyPatternRemoval(value, pattern, parsed.Kind, cancellationToken);
-                    if (slice.Length == value.Bytes.Length)
-                        return value;
-                    if (slice.IsEmpty)
-                        return ShellValue.Empty;
-                    // Own the retained result independently of a larger input backing buffer.
-                    scratch.Grow(MemoryCapacity.ArrayBackingBytes<byte>(slice.Length));
-                    return ShellValue.FromBytes(slice.ToArray());
-                }
+                ShellValue RemoveField(ShellValue value, MemoryCapacity scratch) =>
+                    pattern == null ? value : ProjectPatternRemoval(value, pattern, parsed.Kind, scratch, cancellationToken);
             }
             default:
                 throw new InvalidOperationException($"Unexpected braced parameter operator '{parsed.Kind}'.");
@@ -563,106 +698,6 @@ internal static partial class WordExpansion
             return scanContext;
         }
 
-        BracedParameterExpression ParseBracedParameterExpression(ShellSource content)
-        {
-            var modifier = ParameterModifier.None;
-            var start = 0;
-            if (content.Length > 1 && content[0] is (byte)'#' or (byte)'!'
-                && (VariableNames.IsNamePart((char)content[1])
-                    || content.Length == 2 && IsSpecial(content[1]) && (content[0] == (byte)'#' || content[1] != (byte)'-')
-                    || content[0] == (byte)'!' && content[1] is (byte)'@' or (byte)'*' or (byte)'#' or (byte)'?'))
-            {
-                modifier = content[0] == (byte)'#' ? ParameterModifier.Length : ParameterModifier.Indirect;
-                start = 1;
-            }
-            var end = ReadPrimaryEnd(start);
-            if (end < 0)
-                return new(ShellSource.Empty, BracedParameterOperatorKind.IncompleteSubscript, ShellSource.Empty, false, modifier);
-            if (end == start)
-                return Invalid();
-            if (modifier == ParameterModifier.Indirect
-                && GetSpecialParameterKind(content.AsSpan(start, end - start)) == SpecialParameterKind.BackgroundProcess)
-                return Invalid();
-            if (end == content.Length)
-                return Make(BracedParameterOperatorKind.None, end, false);
-            if (modifier == ParameterModifier.Length)
-                return Invalid();
-
-            var current = content[end];
-            if (modifier == ParameterModifier.Indirect && end == content.Length - 1
-                && current is (byte)'@' or (byte)'*' && VariableNames.IsNameStart((char)content[start]))
-                return Make(current == (byte)'@' ? BracedParameterOperatorKind.NamesAt : BracedParameterOperatorKind.NamesStar,
-                    content.Length, false);
-
-            var usesColon = current == (byte)':' && end + 1 < content.Length && content[end + 1] is (byte)'-' or (byte)'+' or (byte)'=' or (byte)'?';
-            var operation = usesColon ? content[end + 1] : current;
-            var wordStart = end + (usesColon ? 2 : 1);
-            var kind = operation switch
-            {
-                (byte)'-' => BracedParameterOperatorKind.UseDefault,
-                (byte)'+' => BracedParameterOperatorKind.UseAlternate,
-                (byte)'=' => BracedParameterOperatorKind.AssignDefault,
-                (byte)'?' => BracedParameterOperatorKind.ErrorIfUnset,
-                (byte)':' => BracedParameterOperatorKind.Substring,
-                (byte)'/' => BracedParameterOperatorKind.Replace,
-                (byte)'^' => BracedParameterOperatorKind.UpperFirst,
-                (byte)',' => BracedParameterOperatorKind.LowerFirst,
-                (byte)'@' => BracedParameterOperatorKind.Transform,
-                (byte)'#' => BracedParameterOperatorKind.RemovePrefixShortest,
-                (byte)'%' => BracedParameterOperatorKind.RemoveSuffixShortest,
-                _ => BracedParameterOperatorKind.Invalid,
-            };
-            if (kind == BracedParameterOperatorKind.Invalid)
-                return Invalid();
-            if (wordStart < content.Length && content[wordStart] == operation)
-            {
-                kind = operation switch
-                {
-                    (byte)'#' => BracedParameterOperatorKind.RemovePrefixLongest,
-                    (byte)'%' => BracedParameterOperatorKind.RemoveSuffixLongest,
-                    (byte)'^' => BracedParameterOperatorKind.UpperAll,
-                    (byte)',' => BracedParameterOperatorKind.LowerAll,
-                    _ => kind,
-                };
-                if (operation is (byte)'#' or (byte)'%' or (byte)'^' or (byte)',')
-                    wordStart++;
-            }
-            return Make(kind, wordStart, usesColon);
-
-            BracedParameterExpression Make(BracedParameterOperatorKind kind, int wordStart, bool usesColon) =>
-                new(content.Slice(start, end - start), kind, content.Slice(wordStart), usesColon, modifier);
-
-            BracedParameterExpression Invalid() =>
-                new(ShellSource.Empty, BracedParameterOperatorKind.Invalid, ShellSource.Empty, false, ParameterModifier.None);
-
-            int ReadPrimaryEnd(int position)
-            {
-                if (position >= content.Length)
-                    return position;
-                var first = content[position];
-                if (VariableNames.IsNameStart((char)first))
-                {
-                    while (++position < content.Length && VariableNames.IsNamePart((char)content[position])) { }
-                    if (position < content.Length && content[position] == (byte)'[')
-                    {
-                        if (ArraySubscriptScanner.StartsWithLiteralAggregate(content.AsSpan()[position..]))
-                            return position + 3;
-                        return ArraySubscriptScanner.TryScan(new ShellScanContext { SyntaxMemory = scope.Effects.Memory.Workspace },
-                            content, position, out var closing) ? closing + 1 : -1;
-                    }
-                    return position;
-                }
-                if (first is >= (byte)'0' and <= (byte)'9')
-                {
-                    while (++position < content.Length && content[position] is >= (byte)'0' and <= (byte)'9') { }
-                    return position;
-                }
-                return IsSpecial(first) ? position + 1 : position;
-            }
-
-            static bool IsSpecial(byte value) => value is (byte)'@' or (byte)'*' or (byte)'#' or (byte)'?' or (byte)'-' or (byte)'$' or (byte)'!';
-        }
-
         async Task EchoSelectorDelimitersAsync(int visits)
         {
             if (selectorCaptures.Captures is not { } captures)
@@ -763,7 +798,9 @@ internal static partial class WordExpansion
             }
 
             var name = parsed.Name;
-            var syntax = ReadSyntax(name, GetSpecialParameterKind(name.AsSpan()));
+            var syntax = preparedReference is { } reference
+                ? new ParameterReadSyntax(name, SpecialParameterKind.None, reference)
+                : ReadSyntax(name, GetSpecialParameterKind(name.AsSpan()));
             if (parsed.Modifier != ParameterModifier.Indirect
                 || parsed.Kind == BracedParameterOperatorKind.None && syntax.Reference is { IsAggregate: true })
                 return await ReadValueAsync(syntax, parsed.Modifier).ConfigureAwait(false);
@@ -838,7 +875,7 @@ internal static partial class WordExpansion
             var targetName = JoinIndirectFields(source);
             var targetSource = ShellSource.FromBytes(targetName.Bytes);
             indirectName = targetSource;
-            var target = ParseBracedParameterExpression(targetSource);
+            var target = ParseBracedParameterExpression(targetSource, scope.Effects.Memory);
             var special = GetSpecialParameterKind(targetName.Bytes.Span);
             if (target.Kind != BracedParameterOperatorKind.None || target.Modifier != ParameterModifier.None
                 || special == SpecialParameterKind.None
@@ -1942,17 +1979,6 @@ internal static partial class WordExpansion
                 .ConfigureAwait(false);
         }
 
-        static ReadOnlyMemory<byte> ApplyPatternRemoval(ShellValue value, ShellPattern pattern,
-            BracedParameterOperatorKind kind, CancellationToken cancellationToken)
-        {
-            var shortest = kind is BracedParameterOperatorKind.RemovePrefixShortest or BracedParameterOperatorKind.RemoveSuffixShortest;
-            if (kind is BracedParameterOperatorKind.RemovePrefixShortest or BracedParameterOperatorKind.RemovePrefixLongest)
-                return pattern.TryMatchPrefix(value.Bytes.Span, shortest, cancellationToken, out var length)
-                    ? value.Bytes[length..] : value.Bytes;
-            return pattern.TryMatchSuffix(value.Bytes.Span, shortest, cancellationToken, out var start)
-                ? value.Bytes[..start] : value.Bytes;
-        }
-
         static async Task ExpandSubstringAsync(
             ShellSource expression, ShellValue name, ParameterValue parameter, ScopedEvaluation scope,
             ExpandedWordBuilder output, bool allowWordSplitting, bool globQuoted, ExpansionQuoteContext quoteContext,
@@ -2751,6 +2777,25 @@ internal static partial class WordExpansion
         // These unquoted bytes remain unchanged during expansion. Glob activity stays with the caller.
         value = source.ToValue();
         return true;
+    }
+
+    private static ShellValue ProjectPatternRemoval(ShellValue value, ShellPattern pattern,
+        BracedParameterOperatorKind kind, MemoryCapacity scratch, CancellationToken cancellationToken)
+    {
+        var shortest = kind is BracedParameterOperatorKind.RemovePrefixShortest or BracedParameterOperatorKind.RemoveSuffixShortest;
+        var bytes = value.Bytes;
+        ReadOnlyMemory<byte> slice;
+        if (kind is BracedParameterOperatorKind.RemovePrefixShortest or BracedParameterOperatorKind.RemovePrefixLongest)
+            slice = pattern.TryMatchPrefix(bytes.Span, shortest, cancellationToken, out var length) ? bytes[length..] : bytes;
+        else
+            slice = pattern.TryMatchSuffix(bytes.Span, shortest, cancellationToken, out var start) ? bytes[..start] : bytes;
+        if (slice.Length == bytes.Length)
+            return value;
+        if (slice.IsEmpty)
+            return ShellValue.Empty;
+        // Own the retained result independently of a larger input backing buffer.
+        scratch.Grow(MemoryCapacity.ArrayBackingBytes<byte>(slice.Length));
+        return ShellValue.FromBytes(slice.ToArray());
     }
 
     private sealed record ParameterOperand(ShellValue Value, GlobMask? Mask);
