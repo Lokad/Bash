@@ -8581,29 +8581,50 @@ public sealed partial class Evaluation : IFileTester
     private static readonly ShellValue ArithmeticCommandName = ShellValue.FromText("((");
 
     /// <summary>Expands a reached command or loop operand once before numeric evaluation.</summary>
-    private ValueTask<long?> EvaluateArithmeticCommandOperandAsync(ArithmeticSource expression, ScopedEvaluation scope, bool loopClause) =>
-        AwaitWordExpansionAsync(ExpandArithmeticCommandOperandAsync(expression, scope, loopClause));
-
-    private async ValueTask<long?> ExpandArithmeticCommandOperandAsync(ArithmeticSource expression, ScopedEvaluation scope, bool loopClause)
+    private ValueTask<long?> EvaluateArithmeticCommandOperandAsync(ArithmeticSource expression, in ScopedEvaluation scope, bool loopClause)
     {
         if (expression.IsPositionalCount && !loopClause && !Tracing
             && scope.ExpansionOrigin != LegacySubstitutionOrigin.HereDocument)
         {
             CheckCancellation();
-            return scope.CanExpand ? scope.Variables.PositionalParameters.Count : null;
+            return ValueTask.FromResult<long?>(scope.CanExpand ? scope.Variables.PositionalParameters.Count : null);
         }
 
-        var operand = await WordExpansion.PrepareArithmeticAsync(expression, scope, ExpansionPurpose.ArithmeticSource).ConfigureAwait(false);
+        var preparation = WordExpansion.PrepareArithmeticAsync(expression, scope, ExpansionPurpose.ArithmeticSource);
+        return AwaitWordExpansionAsync(preparation.IsCompletedSuccessfully && !Tracing
+            ? EvaluateExpandedArithmeticCommandOperandAsync(preparation.Result, expression.Source, scope, loopClause)
+            : AwaitArithmeticOperandPreparationAsync(preparation, expression.Source, scope, loopClause));
+    }
+
+    private async ValueTask<long?> AwaitArithmeticOperandPreparationAsync(ValueTask<ArithmeticOperand?> preparation,
+        ShellSource source, ScopedEvaluation scope, bool loopClause)
+    {
+        var operand = await preparation.ConfigureAwait(false);
         if (Tracing && operand != null)
         {
             await TraceArithmeticAsync(operand.Value, scope).ConfigureAwait(false);
             if (_state.HasPendingExpansionError)
                 return null;
         }
-        if (loopClause && operand != null)
-            _state.SelectBashArithmetic(operand.Value, expression.Source, scope.Context.SourceMemory);
-        return operand == null ? null : await WordExpansion.EvaluateArithmeticAsync(
-            operand, scope, WordExpansion.ArithmeticFailureMode.Diagnostic, ArithmeticCommandName).ConfigureAwait(false);
+        return await EvaluateExpandedArithmeticCommandOperandAsync(operand, source, scope, loopClause).ConfigureAwait(false);
+    }
+
+    private ValueTask<long?> EvaluateExpandedArithmeticCommandOperandAsync(ArithmeticOperand? operand,
+        ShellSource source, in ScopedEvaluation scope, bool loopClause)
+    {
+        if (operand == null)
+            return ValueTask.FromResult<long?>(null);
+        try
+        {
+            if (loopClause)
+                _state.SelectBashArithmetic(operand.Value, source, scope.Context.SourceMemory);
+            return WordExpansion.EvaluateArithmeticAsync(operand, scope,
+                WordExpansion.ArithmeticFailureMode.Diagnostic, ArithmeticCommandName);
+        }
+        catch (Exception error) when (error is ByteMemoryBuilder.LimitExceededException or SyntaxException)
+        {
+            return ValueTask.FromException<long?>(error);
+        }
     }
 
     /// <summary>Reads captured fields followed by a borrowed range of immutable source words.</summary>
