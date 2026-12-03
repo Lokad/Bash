@@ -223,38 +223,56 @@ internal static partial class WordExpansion
         var memory = scope.Effects.Memory;
         var parsed = ParseBracedParameterExpression(content, memory);
         VariableReference? preparedReference = null;
-        var replacing = parsed.Kind == BracedParameterOperatorKind.Replace;
-        var replacement = ShellValue.Empty;
-        var mode = ParameterReplacementMode.First;
         if (output.Purpose == ExpansionPurpose.Assignment && quoteContext == ExpansionQuoteContext.Unquoted
             && closure == ParameterClosure.Closed && deferredDocumentEcho.IsEmpty && selectorDelimiters == null
-            && parsed.Modifier == ParameterModifier.None && (replacing || parsed.Kind is
-                BracedParameterOperatorKind.RemovePrefixShortest or BracedParameterOperatorKind.RemovePrefixLongest
-                or BracedParameterOperatorKind.RemoveSuffixShortest or BracedParameterOperatorKind.RemoveSuffixLongest)
-            && scope.CanExpand && VariableNames.IsValidVariableName(parsed.Name.AsSpan())
-            && (replacing ? TryReadVerbatimReplacement(parsed.Word, out var direct, out replacement, out mode)
-                : TryReadVerbatimPatternOperand(parsed.Word, out direct))
-            && VariableReference.TryParse(parsed.Name, memory, out var reference))
+            && PrepareVerbatimScalarPattern(parsed, scope, standalone: false, out preparedReference) is { } projection)
         {
-            preparedReference = reference;
-            if (scope.Variables.TryReadPlainScalar(reference.Name, out var value) && !value.IsEmpty)
-            {
-                var cancellationToken = scope.Effects.CancellationToken;
-                var pattern = ShellPattern.FromUnescaped(direct, GlobMask.AllActive, memory, cancellationToken,
-                    ignoreAsciiCase: replacing && scope.Effects.IgnoreCaseInPatterns);
-                using var scratch = new MemoryCapacity(memory.Budget, 0);
-                var projected = replacing
-                    ? ProjectPatternReplacement(value, pattern, mode, new PatternReplacementText(replacement.Bytes, null, -1),
-                        scratch, cancellationToken)
-                    : ProjectPatternRemoval(value, pattern, parsed.Kind, scratch, cancellationToken);
-                output.AppendExpansion(projected, allowWordSplitting, globQuoted);
-                return Task.CompletedTask;
-            }
+            using var scratch = new MemoryCapacity(memory.Budget, 0);
+            output.AppendExpansion(projection.Project(scope, scratch), allowWordSplitting, globQuoted);
+            return Task.CompletedTask;
         }
 
         return ExpandPreparedBracedParameterAsync(content, parsed, preparedReference, scanContext, extendedQuotesDisabledAtRead,
             scope, output, allowWordSplitting, globQuoted, quoteContext, assignmentTildes, segment, originalWord,
             closure, deferredDocumentEcho, selectorDelimiters);
+    }
+
+    private static VerbatimScalarPattern? PrepareVerbatimScalarPattern(BracedParameterExpression parsed,
+        in ScopedEvaluation scope, bool standalone, out VariableReference? preparedReference)
+    {
+        preparedReference = null;
+        var replacing = parsed.Kind == BracedParameterOperatorKind.Replace;
+        var replacement = ShellValue.Empty;
+        var mode = ParameterReplacementMode.First;
+        if (parsed.Modifier == ParameterModifier.None && (replacing || parsed.Kind is
+                BracedParameterOperatorKind.RemovePrefixShortest or BracedParameterOperatorKind.RemovePrefixLongest
+                or BracedParameterOperatorKind.RemoveSuffixShortest or BracedParameterOperatorKind.RemoveSuffixLongest)
+            && scope.CanExpand && VariableNames.IsValidVariableName(parsed.Name.AsSpan())
+            && (replacing ? TryReadVerbatimReplacement(parsed.Word, out var direct, out replacement, out mode)
+                : TryReadVerbatimPatternOperand(parsed.Word, out direct))
+            && VariableReference.TryParse(parsed.Name, scope.Effects.Memory, out var reference))
+        {
+            preparedReference = reference;
+            if (scope.Variables.TryReadPlainScalar(reference.Name, out var value) && !value.IsEmpty
+                && (!standalone || CaseQuoting.GetCaseQuoteBytes(value.Bytes.Span) == CaseQuoteBytes.None))
+                return new VerbatimScalarPattern(value, direct, replacing ? replacement : null, mode, parsed.Kind);
+        }
+        return null;
+    }
+
+    private readonly record struct VerbatimScalarPattern(ShellValue Value, ShellValue Pattern, ShellValue? Replacement,
+        ParameterReplacementMode Mode, BracedParameterOperatorKind Kind)
+    {
+        public ShellValue Project(in ScopedEvaluation scope, MemoryCapacity scratch)
+        {
+            var cancellationToken = scope.Effects.CancellationToken;
+            var pattern = ShellPattern.FromUnescaped(Pattern, GlobMask.AllActive, scope.Effects.Memory, cancellationToken,
+                ignoreAsciiCase: Replacement.HasValue && scope.Effects.IgnoreCaseInPatterns);
+            return Replacement is { } replacement
+                ? ProjectPatternReplacement(Value, pattern, Mode, new PatternReplacementText(replacement.Bytes, null, -1),
+                    scratch, cancellationToken)
+                : ProjectPatternRemoval(Value, pattern, Kind, scratch, cancellationToken);
+        }
     }
 
     private static async Task ExpandPreparedBracedParameterAsync(
@@ -2444,8 +2462,7 @@ internal static partial class WordExpansion
         }
     }
 
-    /// <summary>Counts UTF-8 characters, treating each malformed byte as one character.</summary>
-    private static bool TryReadStandaloneScalarSlice(Word word, ScopedEvaluation scope, out ShellValue value)
+    private static bool TryReadStandaloneAssignmentParameter(Word word, in ScopedEvaluation scope, out ShellValue value)
     {
         value = ShellValue.Empty;
         if (word.Parts is not [SourceWordPart { Kind: WordPartKind.Unquoted, EndsAtDecodedNul: false,
@@ -2454,6 +2471,35 @@ internal static partial class WordExpansion
             || end != part.Source.Length - 1)
             return false;
 
+        if (TryReadScalarSlice(payload, scope, out var slice))
+        {
+            value = scope.Effects.RetainOperandValue(slice, out _);
+            return true;
+        }
+        if (scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument
+            || payload.AsSpan().IndexOfAny((byte)'#', (byte)'%', (byte)'/') < 0)
+            return false;
+
+        var memory = scope.Effects.Memory;
+        var workspace = memory.Workspace;
+        var parsed = ParseBracedParameterExpression(payload, memory);
+        var before = workspace.Bytes;
+        if (PrepareVerbatimScalarPattern(parsed, scope, standalone: true, out _) is not { } projection)
+        {
+            // A declined selection leaves its temporary reference to the general reader.
+            if (workspace.Bytes != before)
+                workspace.Resize(before);
+            return false;
+        }
+        value = projection.Project(scope, workspace);
+        if (value.Bytes.Equals(projection.Value.Bytes))
+            value = scope.Effects.RetainOperandValue(value, out _);
+        return true;
+    }
+
+    private static bool TryReadScalarSlice(ShellSource payload, in ScopedEvaluation scope, out ShellValue value)
+    {
+        value = ShellValue.Empty;
         var colon = payload.AsSpan().IndexOf((byte)':');
         if (colon < 1 || colon == payload.Length - 1
             || payload[colon + 1] is (byte)'-' or (byte)'+' or (byte)'=' or (byte)'?'
