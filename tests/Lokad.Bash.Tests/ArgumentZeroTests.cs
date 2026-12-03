@@ -72,6 +72,29 @@ public sealed class ArgumentZeroTests
     }
 
     [Fact]
+    public void BorrowedInvocationKeepsItsNameEstimateWhenTheCallerChanges()
+    {
+        var caller = Variables.CreateEmpty();
+        var baseline = caller.EstimatedMemoryBytes;
+        var argumentZero = ShellValue.FromText("script");
+        var shellName = ShellValue.FromText("invocation name");
+        caller.ArgumentZero = argumentZero;
+        caller.SetShellInvocationName("invocation name");
+        var named = baseline + Variables.EstimateValueBytes(argumentZero) + Variables.EstimateValueBytes(shellName);
+        Assert.Equal(named, caller.EstimatedMemoryBytes);
+
+        using var owner = new MemoryGovernor(16 * 1024).CreateScope();
+        var memory = new EvaluationMemory(owner);
+        var command = Variables.CreateCommandScope(caller, memory, CancellationToken.None);
+        Assert.Equal(named, command.EstimatedMemoryBytes);
+
+        caller.SetShellInvocationName("bash");
+        Assert.Equal(baseline + Variables.EstimateValueBytes(argumentZero), caller.EstimatedMemoryBytes);
+        Assert.Equal(named, command.EstimatedMemoryBytes);
+        Assert.Equal(named, command.Clone().EstimatedMemoryBytes);
+    }
+
+    [Fact]
     public void LastReadOwnsAnEarlierShellNameUntilTheNextReadOrUnset()
     {
         var variables = Variables.CreateEmpty();

@@ -60,6 +60,7 @@ public sealed partial class Variables
             _positional = caller._positional,
             _argumentZero = caller._argumentZero,
             _shellInvocationName = caller._shellInvocationName,
+            _ownedInvocationBytes = caller._ownedInvocationBytes,
             SubshellLevel = caller.SubshellLevel,
             _getoptsCursor = caller._getoptsCursor,
             _getoptsDiagnosticsEnabled = caller._getoptsDiagnosticsEnabled,

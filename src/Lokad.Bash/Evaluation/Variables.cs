@@ -72,6 +72,7 @@ public sealed partial class Variables
     private ShellValue? _argumentZero;
     // A file reader's $0 names the script. The prompt keeps the shell invocation name.
     private ShellValue? _shellInvocationName;
+    private long _ownedInvocationBytes;
     private int _bindingCapacity;
     private long _bindingBytes;
     private LocalBindings? _savedLocalBindings;
@@ -97,21 +98,27 @@ public sealed partial class Variables
         {
             // The command source already owns borrowed positional/name/IFS bytes. Include it
             // for full child-snapshot admission, without charging that borrowed frame twice.
-            var inherited = _commandSource?.Variables.EstimatedMemoryBytes
-                ?? PositionalMemoryBytes;
-            var argumentZero = ArgumentZero;
-            if (_commandSource is null || !argumentZero.Bytes.Equals(_commandSource.Variables.ArgumentZero.Bytes))
-                inherited = checked(inherited + EstimateValueBytes(argumentZero));
-            if (_shellInvocationName is { } shellName && !shellName.Bytes.Equals(DefaultShellName.Bytes)
-                && !shellName.Bytes.Equals(argumentZero.Bytes)
-                && (_commandSource is null || !shellName.Bytes.Equals(_commandSource.Variables.ShellName.Bytes)))
-                inherited = checked(inherited + EstimateValueBytes(shellName));
-            var separators = _commandSource is { } source
-                && ReferenceEquals(CachedFieldSeparators, source.Variables.CachedFieldSeparators)
+            var source = _commandSource?.Variables;
+            var inherited = source == null
+                ? checked(PositionalMemoryBytes + _ownedInvocationBytes)
+                : checked(source.EstimatedMemoryBytes + EstimateInvocationMemory(source));
+            var separators = source != null && ReferenceEquals(CachedFieldSeparators, source.CachedFieldSeparators)
                     ? 0 : CachedFieldSeparators.EstimatedMemoryBytes;
             return checked(_bindingBytes + inherited + separators + OwnedCallerMemoryBytes + _callerArgumentBytes
                 + (long)BindingOverheadBytes * (_bindingCapacity - _bindings.Count));
         }
+    }
+
+    private long EstimateInvocationMemory(Variables? source)
+    {
+        var argumentZero = ArgumentZero;
+        var bytes = source == null || !argumentZero.Bytes.Equals(source.ArgumentZero.Bytes)
+            ? EstimateValueBytes(argumentZero) : 0;
+        if (_shellInvocationName is { } shellName && !shellName.Bytes.Equals(DefaultShellName.Bytes)
+            && !shellName.Bytes.Equals(argumentZero.Bytes)
+            && (source == null || !shellName.Bytes.Equals(source.ShellName.Bytes)))
+            bytes = checked(bytes + EstimateValueBytes(shellName));
+        return bytes;
     }
 
     // Storage replacements and in-place value mutations each update the affected binding once.
@@ -334,6 +341,7 @@ public sealed partial class Variables
         {
             _argumentZero = value;
             _shellInvocationName = value;
+            _ownedInvocationBytes = EstimateValueBytes(value);
             _savedLocalBindings?.RefreshSavedMemory();
         }
     }
@@ -343,8 +351,11 @@ public sealed partial class Variables
 
     internal ShellValue ShellName => _shellInvocationName ?? DefaultShellName;
 
-    internal void SetShellInvocationName(string name) =>
+    internal void SetShellInvocationName(string name)
+    {
         _shellInvocationName = name == "bash" ? null : ShellValue.FromText(name);
+        _ownedInvocationBytes = EstimateInvocationMemory(source: null);
+    }
 
     internal int SubshellLevel { get; set; }
 
@@ -490,6 +501,7 @@ public sealed partial class Variables
         clone._positional = _positional.CopyActiveValues();
         clone._argumentZero = _argumentZero;
         clone._shellInvocationName = _shellInvocationName;
+        clone._ownedInvocationBytes = _ownedInvocationBytes;
         clone.SubshellLevel = SubshellLevel;
         clone._getoptsCursor = _getoptsCursor;
         clone._getoptsDiagnosticsEnabled = _getoptsDiagnosticsEnabled;
