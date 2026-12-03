@@ -40,92 +40,55 @@ redirected stdout pipe. Both builds used the interpreter source from
 
 ## Hot interpreter checkpoint
 
-The December 3 jq VM runs used the same .NET 11 runtime and pinned Bash.
-Each launch discarded six warmup batches unless indicated.
-The current interpreter matches benchmark source `7135a88`.
-The preceding interpreter in `999f69f` matches `7a6d4ba`.
+On December 3, 2026, the interpreter in `f26f166d` reached parity on all
+57 eligible workloads. Measured source `7135a88` used .NET
+`11.0.0-rc.3.26522.148` and pinned Bash 5.2.21 on the jq Ubuntu x64 VM.
+The highest ratio was **0.980×** for scale-256 small prefix assignments.
 
-| Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
-| --- | --- | ---: | ---: | ---: | ---: |
-| Raw operand control | `f1bae13` | 131,072 loop visits | 154 | 146 | 1.055× |
-| Small prefix assignments | `7135a88` | 262,144 prefix commands against eight bindings | 635 | 648 | 0.980× |
-| Small prefix assignments, scale 16 | `7135a88` | 65,536 prefix commands against eight bindings | 237 | 242 | 0.979× |
-| Formatted output | `7a6d4ba` | 65,536 formatted records | 176 | 180 | 0.978× |
-| Arithmetic and branching, scale 16 | `7135a88` | 262,144 loop iterations | 382 | 395 | 0.967× |
-| Small prefix assignments, scale 64 | `7135a88` | 131,072 prefix commands against eight bindings | 346 | 359 | 0.964× |
-| Positional shifts, scale 16 | `7135a88` | 262,144 shifts | 426 | 443 | 0.962× |
-| Function calls, scale 16 | `7135a88` | 65,536 calls with three arguments | 165 | 180 | 0.917× |
-| Formatted operand control | `5813c16` | 131,072 loop visits | 176 | 193 | 0.912× |
-| Arithmetic and branching | `7a6d4ba` | 262,144 loop iterations | 264 | 290 | 0.910× |
-| Arithmetic and branching, scale 64 | `7135a88` | 262,144 loop iterations | 282 | 312 | 0.904× |
-| Formatted output, scale 64 | `7a6d4ba` | 65,536 formatted records | 175 | 195 | 0.897× |
-| Formatted output, scale 16 | `7135a88` | 65,536 formatted records | 183 | 204 | 0.897× |
-| Compound arithmetic control, scale 16 | `dc61491` | 262,144 loop iterations | 341 | 386 | 0.883× |
-| Indexed insertion | `f1bae13` | 262,144 assignments | 311 | 356 | 0.874× |
-| Function calls, scale 64 | `7a6d4ba` | 131,072 calls with three arguments | 274 | 314 | 0.873× |
-| Function calls | `7a6d4ba` | 262,144 calls with three arguments | 527 | 605 | 0.871× |
-| IFS splitting, scale 16 | `7135a88` | 262,144 IFS-separated fields | 221 | 256 | 0.863× |
-| Wide prefix assignments, scale 16 | `7a6d4ba` | 8,192 prefix commands against 256 bindings | 203 | 238 | 0.853× |
-| Positional shifts, scale 64 | `7135a88` | 262,144 shifts | 296 | 356 | 0.831× |
-| Array aggregation, scale 16 | `7a6d4ba` | 131,072 insertions and aggregation terms | 266 | 328 | 0.811× |
-| Wide prefix assignments, scale 64 | `7a6d4ba` | 32,768 prefix commands against 1,024 bindings | 805 | 995 | 0.809× |
-| Positional shifts, scale 256 | `7a6d4ba` | 524,288 shifts | 547 | 685 | 0.799× |
-| Wide function calls, scale 16 | `7a6d4ba` | 131,072 calls with 16 arguments | 416 | 524 | 0.794× |
-| Parameter slicing and length, scale 16 | `f278ee0` | 262,144 loop iterations | 538 | 679 | 0.792× |
-| Raw byte output, scale 64 | `f278ee0` | 65,536 two-byte records | 126 | 160 | 0.787× |
-| Raw byte output, scale 16 | `f278ee0` | 65,536 two-byte records | 136 | 174 | 0.782× |
-| Unicode patterns, scale 16 | `f278ee0` | 49,152 pattern operations | 200 | 258 | 0.775× |
-| IFS splitting, scale 64 | `f278ee0` | 262,144 IFS-separated fields | 136 | 178 | 0.764× |
-| Raw byte output | `f278ee0` | 65,536 two-byte records | 122 | 161 | 0.758× |
-| Malformed-byte patterns, scale 16 | `f278ee0` | 131,072 pattern selections | 171 | 227 | 0.753× |
-| Array aggregation, scale 64 | `f278ee0` | 131,072 insertions and aggregation terms | 195 | 272 | 0.717× |
-| Parameter slicing and length, scale 64 | `f278ee0` | 262,144 parameter slices and length queries | 419 | 588 | 0.713× |
-| Sparse indexed-array windows, scale 16 | `f278ee0` | 32,768 windows | 104 | 148 | 0.703× |
-| Quoted literal operands, scale 16 | `f278ee0` | 393,216 operand expansions | 201 | 291 | 0.691× |
-| Parameter slicing and length | `f278ee0` | 262,144 parameter slices and length queries | 389 | 570 | 0.682× |
-| Global literal replacement, scale 64 | `a6ce9d0` | 32,768 replacements | 106 | 157 | 0.675× |
-| Global literal replacement, scale 16 | `1822568` | 32,768 replacements | 58 | 86 | 0.674× |
-| Wide function calls, scale 64 | `05e38cc` | 16,384 calls with 64 arguments | 90 | 136 | 0.662× |
-| Wide prefix assignments | `53d2530` | 32,768 temporary prefixes after 524,288 scalar assignments | 798 | 1,210 | 0.660× |
-| Quoted literal operands, scale 64 | `f278ee0` | 196,608 operand expansions | 79 | 121 | 0.653× |
-| Array aggregation | `f278ee0` | 262,144 insertions and aggregation terms | 334 | 545 | 0.613× |
-| IFS splitting | `f278ee0` | 262,144 IFS-separated fields | 101 | 165 | 0.612× |
-| No-match patterns, scale 16 | `f278ee0` | 8,192 pattern operations | 87 | 144 | 0.604× |
-| Quoted literal operands | `f278ee0` | 786,432 operand expansions | 267 | 461 | 0.579× |
-| Unicode parameter slicing, scale 16 | `f278ee0` | 131,072 three-scalar slices | 192 | 363 | 0.529× |
-| Unicode patterns, scale 64 | `a6ce9d0` | 12,288 pattern operations | 94 | 192 | 0.490× |
-| Sparse indexed-array windows, scale 64 | `53d2530` | 65,536 windows | 171 | 357 | 0.479× |
-| Malformed-byte patterns, scale 64 | `f278ee0` | 131,072 pattern selections | 172 | 372 | 0.462× |
-| Malformed-byte patterns | `0ffd67d` | 131,072 pattern selections | 450 | 986 | 0.456× |
-| Unicode parameter slicing, scale 64 | `e7a4f90` | 131,072 three-scalar slices | 259 | 609 | 0.425× |
-| Global literal replacement | `a6ce9d0` | 32,768 replacements | 107 | 418 | 0.256× |
-| Sparse indexed-array windows | `49aff58` | 262,144 windows | 702 | 4,816 | 0.146× |
+Paired scale-16 shift medians fell from 462 to 426 managed ms and
+branching fell from 390 to 382 managed ms. Independent repeats verified
+both cases and scale-16 small prefix assignments. The latest windows
+for these workloads reported the following batch times.
 
-Rows without an explicit scale use 256. Paired scale-16 shift medians
-fell from 462 managed ms on `7a6d4ba` to 426 ms on `7135a88`.
-Scale-16 branching fell from 390 to 382 managed ms in the same window.
-Scale-16 prefix assignments had launch ratios from 0.951× to 1.004×.
+| Workload | Work per timed batch | Lokad.Bash ms | Bash ms | Ratio |
+| --- | ---: | ---: | ---: | ---: |
+| Small prefix assignments, scale 256 | 262,144 prefix commands | 635 | 648 | 0.980× |
+| Small prefix assignments, scale 16 | 65,536 prefix commands | 235 | 242 | 0.971× |
+| Arithmetic and branching, scale 16 | 262,144 iterations | 380 | 398 | 0.955× |
+| Positional shifts, scale 16 | 262,144 shifts | 427 | 450 | 0.949× |
 
-The formatted-output and raw-output rows, formatted operand control,
-scale-64 branching, scale-256 shifts, function calls with three arguments,
-small prefix assignments and scale-16 wide prefixes use 12 discarded
-batches. Scale-16 literal replacement and no-match patterns use 24 and 40.
+The table below gives the hot ratio for all workload variants. Cases
+measured in multiple windows use the median of those ratios. The **≤**
+cells report conservative upper bounds from the 50 ms timing floor.
 
-Scale-256 Unicode parameter slicing on `1822568` stayed below the managed
-timing floor over 16,384 slices per batch after 24 warmups. Its conservative
-upper bound is **≤0.249×**.
-
-Unmatched prefix and suffix patterns on `d72f89d` stayed below the managed
-timing floor. The conservative upper bounds were **≤0.544×**, **≤0.341×**
-and **≤0.023×** at scales 16, 64 and 256.
+| Workload | Scale 16 | Scale 64 | Scale 256 |
+| --- | ---: | ---: | ---: |
+| Small prefix assignments | 0.975× | 0.964× | 0.980× |
+| Arithmetic and branching | 0.961× | 0.904× | 0.893× |
+| Positional shifts | 0.955× | 0.831× | 0.773× |
+| Formatted output | 0.897× | 0.924× | 0.860× |
+| Function calls with three arguments | 0.917× | 0.862× | 0.855× |
+| IFS splitting | 0.863× | 0.765× | 0.665× |
+| Wide prefix assignments | 0.851× | 0.804× | 0.656× |
+| Array aggregation | 0.827× | 0.704× | 0.611× |
+| Raw byte output | 0.812× | 0.822× | 0.816× |
+| Unicode patterns | 0.807× | 0.384× | 0.259× |
+| Function calls with many arguments | 0.805× | 0.588× | 0.294× |
+| Parameter slicing and length | 0.799× | 0.738× | 0.696× |
+| Malformed-byte patterns | 0.748× | 0.470× | 0.185× |
+| Quoted literal operands | 0.698× | 0.608× | 0.553× |
+| Sparse indexed-array windows | 0.694× | 0.475× | 0.131× |
+| No-match patterns | 0.612× | 0.533× | 0.186× |
+| Global literal replacement | 0.605× | 0.336× | 0.123× |
+| Prefix and suffix patterns | ≤0.550× | ≤0.341× | ≤0.023× |
+| Unicode parameter slicing | 0.531× | 0.325× | ≤0.248× |
 
 ## Setup overhead
 
-The separate fresh-process `:` control includes launching the engine,
-preparing the empty command, and exiting. The `49aff58` formatted output
-and shift refresh pooled 39 launches per engine. The medians were
-**124.94 ms** for Lokad.Bash and **1.28 ms** for GNU Bash. Setup is
-outside the ratios.
+The fresh-process `:` control launches the engine, prepares the empty
+command, and exits. Across 180 launches per engine, the medians were
+**124.81 ms** for Lokad.Bash and **1.28 ms** for Bash. The hot
+ratios exclude setup.
 
 ## Refresh the comparison
 
