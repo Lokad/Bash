@@ -6,6 +6,31 @@ namespace Lokad.Bash.Tests;
 public sealed class IndexedArrayRangeTests
 {
     [Fact]
+    public void DensePositionsKeepTheirOrderWhenTheArrayBecomesSparse()
+    {
+        var array = IndexedArray.FromSequential(
+            [ShellValue.FromText("first"), ShellValue.FromText("middle"), ShellValue.FromText("last")]);
+        var clone = array.Clone();
+        var middle = IndexedArrayIndex.FromUnsigned(1);
+        var last = IndexedArrayIndex.FromUnsigned(2);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+
+        Assert.Throws<OperationCanceledException>(() => array.Remove(middle, cancelled.Token));
+        Assert.Equal(new long[] { 0, 1, 2 }, array.EntriesByPosition.Select(entry => entry.Key));
+
+        array.Remove(middle);
+        Assert.Equal(new long[] { 0, 2 }, array.EntriesByPosition.Select(entry => entry.Key));
+        Assert.Equal(new[] { ShellValue.FromText("last") }, array.ValuesFrom(middle, 4));
+        array.Remove(last);
+        Assert.Equal(0L, array.MaxIndex);
+
+        clone.Set(IndexedArrayIndex.FromUnsigned(5), ShellValue.FromText("distant"));
+        Assert.Equal(new long[] { 0, 1, 2, 5 }, clone.EntriesByPosition.Select(entry => entry.Key));
+        Assert.Equal(5L, clone.MaxIndex);
+    }
+
+    [Fact]
     public void CanceledDisjointBatchStopsBeforeGrowingTheIndex()
     {
         const int count = 1024;

@@ -569,7 +569,7 @@ public sealed partial class Variables
             else if (indexed.Value.IsFunctionNames)
                 indexed.Value.RemoveFunctionName(index, memory);
             else
-                indexed.Value.Remove(index);
+                indexed.Value.Remove(index, memory.CancellationToken);
             RefreshShellBinding(name);
             return true;
         }

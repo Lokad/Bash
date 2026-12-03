@@ -85,9 +85,9 @@ internal sealed class IndexedArray
     // Recovery creates an assigned empty array with immutable contents. Each binding owns its attributes.
     internal static IndexedArray EmptyRecoveryPipelineStatus { get; } = new(isInitialized: true);
     private Dictionary<long, ShellValue?> _elements;
-    // SortedDictionary cannot find the last key without enumeration. Keep an ordered
-    // position index for sparse traversal and logarithmic maximum removal.
-    private SortedSet<long> _positions;
+    // Consecutive positions starting at zero already have an implicit order.
+    // The precharged tree is built when a write or removal first creates a gap.
+    private SortedSet<long>? _positions;
     // A live directory view uses the stack's dense positions and retained value bytes.
     internal EvaluationState? DirectoryStack { get; private set; }
     private readonly IReadOnlyList<ShellValue>? _fixedValues;
@@ -114,7 +114,6 @@ internal sealed class IndexedArray
     internal IndexedArray(bool isInitialized, int capacity)
     {
         _elements = new(capacity);
-        _positions = [];
         IsInitialized = isInitialized;
     }
 
@@ -123,7 +122,6 @@ internal sealed class IndexedArray
         DirectoryStack = directoryStack;
         // Projected operations never modify the shared empty sparse storage.
         _elements = EmptyRecoveryPipelineStatus._elements;
-        _positions = EmptyRecoveryPipelineStatus._positions;
         IsInitialized = true;
     }
 
@@ -132,7 +130,6 @@ internal sealed class IndexedArray
     {
         _fixedValues = fixedValues;
         _elements = EmptyRecoveryPipelineStatus._elements;
-        _positions = EmptyRecoveryPipelineStatus._positions;
         IsInitialized = true;
     }
 
@@ -141,7 +138,6 @@ internal sealed class IndexedArray
         _callerOwner = callerOwner;
         _callerKind = kind;
         _elements = EmptyRecoveryPipelineStatus._elements;
-        _positions = EmptyRecoveryPipelineStatus._positions;
         IsInitialized = true;
     }
 
@@ -151,7 +147,7 @@ internal sealed class IndexedArray
         if (_editedCallerNames)
         {
             view._elements = new Dictionary<long, ShellValue?>(_elements);
-            view._positions = new SortedSet<long>(_positions);
+            view._positions = _positions == null ? null : new SortedSet<long>(_positions);
             view._maximumIndex = _maximumIndex;
             view._positionOffset = _positionOffset;
             view._valueBytes = _valueBytes;
@@ -165,7 +161,7 @@ internal sealed class IndexedArray
 
     private IndexedArray(
         Dictionary<long, ShellValue?> elements,
-        SortedSet<long> positions,
+        SortedSet<long>? positions,
         long? maximumIndex,
         bool isInitialized)
     {
@@ -218,19 +214,22 @@ internal sealed class IndexedArray
     /// <summary>Enumerates present values by index without copying; consume before mutating.</summary>
     public IEnumerable<ShellValue> PresentValues =>
         DenseCount.HasValue ? ValuesFrom(default, int.MaxValue)
-            : IsInitialized ? _positions.Select(position => _elements[position].GetValueOrDefault()) : [];
+            : IsInitialized ? OrderedPositions().Select(position => _elements[position].GetValueOrDefault()) : [];
 
     /// <summary>Enumerates sparse positions and values together, including unassigned positions.</summary>
     internal IEnumerable<KeyValuePair<ShellValue, ShellValue?>> Entries => DenseCount.HasValue
         ? EntriesByPosition.Select(static entry => KeyValuePair.Create(ShellValue.FromInteger(entry.Key), entry.Value))
-        : IsInitialized ? _positions.Select(
+        : IsInitialized ? OrderedPositions().Select(
             position => KeyValuePair.Create(ShellValue.FromInteger(position + _positionOffset), _elements[position])) : [];
 
     /// <summary>Enumerates stored entries by numeric position, including unassigned entries.</summary>
     internal IEnumerable<KeyValuePair<long, ShellValue?>> EntriesByPosition => DenseCount is { } count
         ? Enumerable.Range(0, count).Select(
             position => KeyValuePair.Create((long)position, (ShellValue?)ReadDense(position)))
-        : IsInitialized ? _positions.Select(position => KeyValuePair.Create(position + _positionOffset, _elements[position])) : [];
+        : IsInitialized ? OrderedPositions().Select(position => KeyValuePair.Create(position + _positionOffset, _elements[position])) : [];
+
+    private IEnumerable<long> OrderedPositions() => (IEnumerable<long>?)_positions
+        ?? Enumerable.Range(0, _elements.Count).Select(static position => (long)position);
 
     /// <summary>Gets the number of visible entries, excluding holes.</summary>
     public int Count => DenseCount ?? (IsInitialized ? _elements.Count : 0);
@@ -302,7 +301,7 @@ internal sealed class IndexedArray
 
         var onlyMaximum = range.Start + 1 == range.End && range.Start != -_positionOffset
             && !_elements.ContainsKey(range.Start);
-        using var positions = (onlyMaximum ? _positions : PositionsInRange(range)).GetEnumerator();
+        using var positions = (onlyMaximum ? SparsePositions : PositionsInRange(range)).GetEnumerator();
         if (onlyMaximum)
         {
             yield return _elements[range.End].GetValueOrDefault();
@@ -325,12 +324,15 @@ internal sealed class IndexedArray
 
     // Both singleton and range selection seek into the existing tree without counting the subset.
     private SortedSet<long> PositionsInRange((long Start, long End) range) =>
-        range.Start == -_positionOffset ? _positions : _positions.GetViewBetween(range.Start, range.End);
+        range.Start == -_positionOffset ? SparsePositions : SparsePositions.GetViewBetween(range.Start, range.End);
+
+    private SortedSet<long> SparsePositions => _positions
+        ?? throw new InvalidOperationException("A sparse indexed array needs an ordered position index.");
 
     /// <summary>Enumerates index bytes in numeric order without a dense view.</summary>
     public IEnumerable<ShellValue> PresentKeys => DenseCount is { } count
         ? Enumerable.Range(0, count).Select(position => ShellValue.FromInteger(position))
-        : IsInitialized ? _positions.Select(position => ShellValue.FromInteger(position + _positionOffset)) : [];
+        : IsInitialized ? OrderedPositions().Select(position => ShellValue.FromInteger(position + _positionOffset)) : [];
 
     /// <summary>Gets one present position without allocating.</summary>
     public bool TryGet(
@@ -367,7 +369,8 @@ internal sealed class IndexedArray
     internal void Set(IndexedArrayIndex index, ShellValue? value, EvaluationMemory? memory) =>
         Set(index, value, memory, prepaidBytes: 0);
 
-    internal void Set(IndexedArrayIndex index, ShellValue? value, EvaluationMemory? memory, long prepaidBytes)
+    internal void Set(IndexedArrayIndex index, ShellValue? value, EvaluationMemory? memory, long prepaidBytes,
+        CancellationToken cancellationToken = default)
     {
         if (DirectoryStack is { } stack)
         {
@@ -376,10 +379,11 @@ internal sealed class IndexedArray
             return;
         }
         if (!IsCallerArray)
-            Set(index.Value - _positionOffset, value, memory, prepaidBytes);
+            Set(index.Value - _positionOffset, value, memory, prepaidBytes, cancellationToken);
     }
 
-    private void Set(long position, ShellValue? value, EvaluationMemory? memory, long prepaidBytes)
+    private void Set(long position, ShellValue? value, EvaluationMemory? memory, long prepaidBytes,
+        CancellationToken cancellationToken = default)
     {
         if (HasFixedStorage || DirectoryStack != null)
             return;
@@ -398,11 +402,13 @@ internal sealed class IndexedArray
                     capacity, checked(_elements.Count + 1), Math.Max(0, prepaidBytes - growthBytes));
         }
         memory?.Charge(checked(Math.Max(0, growthBytes - prepaidBytes) + overlap));
+        if (!present && _positions == null && position != _elements.Count)
+            EnableSparsePositions(memory?.CancellationToken ?? cancellationToken);
         if (replacementCapacity != 0)
             _elements.EnsureCapacity(replacementCapacity);
         _elements[position] = value;
         if (!present)
-            _positions.Add(position);
+            _positions?.Add(position);
         _valueBytes = valueBytes;
         _entryCapacity = Math.Max(_entryCapacity, _elements.Count);
         MarkInitialized();
@@ -413,11 +419,11 @@ internal sealed class IndexedArray
     }
 
     /// <summary>Removes one position, updating the maximum only when its entry was removed.</summary>
-    public void Remove(IndexedArrayIndex index)
+    public void Remove(IndexedArrayIndex index, CancellationToken cancellationToken = default)
     {
         if (HasFixedStorage || DirectoryStack != null || IsCallerArray)
             return;
-        RemovePosition(index.Value - _positionOffset);
+        RemovePosition(index.Value - _positionOffset, cancellationToken);
     }
 
     internal void RemoveFunctionName(IndexedArrayIndex index, EvaluationMemory memory)
@@ -434,14 +440,16 @@ internal sealed class IndexedArray
                 memory.CancellationToken.ThrowIfCancellationRequested();
                 snapshot.Set(position, ReadDense(position), memory, prepaidBytes: ElementMemoryBytes);
             }
+            snapshot.RemovePosition(index.Value - _positionOffset, memory.CancellationToken);
             _elements = snapshot._elements;
             _positions = snapshot._positions;
             _valueBytes = snapshot._valueBytes;
             _entryCapacity = snapshot._entryCapacity;
             _maximumIndex = snapshot._maximumIndex;
             _editedCallerNames = true;
+            return;
         }
-        RemovePosition(index.Value - _positionOffset);
+        RemovePosition(index.Value - _positionOffset, memory.CancellationToken);
     }
 
     internal void PushCallerName(ShellValue name, EvaluationMemory memory)
@@ -454,20 +462,35 @@ internal sealed class IndexedArray
 
     internal void PopCallerName()
     {
-        if (_positions.Count == 0)
+        if (_elements.Count == 0)
             return;
-        RemovePosition(_positions.Min);
-        _positionOffset = _positions.Count == 0 ? 0 : _positionOffset - 1;
+        RemovePosition(_positions?.Min ?? 0, CancellationToken.None);
+        _positionOffset = _elements.Count == 0 ? 0 : _positionOffset - 1;
     }
 
-    private void RemovePosition(long position)
+    private void RemovePosition(long position, CancellationToken cancellationToken)
     {
+        if (_positions == null && position >= 0 && position < _elements.Count - 1L)
+            EnableSparsePositions(cancellationToken);
         if (!_elements.Remove(position, out var previous))
             return;
         _valueBytes -= Variables.EstimateValueBytes(previous.GetValueOrDefault());
-        _positions.Remove(position);
+        _positions?.Remove(position);
         if (_maximumIndex == position)
-            _maximumIndex = _positions.Count == 0 ? null : _positions.Max;
+            _maximumIndex = _elements.Count == 0 ? null : _positions?.Max ?? _elements.Count - 1L;
+    }
+
+    private void EnableSparsePositions(CancellationToken cancellationToken)
+    {
+        // Existing entries retain admission for their position nodes. Publish only a complete index.
+        var positions = new SortedSet<long>();
+        var count = _elements.Count;
+        for (var index = 0; index < count; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            positions.Add(index);
+        }
+        _positions = positions;
     }
 
     /// <summary>Creates an owned array at contiguous positions starting from zero.</summary>
@@ -503,7 +526,7 @@ internal sealed class IndexedArray
         var array = new IndexedArray(isInitialized: true, capacity: capacity <= 1 ? 0 : capacity);
         var index = 0;
         if (preserved != null)
-            foreach (var position in preserved._positions)
+            foreach (var position in preserved.OrderedPositions())
                 array.Set(position + preserved._positionOffset, FormatStatusAt(index++), memory: null, prepaidBytes: 0);
         for (; index < count; index++)
             array.Set(index, FormatStatusAt(index), memory: null, prepaidBytes: 0);
@@ -569,7 +592,8 @@ internal sealed class IndexedArray
         }
 
         for (var index = 0; index < count; index++)
-            Set(IndexedArrayIndex.FromUnsigned(unchecked(origin + (uint)index)), values[index]);
+            Set(IndexedArrayIndex.FromUnsigned(unchecked(origin + (uint)index)), values[index],
+                memory: null, prepaidBytes: 0, cancellationToken);
         MarkInitialized();
 
         int CountNewPositions()
@@ -585,7 +609,7 @@ internal sealed class IndexedArray
         var firstPosition = first - _positionOffset;
         if (length == 0 || _maximumIndex is not { } maximum || firstPosition > maximum)
             return 0;
-        var minimum = _positions.Min;
+        var minimum = _positions?.Min ?? 0;
         var start = Math.Max(minimum, firstPosition);
         var last = Math.Min(maximum, firstPosition + length - 1);
         if (start > last)
@@ -595,7 +619,7 @@ internal sealed class IndexedArray
         if (start == last)
             return _elements.ContainsKey(start) ? 1 : 0;
 
-        var positions = start == minimum && last == maximum ? _positions : _positions.GetViewBetween(start, last);
+        var positions = start == minimum && last == maximum ? SparsePositions : SparsePositions.GetViewBetween(start, last);
         var existing = 0;
         foreach (var _ in positions)
         {
@@ -665,7 +689,7 @@ internal sealed class IndexedArray
         if (HasFixedStorage || DirectoryStack != null)
             return this;
         return new IndexedArray(new Dictionary<long, ShellValue?>(_elements),
-            new SortedSet<long>(_positions), _maximumIndex, IsInitialized)
+            _positions == null ? null : new SortedSet<long>(_positions), _maximumIndex, IsInitialized)
         {
             _valueBytes = _valueBytes,
             _entryCapacity = _elements.Count,
