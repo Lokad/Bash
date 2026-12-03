@@ -486,68 +486,75 @@ internal static partial class WordExpansion
             _referenceFailureReported = false;
         }
 
-        protected override async ValueTask<ArithmeticBinding<ArithmeticTarget>> BindReferenceAsync(ArithmeticReference selected, ArithmeticReferenceUse use)
+        protected override ValueTask<ArithmeticBinding<ArithmeticTarget>> BindReferenceAsync(ArithmeticReference selected, ArithmeticReferenceUse use)
         {
-            ArithmeticTarget target;
-            ShellValue stored;
             if (use == ArithmeticReferenceUse.Read && _assignOutput == null
                 && selected.PreparedScalar is { } prepared && _scope.CanExpand
-                && _scope.Variables.TryReadPlainScalar(prepared.Name, out stored))
+                && _scope.Variables.TryReadPlainScalar(prepared.Name, out var stored))
             {
                 // The live ordinary slot establishes the prepared reference's kind and owner.
-                target = new ArithmeticTarget(prepared, use, null, false);
+                var target = new ArithmeticTarget(prepared, use, null, false);
+                return ReadBindingAsync(stored, target, selected.Syntax.Kind);
             }
-            else
-            {
-                var savedProjection = use == ArithmeticReferenceUse.Assign ? GetSavedOutputProjection(selected.Syntax) : null;
-                target = await SelectAsync(selected, use, savedProjection).ConfigureAwait(false);
-                if (!_scope.CanExpand)
-                {
-                    _referenceFailureReported = true;
-                    return new ArithmeticBinding<ArithmeticTarget>(
-                        new ArithmeticError(ArithmeticErrorKind.InvalidTarget, selected.Syntax.Name.ToValue()));
-                }
+            return BindSelectedReferenceAsync(selected, use);
+        }
 
-                // Bad read subscripts diagnose and yield zero. A later write may select a newly created array.
-                stored = ShellValue.Empty;
-                if (use == ArithmeticReferenceUse.Read)
-                {
-                    if (target.Fallback is ArithmeticReferenceFallback.Invalid { IsNameref: true } raw)
-                        stored = raw.Subject;
-                    else if (target.Location is { } location
-                        && location is not ResolvedVariableReference.Indexed { ReadAsUnset: true }
-                        && location.TryRead(_scope.Variables, out var read))
-                        stored = read;
-                    else if (_scope.Effects.NounsetEnabled
-                        && (target.Location is not { } selectedLocation || !HasAssignedBase(selectedLocation, _scope.Variables)))
-                    {
-                        var name = (target.Location?.Name ?? selected.Syntax.Name).ToValue();
-                        await _scope.Effects.ReportUnboundParameterAsync([name], _scope, hereDocument: false).ConfigureAwait(false);
-                        _referenceFailureReported = true;
-                        return new ArithmeticBinding<ArithmeticTarget>(new ArithmeticError(ArithmeticErrorKind.InvalidTarget, name));
-                    }
-                }
+        private async ValueTask<ArithmeticBinding<ArithmeticTarget>> BindSelectedReferenceAsync(
+            ArithmeticReference selected, ArithmeticReferenceUse use)
+        {
+            var savedProjection = use == ArithmeticReferenceUse.Assign ? GetSavedOutputProjection(selected.Syntax) : null;
+            var target = await SelectAsync(selected, use, savedProjection).ConfigureAwait(false);
+            if (!_scope.CanExpand)
+            {
+                _referenceFailureReported = true;
+                return new ArithmeticBinding<ArithmeticTarget>(
+                    new ArithmeticError(ArithmeticErrorKind.InvalidTarget, selected.Syntax.Name.ToValue()));
             }
 
-            if (!TryReadStoredInteger(stored, _scope.Effects.CancellationToken, out var value))
+            // Bad read subscripts diagnose and yield zero. A later write may select a newly created array.
+            var stored = ShellValue.Empty;
+            if (use == ArithmeticReferenceUse.Read)
             {
-                // Values are arithmetic expressions, not fresh shell source. Share the
-                // existing numeric pump so recursive reads never grow a callback stack.
-                _scope.Effects.Memory.Charge(checked(256L + 4L * stored.Bytes.Length));
-                var nestedScope = selected.Syntax.Kind != VariableReferenceKind.Name
-                    && _scope.Arithmetic is { IsIntegerPromotion: true, ReadThroughElement: false } active
-                    ? _scope with { Arithmetic = active.ThroughElement() } : _scope;
-                var nested = await EvaluateArithmeticAsync(ArithmeticOperand.FromStoredValue(stored),
-                    nestedScope, _failureMode, _assignOutput, _command).ConfigureAwait(false);
-                if (nested is not { } number)
+                if (target.Fallback is ArithmeticReferenceFallback.Invalid { IsNameref: true } raw)
+                    stored = raw.Subject;
+                else if (target.Location is { } location
+                    && location is not ResolvedVariableReference.Indexed { ReadAsUnset: true }
+                    && location.TryRead(_scope.Variables, out var read))
+                    stored = read;
+                else if (_scope.Effects.NounsetEnabled
+                    && (target.Location is not { } selectedLocation || !HasAssignedBase(selectedLocation, _scope.Variables)))
                 {
+                    var name = (target.Location?.Name ?? selected.Syntax.Name).ToValue();
+                    await _scope.Effects.ReportUnboundParameterAsync([name], _scope, hereDocument: false).ConfigureAwait(false);
                     _referenceFailureReported = true;
-                    return new ArithmeticBinding<ArithmeticTarget>(
-                        new ArithmeticError(ArithmeticErrorKind.InvalidExpression, stored));
+                    return new ArithmeticBinding<ArithmeticTarget>(new ArithmeticError(ArithmeticErrorKind.InvalidTarget, name));
                 }
-                value = number;
             }
-            return new ArithmeticBinding<ArithmeticTarget>(target, value);
+            return await ReadBindingAsync(stored, target, selected.Syntax.Kind).ConfigureAwait(false);
+        }
+
+        private ValueTask<ArithmeticBinding<ArithmeticTarget>> ReadBindingAsync(
+            ShellValue stored, ArithmeticTarget target, VariableReferenceKind kind) =>
+            TryReadStoredInteger(stored, _scope.Effects.CancellationToken, out var value)
+                ? new(new ArithmeticBinding<ArithmeticTarget>(target, value))
+                : EvaluateStoredBindingAsync(stored, target, kind);
+
+        private async ValueTask<ArithmeticBinding<ArithmeticTarget>> EvaluateStoredBindingAsync(
+            ShellValue stored, ArithmeticTarget target, VariableReferenceKind kind)
+        {
+            // Values are arithmetic expressions, not fresh shell source. Share the
+            // existing numeric pump so recursive reads never grow a callback stack.
+            _scope.Effects.Memory.Charge(checked(256L + 4L * stored.Bytes.Length));
+            var nestedScope = kind != VariableReferenceKind.Name
+                && _scope.Arithmetic is { IsIntegerPromotion: true, ReadThroughElement: false } active
+                ? _scope with { Arithmetic = active.ThroughElement() } : _scope;
+            var nested = await EvaluateArithmeticAsync(ArithmeticOperand.FromStoredValue(stored),
+                nestedScope, _failureMode, _assignOutput, _command).ConfigureAwait(false);
+            if (nested is { } number)
+                return new ArithmeticBinding<ArithmeticTarget>(target, number);
+
+            _referenceFailureReported = true;
+            return new ArithmeticBinding<ArithmeticTarget>(new ArithmeticError(ArithmeticErrorKind.InvalidExpression, stored));
         }
 
         protected override async ValueTask<ArithmeticError?> AssignTargetAsync(ArithmeticReference selected, ArithmeticTarget binding, long value)
