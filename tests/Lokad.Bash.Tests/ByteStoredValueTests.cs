@@ -113,6 +113,7 @@ public sealed class ByteStoredValueTests
     [InlineData("printf '<%s>' \"${missing:-$'\\377'}\"\n", "3CFF3E")]
     [InlineData("printf '<%s>' \"${x:=$'\\377'}\" \"$x\"\n", "3CFF3E3CFF3E")]
     [InlineData("x=$'\\377'; printf '<%s>' \"${x:+$'\\376'}\"\n", "3CFE3E")]
+    [InlineData("x=$' \\377*'; printf '<%s>' \"v$x\" \"$((x=2))\"", "3C7620FF2A3E3C323E")]
     [InlineData("x=$'\\377'; y=\"${x:-no}\"; printf '<%s>' \"$y\"\n", "3CFF3E")]
     [InlineData("export x=$'\\377'; printf '<%s>' \"$x\"\n", "3CFF3E")]
     [InlineData("readonly x=$'\\377'; printf '<%s>' \"$x\"\n", "3CFF3E")]

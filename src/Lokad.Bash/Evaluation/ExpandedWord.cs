@@ -147,7 +147,7 @@ internal sealed class ExpandedWord(IReadOnlyList<ExpandedSegment> segments, bool
 
     internal static byte[] AllocateValue(long length, EvaluationMemory memory) => AllocateValue(length, memory, out _);
 
-    private static byte[] AllocateValue(long length, EvaluationMemory memory, out long bytes)
+    internal static byte[] AllocateValue(long length, EvaluationMemory memory, out long bytes)
     {
         if (length >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
             throw new ByteMemoryBuilder.LimitExceededException();

@@ -6024,7 +6024,43 @@ public sealed partial class Evaluation : IFileTester
             return Task.CompletedTask;
         }
 
+        if (TryAppendQuotedScalarSuffix(word, scope, operands, backingOwner))
+            return Task.CompletedTask;
+
         return AwaitWordExpansionAsync(AppendDynamicOperandValuesAsync(word, scope, operands, backingOwner));
+    }
+
+    private bool TryAppendQuotedScalarSuffix(
+        Word word, ScopedEvaluation scope, List<ShellValue> operands, MemoryCapacity backingOwner)
+    {
+        if (word.Parts is not [SourceWordPart
+            {
+                Kind: WordPartKind.DoubleQuoted, EndsAtDecodedNul: false, HasExpandedParameterQuoteSyntax: false,
+                ParameterSubscriptFailure: ParameterSubscriptFailure.None, SpellingCaptures: null
+            } part])
+            return false;
+        var source = part.Source.AsSpan();
+        var expansion = source.IndexOfAny("$\\`"u8);
+        if (expansion <= 0 || source[expansion] != (byte)'$' || !VariableNames.IsValidVariableName(source[(expansion + 1)..]))
+            return false;
+
+        CheckCancellation();
+        var name = part.Source[(expansion + 1)..];
+        Memory.Charge(24L + 2L * name.Length);
+        if (!scope.Variables.TryReadPlainScalar(name.ToUtf8String(), out var value))
+            return false;
+        var length = (long)expansion + value.Bytes.Length;
+        if (length >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
+            return false;
+
+        // The entire word stays quoted. Retain one joined value before later operands can change the binding.
+        var bytes = ExpandedWord.AllocateValue(length, Memory, out var valueBytes);
+        source[..expansion].CopyTo(bytes);
+        value.Bytes.Span.CopyTo(bytes.AsSpan(expansion));
+        Memory.PrepareListCapacity(backingOwner, operands, 1);
+        operands.Add(ShellValue.FromBytes(bytes));
+        RecordForItemValueBytes(operands, valueBytes);
+        return true;
     }
 
     private async Task<bool> AppendDynamicOperandValuesAsync(
