@@ -748,30 +748,26 @@ public static partial class ArithmeticEvaluation
             return new ArithmeticResult(writeError == null ? value : 0, writeError);
         }
 
-        private IEnumerator<ParseStep> TryParseAssignment()
+        private IEnumerator<ParseStep>? TryParseAssignment()
         {
             var saved = (_index, _lastTokenStart);
             var hasReference = TryParseReference(out var reference);
             var afterReference = (_index, _lastTokenStart);
-            if (!hasReference || !TryMatchAssignmentOperator(out var op))
+            if (hasReference && TryMatchAssignmentOperator(out var op))
+                return ParseAssignment(reference, op);
+            if (Error != null)
             {
-                if (Error != null)
-                {
-                    _parsed = default;
-                    yield break;
-                }
-                if (hasReference)
-                    _referenceLookahead = (afterReference, reference);
-                (_index, _lastTokenStart) = saved;
-                yield return Call(TryParseConditional());
-                if (_parsed.Success && !IsAtEnd && TryMatchAssignmentOperator(out _))
-                {
-                    Error = CreateError(ArithmeticErrorKind.AssignmentToNonVariable, _lastTokenStart);
-                    _parsed = default;
-                }
-                yield break;
+                _parsed = default;
+                return null;
             }
+            if (hasReference)
+                _referenceLookahead = (afterReference, reference);
+            (_index, _lastTokenStart) = saved;
+            return TryParseConditional(rejectAssignment: true);
+        }
 
+        private IEnumerator<ParseStep> ParseAssignment(ArithmeticReference reference, AssignmentOperator op)
+        {
             ArithmeticBinding<TTarget>.Bound? binding = null;
             if (op != AssignmentOperator.Assign && !IsSuppressed)
             {
@@ -847,7 +843,7 @@ public static partial class ArithmeticEvaluation
             return false;
         }
 
-        private IEnumerator<ParseStep> TryParseConditional()
+        private IEnumerator<ParseStep> TryParseConditional(bool rejectAssignment = false)
         {
             long value;
             yield return Call(TryParseBinary(ArithmeticPrecedence.LogicalOr));
@@ -856,8 +852,8 @@ public static partial class ArithmeticEvaluation
 
             if (!TryMatch("?"u8))
             {
-                value = condition;
-                _parsed = new ParseResult(true, value);
+                _parsed = new ParseResult(true, condition);
+                RejectAssignmentWithoutTarget(rejectAssignment);
                 yield break;
             }
 
@@ -883,6 +879,7 @@ public static partial class ArithmeticEvaluation
 
                 yield return Call(TryParseSuppressed(ParseProduction.Conditional));
                 _parsed = _parsed.Success ? new ParseResult(true, value) : default;
+                RejectAssignmentWithoutTarget(rejectAssignment);
                 yield break;
             }
 
@@ -897,6 +894,7 @@ public static partial class ArithmeticEvaluation
             }
 
             yield return Call(TryParseNested(ParseProduction.Conditional));
+            RejectAssignmentWithoutTarget(rejectAssignment);
             yield break;
 
             bool TryReadConditionalSeparator()
@@ -913,6 +911,14 @@ public static partial class ArithmeticEvaluation
                 Error = CreateError(ArithmeticErrorKind.ExpressionExpected, _lastTokenStart);
                 return false;
             }
+        }
+
+        private void RejectAssignmentWithoutTarget(bool enabled)
+        {
+            if (!enabled || !_parsed.Success || IsAtEnd || !TryMatchAssignmentOperator(out _))
+                return;
+            Error = CreateError(ArithmeticErrorKind.AssignmentToNonVariable, _lastTokenStart);
+            _parsed = default;
         }
 
         // Precedence climbing creates continuations only for pending operators or asynchronous operands.

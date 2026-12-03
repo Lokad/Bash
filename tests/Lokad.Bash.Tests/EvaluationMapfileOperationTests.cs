@@ -1153,9 +1153,7 @@ public partial class EvaluationTests
         }
     }
 
-    private static Dictionary<long, ShellValue?> Elements(IndexedArray array) =>
-        Assert.IsType<Dictionary<long, ShellValue?>>(typeof(IndexedArray)
-            .GetField("_elements", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(array));
+    private static Dictionary<long, ShellValue?> Elements(IndexedArray array) => CollectionBacking.IndexedEntries(array);
 
     [Fact]
     public async Task Evaluation_MapfileBuiltin_PreservesArrayWhenOpaqueInputReportsBadDescriptor()
