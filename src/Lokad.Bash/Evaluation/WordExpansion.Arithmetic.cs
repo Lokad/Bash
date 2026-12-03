@@ -335,10 +335,34 @@ internal static partial class WordExpansion
 
     private static bool TryEvaluatePreparedOperation(ArithmeticOperand expression, in ScopedEvaluation scope, out long value)
     {
+        var syntax = expression.Syntax;
+        return syntax?.GuardedAssignment is { } conditional
+            ? TryEvaluateConditionalAssignment(conditional, scope, out value)
+            : TryApplyPreparedArithmetic(syntax?.Binary, syntax?.Update,
+                expression.ExpandedAssignment?.Template ?? syntax?.Assignment, expression.ExpandedAssignment?.Value, scope, out value);
+    }
+
+    private static bool TryEvaluateConditionalAssignment(ArithmeticEvaluation.ConditionalAssignment conditional,
+        in ScopedEvaluation scope, out long value)
+    {
         value = 0;
-        var binary = expression.Syntax?.Binary;
-        var update = expression.Syntax?.Update;
-        var assignment = expression.ExpandedAssignment?.Template ?? expression.Syntax?.Assignment;
+        if (!TryApplyPreparedArithmetic(conditional.Condition, null, null, null, scope, out var condition))
+            return false;
+
+        // A plain scalar read has no effects. If the reached assignment needs the
+        // grammar path, it is safe to restart there with the live bindings.
+        var operand = 0L;
+        var reachesAssignment = conditional.Operator == ArithmeticEvaluation.BinaryOperator.LogicalAnd
+            ? condition != 0 : condition == 0;
+        if (reachesAssignment && !TryApplyPreparedArithmetic(null, null, conditional.Assignment, null, scope, out operand))
+            return false;
+        return ArithmeticEvaluation.TryApplyIntegerBinary(conditional.Operator, condition, operand, suppressed: false, out value);
+    }
+
+    private static bool TryApplyPreparedArithmetic(ArithmeticEvaluation.NameBinary? binary, ArithmeticEvaluation.NameUpdate? update,
+        ArithmeticEvaluation.NameAssignment? assignment, long? expandedValue, in ScopedEvaluation scope, out long value)
+    {
+        value = 0;
         var selected = binary?.Name ?? update?.Name ?? assignment?.Name;
         if (selected == null || !scope.CanExpand)
             return false;
@@ -369,7 +393,7 @@ internal static partial class WordExpansion
         }
         else if (assignment != null)
         {
-            var operand = expression.ExpandedAssignment?.Value ?? assignment.Operand;
+            var operand = expandedValue ?? assignment.Operand;
             if (assignment.OperandName is { } operandName)
             {
                 if (!TryReadPreparedInteger(scope.Variables, operandName.Name, cancellation, out operand))

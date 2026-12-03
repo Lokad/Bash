@@ -84,6 +84,8 @@ public static partial class ArithmeticEvaluation
     internal sealed record NameAssignment(WordExpansion.ResolvedVariableReference.Scalar Name, AssignmentOperator Operator,
         long Operand, int OperandStart, WordExpansion.ResolvedVariableReference.Scalar? OperandName);
 
+    internal sealed record ConditionalAssignment(NameBinary Condition, BinaryOperator Operator, NameAssignment Assignment);
+
     internal static NameAssignment? PrepareParameterAssignment(ShellSource source, int expansionStart, int expansionEnd,
         MemoryCapacity? memory)
     {
@@ -282,6 +284,7 @@ public static partial class ArithmeticEvaluation
         internal NameBinary? Binary { get; }
         internal NameUpdate? Update { get; }
         internal NameAssignment? Assignment { get; }
+        internal ConditionalAssignment? GuardedAssignment { get; }
         internal bool CanStartWithBinary { get; }
 
         private LexicalSyntax(NameBinary binary)
@@ -330,6 +333,8 @@ public static partial class ArithmeticEvaluation
             // Track shallow groups with fixed scratch. Deeper operands use ordinary entry.
             Span<Group> groups = stackalloc Group[8];
             var groupDepth = 0;
+            var firstGroupClose = -1;
+            var lastGroupClose = -1;
             var production = ParseProduction.Binary;
             var onlyScalarReferences = true;
             while (true)
@@ -382,6 +387,12 @@ public static partial class ArithmeticEvaluation
                             production = ParseProduction.Expression;
                         else if (--groupDepth < groups.Length)
                         {
+                            if (groupDepth == 0)
+                            {
+                                if (firstGroupClose < 0)
+                                    firstGroupClose = index;
+                                lastGroupClose = index;
+                            }
                             var group = groups[groupDepth];
                             if (production != ParseProduction.Expression && tokens != null)
                                 tokens[group.Start] = tokens[group.Start] with { GroupProduction = production };
@@ -450,6 +461,9 @@ public static partial class ArithmeticEvaluation
                 if (Update == null)
                     Assignment = PrepareNameAssignment(bytes, tokens, references, memory);
             }
+            if (CanStartWithBinary && firstGroupClose >= 0 && firstGroupClose < lastGroupClose)
+                GuardedAssignment = PrepareConditionalAssignment(bytes, firstGroupClose, lastGroupClose,
+                    tokens, references, memory);
 
             void RememberBlanks(int start, int end)
             {
@@ -479,9 +493,15 @@ public static partial class ArithmeticEvaluation
         {
             if (tokens?.Count != 3 || references?.Count != 1)
                 return null;
+            return PrepareBinary(bytes, 0, bytes.Length, tokens, references, memory);
+        }
 
-            var firstStart = SkipArithmeticBlanks(bytes, 0, CancellationToken.None);
-            var first = tokens[firstStart];
+        private static NameBinary? PrepareBinary(ReadOnlySpan<byte> bytes, int start, int end,
+            Dictionary<int, CachedToken> tokens, Dictionary<int, CachedReference> references, MemoryCapacity? memory)
+        {
+            var firstStart = SkipArithmeticBlanks(bytes, start, CancellationToken.None);
+            if (!tokens.TryGetValue(firstStart, out var first))
+                return null;
             var operatorStart = SkipArithmeticBlanks(bytes, firstStart + first.Shape.Length, CancellationToken.None);
             if (!tokens.TryGetValue(operatorStart, out var operation)
                 || !IsPreparedBinaryOperator(operation.Binary, operation.Shape.Length))
@@ -489,7 +509,7 @@ public static partial class ArithmeticEvaluation
 
             var lastStart = SkipArithmeticBlanks(bytes, operatorStart + operation.Shape.Length, CancellationToken.None);
             if (!tokens.TryGetValue(lastStart, out var last)
-                || SkipArithmeticBlanks(bytes, lastStart + last.Shape.Length, CancellationToken.None) != bytes.Length)
+                || SkipArithmeticBlanks(bytes, lastStart + last.Shape.Length, CancellationToken.None) != end)
                 return null;
 
             var constantFirst = first.Shape.Kind == ArithmeticTokenKind.Number;
@@ -501,6 +521,31 @@ public static partial class ArithmeticEvaluation
 
             memory?.Grow(64);
             return new NameBinary(name, operation.Binary.Operator, constant.Number, constantFirst);
+        }
+
+        private static ConditionalAssignment? PrepareConditionalAssignment(ReadOnlySpan<byte> bytes, int firstClose, int lastClose,
+            Dictionary<int, CachedToken>? tokens, Dictionary<int, CachedReference>? references, MemoryCapacity? memory)
+        {
+            // Both groups contain an atomic prepared operation. The left group is read-only.
+            if (tokens?.Count != 11 || references is not { Count: 2 or 3 })
+                return null;
+            var firstOpen = SkipArithmeticBlanks(bytes, 0, CancellationToken.None);
+            var operatorStart = SkipArithmeticBlanks(bytes, firstClose + 1, CancellationToken.None);
+            if (bytes[firstOpen] != (byte)'(' || !tokens.TryGetValue(operatorStart, out var token)
+                || token.Binary.Operator is not (BinaryOperator.LogicalAnd or BinaryOperator.LogicalOr))
+                return null;
+            var lastOpen = SkipArithmeticBlanks(bytes, operatorStart + token.Binary.Length, CancellationToken.None);
+            if (lastOpen >= lastClose || bytes[lastOpen] != (byte)'('
+                || SkipArithmeticBlanks(bytes, lastClose + 1, CancellationToken.None) != bytes.Length)
+                return null;
+
+            var condition = PrepareBinary(bytes, firstOpen + 1, firstClose, tokens, references, memory);
+            var assignment = condition == null ? null
+                : PrepareNameAssignment(bytes, lastOpen + 1, lastClose, tokens, references, memory);
+            if (condition == null || assignment == null)
+                return null;
+            memory?.Grow(64);
+            return new ConditionalAssignment(condition, token.Binary.Operator, assignment);
         }
 
         private static bool IsPreparedBinaryOperator(BinaryToken binary, int length) =>
@@ -545,16 +590,21 @@ public static partial class ArithmeticEvaluation
         {
             if (tokens?.Count != 3 || references is not { Count: 1 or 2 })
                 return null;
+            return PrepareNameAssignment(bytes, 0, bytes.Length, tokens, references, memory);
+        }
 
-            var start = SkipArithmeticBlanks(bytes, 0, CancellationToken.None);
-            if (!references.TryGetValue(start, out var reference) || reference.PreparedScalar is not { } name)
+        private static NameAssignment? PrepareNameAssignment(ReadOnlySpan<byte> bytes, int start, int end,
+            Dictionary<int, CachedToken> tokens, Dictionary<int, CachedReference> references, MemoryCapacity? memory)
+        {
+            var firstStart = SkipArithmeticBlanks(bytes, start, CancellationToken.None);
+            if (!references.TryGetValue(firstStart, out var reference) || reference.PreparedScalar is not { } name)
                 return null;
             var operatorStart = SkipArithmeticBlanks(bytes, reference.End, CancellationToken.None);
             if (!tokens.TryGetValue(operatorStart, out var operation) || operation.Assignment is not { } assignment)
                 return null;
             var operandStart = SkipArithmeticBlanks(bytes, operatorStart + operation.Shape.Length, CancellationToken.None);
             if (!tokens.TryGetValue(operandStart, out var operand)
-                || SkipArithmeticBlanks(bytes, operandStart + operand.Shape.Length, CancellationToken.None) != bytes.Length)
+                || SkipArithmeticBlanks(bytes, operandStart + operand.Shape.Length, CancellationToken.None) != end)
                 return null;
 
             WordExpansion.ResolvedVariableReference.Scalar? operandName = null;

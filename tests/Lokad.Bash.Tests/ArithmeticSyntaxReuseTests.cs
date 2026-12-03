@@ -8,6 +8,35 @@ namespace Lokad.Bash.Tests;
 public sealed class ArithmeticSyntaxReuseTests
 {
     [Theory]
+    [InlineData("&&", 0, 1, 1)]
+    [InlineData("||", 1, 0, 0)]
+    public async Task PreparedConditionalAssignmentReadsOnlyReachedBindings(string op, int skip, int reach, int skippedStatus)
+    {
+        var expression = $"(gate & 1) {op} (total += delta)";
+        Assert.NotNull(new ArithmeticSource(ShellSource.FromText(expression)).Syntax?.GuardedAssignment);
+        var syntax = Parser.Parse($$"""
+            step() { (( {{expression}} )); }
+            set -u
+            total=2 gate={{skip}}
+            unset delta
+            step
+            printf '<%s:%s>' "$?" "$total"
+            gate={{reach}} delta=4
+            step
+            printf '<%s:%s>' "$?" "$total"
+            delta='total=100,3'
+            step
+            printf '<%s:%s>' "$?" "$total"
+            """);
+        await using var host = new TestHost();
+        var result = await new Engine().RunAsync(new Evaluation.Evaluation(syntax), host);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal($"<{skippedStatus}:2><0:6><0:9>", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
+    [Theory]
     [InlineData("scalar", "<5::>")]
     [InlineData("array", "<8:keep:>")]
     [InlineData("alias", "<10::10>")]
