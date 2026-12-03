@@ -633,8 +633,12 @@ internal static partial class WordExpansion
                 {
                     while (++position < content.Length && VariableNames.IsNamePart((char)content[position])) { }
                     if (position < content.Length && content[position] == (byte)'[')
+                    {
+                        if (ArraySubscriptScanner.StartsWithLiteralAggregate(content.AsSpan()[position..]))
+                            return position + 3;
                         return ArraySubscriptScanner.TryScan(new ShellScanContext { SyntaxMemory = scope.Effects.Memory.Workspace },
                             content, position, out var closing) ? closing + 1 : -1;
+                    }
                     return position;
                 }
                 if (first is >= (byte)'0' and <= (byte)'9')

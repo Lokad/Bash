@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace Lokad.Bash.Syntax;
@@ -5,6 +6,9 @@ namespace Lokad.Bash.Syntax;
 /// <summary>Locates array subscripts without confusing nested shell syntax for bracket delimiters.</summary>
 internal static class ArraySubscriptScanner
 {
+    internal static bool StartsWithLiteralAggregate(ReadOnlySpan<byte> text) =>
+        text is [(byte)'[', (byte)'@' or (byte)'*', (byte)']', ..];
+
     /// <summary>Reuses bracket matches for assignment and arithmetic lookahead over one immutable input.</summary>
     internal sealed class Lookahead(ShellSource source, ShellScanContext context)
     {

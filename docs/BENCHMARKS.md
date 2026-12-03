@@ -47,13 +47,13 @@ and warmup and sampling protocol.
 | --- | --- | ---: | ---: | ---: | ---: |
 | Positional shifts, scale 64 | `db96f66` | 262,144 shifts | 731 | 348 | 2.101× |
 | Positional shifts, scale 256 | `661b1d3` | 262,144 shifts | 664 | 339 | 1.959× |
-| Sparse indexed-array windows, scale 16 | `db96f66` | 16,384 windows | 118 | 74 | 1.595× |
+| Sparse indexed-array windows, scale 16 | `9592c38` | 16,384 windows | 109 | 74 | 1.473× |
 | Formatted output | `661b1d3` | 65,536 formatted records | 257 | 189 | 1.360× |
 | Arithmetic and branching | `661b1d3` | 262,144 loop iterations | 392 | 292 | 1.342× |
 | Raw operand control | `661b1d3` | 131,072 loop visits | 185 | 140 | 1.321× |
 | Quoted literal operands | `661b1d3` | 786,432 operand expansions | 602 | 467 | 1.289× |
-| Sparse indexed-array windows, scale 64 | `db96f66` | 65,536 windows | 439 | 392 | 1.120× |
 | Indexed insertion | `db96f66` | 262,144 assignments | 365 | 343 | 1.064× |
+| Sparse indexed-array windows, scale 64 | `9592c38` | 65,536 windows | 363 | 361 | 1.006× |
 | Array aggregation | `db96f66` | 262,144 insertions and aggregation terms | 541 | 557 | 0.971× |
 | Wide prefix assignments | `dfdefce` | 32,768 temporary prefixes after 524,288 scalar assignments | 1,156 | 1,224 | 0.944× |
 | Global literal replacement | `aff1c8c` | 8,192 replacements | 74 | 105 | 0.705× |
