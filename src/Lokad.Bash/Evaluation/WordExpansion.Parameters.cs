@@ -214,23 +214,31 @@ internal static partial class WordExpansion
         var memory = scope.Effects.Memory;
         var parsed = ParseBracedParameterExpression(content, memory);
         VariableReference? preparedReference = null;
+        var replacing = parsed.Kind == BracedParameterOperatorKind.Replace;
+        var replacement = ShellValue.Empty;
+        var mode = ParameterReplacementMode.First;
         if (output.Purpose == ExpansionPurpose.Assignment && quoteContext == ExpansionQuoteContext.Unquoted
             && closure == ParameterClosure.Closed && deferredDocumentEcho.IsEmpty && selectorDelimiters == null
-            && parsed.Modifier == ParameterModifier.None
-            && parsed.Kind is BracedParameterOperatorKind.RemovePrefixShortest or BracedParameterOperatorKind.RemovePrefixLongest
-                or BracedParameterOperatorKind.RemoveSuffixShortest or BracedParameterOperatorKind.RemoveSuffixLongest
+            && parsed.Modifier == ParameterModifier.None && (replacing || parsed.Kind is
+                BracedParameterOperatorKind.RemovePrefixShortest or BracedParameterOperatorKind.RemovePrefixLongest
+                or BracedParameterOperatorKind.RemoveSuffixShortest or BracedParameterOperatorKind.RemoveSuffixLongest)
             && scope.CanExpand && VariableNames.IsValidVariableName(parsed.Name.AsSpan())
-            && TryReadVerbatimPatternOperand(parsed.Word, out var direct)
+            && (replacing ? TryReadVerbatimReplacement(parsed.Word, out var direct, out replacement, out mode)
+                : TryReadVerbatimPatternOperand(parsed.Word, out direct))
             && VariableReference.TryParse(parsed.Name, memory, out var reference))
         {
             preparedReference = reference;
             if (scope.Variables.TryReadPlainScalar(reference.Name, out var value) && !value.IsEmpty)
             {
                 var cancellationToken = scope.Effects.CancellationToken;
-                var pattern = ShellPattern.FromUnescaped(direct, GlobMask.AllActive, memory, cancellationToken);
+                var pattern = ShellPattern.FromUnescaped(direct, GlobMask.AllActive, memory, cancellationToken,
+                    ignoreAsciiCase: replacing && scope.Effects.IgnoreCaseInPatterns);
                 using var scratch = new MemoryCapacity(memory.Budget, 0);
-                output.AppendExpansion(ProjectPatternRemoval(value, pattern, parsed.Kind, scratch, cancellationToken),
-                    allowWordSplitting, globQuoted);
+                var projected = replacing
+                    ? ProjectPatternReplacement(value, pattern, mode, new PatternReplacementText(replacement.Bytes, null, -1),
+                        scratch, cancellationToken)
+                    : ProjectPatternRemoval(value, pattern, parsed.Kind, scratch, cancellationToken);
+                output.AppendExpansion(projected, allowWordSplitting, globQuoted);
                 return Task.CompletedTask;
             }
         }
@@ -1649,13 +1657,8 @@ internal static partial class WordExpansion
 
             if (parsed.Kind == BracedParameterOperatorKind.Replace)
             {
-                var mode = ParameterReplacementMode.First;
                 var operand = parsed.Word;
-                if (!operand.IsEmpty && operand[0] == (byte)'/')
-                {
-                    mode = ParameterReplacementMode.All;
-                    operand = operand[1..];
-                }
+                var mode = ReadReplacementMode(ref operand);
                 var separator = FindReplacementSeparator(operand, mode);
                 var pattern = await ExpandOperandAsync(separator < 0 ? operand : operand[..separator],
                     ExpansionPurpose.Scalar, needsMask: true)
@@ -1688,7 +1691,10 @@ internal static partial class WordExpansion
                     ? new ByteMemoryBuilder(0, budget.Budget)
                     : null;
                 ReadOnlyMemory<byte>? template = null;
-                EmitTransformedFields((value, scratch) => matcher == null ? value : Replace(value, matcher, mode, scratch));
+                var replacementText = new PatternReplacementText(replacement.Value.Bytes,
+                    syntaxStart < 0 ? null : ResolveTemplate, syntaxStart);
+                EmitTransformedFields((value, scratch) => matcher == null ? value
+                    : ProjectPatternReplacement(value, matcher, mode, replacementText, scratch, cancellationToken));
                 return;
 
                 int FindReplacementSeparator(ShellSource source, ParameterReplacementMode mode)
@@ -1709,23 +1715,6 @@ internal static partial class WordExpansion
                     return -1;
                 }
 
-                int NextReplacementMarker(ReadOnlySpan<byte> bytes, int start)
-                {
-                    while (start < bytes.Length)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        if (bytes[start] is (byte)'&' or (byte)'\\')
-                            return start;
-
-                        var block = bytes.Slice(start, Math.Min(ParameterCharacterBlockBytes, bytes.Length - start));
-                        var index = block.IndexOfAny((byte)'&', (byte)'\\');
-                        if (index >= 0)
-                            return start + index;
-                        start += block.Length;
-                    }
-                    return -1;
-                }
-
                 ReadOnlyMemory<byte> EncodeReplacement()
                 {
                     if (encoded == null)
@@ -1733,8 +1722,8 @@ internal static partial class WordExpansion
                     var bytes = replacement.Value.Bytes.Span;
                     var mask = new GlobMaskSpan(activity.Span);
                     var copiedThrough = 0;
-                    for (var index = NextReplacementMarker(bytes, syntaxStart); index >= 0;
-                        index = NextReplacementMarker(bytes, index + 1))
+                    for (var index = NextReplacementMarker(bytes, syntaxStart, cancellationToken); index >= 0;
+                        index = NextReplacementMarker(bytes, index + 1, cancellationToken))
                     {
                         // Preserve quoted escapes in one stream: an earlier unquoted backslash can consume them.
                         if (mask[index] == GlobMask.Active)
@@ -1747,154 +1736,8 @@ internal static partial class WordExpansion
                         : encoded.Append(bytes[copiedThrough..]).ToMemory();
                 }
 
-                ShellValue Replace(ShellValue value, ShellPattern pattern, ParameterReplacementMode mode, MemoryCapacity scratch)
-                {
-                    var bytes = value.Bytes.Span;
-                    if (pattern.IsEmpty && mode is ParameterReplacementMode.First or ParameterReplacementMode.All)
-                        return value;
-                    if (mode == ParameterReplacementMode.All && syntaxStart < 0 && replacement.Value.Bytes.Span is [var newByte]
-                        && pattern.TryGetCaseSensitiveLiteralByte(out var oldByte))
-                        return ReplaceAllLiteralBytes(value, oldByte, newByte, scratch);
-                    var matchBytes = pattern.GetMatchBytes(value, scratch, cancellationToken);
-                    var byteCharacters = pattern.UsesByteCharacters(bytes);
-                    var validSuffixStart = -1;
-                    var replaced = false;
-                    using var builder = new ByteMemoryBuilder(0, scratch);
-                    using var search = mode == ParameterReplacementMode.All ? pattern.CreateSearch(scratch) : default;
-                    var position = 0;
-                    var copiedThrough = 0;
-                    do
-                    {
-                        int offset;
-                        int length;
-                        bool found;
-                        if (mode == ParameterReplacementMode.Prefix)
-                        {
-                            offset = 0;
-                            found = pattern.TryMatchPrefix(matchBytes[position..], shortest: false, byteCharacters, cancellationToken, out length);
-                        }
-                        else if (mode == ParameterReplacementMode.Suffix)
-                        {
-                            found = pattern.TryMatchSuffix(matchBytes[position..], shortest: false, byteCharacters, cancellationToken, out offset);
-                            length = found ? bytes.Length - position - offset : 0;
-                        }
-                        else if (mode == ParameterReplacementMode.All)
-                            found = search.TryFind(matchBytes[position..], byteCharacters, cancellationToken, out offset, out length);
-                        else
-                            found = pattern.TryFind(matchBytes[position..], byteCharacters, cancellationToken, out offset, out length);
-                        if (!found)
-                            break;
-                        replaced = true;
-                        position += offset;
-                        Append(bytes[copiedThrough..position]);
-                        AppendReplacement(bytes.Slice(position, length));
-                        position += length;
-                        copiedThrough = position;
-                        if (mode != ParameterReplacementMode.All || position == bytes.Length)
-                            break;
-                        if (length == 0)
-                            position += byteCharacters ? 1 : Utf8Text.FirstCharacterLength(bytes[position..]);
-                        if (byteCharacters && !pattern.RequiresByteCharacters
-                            && position < bytes.Length && position >= validSuffixStart)
-                        {
-                            // Only another global search needs the boundary, which later matches reuse.
-                            if (validSuffixStart < 0)
-                                validSuffixStart = position + FindValidSuffixStart(bytes[position..]);
-                            byteCharacters = position < validSuffixStart || (bytes[position] & 0xc0) == 0x80;
-                        }
-                    } while (position < bytes.Length);
-                    if (!replaced)
-                        return value;
-                    Append(bytes[copiedThrough..]);
-                    return ShellValue.FromBytes(builder.DetachSnapshot());
+                ReadOnlyMemory<byte> ResolveTemplate() => template ??= EncodeReplacement();
 
-                    int FindValidSuffixStart(ReadOnlySpan<byte> source)
-                    {
-                        const int BlockBytes = 4096;
-                        for (var end = source.Length; end > 0;)
-                        {
-                            cancellationToken.ThrowIfCancellationRequested();
-                            var start = Math.Max(0, end - BlockBytes);
-                            var boundary = Math.Max(0, start - 3);
-                            // Include any valid scalar that crosses the block boundary.
-                            while (start > boundary && (source[start] & 0xc0) == 0x80)
-                                start--;
-
-                            if (!Utf8.IsValid(source[start..end]))
-                            {
-                                // The last malformed byte lies inside this block. Decode its valid tail.
-                                while (end > start)
-                                {
-                                    cancellationToken.ThrowIfCancellationRequested();
-                                    if (Rune.DecodeLastFromUtf8(source[start..end], out _, out var width) != OperationStatus.Done)
-                                        return end;
-                                    end -= width;
-                                }
-                            }
-                            end = start;
-                        }
-                        return 0;
-                    }
-
-                    void AppendReplacement(ReadOnlySpan<byte> match)
-                    {
-                        // Operand expansion is eager; template spelling is needed only after a match.
-                        if (syntaxStart < 0)
-                        {
-                            Append(replacement.Value.Bytes.Span);
-                            return;
-                        }
-                        var insert = (template ??= EncodeReplacement()).Span;
-                        var literalStart = 0;
-                        for (var index = NextReplacementMarker(insert, syntaxStart); index >= 0;
-                            index = NextReplacementMarker(insert, index + 1))
-                        {
-                            if (insert[index] == (byte)'&')
-                            {
-                                Append(insert[literalStart..index]);
-                                Append(match);
-                                literalStart = index + 1;
-                            }
-                            else if (insert[index] == (byte)'\\' && index + 1 < insert.Length
-                                && insert[index + 1] is (byte)'&' or (byte)'\\')
-                            {
-                                Append(insert[literalStart..index]);
-                                literalStart = ++index;
-                            }
-                        }
-                        Append(insert[literalStart..]);
-                    }
-
-                    void Append(ReadOnlySpan<byte> content)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        builder.Append(content);
-                    }
-                }
-
-                ShellValue ReplaceAllLiteralBytes(ShellValue value, byte oldByte, byte newByte, MemoryCapacity scratch)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (oldByte == newByte)
-                        return value;
-
-                    var source = value.Bytes.Span;
-                    var firstMatch = source.IndexOf(oldByte);
-                    if (firstMatch < 0)
-                        return value;
-
-                    scratch.Grow(MemoryCapacity.ArrayBackingBytes<byte>(source.Length));
-                    var result = new byte[source.Length];
-                    source[..firstMatch].CopyTo(result);
-                    for (var start = firstMatch; start < source.Length;)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        var count = Math.Min(ParameterCharacterBlockBytes, source.Length - start);
-                        source.Slice(start, count).Replace(result.AsSpan(start, count), oldByte, newByte);
-                        start += count;
-                    }
-                    return ShellValue.FromBytes(result);
-                }
             }
 
             var caseOperand = parsed.Word.IsEmpty ? null
