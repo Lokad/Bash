@@ -31,6 +31,17 @@ internal static class BracedParameterScanner
             return false;
         var leading = spelling.Slice(2, Math.Min(64, spelling.Length - 2));
         var boundary = leading.IndexOfAny(PlainExpansionBoundaries);
+        if (boundary >= 0 && leading[boundary] == (byte)'['
+            && VariableNames.IsValidVariableName(leading[..boundary])
+            && ArraySubscriptScanner.StartsWithLiteralAggregate(leading[boundary..]))
+        {
+            var selectorEnd = boundary + 3;
+            var suffix = leading[selectorEnd..];
+            if (suffix.IsEmpty || suffix[0] is not ((byte)'}' or (byte)':'))
+                return false;
+            var suffixBoundary = suffix.IndexOfAny(PlainExpansionBoundaries);
+            boundary = suffixBoundary < 0 ? -1 : selectorEnd + suffixBoundary;
+        }
         if (boundary < 0 || leading[boundary] != (byte)'}')
             return false;
         var payloadStart = startIndex + 2;
