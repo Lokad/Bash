@@ -462,6 +462,34 @@ public sealed class EvaluationEchoExpansionTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
     }
 
+    [Theory]
+    [BothExecutionModes]
+    public async Task QuotedOperandUsesTheCurrentBindingAtTheSameCallSite(bool prepared)
+    {
+        const string script = """
+            print_value() { printf '<%s>' "$value"; }
+            value=$'raw\377'
+            print_value
+            unset value
+            target[7]='preserved space'
+            declare -n value='target[7]'
+            print_value
+            unset -n value
+            value=restored
+            print_value
+            """;
+
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal(Convert.FromHexString("3C726177FF3E3C7072657365727665642073706163653E3C726573746F7265643E"),
+            host.StandardOutput.Content.ToArray());
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
     [Fact]
     public async Task Evaluation_EchoBuiltin_ExpandsBraceList()
     {
