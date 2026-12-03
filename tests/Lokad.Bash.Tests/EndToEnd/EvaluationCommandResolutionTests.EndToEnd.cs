@@ -7,6 +7,23 @@ namespace Lokad.Bash.Tests.EndToEnd;
 public sealed class EvaluationCommandResolutionTestsEndToEnd
 {
     [Fact]
+    public async Task ReusedLiteralBuiltinWordResolvesTheCurrentFunctionBinding()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            run() { shift; command shift 0; printf '<%s|%s>\n' "$#" "$1"; }
+            run a b
+            shift() { printf 'shadow\n'; }
+            run a b
+            unset -f shift
+            run a b
+            """);
+
+        Assert.Equal("<1|b>\nshadow\n<2|a>\n<1|b>\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [Fact]
     public async Task Evaluation_CommandBuiltin_EmitsRunCommand()
     {
         // This test verifies that "command" executes the target command.

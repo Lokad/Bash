@@ -93,9 +93,10 @@ public sealed partial class Evaluation
         CommandWords sourceWords,
         ShellValue commandValue,
         in ScopedEvaluation scope,
-        ByteMemoryBuilder? trace)
+        ByteMemoryBuilder? trace,
+        BuiltinRegistration? preparedBuiltin)
     {
-        var resolution = ResolveCommandName(commandValue, CommandLookupMode.Normal, out var registeredName);
+        var resolution = ResolveCommandName(commandValue, CommandLookupMode.Normal, out var registeredName, preparedBuiltin);
         return registeredName != null
             ? PrepareResolvedCommandAsync(sourceWords, commandValue, scope, trace, resolution, registeredName)
             : DecodeCommandNameAndPrepareAsync(sourceWords, commandValue, scope, trace, resolution);

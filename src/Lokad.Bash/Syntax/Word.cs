@@ -120,11 +120,24 @@ public sealed class Word
 
     /// <summary>Frozen literal expansion scaffolding borrowing immutable syntax bytes.</summary>
     internal IReadOnlyList<ExpandedWord>? LiteralFields { get; }
+    internal BuiltinRegistration? PreparedBuiltin { get; private set; }
     internal bool HasIncompleteQuotedParameterSubscript { get; }
     internal bool HasRejectedCaptureSpelling { get; }
     internal bool HasBraceDelimiterCandidate { get; }
     internal bool HasDecodedNulCapture { get; }
     internal bool HasCaptureDocuments { get; }
+
+    /// <summary>Freezes a reached command word's spelling while the parser owns the word.</summary>
+    internal void PrepareBuiltin()
+    {
+        if (PreparedBuiltin != null || LiteralFields is not [var field]
+            || field.Segments is not [var segment]
+            || BuiltinClassification.FindRegistration(segment.Content.Bytes.Span) is not { } entry
+            || GlobPattern.RequiresExpansion(field))
+            return;
+
+        PreparedBuiltin = entry;
+    }
 
     /// <summary>Removes an assignment prefix while retaining the already tokenized suffix.</summary>
     internal Word AfterSourcePrefix(SourceWordPart leading, int prefixLength, MemoryCapacity? memory)

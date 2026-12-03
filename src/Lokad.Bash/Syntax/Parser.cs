@@ -1803,6 +1803,8 @@ public static class Parser
                 if (position >= tokenizer.ConsumedPosition)
                     RecordNextTokenLine(tokenizer.GetCommandTerminatorLine(trailing));
             }
+            if (words is { Count: > 0 })
+                words[0].PrepareBuiltin();
             var command = new SimpleCommand(
                 assignments is null ? Array.Empty<AssignmentWord>() : assignments,
                 words is null ? Array.Empty<Word>() : words,

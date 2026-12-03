@@ -1475,7 +1475,10 @@ public sealed partial class Evaluation : IFileTester
             reachedSimpleCommand = preparedDeclaration.Command;
             wordsBeforeExpansion = reachedSimpleCommand.Words;
         }
-        var commandWords = await ExpandCommandNameAsync(wordsBeforeExpansion, readerScope).ConfigureAwait(false);
+        var preparedBuiltin = wordsBeforeExpansion.Count != 0 && readerScope.CanExpand
+            ? wordsBeforeExpansion[0].PreparedBuiltin : null;
+        var commandWords = preparedBuiltin != null ? new CommandWords(wordsBeforeExpansion)
+            : await ExpandCommandNameAsync(wordsBeforeExpansion, readerScope).ConfigureAwait(false);
         if (_state.HasPendingExpansionError)
             return PublishSimpleCommandStatus(
                 await FinalizeResultAsync(EvaluationResult.FromExitCode(1), false).ConfigureAwait(false),
@@ -1569,7 +1572,10 @@ public sealed partial class Evaluation : IFileTester
             var assignments = sourceAssignments;
             var declaration = preparedDeclaration;
             var publishStatus = reachedCommand;
-            var commandValue = await ExpandWordValueAsync(commandWords[0], scope).ConfigureAwait(false);
+            if (preparedBuiltin != null)
+                CheckCancellation();
+            var commandValue = preparedBuiltin != null ? ShellValue.FromBytes(preparedBuiltin.NameBytes)
+                : await ExpandWordValueAsync(commandWords[0], scope).ConfigureAwait(false);
             var commandName = string.Empty;
             if (_state.TryConsumeExpansionError(out var nameError))
                 return PublishStatus(await FinalizeResultAsync(EvaluationResult.FromExitCode(nameError), false).ConfigureAwait(false));
@@ -1577,7 +1583,7 @@ public sealed partial class Evaluation : IFileTester
             if (declaration == null)
                 AppendTraceWord(trace, commandValue);
             var preparation = await AwaitWordExpansionAsync(PrepareCommandAsync(
-                commandWords, commandValue, scope, declaration == null ? trace : null)).ConfigureAwait(false);
+                commandWords, commandValue, scope, declaration == null ? trace : null, preparedBuiltin)).ConfigureAwait(false);
             using var executableLease = new PreparedExecutableLease(this, preparation);
             using var functionBorrow = new FunctionBinding.Borrow(preparation is PreparedCommand.Executable
                 { Resolution: CommandResolution.Function selectedFunction } ? selectedFunction.Binding : null);
@@ -5650,7 +5656,8 @@ public sealed partial class Evaluation : IFileTester
         return EvaluationResult.Exit(result.ExitCode);
     }
 
-    private CommandResolution ResolveCommandName(ShellValue commandName, CommandLookupMode lookupMode, out string? registeredName)
+    private CommandResolution ResolveCommandName(ShellValue commandName, CommandLookupMode lookupMode,
+        out string? registeredName, BuiltinRegistration? preparedBuiltin = null)
     {
         if (FindCommandFunction(commandName, lookupMode) is { } function)
         {
@@ -5659,7 +5666,7 @@ public sealed partial class Evaluation : IFileTester
             return new CommandResolution.Function(function);
         }
 
-        if (FindCommandBuiltin(commandName, lookupMode) is { } builtin)
+        if (FindCommandBuiltin(commandName, lookupMode, preparedBuiltin) is { } builtin)
         {
             registeredName = builtin.Name;
             return CommandResolution.ForBuiltin(builtin.Kind);
@@ -5673,9 +5680,9 @@ public sealed partial class Evaluation : IFileTester
         lookupMode == CommandLookupMode.Normal && _state.TryGetFunction(name, out var function)
             ? function : null;
 
-    private static (string Name, BuiltinKind Kind)? FindCommandBuiltin(ShellValue name, CommandLookupMode lookupMode) =>
-        lookupMode != CommandLookupMode.HostOnly && BuiltinClassification.TryResolve(name.Bytes.Span, out var spelling, out var kind)
-            ? (spelling, kind) : null;
+    private static BuiltinRegistration? FindCommandBuiltin(ShellValue name, CommandLookupMode lookupMode,
+        BuiltinRegistration? preparedBuiltin = null) =>
+        lookupMode == CommandLookupMode.HostOnly ? null : preparedBuiltin ?? BuiltinClassification.FindRegistration(name.Bytes.Span);
 
     /// <summary>
     /// Opens a lexical redirection scope and records ownership of every descriptor it creates.
