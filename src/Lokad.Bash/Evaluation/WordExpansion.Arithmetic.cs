@@ -279,6 +279,17 @@ internal static partial class WordExpansion
         if (scope.Arithmetic is { } parent)
             return EnqueueNestedAsync(expression, scope, failureMode, assignOutput, command, parent);
 
+        if (assignOutput == null && expression.Syntax?.SingleName is { } name && scope.CanExpand
+            && scope.Variables.TryReadPlainScalar(name.Name, out var stored))
+        {
+            var cancellation = scope.Effects.CancellationToken;
+            cancellation.ThrowIfCancellationRequested();
+            if (TryReadStoredInteger(stored, cancellation, out var value))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                return ValueTask.FromResult<long?>(value);
+            }
+        }
         return EvaluateCoreAsync(expression, scope, failureMode, assignOutput, command);
 
         static ValueTask<long?> EnqueueNestedAsync(ArithmeticOperand expression, ScopedEvaluation scope,
@@ -313,6 +324,12 @@ internal static partial class WordExpansion
         static ValueTask<long?> EvaluateCoreAsync(ArithmeticOperand expression, ScopedEvaluation scope,
             ArithmeticFailureMode failureMode, ArithmeticOutputAssignment? assignOutput, ShellValue command) =>
             scope.Effects.Memory.ArithmeticParsers.EvaluateAsync(expression, scope, failureMode, assignOutput, command);
+    }
+
+    private static bool TryReadStoredInteger(ShellValue value, CancellationToken cancellation, out long number)
+    {
+        number = 0;
+        return value.IsEmpty || ArithmeticEvaluation.TryParseIntegerLiteral(value.Bytes.Span, cancellation, out number);
     }
 
     /// <summary>Keeps one idle parser per evaluation. Nested or suspended parses own their parser until they settle.</summary>
@@ -442,28 +459,23 @@ internal static partial class WordExpansion
                 }
             }
 
-            long value = 0;
-            if (!stored.IsEmpty)
+            if (!TryReadStoredInteger(stored, _scope.Effects.CancellationToken, out var value))
             {
-                if (!ArithmeticEvaluation.TryParseIntegerLiteral(stored.Bytes.Span,
-                        _scope.Effects.CancellationToken, out value))
+                // Values are arithmetic expressions, not fresh shell source. Share the
+                // existing numeric pump so recursive reads never grow a callback stack.
+                _scope.Effects.Memory.Charge(checked(256L + 4L * stored.Bytes.Length));
+                var nestedScope = selected.Syntax.Kind != VariableReferenceKind.Name
+                    && _scope.Arithmetic is { IsIntegerPromotion: true, ReadThroughElement: false } active
+                    ? _scope with { Arithmetic = active.ThroughElement() } : _scope;
+                var nested = await EvaluateArithmeticAsync(ArithmeticOperand.FromStoredValue(stored),
+                    nestedScope, _failureMode, _assignOutput, _command).ConfigureAwait(false);
+                if (nested is not { } number)
                 {
-                    // Values are arithmetic expressions, not fresh shell source. Share the
-                    // existing numeric pump so recursive reads never grow a callback stack.
-                    _scope.Effects.Memory.Charge(checked(256L + 4L * stored.Bytes.Length));
-                    var nestedScope = selected.Syntax.Kind != VariableReferenceKind.Name
-                        && _scope.Arithmetic is { IsIntegerPromotion: true, ReadThroughElement: false } active
-                        ? _scope with { Arithmetic = active.ThroughElement() } : _scope;
-                    var nested = await EvaluateArithmeticAsync(ArithmeticOperand.FromStoredValue(stored),
-                        nestedScope, _failureMode, _assignOutput, _command).ConfigureAwait(false);
-                    if (nested is not { } number)
-                    {
-                        _referenceFailureReported = true;
-                        return new ArithmeticBinding<ArithmeticTarget>(
-                            new ArithmeticError(ArithmeticErrorKind.InvalidExpression, stored));
-                    }
-                    value = number;
+                    _referenceFailureReported = true;
+                    return new ArithmeticBinding<ArithmeticTarget>(
+                        new ArithmeticError(ArithmeticErrorKind.InvalidExpression, stored));
                 }
+                value = number;
             }
             return new ArithmeticBinding<ArithmeticTarget>(target, value);
         }

@@ -83,6 +83,32 @@ public sealed class ArithmeticSyntaxReuseTests
     }
 
     [Fact]
+    public async Task PreparedIndexUsesLiveScalarAndEvaluatesStoredExpressions()
+    {
+        var syntax = Parser.Parse("""
+            store() { items[index]=$1; }
+            hits=0
+            index=2
+            store first
+            index='hits+=1,4'
+            store second
+            index=010
+            store third
+            unset index
+            target=6
+            declare -n index=target
+            store fourth
+            printf '<%s:%s:%s:%s:%s>' "${items[2]}" "${items[4]}" "${items[8]}" "${items[6]}" "$hits"
+            """);
+        await using var host = new TestHost();
+        var result = await new Engine().RunAsync(new Evaluation.Evaluation(syntax), host);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<first:second:third:fourth:1>", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+    }
+
+    [Fact]
     public async Task PreparedPositionalCountReadsTheCurrentArgumentsAfterEachShift()
     {
         var syntax = Parser.Parse("""
