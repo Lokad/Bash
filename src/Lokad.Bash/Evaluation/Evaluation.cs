@@ -1465,15 +1465,17 @@ public sealed partial class Evaluation : IFileTester
                 DeclarationAssignments.Count: 0, Redirections.Count: 0 }
             && words[0].PreparedBuiltin is { } builtin
             && (words.Count == 1 && builtin.Kind is BuiltinKind.Colon or BuiltinKind.True or BuiltinKind.False or BuiltinKind.Shift
-                || words.HasLiteralPositionalArguments)
+                || words.HasLiteralPositionalArguments || builtin.Kind == BuiltinKind.Printf && words.LiteralTail.HasValue)
             && !reached.PipelineStage && scope.Context.CaptureEnvironment == null
             && !Tracing && !_state.HasOption(ShellOption.Keyword) && scope.CanExpand
             && !_state.MightShadowBuiltin(builtin.Kind))
         {
             CheckCancellation();
+            if (builtin.Kind == BuiltinKind.Printf && words.LiteralTail is { } output)
+                return EvaluatePreparedBuiltinAsync(builtin, [], scope, reached.PublishesStatus, output);
             var operands = words.HasLiteralPositionalArguments
                 ? PrepareLiteralPositionalArguments(words, builtin.NameValue) : builtin.NameOnlyOperands;
-            return EvaluateBareControlBuiltinAsync(builtin, operands, scope, reached.PublishesStatus);
+            return EvaluatePreparedBuiltinAsync(builtin, operands, scope, reached.PublishesStatus);
         }
         var syntax = WordExpansion.CheckWordSyntaxAsync(command.Words, scope);
         return syntax.IsCompletedSuccessfully
@@ -1497,16 +1499,21 @@ public sealed partial class Evaluation : IFileTester
     }
 
     // Command entry, status publication and flow still belong to their usual boundaries.
-    private ValueTask<EvaluationResult> EvaluateBareControlBuiltinAsync(
-        BuiltinRegistration builtin, IReadOnlyList<ShellValue> operands, in ScopedEvaluation scope, bool publishesStatus)
+    private ValueTask<EvaluationResult> EvaluatePreparedBuiltinAsync(
+        BuiltinRegistration builtin, IReadOnlyList<ShellValue> operands, in ScopedEvaluation scope, bool publishesStatus,
+        ShellValue? preparedOutput = null)
     {
         var diagnosticName = new EvaluationState.CommandDiagnosticScope(_state, builtin.NameValue);
         try
         {
+            var lastArgument = preparedOutput ?? operands[^1];
             ValueTask<EvaluationResult> invocation;
             try
             {
-                invocation = InvokeControlBuiltinAsync(builtin.Kind, operands, scope.Variables, scope);
+                invocation = preparedOutput is { } output
+                    ? AwaitWordExpansionAsync(WritePreparedBuiltinOutputAsync(builtin.Name, output.Bytes, outputMemory: null,
+                        scope.Context, negated: false))
+                    : InvokeControlBuiltinAsync(builtin.Kind, operands, scope.Variables, scope);
             }
             catch (MemoryBudgetExceededException refusal)
             {
@@ -1514,12 +1521,12 @@ public sealed partial class Evaluation : IFileTester
             }
 
             if (!invocation.IsCompletedSuccessfully)
-                return AwaitBareControlInvocationAsync(invocation, builtin.Name, operands, scope, publishesStatus, diagnosticName);
+                return AwaitPreparedBuiltinInvocationAsync(invocation, builtin.Name, lastArgument, scope, publishesStatus, diagnosticName);
 
-            var completion = CompleteSimpleCommandAsync(invocation.Result, closeError: null, operands[^1], scope,
+            var completion = CompleteSimpleCommandAsync(invocation.Result, closeError: null, lastArgument, scope,
                 publishesStatus, publishesStatus);
             if (!completion.IsCompletedSuccessfully)
-                return AwaitBareControlSettlementAsync(completion, diagnosticName);
+                return AwaitPreparedBuiltinSettlementAsync(completion, diagnosticName);
 
             diagnosticName.Dispose();
             return completion;
@@ -1531,8 +1538,8 @@ public sealed partial class Evaluation : IFileTester
         }
     }
 
-    private async ValueTask<EvaluationResult> AwaitBareControlInvocationAsync(
-        ValueTask<EvaluationResult> invocation, string name, IReadOnlyList<ShellValue> operands, ScopedEvaluation scope,
+    private async ValueTask<EvaluationResult> AwaitPreparedBuiltinInvocationAsync(
+        ValueTask<EvaluationResult> invocation, string name, ShellValue lastArgument, ScopedEvaluation scope,
         bool publishesStatus, EvaluationState.CommandDiagnosticScope diagnosticName)
     {
         using (diagnosticName)
@@ -1547,12 +1554,12 @@ public sealed partial class Evaluation : IFileTester
                 await ReportMemoryRefusalAsync(name).ConfigureAwait(false);
                 result = FinalizeResult(EvaluationResult.FromExitCode(1), negated: false);
             }
-            return await CompleteSimpleCommandAsync(result, closeError: null, operands[^1], scope,
+            return await CompleteSimpleCommandAsync(result, closeError: null, lastArgument, scope,
                 publishesStatus, publishesStatus).ConfigureAwait(false);
         }
     }
 
-    private static async ValueTask<EvaluationResult> AwaitBareControlSettlementAsync(
+    private static async ValueTask<EvaluationResult> AwaitPreparedBuiltinSettlementAsync(
         ValueTask<EvaluationResult> completion, EvaluationState.CommandDiagnosticScope diagnosticName)
     {
         using (diagnosticName)

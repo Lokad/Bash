@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Lokad.Bash.Evaluation;
+using Lokad.Bash.Formatting;
 
 namespace Lokad.Bash.Syntax;
 
@@ -45,22 +46,40 @@ internal sealed class PreparedSimpleCommandWords : List<Word>
     {
         this[0].PrepareBuiltin();
         var kind = this[0].PreparedBuiltin?.Kind;
+        if (kind == BuiltinKind.Printf)
+        {
+            if (Count == 3 && TryReadLiteral(1, out var format) && PrintfFormatting.IsPlainStringFormat(format)
+                && TryReadLiteral(2, out var operand) && PrintfFormatting.TryBorrowStringArgument(operand, out _))
+                LiteralTail = operand;
+            return;
+        }
         if (Count == 1 || kind is not (BuiltinKind.Colon or BuiltinKind.True or BuiltinKind.False or BuiltinKind.Set))
             return;
 
         var last = ShellValue.Empty;
         for (var index = 1; index < Count; index++)
         {
-            if (this[index].LiteralFields is not [var field]
-                || field.Segments is not [var segment] || GlobPattern.RequiresExpansion(field))
+            if (!TryReadLiteral(index, out var value))
                 return;
-            if (kind == BuiltinKind.Set && index == 1 && !segment.Content.Bytes.Span.SequenceEqual("--"u8))
+            if (kind == BuiltinKind.Set && index == 1 && !value.Bytes.Span.SequenceEqual("--"u8))
                 return;
-            last = segment.Content;
+            last = value;
         }
         if (kind == BuiltinKind.Set)
             HasLiteralPositionalArguments = true;
         else
             LiteralTail = last;
+
+        bool TryReadLiteral(int index, out ShellValue value)
+        {
+            if (this[index].LiteralFields is [var field] && field.Segments is [var segment]
+                && !GlobPattern.RequiresExpansion(field))
+            {
+                value = segment.Content;
+                return true;
+            }
+            value = default;
+            return false;
+        }
     }
 }

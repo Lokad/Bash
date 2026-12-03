@@ -6,7 +6,22 @@ namespace Lokad.Bash.Tests.EndToEnd;
 
 public sealed class CommandSelectionTestsEndToEnd
 {
+    [Fact]
+    public async Task PreparedStringOutputHonorsFunctionShadowingAndPublishesTheLastArgument()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            show() { printf '%s' literal; echo ":$_:"; }
+            show
+            printf() { echo -n shadowed; }
+            show
+            unset -f printf
+            show
+            """);
 
+        Assert.Equal("literal:literal:\nshadowed:literal:\nliteral:literal:\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
     [Fact]
     public async Task Evaluation_CommandInvocation_CommandPositionPreservesAggregateFields()
     {

@@ -27,12 +27,20 @@ public static partial class PrintfFormatting
     {
         output = default;
         var remaining = arguments.Count - firstArgument;
-        if (remaining > 1 || !format.Bytes.Span.SequenceEqual("%s"u8))
+        if (remaining > 1 || !IsPlainStringFormat(format))
             return false;
         if (remaining == 0)
             return true;
 
-        var bytes = arguments[firstArgument].Bytes;
+        return TryBorrowStringArgument(arguments[firstArgument], out output);
+    }
+
+    internal static bool IsPlainStringFormat(ShellValue format) => format.Bytes.Span.SequenceEqual("%s"u8);
+
+    internal static bool TryBorrowStringArgument(ShellValue argument, out ReadOnlyMemory<byte> output)
+    {
+        output = default;
+        var bytes = argument.Bytes;
         if (bytes.Length > MaximumOutputBytes)
             return false;
         output = bytes;
