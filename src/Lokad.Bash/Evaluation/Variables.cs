@@ -631,7 +631,10 @@ public sealed partial class Variables
             var savedCursor = _owner._getoptsCursor;
             if (saveOriginal)
                 _saved.TransferBindingFrom(_owner, name);
-            _owner.TransferBindingFrom(prepared, name);
+            // These metadata bindings refresh in a specific order during installation.
+            var markOnTransfer = name != FieldSeparators.Name && name != GetoptsDiagnosticsName;
+            var transferred = _owner.TransferBindingFrom(prepared, name,
+                markOnTransfer ? BindingAttributes.Temporary : BindingAttributes.None);
             if (name.CachedText == "OPTIND")
             {
                 if (saveOriginal)
@@ -640,7 +643,8 @@ public sealed partial class Variables
             }
             else if (name == GetoptsDiagnosticsName)
                 _owner.RefreshGetoptsDiagnostics();
-            _owner.SetAttribute(name, BindingAttributes.Temporary, true);
+            if (!markOnTransfer || !transferred)
+                _owner.SetAttribute(name, BindingAttributes.Temporary, true);
         }
 
         public bool Contains(BindingName name) => _prefixes.Contains(name);
@@ -2495,14 +2499,14 @@ public sealed partial class Variables
     }
 
     /// <summary>Moves a private store's slot, or clears the destination if the slot is absent.</summary>
-    private bool TransferBindingFrom(Variables source, BindingName name)
+    private bool TransferBindingFrom(Variables source, BindingName name, BindingAttributes additionalAttributes = BindingAttributes.None)
     {
         if (!source._bindings.TryGetValue(name, out var slot) || slot is MissingSlot)
         {
             ClearBinding(name);
             return false;
         }
-        StoreBinding(name, slot);
+        StoreBinding(name, slot, slot.Attributes | additionalAttributes);
         source.ClearBinding(name);
         return true;
     }
