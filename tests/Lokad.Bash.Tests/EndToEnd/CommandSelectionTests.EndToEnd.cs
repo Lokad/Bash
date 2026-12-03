@@ -44,6 +44,24 @@ public sealed class CommandSelectionTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
     }
 
+    [Theory]
+    [InlineData(":", 0)]
+    [InlineData("true", 0)]
+    [InlineData("false", 1)]
+    public async Task PreparedLiteralControlOperandsKeepTheLastArgumentAndStatus(string command, int status)
+    {
+        var result = await EvaluationTestHelper.RunAsync($$"""
+            {{command}} 'first *' 'last value'
+            printf '<%s:%s>' "$?" "$_"
+            {{command}} "${value:=expanded}"
+            printf '<%s:%s:%s>' "$?" "$_" "$value"
+            """);
+
+        Assert.Equal($"<{status}:last value><{status}:expanded:expanded>", result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
     [Fact]
     public async Task Evaluation_CommandInvocation_CommandPositionPreservesAggregateFields()
     {

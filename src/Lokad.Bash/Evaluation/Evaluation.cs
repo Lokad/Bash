@@ -1465,8 +1465,8 @@ public sealed partial class Evaluation : IFileTester
                 DeclarationAssignments.Count: 0, Redirections.Count: 0 }
             && words[0].PreparedBuiltin is { } builtin
             && (words.Count == 1 && builtin.Kind is BuiltinKind.Colon or BuiltinKind.True or BuiltinKind.False or BuiltinKind.Shift
-                || words.HasLiteralPositionalArguments || builtin.Kind == BuiltinKind.Printf
-                    && (words.LiteralTail.HasValue || words.HasPreparedPrintfArguments))
+                || words.HasLiteralPositionalArguments || words.LiteralTail.HasValue
+                || builtin.Kind == BuiltinKind.Printf && words.HasPreparedPrintfArguments)
             && !reached.PipelineStage && scope.Context.CaptureEnvironment == null
             && !Tracing && !_state.HasOption(ShellOption.Keyword) && scope.CanExpand
             && !_state.MightShadowBuiltin(builtin.Kind))
@@ -1475,15 +1475,16 @@ public sealed partial class Evaluation : IFileTester
             if (builtin.Kind == BuiltinKind.Printf)
             {
                 if (words.LiteralTail is { } output)
-                    return EvaluatePreparedBuiltinAsync(builtin, [], scope, reached.PublishesStatus, output);
+                    return EvaluatePreparedBuiltinAsync(builtin, [], output, scope, reached.PublishesStatus, output.Bytes);
                 if (TryPreparePrintfArguments(words, scope.Variables, out var arguments))
-                    return EvaluatePreparedBuiltinAsync(builtin, arguments, scope, reached.PublishesStatus);
+                    return EvaluatePreparedBuiltinAsync(builtin, arguments, arguments[^1], scope, reached.PublishesStatus);
             }
             else
             {
                 var operands = words.HasLiteralPositionalArguments
                     ? PrepareLiteralPositionalArguments(words, builtin.NameValue) : builtin.NameOnlyOperands;
-                return EvaluatePreparedBuiltinAsync(builtin, operands, scope, reached.PublishesStatus);
+                return EvaluatePreparedBuiltinAsync(builtin, operands, words.LiteralTail ?? operands[^1], scope,
+                    reached.PublishesStatus);
             }
         }
         var syntax = WordExpansion.CheckWordSyntaxAsync(command.Words, scope);
@@ -1544,18 +1545,17 @@ public sealed partial class Evaluation : IFileTester
 
     // Command entry, status publication and flow still belong to their usual boundaries.
     private ValueTask<EvaluationResult> EvaluatePreparedBuiltinAsync(
-        BuiltinRegistration builtin, IReadOnlyList<ShellValue> operands, in ScopedEvaluation scope, bool publishesStatus,
-        ShellValue? preparedOutput = null)
+        BuiltinRegistration builtin, IReadOnlyList<ShellValue> operands, ShellValue lastArgument,
+        in ScopedEvaluation scope, bool publishesStatus, ReadOnlyMemory<byte>? preparedOutput = null)
     {
         var diagnosticName = new EvaluationState.CommandDiagnosticScope(_state, builtin.NameValue);
         try
         {
-            var lastArgument = preparedOutput ?? operands[^1];
             ValueTask<EvaluationResult> invocation;
             try
             {
                 if (preparedOutput is { } output)
-                    invocation = AwaitWordExpansionAsync(WritePreparedBuiltinOutputAsync(builtin.Name, output.Bytes,
+                    invocation = AwaitWordExpansionAsync(WritePreparedBuiltinOutputAsync(builtin.Name, output,
                         outputMemory: null, scope.Context, negated: false));
                 else if (builtin.Kind == BuiltinKind.Printf)
                     invocation = InvokePreparedPrintfAsync(operands, scope);
