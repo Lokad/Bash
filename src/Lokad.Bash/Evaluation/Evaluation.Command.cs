@@ -43,21 +43,29 @@ public sealed partial class Evaluation
             negated = !negated;
             command = negatedCommand.Inner;
         }
-        if (negated ^ command is PipelineCommand { Negated: true })
-            scope = scope with { Context = scope.Context.WithErrexitIgnored() };
-
-        if (scope.Context.Coordinates.FunctionBraceBeforeUnit == null && command is not ListCommand)
-            scope = BeginPreparedCommandUnit(scope, command, beginsExecutionUnit: true);
+        var ignoresErrexit = negated ^ command is PipelineCommand { Negated: true };
         var coordinates = scope.Context.Coordinates;
+        var updatesCoordinates = coordinates.FunctionBraceBeforeUnit == null && command is not ListCommand;
+        if (updatesCoordinates)
+            coordinates = BeginPreparedUnitCoordinates(coordinates, command, beginsExecutionUnit: true);
         var lineScope = default(Variables.LineNumberScope);
         var locationCommand = _pipelineStageSource is { } source && IsPipelineStageCommand(command) ? source : command;
         if (coordinates.Locations is { } locations && locations.TryGet(locationCommand, out var location))
         {
             coordinates = coordinates.At(locationCommand, location);
-            scope = scope with { Context = scope.Context.WithCoordinates(coordinates) };
             lineScope = scope.Variables.EnterLineNumber(coordinates.Line);
+            updatesCoordinates = true;
         }
         using var activeLine = lineScope;
+        if (updatesCoordinates || ignoresErrexit)
+            scope = scope with
+            {
+                Context = scope.Context with
+                {
+                    Coordinates = coordinates,
+                    ErrexitIgnored = ignoresErrexit || scope.Context.ErrexitIgnored
+                }
+            };
 
         // A script node owns a reader. It keeps parsing even when execution is disabled.
         var ownsPreparedReader = renderedReader != null || authoredReader != null && readerUnit < 0;
@@ -499,16 +507,21 @@ public sealed partial class Evaluation
         }
     }
 
-    private ScopedEvaluation BeginPreparedCommandUnit(in ScopedEvaluation scope, ICommand command, bool beginsExecutionUnit)
+    private ScopedEvaluation BeginPreparedCommandUnit(in ScopedEvaluation scope, ICommand command, bool beginsExecutionUnit) =>
+        scope with
+        {
+            Context = scope.Context.WithCoordinates(BeginPreparedUnitCoordinates(scope.Context.Coordinates, command, beginsExecutionUnit))
+        };
+
+    private CommandCoordinates BeginPreparedUnitCoordinates(CommandCoordinates coordinates, ICommand command, bool beginsExecutionUnit)
     {
-        var coordinates = scope.Context.Coordinates;
         if (coordinates.Locations is { } locations
             && locations.TryGet(CommandLocations.UnitLocationAnchor(command), out var location)
             && location.UnitReadLine != 0)
             coordinates = coordinates with { UnitReadLine = coordinates.Offset + location.UnitReadLine };
         if (beginsExecutionUnit)
             coordinates = BeginCommandUnit(coordinates);
-        return scope with { Context = scope.Context.WithCoordinates(coordinates) };
+        return coordinates;
     }
 
     private CommandCoordinates BeginCommandUnit(CommandCoordinates coordinates) => coordinates with
