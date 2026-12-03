@@ -131,6 +131,35 @@ public sealed class ArithmeticSyntaxReuseTests
     }
 
     [Fact]
+    public async Task PreparedIndexUsesTheReachedArrayKindAndAttributes()
+    {
+        var syntax = Parser.Parse("""
+            store() { items[index]=$1; }
+            items=()
+            index=3
+            store before
+            index=-1
+            store after
+            printf '<%s>' "${items[3]}"
+            declare -au items
+            index=4
+            store mixed
+            printf '<%s>' "${items[4]}"
+            unset items
+            declare -A items=()
+            index=literal
+            store associative
+            printf '<%s>' "${items[index]}"
+            """);
+        await using var host = new TestHost();
+        var result = await new Engine().RunAsync(new Evaluation.Evaluation(syntax), host);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<after><MIXED><associative>", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+    }
+
+    [Fact]
     public async Task PreparedPositionalCountReadsTheCurrentArgumentsAfterEachShift()
     {
         var syntax = Parser.Parse("""

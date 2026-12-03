@@ -391,6 +391,8 @@ internal static partial class WordExpansion
 
         var operation = assignment.Operator;
         scope.ExposeCaptureAssignment(reference.Name);
+        if (prepared != null && operation == AssignmentOperator.Replace && TryAssignPreparedIndex(prepared, value, scope))
+            return true;
         if (reference.Kind == VariableReferenceKind.Name)
         {
             if (operation == AssignmentOperator.Replace && scope.CanExpand
@@ -425,6 +427,24 @@ internal static partial class WordExpansion
                 (reference.Kind == VariableReferenceKind.Name ? target.Name : reference.Name).ToValue(),
                 "readonly variable", scope).ConfigureAwait(false);
         return false;
+    }
+
+    private static bool TryAssignPreparedIndex(AssignmentWord.PreparedBareElement prepared, ShellValue value,
+        in ScopedEvaluation scope)
+    {
+        if (!scope.CanExpand || scope.Arithmetic != null || scope.SelectorBindings != null
+            || scope.ExpansionWriteTarget != null || scope.EchoSelectorOperands || scope.HereDocumentReads != null
+            || scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument
+            || prepared.Index.Syntax?.SingleName is not { } selector)
+            return false;
+
+        var cancellation = scope.Effects.CancellationToken;
+        cancellation.ThrowIfCancellationRequested();
+        if (!TryReadPreparedInteger(scope.Variables, selector.Name, cancellation, out var number))
+            return false;
+        cancellation.ThrowIfCancellationRequested();
+        return IndexedArrayIndex.TryCreate(number, out var index)
+            && scope.Variables.TryReplaceOwnedIndexedElement(prepared.Reference.Name, index, value, scope.Effects.Memory);
     }
 
     private enum NamerefAssignmentAction { Assign, Handled, Fail }

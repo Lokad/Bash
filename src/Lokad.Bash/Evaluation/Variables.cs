@@ -2109,6 +2109,20 @@ public sealed partial class Variables
         return TryResolveWritableName(name, out var resolved) && TrySetResolvedArrayElement(resolved, index, value, memory: null);
     }
 
+    /// <summary>Replaces an element of an owned ordinary array using the shared indexed setter.</summary>
+    internal bool TryReplaceOwnedIndexedElement(BindingName name, IndexedArrayIndex index, ShellValue value,
+        EvaluationMemory memory)
+    {
+        if (_commandSource != null || name == DirectoryStackName || name == FieldSeparators.Name
+            || !_bindings.TryGetValue(name, out var slot)
+            || slot is not IndexedSlot { Attributes: BindingAttributes.None } indexed
+            || indexed.Value.IsCallerArray || indexed.Value.IsRecoveryPipelineStatus)
+            return false;
+
+        SetExistingIndexedElement(name, index, value, memory, prepaidBytes: 0, indexed);
+        return true;
+    }
+
     internal bool TrySetResolvedArrayElement(BindingName resolved, IndexedArrayIndex index, ShellValue? value, EvaluationMemory? memory)
         => TrySetResolvedArrayElement(resolved, index, value, memory, prepaidBytes: 0);
 
@@ -2155,23 +2169,30 @@ public sealed partial class Variables
         }
         if (slot is IndexedSlot indexed)
         {
-            using (TrackBindingMemory(resolved))
-                indexed.Value.Set(index, value, memory, prepaidBytes);
-            RefreshShellBinding(resolved);
+            SetExistingIndexedElement(resolved, index, value, memory, prepaidBytes, indexed);
+            return true;
         }
-        else
-        {
-            memory?.Charge(BindingOverheadBytes);
-            var array = CreatePromotedIndexedArray(resolved, memory);
-            if (index.Value != 0 && slot is AssociativeSlot previous
-                && previous.Value.TryGet(AssociativeArrayKey.Zero, out var element))
-                array.Set(default, element, memory);
-            array.Set(index, value, memory, prepaidBytes);
-            ReplaceIndexedPreservingFieldJoin(resolved, array);
-        }
+
+        memory?.Charge(BindingOverheadBytes);
+        var array = CreatePromotedIndexedArray(resolved, memory);
+        if (index.Value != 0 && slot is AssociativeSlot previous
+            && previous.Value.TryGet(AssociativeArrayKey.Zero, out var element))
+            array.Set(default, element, memory);
+        array.Set(index, value, memory, prepaidBytes);
+        ReplaceIndexedPreservingFieldJoin(resolved, array);
         if (index.Value == 0)
             ResetGetoptsPosition(resolved);
         return true;
+    }
+
+    private void SetExistingIndexedElement(BindingName name, IndexedArrayIndex index, ShellValue? value,
+        EvaluationMemory? memory, long prepaidBytes, IndexedSlot indexed)
+    {
+        using (TrackBindingMemory(name))
+            indexed.Value.Set(index, value, memory, prepaidBytes);
+        RefreshShellBinding(name);
+        if (index.Value == 0)
+            ResetGetoptsPosition(name);
     }
 
     private IndexedArray GetOrCreateIndexedArray(BindingName resolved)
