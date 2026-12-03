@@ -5492,12 +5492,16 @@ public sealed partial class Evaluation : IFileTester
     }
 
     // Capture the first surviving command field, retaining other fields without replaying their expansion.
-    private async ValueTask<CommandWords> ExpandCommandNameAsync(IReadOnlyList<Word> source, ScopedEvaluation scope)
+    private ValueTask<CommandWords> ExpandCommandNameAsync(IReadOnlyList<Word> source, ScopedEvaluation scope)
     {
         // A prepared field can stay in its original word unless pathname expansion can replace it.
         if (source.Count == 0 || GetLiteralWithoutGlob(source[0]) != null)
-            return new CommandWords(source);
+            return ValueTask.FromResult(new CommandWords(source));
+        return ExpandCommandNameFieldsAsync(source, scope);
+    }
 
+    private async ValueTask<CommandWords> ExpandCommandNameFieldsAsync(IReadOnlyList<Word> source, ScopedEvaluation scope)
+    {
         using var fieldMemory = new MemoryCapacity(Memory.Budget, 0);
         var fields = new List<ShellValue>();
         for (var index = 0; index < source.Count; index++)

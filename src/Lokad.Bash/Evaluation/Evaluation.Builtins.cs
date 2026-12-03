@@ -89,26 +89,43 @@ public sealed partial class Evaluation
     /// <remarks>
     /// Wrapper targets share ordinary command-field selection; lookup, completion and redirection lifetime stay separate.
     /// </remarks>
-    private async ValueTask<PreparedCommand> PrepareCommandAsync(
+    private ValueTask<PreparedCommand> PrepareCommandAsync(
         CommandWords sourceWords,
         ShellValue commandValue,
         ScopedEvaluation scope,
         ByteMemoryBuilder? trace)
     {
         var resolution = ResolveCommandName(commandValue, CommandLookupMode.Normal, out var registeredName);
-        var commandName = registeredName ?? await DecodeExpandedValueAsync(commandValue).ConfigureAwait(false);
+        return registeredName != null
+            ? PrepareResolvedCommandAsync(sourceWords, commandValue, scope, trace, resolution, registeredName)
+            : DecodeCommandNameAndPrepareAsync(sourceWords, commandValue, scope, trace, resolution);
+    }
+
+    private async ValueTask<PreparedCommand> DecodeCommandNameAndPrepareAsync(
+        CommandWords sourceWords, ShellValue commandValue, ScopedEvaluation scope, ByteMemoryBuilder? trace,
+        CommandResolution resolution)
+    {
+        var commandName = await DecodeExpandedValueAsync(commandValue).ConfigureAwait(false);
+        return await PrepareResolvedCommandAsync(sourceWords, commandValue, scope, trace, resolution, commandName)
+            .ConfigureAwait(false);
+    }
+
+    private ValueTask<PreparedCommand> PrepareResolvedCommandAsync(
+        CommandWords sourceWords, ShellValue commandValue, ScopedEvaluation scope, ByteMemoryBuilder? trace,
+        CommandResolution resolution, string commandName)
+    {
         if (resolution is CommandResolution.EvaluatorBuiltin
             { Kind: BuiltinKind.Builtin or BuiltinKind.Command or BuiltinKind.Exec })
-            return await PrepareCommandWrapperAsync(sourceWords, commandValue, scope, trace, resolution, commandName)
-                .ConfigureAwait(false);
+            return PrepareCommandWrapperAsync(sourceWords, commandValue, scope, trace, resolution, commandName);
 
         var executable = Interlocked.Exchange(ref _settledExecutableCommand, null);
         if (executable == null)
-            return new PreparedCommand.Executable(sourceWords, commandValue, commandName, resolution,
+            executable = new PreparedCommand.Executable(sourceWords, commandValue, commandName, resolution,
                 executionOptions: null, CommandCompletion.Continue, RedirectionLifetime.Command) { IsReusable = true };
+        else
+            executable.SelectTarget(sourceWords, commandValue, commandName, resolution);
 
-        executable.SelectTarget(sourceWords, commandValue, commandName, resolution);
-        return executable;
+        return ValueTask.FromResult<PreparedCommand>(executable);
     }
 
     private async ValueTask<PreparedCommand> PrepareCommandWrapperAsync(
