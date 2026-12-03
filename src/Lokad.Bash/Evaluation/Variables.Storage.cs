@@ -617,7 +617,8 @@ public sealed partial class Variables
     internal void SetCaseAttributes(BindingName name, CaseAttributeChange change) =>
         UpdateBindingAttributes(name, change.Set, change.Clear);
 
-    internal void UpdateBindingAttributes(BindingName name, BindingAttributes set, BindingAttributes clear)
+    internal void UpdateBindingAttributes(BindingName name, BindingAttributes set, BindingAttributes clear,
+        bool storeUnchanged = false)
     {
         if ((set | clear) == BindingAttributes.None || name.IsEmpty)
             return;
@@ -630,7 +631,7 @@ public sealed partial class Variables
         var attributes = (slot.Attributes | set) & ~clear;
         if (((set | clear) & BindingAttributes.Exported) != 0)
             VisibleShellState?.InvalidateExportEnvironment();
-        if (slot.Attributes == attributes)
+        if (!storeUnchanged && slot.Attributes == attributes)
             return;
         StoreBinding(name, slot, attributes);
     }

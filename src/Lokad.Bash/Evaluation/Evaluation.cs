@@ -2779,8 +2779,8 @@ public sealed partial class Evaluation : IFileTester
                     declarationPrefixOrder.Add(name);
                 }
                 // Append preparation can use the previous binding's attributes. The temporary value drops them.
-                commandVars.UpdateBindingAttributes(name, BindingAttributes.None, BindingAttributes.Integer | BindingAttributes.Case);
-                commandVars.SetExported(name, true);
+                commandVars.UpdateBindingAttributes(name, BindingAttributes.Exported,
+                    BindingAttributes.Integer | BindingAttributes.Case, storeUnchanged: true);
                 if (name == global::Lokad.Bash.Evaluation.Variables.TraceDescriptorName)
                     await RefreshTraceDescriptorAsync(commandVars, GetTraceDescriptorDiagnosticPrefix(scope)).ConfigureAwait(false);
                 if (Tracing)
