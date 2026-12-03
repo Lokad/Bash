@@ -79,6 +79,30 @@ internal static class HotComparison
 
         if (measure)
         {
+            var managedSamples = runs.SelectMany(row => row.Managed.HotMs).ToArray();
+            if (managedSamples.Min() < MinimumSampleMs)
+            {
+                var managedMaximum = managedSamples.Max();
+                if (managedMaximum >= MinimumSampleMs)
+                    throw ShortBatch(workload.Id);
+
+                var nativeMinimum = runs.SelectMany(row => row.Native.HotMs).Min();
+                var upperBound = MinimumSampleMs / nativeMinimum;
+                EvidenceFiles.WriteJson(Path.Combine(root, "timing-bound.json"), new
+                {
+                    source, vm, reference, probeIdentity, catalogSha256 = catalog.Sha256,
+                    runtime = RuntimeInformation.FrameworkDescription, os = RuntimeInformation.OSDescription,
+                    architecture = RuntimeInformation.ProcessArchitecture, processorCount = Environment.ProcessorCount,
+                    serverGC = System.Runtime.GCSettings.IsServerGC, workload.Id, workload.Locale,
+                    workload.WorkUnit, workPerSample = checked(workload.WorkUnits * repetitions), repetitions, warmups, samples,
+                    timedScriptSha256 = driver.Script.Sha256, expectedOutput,
+                    timingFloorMs = MinimumSampleMs, managedMaximum, nativeMinimum, upperBound, runs
+                });
+                Console.WriteLine(FormattableString.Invariant(
+                    $"{workload.Id}: conservative ratio upper bound {upperBound:F4}×. {root}"));
+                return;
+            }
+
             var managedMedian = Median(runs.Select(row => Median(row.Managed.HotMs)));
             var nativeMedian = Median(runs.Select(row => Median(row.Native.HotMs)));
             EvidenceFiles.WriteJson(Path.Combine(root, "measurements.json"), new
@@ -152,11 +176,14 @@ internal static class HotComparison
                 throw new InvalidDataException($"{workload.Id}: {laneRoot} did not complete with the expected stdout, status and file effects.");
             var milliseconds = ReadSamples(stderr.Span, sampleCount);
             var hot = milliseconds[warmups..];
-            if (measure && hot.Min() < MinimumSampleMs)
-                throw new InvalidDataException($"{workload.Id}: a timed batch ran under {MinimumSampleMs} ms. Increase REPETITIONS for both engines.");
+            if (measure && native && hot.Min() < MinimumSampleMs)
+                throw ShortBatch(workload.Id);
             return new(setupMs, milliseconds[..warmups], hot);
         }
     }
+
+    private static InvalidDataException ShortBatch(string id) =>
+        new($"{id}: a timed batch ran under {MinimumSampleMs} ms. Increase REPETITIONS for both engines.");
 
     private static Workload TimedDriver(Workload workload, int samples, int repetitions) => workload with
     {
