@@ -105,7 +105,7 @@ public sealed partial class Evaluation
             // These compound forms publish the final (possibly negated) status only
             // if command execution returns normally to the caller.
             if (command is ArithmeticCommand or ConditionalCommand && result.Flow == FlowControlKind.None
-                && !ShouldExitForFailure(result))
+                && !ShouldExitForFailure(result, scope))
             {
                 if (deferExpressionStatus)
                     result = result with { PendingExpressionStatus = true };
@@ -131,8 +131,17 @@ public sealed partial class Evaluation
 
         // A simple command (including a function, eval or source invocation) exposes a
         // fresh status. Compound commands retain the tested origin of their final status.
-        if (command is SimpleCommand)
+        if (result.TestedStatus && command is SimpleCommand)
             result = result.WithTestedStatus(false);
+        if (result is { Flow: FlowControlKind.None, ExitCode: 0, DeferredErrexit: null })
+            return result;
+
+        return await CompleteCommandFlowAsync(command, scope, result).ConfigureAwait(false);
+    }
+
+    private async ValueTask<EvaluationResult> CompleteCommandFlowAsync(
+        ICommand command, ScopedEvaluation scope, EvaluationResult result)
+    {
         var hasExitAction = !_state.ExitedThroughExec && _state.Traps?.HasPendingExitAction == true;
         if (hasExitAction)
         {
@@ -152,7 +161,7 @@ public sealed partial class Evaluation
         {
             if (scope.Context.ErrexitIgnored)
                 result = result.WithTestedStatus(true);
-            else if (ShouldExitForFailure(result))
+            else if (ShouldExitForFailure(result, scope))
             {
                 if (callbackLoopFlow)
                     return EvaluationResult.ExitFromArrayReaderLoopFailure(result.ExitCode);
@@ -172,10 +181,10 @@ public sealed partial class Evaluation
             }
         }
         return result;
-
-        bool ShouldExitForFailure(EvaluationResult status) =>
-            status.ExitCode != 0 && _state.ErrexitEnabled && !scope.Context.ErrexitIgnored && !status.TestedStatus;
     }
+
+    private bool ShouldExitForFailure(EvaluationResult status, in ScopedEvaluation scope) =>
+        status.ExitCode != 0 && _state.ErrexitEnabled && !scope.Context.ErrexitIgnored && !status.TestedStatus;
 
     private ValueTask<EvaluationResult> EvaluateCommandCoreAsync(
         ICommand command,
