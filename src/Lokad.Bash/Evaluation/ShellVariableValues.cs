@@ -248,21 +248,33 @@ internal sealed class IndexedArray
 
     private IEnumerable<ShellValue> FirstValueFrom(IndexedArrayIndex first)
     {
+        if (TryReadFirstFrom(first, out var value))
+            yield return value;
+    }
+
+    internal bool TryReadFirstFrom(IndexedArrayIndex first, out ShellValue value)
+    {
         if (DenseCount is { } total)
         {
             if (first.Value < total)
-                yield return ReadDense((int)first.Value);
+            {
+                value = ReadDense((int)first.Value);
+                return true;
+            }
         }
         else if (SparseRangeFrom(first) is { } range)
         {
-            if (!_elements.TryGetValue(range.Start, out var value))
+            if (!_elements.TryGetValue(range.Start, out var stored))
             {
                 // Only the known maximum can follow a gap one slot before it.
                 var position = range.Start + 1 == range.End ? range.End : PositionsInRange(range).Min;
-                value = _elements[position];
+                stored = _elements[position];
             }
-            yield return value.GetValueOrDefault();
+            value = stored.GetValueOrDefault();
+            return true;
         }
+        value = ShellValue.Empty;
+        return false;
     }
 
     private IEnumerable<ShellValue> RangeValuesFrom(IndexedArrayIndex first, int count)

@@ -508,6 +508,18 @@ public sealed partial class Variables
         } : default;
     }
 
+    internal bool TryReadPlainIndexedArray(BindingName name, [NotNullWhen(true)] out IndexedArray? array)
+    {
+        if (TryGetBinding(name, detachBorrowed: false, out var slot)
+            && slot is IndexedSlot { IsArrayNameref: false, Value: { DirectoryStack: null, IsCallerArray: false } indexed })
+        {
+            array = indexed;
+            return true;
+        }
+        array = null;
+        return false;
+    }
+
     internal bool TryReadArrayElement(BindingName name, IndexedArrayIndex index, out ShellValue value)
     {
         RefreshDirectoryStackListing(name);

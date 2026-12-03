@@ -81,6 +81,31 @@ public sealed class ParameterSubstringTests
         Assert.Empty(result.StdErr);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SingleIndexedSliceAssignmentsSelectPresentEntries(bool prepared)
+    {
+        const string script = """
+            items=([2]=head [7]=$'two bytes\r' [10]='')
+            first=${items[@]:3:1}
+            empty=${items[@]:10:1}
+            absent=${items[@]:11:1}
+            declare -n alias=items
+            through_alias=${alias[@]:3:1}
+            alternate=${items[@]:+1:1}
+            printf '<%s:%s:%s:%s:%s>' "$first" "$empty" "$absent" "$through_alias" "$alternate"
+            """;
+        await using var host = new TestHost();
+        var result = prepared
+            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host)
+            : await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<two bytes\r:::two bytes\r:1:1>", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+    }
+
     [Fact]
     public async Task PlainSliceAndLengthPrecedeNestedFallbackInTheSameWord()
     {

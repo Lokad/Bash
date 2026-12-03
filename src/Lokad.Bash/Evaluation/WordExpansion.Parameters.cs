@@ -2471,7 +2471,7 @@ internal static partial class WordExpansion
             || end != part.Source.Length - 1)
             return false;
 
-        if (TryReadScalarSlice(payload, scope, out var slice))
+        if (TryReadScalarSlice(payload, scope, out var slice) || TryReadOneIndexedSlice(payload, scope, out slice))
         {
             value = scope.Effects.RetainOperandValue(slice, out _);
             return true;
@@ -2526,6 +2526,38 @@ internal static partial class WordExpansion
             return false;
         value = ShellValue.FromBytes(selected);
         return true;
+    }
+
+    private static bool TryReadOneIndexedSlice(ShellSource payload, in ScopedEvaluation scope, out ShellValue value)
+    {
+        value = ShellValue.Empty;
+        if (scope.InDeclarationAssignment || scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument)
+            return false;
+
+        var bracket = payload.AsSpan().IndexOf((byte)'[');
+        if (bracket < 1 || !payload.AsSpan()[bracket..].StartsWith("[@]:"u8)
+            || bracket + 4 == payload.Length || payload[bracket + 4] is (byte)'-' or (byte)'+' or (byte)'=' or (byte)'?'
+            || !VariableNames.IsValidVariableName(payload.AsSpan(0, bracket))
+            || ReadLiteralSliceBounds(payload[(bracket + 4)..], scope.Effects.CancellationToken)
+                is not { Offset: >= 0, Length: 1 } bounds
+            || !IndexedArrayIndex.TryCreate(bounds.Offset, out var first)
+            || FieldSeparators.FromVariables(scope.Variables).CaseQuoteDelimiters != CaseQuoteBytes.None)
+            return false;
+
+        var memory = scope.Effects.Memory;
+        var before = memory.Workspace.Bytes;
+        memory.Charge(24L + 2L * bracket);
+        var name = payload[..bracket].ToUtf8String();
+        if (scope.Variables.TryReadPlainIndexedArray(name, out var array))
+        {
+            array.TryReadFirstFrom(first, out value);
+            if (CaseQuoting.GetCaseQuoteBytes(value.Bytes.Span) == CaseQuoteBytes.None && !value.Bytes.Span.Contains((byte)0))
+                return true;
+        }
+
+        memory.Workspace.Resize(before);
+        value = ShellValue.Empty;
+        return false;
     }
 
     private static (long Offset, long? Length)? ReadLiteralSliceBounds(ShellSource expression, CancellationToken cancellationToken)
