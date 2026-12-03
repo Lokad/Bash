@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Lokad.Bash.Evaluation;
+using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
 
 namespace Lokad.Bash.Syntax;
@@ -75,6 +76,7 @@ public sealed class SourceWordPart : WordPart
     internal bool EndsAtDecodedNul { get; init; }
     internal IReadOnlyList<SpellingCapture>? SpellingCaptures { get; init; }
     internal int SourceOffset { get; }
+    internal string? ShortQuotedParameterName { get; }
 
     /// <summary>The selected lexical span and its reached arithmetic or adjacent subshell.</summary>
     internal readonly record struct ArithmeticExpansion(int End, int RequiredEnd, ArithmeticSource? Operand, bool Bracketed,
@@ -154,7 +156,16 @@ public sealed class SourceWordPart : WordPart
     {
         Source = source;
         ExtendedQuotesDisabled = extendedQuotesDisabled;
-        try { _arithmetic = PrepareArithmetic(kind, source, memory, extendedQuotesDisabled, scannedArithmetic); }
+        try
+        {
+            if (kind == WordPartKind.DoubleQuoted && source.AsSpan() is [(byte)'$', .. var identifier]
+                && VariableNames.IsValidVariableName(identifier))
+            {
+                memory?.Grow(24L + 2L * identifier.Length);
+                ShortQuotedParameterName = source[1..].ToUtf8String();
+            }
+            _arithmetic = PrepareArithmetic(kind, source, memory, extendedQuotesDisabled, scannedArithmetic);
+        }
         finally { scannedArithmetic.Release(memory); }
     }
 

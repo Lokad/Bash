@@ -31,34 +31,36 @@ internal static partial class WordExpansion
         return braced || spelling.SequenceEqual("$@"u8);
     }
 
-    internal static bool TryGetStandaloneQuotedName(Word word, out ShellSource name) =>
-        TryGetStandaloneName(word, WordPartKind.DoubleQuoted, out name);
+    internal static bool TryGetStandaloneQuotedName(Word word, out ShellSource name, out string? preparedName) =>
+        TryGetStandaloneName(word, WordPartKind.DoubleQuoted, out name, out preparedName);
 
-    private static bool TryGetStandaloneName(Word word, WordPartKind kind, out ShellSource name)
+    private static bool TryGetStandaloneName(Word word, WordPartKind kind, out ShellSource name, out string? preparedName)
     {
         if (word.Parts is [SourceWordPart { EndsAtDecodedNul: false,
                 ParameterSubscriptFailure: ParameterSubscriptFailure.None, SpellingCaptures: null } part]
             && part.Kind == kind
-            && part.Source.AsSpan() is [(byte)'$', .. var identifier]
-            && VariableNames.IsValidVariableName(identifier))
+            && (part.ShortQuotedParameterName != null
+                || part.Source.AsSpan() is [(byte)'$', .. var identifier] && VariableNames.IsValidVariableName(identifier)))
         {
             name = part.Source[1..];
+            preparedName = part.ShortQuotedParameterName;
             return true;
         }
 
         name = default;
+        preparedName = null;
         return false;
     }
 
-    /// <summary>Reads one quoted parameter for an operand consumer that needs only the field values.</summary>
-    internal static async ValueTask<(ShellValue Value, IReadOnlyList<ExpandedWord>? Aggregate)?> ReadStandaloneQuotedNameAsync(
-        Word word, ShellSource name, ScopedEvaluation scope)
+    /// <summary>Resolves a quoted operand that may require array or nameref field selection.</summary>
+    internal static async ValueTask<(ShellValue Value, IReadOnlyList<ExpandedWord>? Aggregate)?> ReadSelectedQuotedOperandAsync(
+        Word word, ShellSource name, BindingName binding, ScopedEvaluation scope)
     {
         var cancellation = scope.Effects.CancellationToken;
         cancellation.ThrowIfCancellationRequested();
         if (scope.ExpansionWord == null)
             scope = scope with { ExpansionWord = word };
-        var selection = await ReadShortParameterAsync(name, scope, hereDocument: false).ConfigureAwait(false);
+        var selection = await ReadSelectedShortParameterAsync(binding, name, scope, hereDocument: false).ConfigureAwait(false);
         if (selection is not { } reached || !scope.CanExpand)
             return null;
         var (value, aggregate) = reached;
@@ -81,7 +83,7 @@ internal static partial class WordExpansion
         scope.Effects.CancellationToken.ThrowIfCancellationRequested();
         if (word.LiteralFields is { } literal)
             return ValueTask.FromResult(ExpandedWord.JoinValuesWithSpaces(literal, scope.Effects.Memory));
-        if (TryGetStandaloneName(word, WordPartKind.Unquoted, out var name))
+        if (TryGetStandaloneName(word, WordPartKind.Unquoted, out var name, out _))
         {
             scope.Effects.Memory.Charge(24L + 2L * name.Length);
             if (scope.Variables.TryReadPlainScalar(name.ToUtf8String(), out var value))

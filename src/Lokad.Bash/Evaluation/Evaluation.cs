@@ -2757,8 +2757,8 @@ public sealed partial class Evaluation : IFileTester
                     ShellValue? singleArgument = null;
                     if (GetLiteralWithoutGlob(word) is { } literal)
                         singleArgument = literal.ToValue(Memory);
-                    else if (WordExpansion.TryGetStandaloneQuotedName(word, out var name)
-                        && scope.Variables.TryReadPlainScalar(name.ToUtf8String(), out var scalar))
+                    else if (WordExpansion.TryGetStandaloneQuotedName(word, out var name, out var preparedName)
+                        && scope.Variables.TryReadPlainScalar(preparedName ?? name.ToUtf8String(), out var scalar))
                         singleArgument = RetainOperandValue(scalar, out _);
                     if (singleArgument is { } argument)
                     {
@@ -6309,6 +6309,17 @@ public sealed partial class Evaluation : IFileTester
             return Task.CompletedTask;
         }
 
+        if (WordExpansion.TryGetStandaloneQuotedName(word, out var name, out var preparedName))
+        {
+            CheckCancellation();
+            BindingName binding = preparedName ?? name.ToUtf8String();
+            if (!scope.Variables.TryReadPlainScalar(binding, out var value))
+                return AwaitWordExpansionAsync(AppendSelectedQuotedOperandAsync(word, name, binding, scope, operands, backingOwner));
+
+            AppendRetainedOperand(value, operands, backingOwner);
+            return Task.CompletedTask;
+        }
+
         if (TryAppendQuotedScalarSuffix(word, scope, operands, backingOwner))
             return Task.CompletedTask;
 
@@ -6369,22 +6380,6 @@ public sealed partial class Evaluation : IFileTester
             return true;
         }
 
-        if (WordExpansion.TryGetStandaloneQuotedName(word, out var name))
-        {
-            var selection = await WordExpansion.ReadStandaloneQuotedNameAsync(word, name, scope).ConfigureAwait(false);
-            if (selection is not { } reached)
-                return false;
-            if (reached.Aggregate is { } fields)
-                return await AppendExpandedWordsAsync(fields, operands, backingOwner, scope, static value => value)
-                    .ConfigureAwait(false);
-
-            CheckCancellation();
-            Memory.PrepareListCapacity(backingOwner, operands, 1);
-            operands.Add(RetainOperandValue(reached.Value, out var valueBytes));
-            RecordForItemValueBytes(operands, valueBytes);
-            return true;
-        }
-
         var expanded = word.LiteralFields;
         if (expanded == null)
             expanded = await WordExpansion.ExpandToWordsAsync(word, scope).ConfigureAwait(false);
@@ -6392,6 +6387,28 @@ public sealed partial class Evaluation : IFileTester
             CheckCancellation();
         return await AppendExpandedWordsAsync(expanded, operands, backingOwner, scope, static value => value)
             .ConfigureAwait(false);
+    }
+
+    private async Task<bool> AppendSelectedQuotedOperandAsync(Word word, ShellSource name, BindingName binding,
+        ScopedEvaluation scope, List<ShellValue> operands, MemoryCapacity backingOwner)
+    {
+        var selection = await WordExpansion.ReadSelectedQuotedOperandAsync(word, name, binding, scope).ConfigureAwait(false);
+        if (selection is not { } reached)
+            return false;
+        if (reached.Aggregate is { } fields)
+            return await AppendExpandedWordsAsync(fields, operands, backingOwner, scope, static value => value)
+                .ConfigureAwait(false);
+
+        AppendRetainedOperand(reached.Value, operands, backingOwner);
+        return true;
+    }
+
+    private void AppendRetainedOperand(ShellValue value, List<ShellValue> operands, MemoryCapacity backingOwner)
+    {
+        CheckCancellation();
+        Memory.PrepareListCapacity(backingOwner, operands, 1);
+        operands.Add(RetainOperandValue(value, out var valueBytes));
+        RecordForItemValueBytes(operands, valueBytes);
     }
 
     internal ShellValue RetainOperandValue(ShellValue value, out long valueBytes)
