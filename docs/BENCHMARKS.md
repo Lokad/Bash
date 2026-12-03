@@ -45,27 +45,26 @@ Each launch discarded six warmup batches unless indicated.
 
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Positional shifts, scale 16 | `dc61491` | 262,144 shifts | 524 | 444 | 1.180× |
-| Small prefix assignments, scale 16 | `49aff58` | 65,536 prefix commands against eight bindings | 269 | 241 | 1.116× |
-| Small prefix assignments, scale 64 | `49aff58` | 131,072 prefix commands against eight bindings | 393 | 356 | 1.104× |
-| Arithmetic and branching, scale 16 | `dc61491` | 262,144 loop iterations | 448 | 406 | 1.103× |
-| Small prefix assignments | `49aff58` | 262,144 prefix commands against eight bindings | 698 | 642 | 1.087× |
-| IFS splitting, scale 16 | `49aff58` | 262,144 IFS-separated fields | 274 | 257 | 1.066× |
-| Arithmetic and branching, scale 64 | `49aff58` | 262,144 loop iterations | 332 | 312 | 1.064× |
+| Positional shifts, scale 16 | `55eb5a6` | 262,144 shifts | 503 | 445 | 1.130× |
+| Arithmetic and branching, scale 16 | `55eb5a6` | 262,144 loop iterations | 446 | 397 | 1.123× |
+| Small prefix assignments, scale 64 | `55eb5a6` | 131,072 prefix commands against eight bindings | 389 | 354 | 1.099× |
+| Small prefix assignments | `55eb5a6` | 262,144 prefix commands against eight bindings | 701 | 650 | 1.078× |
+| Arithmetic and branching, scale 64 | `fdc7c5b` | 262,144 loop iterations | 333 | 310 | 1.074× |
+| Small prefix assignments, scale 16 | `55eb5a6` | 65,536 prefix commands against eight bindings | 262 | 245 | 1.069× |
 | Raw operand control | `f1bae13` | 131,072 loop visits | 154 | 146 | 1.055× |
-| Arithmetic and branching | `49aff58` | 262,144 loop iterations | 301 | 289 | 1.042× |
-| Positional shifts, scale 64 | `dc61491` | 262,144 shifts | 363 | 350 | 1.037× |
+| IFS splitting, scale 16 | `fdc7c5b` | 262,144 IFS-separated fields | 266 | 256 | 1.039× |
+| Arithmetic and branching | `fdc7c5b` | 262,144 loop iterations | 298 | 289 | 1.031× |
 | Function calls, scale 16 | `fdc7c5b` | 65,536 calls with three arguments | 186 | 182 | 1.022× |
+| Positional shifts, scale 64 | `55eb5a6` | 262,144 shifts | 352 | 348 | 1.011× |
 | Function calls, scale 64 | `fdc7c5b` | 131,072 calls with three arguments | 304 | 313 | 0.971× |
-| Function calls | `49aff58` | 262,144 calls with three arguments | 583 | 604 | 0.965× |
-| Quoted literal operands | `49aff58` | 786,432 operand expansions | 446 | 463 | 0.963× |
-| Positional shifts, scale 256 | `49aff58` | 524,288 shifts | 663 | 696 | 0.953× |
 | Wide prefix assignments, scale 16 | `49aff58` | 8,192 prefix commands against 256 bindings | 228 | 240 | 0.950× |
 | Parameter slicing and length, scale 16 | `14f8f2b` | 262,144 loop iterations | 650 | 688 | 0.945× |
+| Positional shifts, scale 256 | `55eb5a6` | 524,288 shifts | 640 | 678 | 0.944× |
 | Wide prefix assignments | `dfdefce` | 32,768 temporary prefixes after 524,288 scalar assignments | 1,156 | 1,224 | 0.944× |
 | Formatted output, scale 16 | `fdc7c5b` | 65,536 formatted records | 187 | 199 | 0.940× |
 | Wide function calls, scale 16 | `05e38cc` | 131,072 calls with 16 arguments | 480 | 513 | 0.936× |
 | Array aggregation, scale 16 | `49aff58` | 131,072 insertions and aggregation terms | 303 | 329 | 0.921× |
+| Function calls | `fdc7c5b` | 262,144 calls with three arguments | 559 | 613 | 0.912× |
 | Formatted operand control | `5813c16` | 131,072 loop visits | 176 | 193 | 0.912× |
 | Formatted output, scale 64 | `49aff58` | 65,536 formatted records | 173 | 190 | 0.911× |
 | Wide prefix assignments, scale 64 | `0ffd67d` | 32,768 prefix commands against 1,024 bindings | 907 | 998 | 0.909× |
@@ -89,6 +88,7 @@ Each launch discarded six warmup batches unless indicated.
 | Array aggregation | `49aff58` | 262,144 insertions and aggregation terms | 379 | 554 | 0.684× |
 | IFS splitting | `8575afb` | 524,288 IFS-separated fields | 222 | 326 | 0.681× |
 | Unicode parameter slicing, scale 16 | `0ffd67d` | 131,072 three-scalar slices | 251 | 370 | 0.678× |
+| Quoted literal operands | `fdc7c5b` | 786,432 operand expansions | 315 | 466 | 0.676× |
 | Global literal replacement, scale 64 | `a6ce9d0` | 32,768 replacements | 106 | 157 | 0.675× |
 | Global literal replacement, scale 16 | `1822568` | 32,768 replacements | 58 | 86 | 0.674× |
 | Wide function calls, scale 64 | `05e38cc` | 16,384 calls with 64 arguments | 90 | 136 | 0.662× |
@@ -99,15 +99,12 @@ Each launch discarded six warmup batches unless indicated.
 | Global literal replacement | `a6ce9d0` | 32,768 replacements | 107 | 418 | 0.256× |
 | Sparse indexed-array windows | `49aff58` | 262,144 windows | 702 | 4,816 | 0.146× |
 
-Rows without an explicit scale use 256. Across the pattern comparisons,
-the scale-16 malformed-byte case moved from 2.622× on `e7a4f90` to
-0.851× on `1822568` at the same work count. In the first paired run,
-`e43aecb` moved scale-16 shifts from 570 ms to 545 ms, with Bash at
-452 ms in both runs. The independent repeat moved from 567 ms to 556 ms.
-At scale 256, the `5813c16` launch ratios ranged from 0.988× to 1.010×.
-Settling ready bare builtins inline lowered paired managed shifts from
-542 to 524 ms at scale 16 and from 381 to 362 ms at scale 64. The
-corresponding Bash medians were 454 and 455 ms, and 353 and 352 ms.
+Rows without an explicit scale use 256. The scale-16 malformed-byte
+case moved from 2.622× on `e7a4f90` to 0.851× on `1822568` at the same
+work count. Compact flow results and value-returning lists lowered paired
+managed shift medians from 532 to 500 ms at scale 16 and from 361 to
+352 ms at scale 64. A scale-16 repeat took 503 / 445 ms (1.130×).
+The scale-64 candidate launch ratios ranged from 0.983× to 1.020×.
 
 Deferring retained prefix output storage lowered managed time from 284 to
 276 ms at scale 16 and from 410 to 394 ms at scale 64. The paired wide
