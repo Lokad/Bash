@@ -287,13 +287,14 @@ public sealed partial class Evaluation
     /// Handles the <c>shift</c> builtin by removing positional parameters.
     /// </summary>
     /// <returns>The finalized evaluation result.</returns>
-    private async ValueTask<EvaluationResult> EvaluateBuiltinShiftAsync(
+    private ValueTask<EvaluationResult> EvaluateBuiltinShiftAsync(
         IReadOnlyList<ShellValue> words,
-        ScopedEvaluation scope,
+        Variables variables,
+        in ScopedEvaluation scope,
         bool negated)
     {
         if (words.Count > 1 && words[1].Bytes.Span.SequenceEqual("--help"u8))
-            return await WriteControlHelpAsync(words[0], BuiltinKind.Shift, "shift", negated).ConfigureAwait(false);
+            return new(WriteControlHelpAsync(words[0], BuiltinKind.Shift, "shift", negated));
 
         const string outOfRange = "shift count out of range";
         var first = words.Count > 1 && words[1].Bytes.Span.SequenceEqual("--"u8) ? 2 : 1;
@@ -301,29 +302,30 @@ public sealed partial class Evaluation
         if (first < words.Count)
         {
             if (!TryParseControlNumber(words[first], out count))
-                return await ReportCountErrorAsync(words[first], "numeric argument required").ConfigureAwait(false);
+                return ReportShiftCountErrorAsync(words[first], "numeric argument required", scope.Context, negated);
             if (words.Count - first > 1)
-                return await DiscardForExtraControlArgumentsAsync(ShellValue.FromText("shift"), scope.Context).ConfigureAwait(false);
+                return new(DiscardForExtraControlArgumentsAsync(ShellValue.FromText("shift"), scope.Context));
             // Bash reports the original first operand for a negative count, including a leading --.
             if (count < 0)
-                return await ReportCountErrorAsync(words[1], outOfRange).ConfigureAwait(false);
+                return ReportShiftCountErrorAsync(words[1], outOfRange, scope.Context, negated);
         }
 
-        var shifted = scope.Variables.TryShiftPositionalParameters(count);
+        var shifted = variables.TryShiftPositionalParameters(count);
         if (!shifted && _state.HasOption(ShellOption.ShiftVerbose))
-            return await ReportCountErrorAsync(words.Count > 1 ? words[1] : null, outOfRange).ConfigureAwait(false);
-        return FinalizeResult(EvaluationResult.FromExitCode(shifted ? 0 : 1), negated);
+            return ReportShiftCountErrorAsync(words.Count > 1 ? words[1] : null, outOfRange, scope.Context, negated);
+        return new(FinalizeResult(EvaluationResult.FromExitCode(shifted ? 0 : 1), negated));
+    }
 
-        async Task<EvaluationResult> ReportCountErrorAsync(ShellValue? operand, string message)
-        {
-            var name = ShellValue.FromText("shift");
-            if (operand is { } value)
-                await ReportBuiltinDiagnosticAsync([name], [value, ShellValue.FromText(": "), ShellValue.FromText(message)],
-                    scope.Context).ConfigureAwait(false);
-            else
-                await ReportBuiltinDiagnosticAsync(name, message, scope.Context).ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
-        }
+    private async ValueTask<EvaluationResult> ReportShiftCountErrorAsync(
+        ShellValue? operand, string message, EvaluationContext context, bool negated)
+    {
+        var name = ShellValue.FromText("shift");
+        if (operand is { } value)
+            await ReportBuiltinDiagnosticAsync([name], [value, ShellValue.FromText(": "), ShellValue.FromText(message)],
+                context).ConfigureAwait(false);
+        else
+            await ReportBuiltinDiagnosticAsync(name, message, context).ConfigureAwait(false);
+        return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
     }
 
     /// <summary>

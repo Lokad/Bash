@@ -2129,7 +2129,7 @@ public sealed partial class Evaluation : IFileTester
                         BuiltinKind.Caller => await EvaluateBuiltinCallerAsync(byteOperands, commandVars, builtinScope.Context, false)
                             .ConfigureAwait(false),
                         BuiltinKind.Shift => await AwaitWordExpansionAsync(EvaluateBuiltinShiftAsync(
-                            byteOperands, builtinScope with { Variables = commandVars }, false)).ConfigureAwait(false),
+                            byteOperands, commandVars, builtinScope, false)).ConfigureAwait(false),
                         BuiltinKind.Hash => await EvaluateBuiltinHashAsync(byteOperands, builtinScope.Context).ConfigureAwait(false),
                         _ => throw new InvalidOperationException($"Builtin '{commandName}' has no evaluator dispatch.")
                     };
