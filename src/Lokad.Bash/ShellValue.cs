@@ -62,9 +62,12 @@ public readonly struct ShellValue : IEquatable<ShellValue>
         return new ShellValue(bytes);
     }
 
-    internal static ShellValue FromInteger(long value) => value is >= 1 and <= 9
-        ? FromByte((byte)('0' + value))
-        : new(NumberFormatting.FormatNumber(value));
+    internal static ShellValue FromInteger(long value) => value switch
+    {
+        >= 0 and <= 9 => FromByte((byte)('0' + value)),
+        >= SmallDecimalStorage.First and <= byte.MaxValue => SmallDecimalStorage.Values[(int)value - SmallDecimalStorage.First],
+        _ => new(NumberFormatting.FormatNumber(value)),
+    };
 
     /// <summary>Decodes a value at a text boundary, throwing when its bytes are not valid UTF-8.</summary>
     public string ToUtf8String() => Utf8Text.Decode(_bytes);
@@ -146,6 +149,20 @@ public readonly struct ShellValue : IEquatable<ShellValue>
     public static bool operator ==(ShellValue left, ShellValue right) => left.Equals(right);
 
     public static bool operator !=(ShellValue left, ShellValue right) => !left.Equals(right);
+
+    private static class SmallDecimalStorage
+    {
+        internal const int First = 10;
+        internal static readonly ShellValue[] Values = CreateValues();
+
+        private static ShellValue[] CreateValues()
+        {
+            var values = new ShellValue[byte.MaxValue - First + 1];
+            for (var index = 0; index < values.Length; index++)
+                values[index] = new ShellValue(NumberFormatting.FormatNumber(First + index));
+            return values;
+        }
+    }
 
     private static class SingleByteStorage
     {

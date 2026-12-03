@@ -22,7 +22,7 @@ public sealed partial class Evaluation
         var updateExpression = arithmeticForCommand.Update;
 
         _state.PreparationDiagnosticName = ArithmeticDiagnosticName;
-        if (await EvaluateOperandAsync(initExpression).ConfigureAwait(false) == null)
+        if (await EvaluateArithmeticForOperandAsync(initExpression, scope).ConfigureAwait(false) == null)
             return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated);
 
         var loopContext = scope.Context.WithLoopDepth(scope.Context.LoopDepth + 1);
@@ -34,7 +34,7 @@ public sealed partial class Evaluation
             // Only an omitted condition is true; an explicit arithmetic zero is false.
             if (!conditionExpression.Source.IsEmpty)
             {
-                var condition = await EvaluateOperandAsync(conditionExpression)
+                var condition = await EvaluateArithmeticForOperandAsync(conditionExpression, scope)
                     .ConfigureAwait(false);
                 if (condition == null)
                     return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated);
@@ -51,27 +51,54 @@ public sealed partial class Evaluation
             if (bodyResult.Flow == FlowControlKind.Break)
                 return await FinalizeResultAsync(lastBodyResult, negated).ConfigureAwait(false);
 
-            if (await EvaluateOperandAsync(updateExpression).ConfigureAwait(false) == null)
+            if (await EvaluateArithmeticForOperandAsync(updateExpression, scope).ConfigureAwait(false) == null)
                 return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated);
         }
 
         return await FinalizeResultAsync(lastBodyResult, negated);
+    }
 
-        async ValueTask<long?> EvaluateOperandAsync(ArithmeticSource expression)
+    private ValueTask<long?> EvaluateArithmeticForOperandAsync(ArithmeticSource expression, in ScopedEvaluation scope)
+    {
+        // An omitted initialization or update has no arithmetic work to run.
+        if (expression.Source.IsEmpty)
         {
-            // An omitted initialization or update has no arithmetic work to run.
-            if (expression.Source.IsEmpty)
-            {
-                CheckCancellation();
-                _state.PreparationDiagnosticName = ArithmeticDiagnosticName;
-                return scope.CanExpand ? 0 : null;
-            }
-
-            // The condition and increment finish each iteration, just like the body command.
-            using var memory = Memory.BeginCommand(scope);
-            var result = await EvaluateArithmeticCommandOperandAsync(expression, scope, loopClause: true).ConfigureAwait(false);
+            CheckCancellation();
             _state.PreparationDiagnosticName = ArithmeticDiagnosticName;
-            return result;
+            return ValueTask.FromResult<long?>(scope.CanExpand ? 0 : null);
+        }
+
+        // Keep the command owner alive until the clause has finished, including suspended evaluation.
+        var memory = Memory.BeginCommand(scope);
+        ValueTask<long?> evaluation;
+        try
+        {
+            evaluation = EvaluateArithmeticCommandOperandAsync(expression, scope, loopClause: true);
+        }
+        catch
+        {
+            memory.Dispose();
+            throw;
+        }
+
+        if (!evaluation.IsCompletedSuccessfully)
+            return AwaitArithmeticForOperandAsync(evaluation, memory);
+
+        using (memory)
+        {
+            var value = evaluation.Result;
+            _state.PreparationDiagnosticName = ArithmeticDiagnosticName;
+            return ValueTask.FromResult(value);
+        }
+    }
+
+    private async ValueTask<long?> AwaitArithmeticForOperandAsync(ValueTask<long?> evaluation, EvaluationMemory.Command memory)
+    {
+        using (memory)
+        {
+            var value = await evaluation.ConfigureAwait(false);
+            _state.PreparationDiagnosticName = ArithmeticDiagnosticName;
+            return value;
         }
     }
 }

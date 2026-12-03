@@ -1454,6 +1454,13 @@ public sealed partial class Evaluation : IFileTester
         if (reached.PublishesStatus)
             PreparePipelineStatusStorage(1);
         _state.LastCommandSubstitutionExitCode = null;
+        if (command.Words.Count == 0 && !Tracing && !_state.HasOption(ShellOption.Keyword))
+        {
+            return _state.HasPendingExpansionError
+                ? RejectSimpleCommandAsync(scope, reached.PublishesStatus)
+                : EvaluateAssignmentCommandAsync(command, scope, command.Assignments, reached.PipelineStage,
+                    reached.PublishesStatus, defersCaptureExportRefresh: false);
+        }
         var syntax = WordExpansion.CheckWordSyntaxAsync(command.Words, scope);
         return syntax.IsCompletedSuccessfully
             ? ContinueSimpleCommandAsync(reached, scope, syntax.Result)
@@ -1571,11 +1578,12 @@ public sealed partial class Evaluation : IFileTester
         _state.PreparationDiagnosticName = default;
         // Assignments run in the enclosing descriptor scope, before any command-local redirections.
         var exitCode = 0;
-        foreach (var assignment in sourceAssignments)
+        for (var index = 0; index < sourceAssignments.Count; index++)
         {
-            var applied = await AwaitWordExpansionAsync(ApplyDirectAssignmentAsync(assignment, reachedSimpleCommand, readerScope))
+            var applied = await AwaitWordExpansionAsync(ApplyDirectAssignmentAsync(sourceAssignments[index], reachedSimpleCommand, readerScope))
                 .ConfigureAwait(false);
-            await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
+            if (_globIgnoreDiagnostics != null)
+                await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
             if (_state.HasPendingExpansionError)
             {
                 PublishAssignmentTargetFailure(readerScope);
@@ -1596,6 +1604,28 @@ public sealed partial class Evaluation : IFileTester
 
         if (defersCaptureExportRefresh)
             readerScope = readerScope with { DefersCaptureExportRefresh = false };
+
+        if (reachedSimpleCommand.Redirections.Count == 0 && !_state.HasPendingExpansionError)
+        {
+            var completed = FinalizeAssignmentCommand(exitCode, useSubstitutionStatus: true);
+            return await CompleteSimpleCommandAsync(completed, closeError: null, ShellValue.Empty,
+                readerScope, reachedCommand, publishStatus: reachedCommand).ConfigureAwait(false);
+        }
+
+        return await CompleteAssignmentRedirectionsAsync(reachedSimpleCommand, readerScope, enteredPipelineStage,
+            reachedCommand, exitCode).ConfigureAwait(false);
+    }
+
+    private EvaluationResult FinalizeAssignmentCommand(int exitCode, bool useSubstitutionStatus)
+    {
+        if (exitCode == 0 && useSubstitutionStatus)
+            exitCode = _state.LastCommandSubstitutionExitCode ?? 0;
+        return FinalizeResult(EvaluationResult.FromExitCode(exitCode), negated: false);
+    }
+
+    private async ValueTask<EvaluationResult> CompleteAssignmentRedirectionsAsync(
+        SimpleCommand reachedSimpleCommand, ScopedEvaluation readerScope, bool enteredPipelineStage, bool reachedCommand, int exitCode)
+    {
         var isolateRedirections = reachedSimpleCommand.Redirections.Any(RequiresCommandlessRedirectionIsolation);
         var assignmentRedirections = isolateRedirections ? IsolateRedirectionBindings(reachedSimpleCommand, readerScope) : readerScope;
         var redirectionScope = await OpenRedirectionScopeAsync(reachedSimpleCommand.Redirections, assignmentRedirections,
@@ -1619,11 +1649,7 @@ public sealed partial class Evaluation : IFileTester
                         redirectionScope, isolated: isolateRedirections, fromSimpleCommand: true)
                     .ConfigureAwait(false);
             else
-            {
-                if (!isolateRedirections && exitCode == 0)
-                    exitCode = _state.LastCommandSubstitutionExitCode ?? 0;
-                assignmentResult = await FinalizeResultAsync(EvaluationResult.FromExitCode(exitCode), negated: false).ConfigureAwait(false);
-            }
+                assignmentResult = FinalizeAssignmentCommand(exitCode, useSubstitutionStatus: !isolateRedirections);
         }
         catch (Exception ex)
         {
@@ -5710,7 +5736,7 @@ public sealed partial class Evaluation : IFileTester
         return new CommandWords([]);
     }
 
-    private async Task<DirectAssignmentResult> ApplyDirectAssignmentAsync(
+    private async ValueTask<DirectAssignmentResult> ApplyDirectAssignmentAsync(
         AssignmentWord assignment, SimpleCommand simpleCommand, ScopedEvaluation scope)
     {
         if (assignment.ArrayValues is not { } items)
