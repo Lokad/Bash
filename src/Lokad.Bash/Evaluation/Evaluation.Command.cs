@@ -399,7 +399,7 @@ public sealed partial class Evaluation
     {
         var traversal = listCommand.GetTraversal(CancellationToken).Steps;
         var result = EvaluationResult.FromExitCode(0);
-        var unitScope = listScope;
+        var unitCoordinates = listScope.Context.Coordinates;
         var recoveredUnit = false;
         var nextReaderUnit = 0;
         RenderedCaptureInput? renderedInput = null;
@@ -453,10 +453,10 @@ public sealed partial class Evaluation
                     if (authoredReader != null && ReadsNumberedCommandUnits && !_state.NoExecEnabled)
                         _state.CommandNumber++;
                 }
-                if (step.StartsCommandUnit || unitScope.Context.Coordinates.FunctionBraceBeforeUnit == null)
-                    unitScope = BeginPreparedCommandUnit(listScope, step.Command, beginsExecutionUnit: true);
+                if (step.StartsCommandUnit || unitCoordinates.FunctionBraceBeforeUnit == null)
+                    unitCoordinates = BeginPreparedUnitCoordinates(listScope.Context.Coordinates, step.Command, beginsExecutionUnit: true);
                 else if (step.StartsReaderUnit)
-                    unitScope = BeginPreparedCommandUnit(unitScope, step.Command, beginsExecutionUnit: false);
+                    unitCoordinates = BeginPreparedUnitCoordinates(unitCoordinates, step.Command, beginsExecutionUnit: false);
                 if (index != 0 && authoredReader == null && renderedReader != null
                     && _state.HasOption(ShellOption.Verbose) && !GetStdErrDescriptor().IsClosed)
                 {
@@ -465,8 +465,14 @@ public sealed partial class Evaluation
                     if (input.TryGetUnit(step.Command, out var read))
                         await WriteVerboseSourceAsync(input.Source, read, input.Spelling).ConfigureAwait(false);
                 }
-                var currentScope = step.ErrexitIgnored
-                    ? unitScope with { Context = unitScope.Context.WithErrexitIgnored() } : unitScope;
+                var currentScope = listScope with
+                {
+                    Context = listScope.Context with
+                    {
+                        Coordinates = unitCoordinates,
+                        ErrexitIgnored = step.ErrexitIgnored || listScope.Context.ErrexitIgnored
+                    }
+                };
                 result = await EvaluateCommandAsync(step.Command, currentScope, negated: false,
                     deferExpressionStatus: false, unitReader,
                     unitReader != null ? nextReaderUnit++ : -1, renderedReader: null).ConfigureAwait(false);
@@ -484,7 +490,7 @@ public sealed partial class Evaluation
                     }
                     if (index + 1 == traversal.Count)
                         return ApplyNegation(result, listNegated);
-                    var adjustment = result.ReaderLineAdjustment(unitScope.Context.Coordinates.UnitReadLine);
+                    var adjustment = result.ReaderLineAdjustment(unitCoordinates.UnitReadLine);
                     if (adjustment != 0)
                     {
                         var location = listScope.Context.Coordinates;
@@ -523,12 +529,6 @@ public sealed partial class Evaluation
         input.Render(script, CancellationToken);
         return input;
     }
-
-    private ScopedEvaluation BeginPreparedCommandUnit(in ScopedEvaluation scope, ICommand command, bool beginsExecutionUnit) =>
-        scope with
-        {
-            Context = scope.Context.WithCoordinates(BeginPreparedUnitCoordinates(scope.Context.Coordinates, command, beginsExecutionUnit))
-        };
 
     private CommandCoordinates BeginPreparedUnitCoordinates(CommandCoordinates coordinates, ICommand command, bool beginsExecutionUnit)
     {
