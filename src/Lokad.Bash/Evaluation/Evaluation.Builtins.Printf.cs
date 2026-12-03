@@ -81,9 +81,10 @@ public sealed partial class Evaluation
         var format = operands[operandIndex++];
         var scope = new ScopedEvaluation(this, targetVars, context) { SelectorBindings = bindings };
         using var diagnostics = BeginBuiltinDiagnostics();
-        ReadOnlyMemory<byte> borrowedOutput = default;
-        var borrowsOutput = !outputReference.HasValue
-            && PrintfFormatting.TryBorrowStringOutput(format, operands, operandIndex, out borrowedOutput);
+        // A stored value can share compact immutable backing. Let the formatter handle truncation and slices of large storage.
+        var borrowsOutput = PrintfFormatting.TryBorrowStringOutput(format, operands, operandIndex, out var borrowedOutput)
+            && (!outputReference.HasValue || borrowedOutput.IsEmpty
+                || ShellValue.FromBytes(borrowedOutput).TryGetCompactArrayCapacity(out _) && !borrowedOutput.Span.Contains((byte)0));
         IMemoryScope? outputMemory = borrowsOutput ? null : Memory.Budget.CreateScope();
         IMemoryReservation? truncatedMemory = null;
         try
