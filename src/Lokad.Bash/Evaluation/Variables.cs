@@ -289,10 +289,22 @@ public sealed partial class Variables
         _savedLocalBindings?.RefreshSavedMemory();
     }
 
-    internal IReadOnlyDictionary<BindingName, ShellValue> Scalars { get; }
-    internal IReadOnlyDictionary<BindingName, IndexedArray> IndexedArrays { get; }
-    internal IReadOnlyDictionary<BindingName, AssociativeArray> AssociativeArrays { get; }
-    private IReadOnlyDictionary<BindingName, NamerefTarget> NamerefTargets { get; }
+    // Temporary binding stores often need only direct lookups and transfers.
+    private BindingView<ScalarSlot, ShellValue>? _scalarView;
+    private BindingView<IndexedSlot, IndexedArray>? _indexedView;
+    private BindingView<AssociativeSlot, AssociativeArray>? _associativeView;
+    private BindingView<NamerefSlot, NamerefTarget>? _namerefView;
+    private ExportedNameView? _exportedView;
+    private AttributeView? _readonlyView;
+
+    internal IReadOnlyDictionary<BindingName, ShellValue> Scalars => _scalarView ??=
+        new(this, static (owner, slot) => owner.ReadScalarValue(slot), detachBorrowedValues: true);
+    internal IReadOnlyDictionary<BindingName, IndexedArray> IndexedArrays => _indexedView ??=
+        new(this, static (_, slot) => slot.Value, detachBorrowedValues: true);
+    internal IReadOnlyDictionary<BindingName, AssociativeArray> AssociativeArrays => _associativeView ??=
+        new(this, static (_, slot) => slot.Value, detachBorrowedValues: true);
+    private IReadOnlyDictionary<BindingName, NamerefTarget> NamerefTargets => _namerefView ??=
+        new(this, static (_, slot) => slot.Value, detachBorrowedValues: false);
     internal IReadOnlyDictionary<BindingName, ShellValue> Namerefs =>
         NamerefTargets.ToDictionary(entry => entry.Key, entry => entry.Value.Value);
     internal IEnumerable<BindingName> AssignedNames
@@ -332,8 +344,8 @@ public sealed partial class Variables
         return true;
     }
 
-    internal IReadOnlyCollection<BindingName> ExportedNames { get; }
-    internal IReadOnlyCollection<BindingName> ReadonlyNames { get; }
+    internal IReadOnlyCollection<BindingName> ExportedNames => _exportedView ??= new(this);
+    internal IReadOnlyCollection<BindingName> ReadonlyNames => _readonlyView ??= new(this, BindingAttributes.Readonly);
     internal ShellValue ArgumentZero
     {
         get => _argumentZero ?? ShellValue.Empty;
@@ -443,12 +455,6 @@ public sealed partial class Variables
     private Variables()
     {
         _positionalView = new PositionalParametersView(this);
-        Scalars = new BindingView<ScalarSlot, ShellValue>(this, static (owner, slot) => owner.ReadScalarValue(slot), detachBorrowedValues: true);
-        IndexedArrays = new BindingView<IndexedSlot, IndexedArray>(this, static (_, slot) => slot.Value, detachBorrowedValues: true);
-        AssociativeArrays = new BindingView<AssociativeSlot, AssociativeArray>(this, static (_, slot) => slot.Value, detachBorrowedValues: true);
-        NamerefTargets = new BindingView<NamerefSlot, NamerefTarget>(this, static (_, slot) => slot.Value, detachBorrowedValues: false);
-        ExportedNames = new ExportedNameView(this);
-        ReadonlyNames = new AttributeView(this, BindingAttributes.Readonly);
     }
 
     /// <summary>Creates empty variable state.</summary>
@@ -2673,11 +2679,10 @@ public sealed partial class Variables
 
     private bool TryReadNamerefTarget(BindingName name, bool refreshBashCommand, out NamerefTarget target)
     {
-        if (!refreshBashCommand || name != BashCommandName)
-            return NamerefTargets.TryGetValue(name, out target);
         if (TryGetBinding(name, detachBorrowed: false, out var slot) && slot is NamerefSlot reference)
         {
-            target = reference is BashCommandNamerefSlot command ? ReadBashCommandNameref(command) : reference.Value;
+            target = refreshBashCommand && name == BashCommandName && reference is BashCommandNamerefSlot command
+                ? ReadBashCommandNameref(command) : reference.Value;
             return true;
         }
         target = default;
