@@ -1884,18 +1884,6 @@ internal static partial class WordExpansion
                 ? value.Bytes[..start] : value.Bytes;
         }
 
-        static (long Offset, long? Length)? ReadLiteralSliceBounds(ShellSource expression, CancellationToken cancellationToken)
-        {
-            var separator = expression.AsSpan().IndexOf((byte)':');
-            var offset = separator < 0 ? expression : expression[..separator];
-            if (!ArithmeticEvaluation.TryParseIntegerLiteral(offset.TrimBlanks().AsSpan(), cancellationToken, out var first))
-                return null;
-            if (separator < 0)
-                return (first, null);
-            return ArithmeticEvaluation.TryParseIntegerLiteral(expression[(separator + 1)..].TrimBlanks().AsSpan(),
-                cancellationToken, out var length) ? (first, length) : null;
-        }
-
         static async Task ExpandSubstringAsync(
             ShellSource expression, ShellValue name, ParameterValue parameter, ScopedEvaluation scope,
             ExpandedWordBuilder output, bool allowWordSplitting, bool globQuoted, ExpansionQuoteContext quoteContext,
@@ -2082,8 +2070,7 @@ internal static partial class WordExpansion
                     selectedBytes = end - scalarStart;
                 }
                 else
-                    selectedBytes = AdvanceParameterCharacters(selected.Span, (int)Math.Min(amount, selected.Length),
-                        scope, out _);
+                    selectedBytes = ScalarSliceLength(selected, amount, scope);
                 selected = selected[..selectedBytes];
             }
             if (scalarSlice)
@@ -2511,6 +2498,58 @@ internal static partial class WordExpansion
     }
 
     /// <summary>Counts UTF-8 characters, treating each malformed byte as one character.</summary>
+    private static bool TryReadStandaloneScalarSlice(Word word, ScopedEvaluation scope, out ShellValue value)
+    {
+        value = ShellValue.Empty;
+        if (word.Parts is not [SourceWordPart { Kind: WordPartKind.Unquoted, EndsAtDecodedNul: false,
+                ParameterSubscriptFailure: ParameterSubscriptFailure.None, SpellingCaptures: null } part]
+            || !BracedParameterScanner.TryScanPlainExpansion(part.Source, 0, out var end, out var payload)
+            || end != part.Source.Length - 1)
+            return false;
+
+        var colon = payload.AsSpan().IndexOf((byte)':');
+        if (colon < 1 || colon == payload.Length - 1
+            || payload[colon + 1] is (byte)'-' or (byte)'+' or (byte)'=' or (byte)'?'
+            || !VariableNames.IsValidVariableName(payload.AsSpan(0, colon))
+            || ReadLiteralSliceBounds(payload[(colon + 1)..], scope.Effects.CancellationToken)
+                is not { Offset: >= 0, Length: null or >= 0 } bounds)
+            return false;
+
+        var name = payload[..colon];
+        scope.Effects.Memory.Charge(24L + 2L * name.Length);
+        if (!scope.Variables.TryReadPlainScalar(name.ToUtf8String(), out var scalar))
+            return false;
+        var bytes = scalar.Bytes;
+        if (bounds.Offset > bytes.Length)
+            return true;
+        var start = AdvanceParameterCharacters(bytes.Span, (int)bounds.Offset, scope, out var reached);
+        if (reached != bounds.Offset)
+            return true;
+        var selected = bytes[start..];
+        if (bounds.Length is { } length)
+            selected = selected[..ScalarSliceLength(selected, length, scope)];
+        // The general assignment path owns quote removal for slices containing control markers.
+        if (CaseQuoting.GetCaseQuoteBytes(selected.Span) != CaseQuoteBytes.None)
+            return false;
+        value = ShellValue.FromBytes(selected);
+        return true;
+    }
+
+    private static (long Offset, long? Length)? ReadLiteralSliceBounds(ShellSource expression, CancellationToken cancellationToken)
+    {
+        var separator = expression.AsSpan().IndexOf((byte)':');
+        var offset = separator < 0 ? expression : expression[..separator];
+        if (!ArithmeticEvaluation.TryParseIntegerLiteral(offset.TrimBlanks().AsSpan(), cancellationToken, out var first))
+            return null;
+        if (separator < 0)
+            return (first, null);
+        return ArithmeticEvaluation.TryParseIntegerLiteral(expression[(separator + 1)..].TrimBlanks().AsSpan(),
+            cancellationToken, out var length) ? (first, length) : null;
+    }
+
+    private static int ScalarSliceLength(ReadOnlyMemory<byte> selected, long amount, ScopedEvaluation scope) =>
+        AdvanceParameterCharacters(selected.Span, (int)Math.Min(amount, selected.Length), scope, out _);
+
     private static int CountParameterCharacters(ShellValue value, ScopedEvaluation scope)
     {
         AdvanceParameterCharacters(value.Bytes.Span, value.Bytes.Length, scope, out var count);

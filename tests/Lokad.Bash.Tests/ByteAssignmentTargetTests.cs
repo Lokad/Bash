@@ -10,6 +10,22 @@ public sealed class ByteAssignmentTargetTests
 {
     // Bash 5.2.21/C.UTF-8 timing and value bytes; numeric diagnostic wording remains a separate gate.
     [Theory]
+    [InlineData("""
+        slice() { part=${value:1:2}; }
+        value=$'z\u03bb\377q'
+        slice
+        printf '<%s>' "$part"
+        unset value
+        target='a bc'
+        declare -n value=target
+        slice
+        printf '<%s>' "$part"
+        unset -n value
+        value=
+        slice
+        fallback=${missing:-7}
+        printf '<%s:%s>' "$part" "$fallback"
+        """, "3CCEBBFF3E3C20623E3C3A373E", "", 0)]
     [InlineData("i=0; a[ 1 + 1 ]=$'\\377\\u03bb'; printf '%s' \"${a[2]}\"\n", "FFCEBB", "", 0)]
     [InlineData("i=0; a[i++]=$'\\377'; printf '%s|%s' \"${a[0]}\" \"$i\"\n", "FF7C31", "", 0)]
     [InlineData("i=0; a[i++]=$((i+=10))$'\\377'; printf '%s|%s' \"$i\" \"${a[10]}\"\n", "31317C3130FF", "", 0)]

@@ -85,6 +85,8 @@ internal static partial class WordExpansion
             if (scope.Variables.TryReadPlainScalar(name.ToUtf8String(), out var value))
                 return scope.Effects.RetainOperandValue(value, out _);
         }
+        else if (TryReadStandaloneScalarSlice(word, scope, out var slice))
+            return scope.Effects.RetainOperandValue(slice, out _);
 
         return await ExpandUnsplitValueAsync(word, scope, ExpansionPurpose.Assignment, TildeExpansion.Assignment)
             .ConfigureAwait(false);
