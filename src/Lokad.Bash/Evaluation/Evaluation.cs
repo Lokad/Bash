@@ -1633,9 +1633,18 @@ public sealed partial class Evaluation : IFileTester
                 }
                 else
                 {
-                    await ExpandArgumentTailAsync(command.Words, 1,
-                        scanPwdOptions: command.Resolution is CommandResolution.EvaluatorBuiltin { Kind: BuiltinKind.Pwd })
-                        .ConfigureAwait(false);
+                    var words = command.Words;
+                    if (trace == null && scope.CanExpand && words.LiteralTail is { } literal)
+                    {
+                        CheckCancellation();
+                        lastArgument = literal;
+                    }
+                    else if (words.Count > 1)
+                    {
+                        await ExpandArgumentTailAsync(words, 1,
+                            scanPwdOptions: command.Resolution is CommandResolution.EvaluatorBuiltin { Kind: BuiltinKind.Pwd })
+                            .ConfigureAwait(false);
+                    }
                 }
             }
             else if (preparation is PreparedCommand.Terminal terminalArguments)
@@ -8463,6 +8472,8 @@ public sealed partial class Evaluation : IFileTester
 
         public int CapturedCount => captures.Length;
         public int Count => checked(captures.Length + (source.Count - start));
+        public ShellValue? LiteralTail => start == 0 && captures.IsEmpty && source is PreparedSimpleCommandWords prepared
+            ? prepared.LiteralTail : null;
 
         public Word this[int index] => index < captures.Length
             ? captures.Span[index] : source[start + (index - captures.Length)];

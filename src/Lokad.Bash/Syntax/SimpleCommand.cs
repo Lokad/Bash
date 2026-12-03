@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Lokad.Bash.Evaluation;
 
 namespace Lokad.Bash.Syntax;
 
@@ -31,4 +32,27 @@ public sealed record SimpleCommand(
 
     internal static IReadOnlyDictionary<Word, AssignmentWord> NoDeclarationAssignments { get; } =
         new Dictionary<Word, AssignmentWord>();
+}
+
+/// <summary>Parser-owned words with the final value of an entirely literal, unused operand tail.</summary>
+internal sealed class PreparedSimpleCommandWords : List<Word>
+{
+    internal ShellValue? LiteralTail { get; private set; }
+
+    internal void Prepare()
+    {
+        this[0].PrepareBuiltin();
+        if (Count == 1 || this[0].PreparedBuiltin?.Kind is not (BuiltinKind.Colon or BuiltinKind.True or BuiltinKind.False))
+            return;
+
+        var last = ShellValue.Empty;
+        for (var index = 1; index < Count; index++)
+        {
+            if (this[index].LiteralFields is not [var field]
+                || field.Segments is not [var segment] || GlobPattern.RequiresExpansion(field))
+                return;
+            last = segment.Content;
+        }
+        LiteralTail = last;
+    }
 }

@@ -1580,7 +1580,7 @@ public static class Parser
     private static SimpleCommand? ParseSimpleCommand(Tokenizer tokenizer, int startLine)
     {
         List<AssignmentWord>? assignments = null;
-        List<Word>? words = null;
+        PreparedSimpleCommandWords? words = null;
         Dictionary<Word, AssignmentWord>? declarationAssignments = null;
         Dictionary<Word, ShellSource>? keywordArraySources = null;
         List<Redirection>? redirections = null;
@@ -1803,8 +1803,7 @@ public static class Parser
                 if (position >= tokenizer.ConsumedPosition)
                     RecordNextTokenLine(tokenizer.GetCommandTerminatorLine(trailing));
             }
-            if (words is { Count: > 0 })
-                words[0].PrepareBuiltin();
+            words?.Prepare();
             var command = new SimpleCommand(
                 assignments is null ? Array.Empty<AssignmentWord>() : assignments,
                 words is null ? Array.Empty<Word>() : words,
