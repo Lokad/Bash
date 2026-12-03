@@ -94,11 +94,11 @@ public sealed class EvaluationGlobTestsEndToEnd
             [[ word == w* ]] && printf 'conditional\n'
             case word in w*) printf 'case\n';; esac
             set +f
-            printf 'expanded:<%s>\n' item[AB].txt
+            printf 'expanded:<%s>\n' $value
             """, tree: host);
 
         Assert.Equal("split:<item[AB].txt>\nsplit:<extra>\nbrace:<itema[AB]>\nbrace:<itemb[AB]>\n"
-            + "conditional\ncase\nexpanded:<itemA.txt>\n", result.StdOut);
+            + "conditional\ncase\nexpanded:<itemA.txt>\nexpanded:<extra>\n", result.StdOut);
         Assert.Equal(ShellPath.Root, Assert.Single(listings));
         Assert.Empty(result.StdErr);
         Assert.Equal(0, result.ExitCode);
