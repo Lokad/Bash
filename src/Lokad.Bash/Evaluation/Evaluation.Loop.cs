@@ -16,13 +16,14 @@ public sealed partial class Evaluation
         bool negated)
     {
         var loopContext = scope.Context.WithLoopDepth(scope.Context.LoopDepth + 1);
+        var conditionScope = scope with { Context = loopContext.WithErrexitIgnored() };
+        var bodyScope = scope with { Context = loopContext };
         var lastBodyResult = EvaluationResult.FromExitCode(0);
 
         while (true)
         {
             CheckCancellation();
-            var conditionResult = await EvaluateCommandAsync(condition,
-                    scope with { Context = loopContext.WithErrexitIgnored() }, negated: false)
+            var conditionResult = await EvaluateCommandAsync(condition, conditionScope, negated: false)
                 .ConfigureAwait(false);
             if (conditionResult.Flow is FlowControlKind.Return or FlowControlKind.Exit)
                 return ApplyNegation(conditionResult, negated);
@@ -49,7 +50,7 @@ public sealed partial class Evaluation
                 return await FinalizeResultAsync(lastBodyResult, negated);
             }
 
-            var bodyResult = await EvaluateCommandAsync(body, scope with { Context = loopContext }, negated: false).ConfigureAwait(false);
+            var bodyResult = await EvaluateCommandAsync(body, bodyScope, negated: false).ConfigureAwait(false);
             if (bodyResult.TryPropagateLoopFlow(out var bodyOutward))
                 return ApplyNegation(bodyOutward, negated);
 

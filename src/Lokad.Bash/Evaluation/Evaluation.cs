@@ -8352,6 +8352,13 @@ public sealed partial class Evaluation : IFileTester
 
     private async ValueTask<long?> ExpandArithmeticCommandOperandAsync(ArithmeticSource expression, ScopedEvaluation scope, bool loopClause)
     {
+        if (expression.IsPositionalCount && !loopClause && !Tracing
+            && scope.ExpansionOrigin != LegacySubstitutionOrigin.HereDocument)
+        {
+            CheckCancellation();
+            return scope.CanExpand ? scope.Variables.PositionalParameters.Count : null;
+        }
+
         var operand = await WordExpansion.PrepareArithmeticAsync(expression, scope, ExpansionPurpose.ArithmeticSource).ConfigureAwait(false);
         if (Tracing && operand != null)
         {
