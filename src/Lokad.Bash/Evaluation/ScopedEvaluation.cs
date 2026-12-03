@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -8,23 +9,86 @@ namespace Lokad.Bash.Evaluation;
 /// <summary>Relates the active syntax tree's lines to the current script invocation.</summary>
 internal readonly record struct CommandCoordinates(CommandLocations? Locations, int Offset, int Line, int EndLine)
 {
+    [Flags]
+    private enum Coordinate : byte
+    {
+        RedirectionOpen = 1,
+        CaptureDepth = 2,
+        FunctionBraceBeforeUnit = 4,
+        CompoundOpen = 8,
+        EnclosingExecution = 16
+    }
+
+    private readonly Coordinate _present;
+    private readonly int _redirectionOpenLine;
+    private readonly int _captureFunctionDepth;
+    private readonly int _functionBraceBeforeUnit;
+    private readonly int _compoundOpenLine;
+    private readonly int _enclosingExecutionLine;
+
     /// <summary>The line reached by the reader for the whole command unit.</summary>
     internal int UnitReadLine { get; init; }
     internal int LastWordLine { get; init; }
     internal int RedirectionDiagnosticLine { get; init; }
-    internal int? RedirectionOpenLine { get; init; }
+    internal int? RedirectionOpenLine
+    {
+        get => GetOptional(Coordinate.RedirectionOpen, _redirectionOpenLine);
+        init
+        {
+            _redirectionOpenLine = value.GetValueOrDefault();
+            _present = WithOptional(Coordinate.RedirectionOpen, value);
+        }
+    }
     internal int CompoundHereDocumentLine { get; init; }
     /// <summary>Overrides a here-document warning's prefix while retaining the document's own line.</summary>
     internal int HereDocumentWarningLine { get; init; }
     /// <summary>Identifies the capture reader and the function depth where it began.</summary>
-    internal int? CaptureFunctionDepth { get; init; }
+    internal int? CaptureFunctionDepth
+    {
+        get => GetOptional(Coordinate.CaptureDepth, _captureFunctionDepth);
+        init
+        {
+            _captureFunctionDepth = value.GetValueOrDefault();
+            _present = WithOptional(Coordinate.CaptureDepth, value);
+        }
+    }
     internal int FunctionBodyLine { get; init; }
     /// <summary>The absolute function brace line when the command unit began, or zero before any brace.</summary>
-    internal int? FunctionBraceBeforeUnit { get; init; }
+    internal int? FunctionBraceBeforeUnit
+    {
+        get => GetOptional(Coordinate.FunctionBraceBeforeUnit, _functionBraceBeforeUnit);
+        init
+        {
+            _functionBraceBeforeUnit = value.GetValueOrDefault();
+            _present = WithOptional(Coordinate.FunctionBraceBeforeUnit, value);
+        }
+    }
     /// <summary>The entry line inherited by non-forking compound redirections.</summary>
-    internal int? CompoundOpenLine { get; init; }
+    internal int? CompoundOpenLine
+    {
+        get => GetOptional(Coordinate.CompoundOpen, _compoundOpenLine);
+        init
+        {
+            _compoundOpenLine = value.GetValueOrDefault();
+            _present = WithOptional(Coordinate.CompoundOpen, value);
+        }
+    }
     /// <summary>The line set by an enclosing for-in or case, which can be zero in an imported reader.</summary>
-    internal int? EnclosingExecutionLine { get; init; }
+    internal int? EnclosingExecutionLine
+    {
+        get => GetOptional(Coordinate.EnclosingExecution, _enclosingExecutionLine);
+        init
+        {
+            _enclosingExecutionLine = value.GetValueOrDefault();
+            _present = WithOptional(Coordinate.EnclosingExecution, value);
+        }
+    }
+
+    private int? GetOptional(Coordinate coordinate, int value) => (_present & coordinate) != 0 ? value : null;
+
+    private Coordinate WithOptional(Coordinate coordinate, int? value) =>
+        value.HasValue ? _present | coordinate : _present & ~coordinate;
+
     /// <summary>The active compound or reader line used by execution diagnostics.</summary>
     internal int ExecutionLine => EnclosingExecutionLine ?? UnitReadLine;
 
