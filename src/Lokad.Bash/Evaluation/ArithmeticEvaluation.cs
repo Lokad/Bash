@@ -1142,8 +1142,10 @@ public static partial class ArithmeticEvaluation
 
                 if (parser.Span[parser._index] == (byte)'(')
                 {
+                    var production = parser._operand.Syntax?.CanStartGroupWithBinary(parser._index) == true
+                        ? ParseProduction.Binary : ParseProduction.Expression;
                     parser.ConsumeToken(1);
-                    yield return parser.Call(parser.TryParseNested(ParseProduction.Expression));
+                    yield return parser.Call(parser.TryParseNested(production));
                     if (!parser._parsed.Success)
                         yield break;
                     if (parser.TryMatch(")"u8))
@@ -1389,6 +1391,7 @@ public static partial class ArithmeticEvaluation
                     ParseProduction.Expression => TryParseExpression(),
                     ParseProduction.Assignment => TryParseAssignment(),
                     ParseProduction.Conditional => TryParseConditional(),
+                    ParseProduction.Binary => TryParseBinary(ArithmeticPrecedence.LogicalOr),
                     ParseProduction.Unary => TryParseUnary(),
                     _ => throw new NotSupportedException($"Unsupported parse production '{production}'.")
                 });
@@ -1513,6 +1516,7 @@ public static partial class ArithmeticEvaluation
             Assignment,
             Unary,
             Conditional,
+            Binary,
         }
     }
 }

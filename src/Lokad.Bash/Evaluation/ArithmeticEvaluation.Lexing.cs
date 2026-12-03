@@ -66,7 +66,10 @@ public static partial class ArithmeticEvaluation
 
     internal readonly record struct TokenShape(ArithmeticTokenKind Kind, int Length);
     internal readonly record struct CachedToken(TokenShape Shape, ArithmeticErrorKind? NumberError, long Number,
-        BinaryToken Binary, AssignmentOperator? Assignment);
+        BinaryToken Binary, AssignmentOperator? Assignment)
+    {
+        internal bool StartsBinaryGroup { get; init; }
+    }
     internal readonly record struct CachedReference(VariableReference Syntax, int End, int Bracket, bool IsIncomplete)
     {
         internal WordExpansion.ResolvedVariableReference.Scalar? PreparedScalar { get; init; }
@@ -267,9 +270,12 @@ public static partial class ArithmeticEvaluation
     /// <summary>Immutable lexical decisions owned by source syntax; no binding or execution state is retained.</summary>
     internal sealed class LexicalSyntax
     {
+        private readonly record struct Group(int Start, bool OuterCanStartWithBinary);
+
         private readonly Dictionary<int, CachedToken>? _tokens;
         private readonly Dictionary<int, CachedReference>? _references;
         private readonly Dictionary<int, int>? _blanks;
+        private readonly bool _onlyScalarReferences;
         public long? LiteralValue { get; }
         internal WordExpansion.ResolvedVariableReference.Scalar? SingleName { get; }
         internal NameBinary? Binary { get; }
@@ -320,8 +326,11 @@ public static partial class ArithmeticEvaluation
             Dictionary<int, int>? blanks = null;
             var bytes = source.AsSpan();
             var previousEnd = 0;
+            // Track shallow groups with fixed scratch. Deeper operands use ordinary entry.
+            Span<Group> groups = stackalloc Group[8];
             var groupDepth = 0;
             var canStartWithBinary = true;
+            var onlyScalarReferences = true;
             while (true)
             {
                 var index = SkipArithmeticBlanks(bytes, previousEnd, CancellationToken.None);
@@ -357,18 +366,29 @@ public static partial class ArithmeticEvaluation
                 var assignment = GetAssignment(token);
                 if (shape.Kind == ArithmeticTokenKind.Operator)
                 {
-                    // Parenthesized operands still enter the full expression grammar.
-                    if (groupDepth == 0)
-                        canStartWithBinary &= assignment == null && token[0] is not ((byte)'?' or (byte)',');
                     if (token[0] == (byte)'(')
+                    {
+                        if (groupDepth < groups.Length)
+                        {
+                            groups[groupDepth] = new Group(index, canStartWithBinary);
+                            canStartWithBinary = true;
+                        }
                         groupDepth++;
+                    }
                     else if (token[0] == (byte)')')
                     {
                         if (groupDepth == 0)
                             canStartWithBinary = false;
-                        else
-                            groupDepth--;
+                        else if (--groupDepth < groups.Length)
+                        {
+                            var group = groups[groupDepth];
+                            if (canStartWithBinary && tokens != null)
+                                tokens[group.Start] = tokens[group.Start] with { StartsBinaryGroup = true };
+                            canStartWithBinary = group.OuterCanStartWithBinary;
+                        }
                     }
+                    else if (groupDepth <= groups.Length)
+                        canStartWithBinary &= assignment == null && token[0] is not ((byte)'?' or (byte)',');
                 }
                 memory?.Grow(256);
                 (tokens ??= new()).Add(index, new CachedToken(shape, numberError, value,
@@ -389,7 +409,7 @@ public static partial class ArithmeticEvaluation
                     memory?.Grow(256);
                     var reference = ReadReferenceSyntax(source, index, shape.Length, memory, literalAssociativeVariables: null);
                     next = reference.End;
-                    canStartWithBinary &= reference.Bracket < 0 && !reference.IsIncomplete;
+                    onlyScalarReferences &= reference.Bracket < 0 && !reference.IsIncomplete;
                     if (reference.Bracket < 0)
                     {
                         memory?.Grow(96);
@@ -412,7 +432,8 @@ public static partial class ArithmeticEvaluation
             _tokens = tokens;
             _references = references;
             _blanks = blanks;
-            CanStartWithBinary = canStartWithBinary && groupDepth == 0;
+            _onlyScalarReferences = onlyScalarReferences;
+            CanStartWithBinary = canStartWithBinary && groupDepth == 0 && onlyScalarReferences;
             Binary = PrepareBinary(bytes, tokens, references, memory);
             if (Binary == null)
             {
@@ -429,6 +450,9 @@ public static partial class ArithmeticEvaluation
                 (blanks ??= new()).Add(start, end);
             }
         }
+
+        internal bool CanStartGroupWithBinary(int start) => _onlyScalarReferences
+            && TryGetToken(start, out var token) && token.StartsBinaryGroup;
 
         private static NameBinary? PrepareBinary(ReadOnlySpan<byte> bytes, Dictionary<int, CachedToken>? tokens,
             Dictionary<int, CachedReference>? references, MemoryCapacity? memory)
