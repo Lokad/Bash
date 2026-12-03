@@ -45,30 +45,30 @@ and warmup and sampling protocol.
 
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Positional shifts, scale 64 | `d72f89d` | 262,144 shifts | 564 | 352 | 1.602× |
-| Positional shifts, scale 16 | `d72f89d` | 262,144 shifts | 694 | 443 | 1.567× |
-| Malformed-byte patterns, scale 16 | `d72f89d` | 131,072 pattern selections | 336 | 229 | 1.467× |
-| Unicode patterns, scale 16 | `d72f89d` | 12,288 pattern operations | 96 | 66 | 1.455× |
-| Positional shifts, scale 256 | `d72f89d` | 262,144 shifts | 471 | 340 | 1.385× |
+| Malformed-byte patterns, scale 16 | `cd62821` | 131,072 pattern selections | 334 | 227 | 1.471× |
+| Unicode patterns, scale 16 | `cd62821` | 12,288 pattern operations | 90 | 66 | 1.364× |
+| Positional shifts, scale 16 | `cd62821` | 262,144 shifts | 586 | 438 | 1.338× |
 | Formatted output | `05e38cc` | 65,536 formatted records | 230 | 183 | 1.257× |
 | No-match patterns, scale 16 | `a6ce9d0` | 4,096 pattern operations | 80 | 64 | 1.250× |
 | Small prefix assignments, scale 64 | `05e38cc` | 131,072 prefix commands against eight bindings | 430 | 353 | 1.218× |
 | Small prefix assignments, scale 16 | `05e38cc` | 65,536 prefix commands against eight bindings | 316 | 260 | 1.215× |
 | Small prefix assignments | `e7a4f90` | 262,144 prefix commands against eight bindings | 796 | 660 | 1.206× |
-| Sparse indexed-array windows, scale 16 | `a6ce9d0` | 32,768 windows | 178 | 149 | 1.195× |
 | Formatted output, scale 16 | `e7a4f90` | 65,536 formatted records | 248 | 209 | 1.187× |
 | IFS splitting, scale 16 | `05e38cc` | 262,144 IFS-separated fields | 337 | 285 | 1.182× |
 | Raw byte output | `05e38cc` | 65,536 two-byte records | 204 | 174 | 1.172× |
 | Quoted literal operands, scale 16 | `05e38cc` | 196,608 operand expansions | 181 | 156 | 1.160× |
 | Function calls, scale 16 | `05e38cc` | 65,536 calls with three arguments | 221 | 191 | 1.157× |
 | IFS splitting, scale 64 | `f1bae13` | 262,144 IFS-separated fields | 211 | 185 | 1.141× |
+| Sparse indexed-array windows, scale 16 | `cd62821` | 32,768 windows | 172 | 153 | 1.124× |
 | Quoted literal operands, scale 64 | `05e38cc` | 196,608 operand expansions | 137 | 122 | 1.123× |
 | Global literal replacement, scale 16 | `d72f89d` | 32,768 replacements | 98 | 88 | 1.114× |
 | Arithmetic and branching | `d72f89d` | 262,144 loop iterations | 320 | 290 | 1.103× |
 | Function calls | `d37ad78` | 262,144 calls with three arguments | 663 | 601 | 1.103× |
+| Positional shifts, scale 64 | `cd62821` | 262,144 shifts | 392 | 361 | 1.086× |
 | Array aggregation, scale 16 | `05e38cc` | 131,072 insertions and aggregation terms | 378 | 352 | 1.074× |
 | Function calls, scale 64 | `05e38cc` | 131,072 calls with three arguments | 331 | 310 | 1.068× |
 | Raw operand control | `f1bae13` | 131,072 loop visits | 154 | 146 | 1.055× |
+| Positional shifts, scale 256 | `cd62821` | 262,144 shifts | 356 | 339 | 1.050× |
 | Quoted literal operands | `f1bae13` | 786,432 operand expansions | 508 | 486 | 1.045× |
 | Wide prefix assignments, scale 16 | `05e38cc` | 8,192 prefix commands against 256 bindings | 244 | 241 | 1.012× |
 | Array aggregation | `db96f66` | 262,144 insertions and aggregation terms | 541 | 557 | 0.971× |
@@ -91,8 +91,9 @@ and warmup and sampling protocol.
 Rows without an explicit scale use 256. The scale-16 formatted-output
 case also measured 249 ms against 197 ms (1.264×) on `e7a4f90`
 in a separate VM window. Across the pattern comparisons, the scale-16
-malformed-byte case moved from 2.622× on `e7a4f90` to 1.467× on
-`d72f89d` at the same work count.
+malformed-byte case moved from 2.622× on `e7a4f90` to 1.471× on
+`cd62821` at the same work count. In a paired run, scale-64 shifts
+moved from 1.581× on `d72f89d` to 1.086× on `cd62821`.
 
 Unmatched prefix and suffix patterns on `d72f89d` stayed below the managed
 timing floor. The conservative upper bounds were **≤0.544×**, **≤0.341×**
