@@ -5409,27 +5409,49 @@ public sealed partial class Evaluation : IFileTester
         return scope;
     }
 
-    private async ValueTask<EvaluationResult> CompleteSimpleCommandAsync(
+    private ValueTask<EvaluationResult> CompleteSimpleCommandAsync(
         EvaluationResult result, OperationError? closeError, ShellValue last,
-        ScopedEvaluation scope, bool reachedCommand, bool publishStatus)
+        in ScopedEvaluation scope, bool reachedCommand, bool publishStatus)
     {
-        result = await ApplyCloseErrorAsync(result, closeError).ConfigureAwait(false);
-        if (reachedCommand && result.Flow != FlowControlKind.Exit)
+        return closeError.HasValue
+            ? ReportCloseAndCompleteAsync(result, closeError.Value, last, scope, reachedCommand, publishStatus)
+            : CompleteArgument(result, last, scope, reachedCommand, publishStatus);
+
+        async ValueTask<EvaluationResult> ReportCloseAndCompleteAsync(EvaluationResult current, OperationError error,
+            ShellValue value, ScopedEvaluation active, bool reached, bool publish)
         {
-            CheckCancellation();
-            await BindLastArgumentAsync(last, scope).ConfigureAwait(false);
-            if (_state.TryConsumeExpansionError(out var status))
-                result = await FinalizeResultAsync(EvaluationResult.FromExitCode(status), negated: false).ConfigureAwait(false);
+            current = await ApplyCloseErrorAsync(current, error).ConfigureAwait(false);
+            return await CompleteArgument(current, value, active, reached, publish).ConfigureAwait(false);
         }
-        return PublishSimpleCommandStatus(result, scope, publishStatus);
+
+        ValueTask<EvaluationResult> CompleteArgument(EvaluationResult current, ShellValue value,
+            in ScopedEvaluation active, bool reached, bool publish)
+        {
+            if (!reached || current.Flow == FlowControlKind.Exit)
+                return new(PublishSimpleCommandStatus(current, active, publish));
+            CheckCancellation();
+            return active.Variables.HasOwnedLastArgument(value)
+                ? new(PublishAfterBinding(current, active, publish)) : BindAndCompleteAsync(current, value, active, publish);
+        }
+
+        async ValueTask<EvaluationResult> BindAndCompleteAsync(EvaluationResult current, ShellValue value,
+            ScopedEvaluation active, bool publish)
+        {
+            await BindLastArgumentAsync(value, active).ConfigureAwait(false);
+            return PublishAfterBinding(current, active, publish);
+        }
+
+        EvaluationResult PublishAfterBinding(EvaluationResult current, in ScopedEvaluation active, bool publish)
+        {
+            if (_state.TryConsumeExpansionError(out var status))
+                current = FinalizeResult(EvaluationResult.FromExitCode(status), negated: false);
+            return PublishSimpleCommandStatus(current, active, publish);
+        }
     }
 
     private async Task BindLastArgumentAsync(ShellValue value, ScopedEvaluation scope)
     {
         var variables = scope.Variables;
-        if (variables.HasOwnedLastArgument(value))
-            return;
-
         var name = global::Lokad.Bash.Evaluation.Variables.LastArgumentName;
         if (variables.IsReadonly(name))
         {
@@ -5457,7 +5479,7 @@ public sealed partial class Evaluation : IFileTester
             variables.SetExported(target.Name, false);
     }
 
-    private EvaluationResult PublishSimpleCommandStatus(EvaluationResult result, ScopedEvaluation scope, bool publishStatus)
+    private EvaluationResult PublishSimpleCommandStatus(EvaluationResult result, in ScopedEvaluation scope, bool publishStatus)
     {
         // A return unwinds to its caller before publishing the invocation status.
         if (publishStatus && result.Flow is not (FlowControlKind.Exit or FlowControlKind.Return))
