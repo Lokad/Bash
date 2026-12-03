@@ -361,6 +361,7 @@ public sealed partial class Variables
             && TryGetBinding(name, detachBorrowed: false, out var previous) && ReferenceEquals(slot, previous);
         slot.Attributes = attributes;
         _bindings[name] = slot;
+        UpdateOwnedMetadataBindings(name, slot);
         _bindingCapacity = Math.Max(_bindingCapacity, _bindings.Count);
         if (exported)
             _exportedIndex.Add(name);
@@ -390,7 +391,16 @@ public sealed partial class Variables
             _bindings[name] = new MissingSlot();
             _bindingCapacity = Math.Max(_bindingCapacity, _bindings.Count);
         }
+        UpdateOwnedMetadataBindings(name, null);
         UpdateFieldSeparatorBinding(name);
+    }
+
+    private void UpdateOwnedMetadataBindings(BindingName name, VariableSlot? slot)
+    {
+        if (name == LineNumberName)
+            _ownedLineNumber = slot as LineNumberSlot;
+        else if (name == PipelineStatusName)
+            _ownedPipelineStatus = slot;
     }
 
     private void PreparePrefixTableEntry(BindingName name)

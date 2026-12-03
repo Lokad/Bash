@@ -7,6 +7,7 @@ namespace Lokad.Bash.Evaluation;
 public sealed partial class Variables
 {
     internal static readonly BindingName PipelineStatusName = "PIPESTATUS";
+    private VariableSlot? _ownedPipelineStatus;
 
     /// <summary>Retains a fresh recovery's empty indexed binding until the shell unsets that name.</summary>
     internal bool TryKeepEmptyRecoveryPipelineStatus(EvaluationMemory memory)
@@ -32,7 +33,9 @@ public sealed partial class Variables
         var owner = this;
         // Only the replacement is published. Reading the previous shape and attributes
         // does not require a command-local copy of the old array.
-        TryGetBinding(name, detachBorrowed: false, out var slot);
+        var slot = _ownedPipelineStatus;
+        if (_commandSource != null)
+            TryGetBinding(name, detachBorrowed: false, out slot);
         if (slot is IndexedSlot { DirectoryListing: null, RemovedDirectoryListingIndex: null } indexed
             && statuses.SingleStatus is int status and >= 0 and <= 9
             && !IsBorrowedBinding(name)

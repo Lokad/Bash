@@ -50,6 +50,7 @@ public sealed partial class Variables
     internal static readonly BindingName GlobIgnoreName = "GLOBIGNORE";
     internal static readonly BindingName TraceDescriptorName = "BASH_XTRACEFD";
     private static readonly BindingName LineNumberName = "LINENO";
+    private LineNumberSlot? _ownedLineNumber;
     internal static readonly BindingName BashCommandName = "BASH_COMMAND";
     private static readonly BindingName ArgumentZeroName = "BASH_ARGV0";
     private static readonly BindingName CurrentShellIdentityName = "BASHPID";
@@ -230,7 +231,7 @@ public sealed partial class Variables
 
     internal LineNumberScope EnterLineNumber(int line)
     {
-        if (TryGetBinding(LineNumberName, out var slot) && slot is LineNumberSlot dynamic)
+        if (FindLineNumber(detachBorrowed: true) is { } dynamic)
         {
             var previous = dynamic.Line;
             dynamic.Line = line;
@@ -249,16 +250,22 @@ public sealed partial class Variables
     internal bool HasPendingLineNumberExport => VisibleShellState is { } state
         && FindExportedLineNumber() is { } slot && !slot.IsExportCurrent(state.ExportEnvironmentRevision);
 
+    private LineNumberSlot? FindLineNumber(bool detachBorrowed)
+    {
+        if (_commandSource == null)
+            return _ownedLineNumber;
+        return TryGetBinding(LineNumberName, detachBorrowed, out var slot) ? slot as LineNumberSlot : null;
+    }
+
     private LineNumberSlot? FindExportedLineNumber() =>
-        TryGetBinding(LineNumberName, detachBorrowed: false, out var binding)
-        && binding is LineNumberSlot slot && (slot.Attributes & BindingAttributes.Exported) != 0
+        FindLineNumber(detachBorrowed: false) is { } slot && (slot.Attributes & BindingAttributes.Exported) != 0
             ? slot : null;
 
     internal readonly struct LineNumberScope(Variables? owner, int previous) : IDisposable
     {
         public void Dispose()
         {
-            if (owner != null && owner.TryGetBinding(LineNumberName, out var slot) && slot is LineNumberSlot dynamic)
+            if (owner?.FindLineNumber(detachBorrowed: true) is { } dynamic)
                 dynamic.Line = previous;
         }
     }
