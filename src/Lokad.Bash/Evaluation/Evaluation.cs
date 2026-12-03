@@ -1661,7 +1661,7 @@ public sealed partial class Evaluation : IFileTester
         var publishStatus = reachedCommand;
         if (preparedBuiltin != null)
             CheckCancellation();
-        var commandValue = preparedBuiltin != null ? ShellValue.FromBytes(preparedBuiltin.NameBytes)
+        var commandValue = preparedBuiltin != null ? preparedBuiltin.NameValue
             : await ExpandWordValueAsync(commandWords[0], scope).ConfigureAwait(false);
         var commandName = string.Empty;
         if (_state.TryConsumeExpansionError(out var nameError))
@@ -1701,22 +1701,32 @@ public sealed partial class Evaluation : IFileTester
                 or BuiltinKind.Exit or BuiltinKind.Break or BuiltinKind.Continue or BuiltinKind.Cd or BuiltinKind.Shift
                 or BuiltinKind.Dirs or BuiltinKind.Pushd or BuiltinKind.Popd or BuiltinKind.Caller or BuiltinKind.Shopt)
             {
-                var operands = new List<ShellValue>();
-                if (kind is not null and not BuiltinKind.Printf and not BuiltinKind.Echo)
-                    AddOperand(operands, command.CommandValue);
-                var traceStart = operands.Count;
                 var words = command.Words;
-                for (var index = 1; index < words.Count; index++)
+                var includesName = kind is not null and not BuiltinKind.Printf and not BuiltinKind.Echo;
+                if (words.Count == 1 && preparedBuiltin != null && kind == preparedBuiltin.Kind
+                    && command.CommandValue.Bytes.Equals(preparedBuiltin.NameBytes))
                 {
-                    await AppendOperandValuesAsync(words[index], scope, operands).ConfigureAwait(false);
-                    if (_state.HasPendingExpansionError)
-                        break;
+                    if (includesName)
+                        byteOperands = preparedBuiltin.NameOnlyOperands;
                 }
-                byteOperands = operands;
-                if (declaration == null && !_state.HasPendingExpansionError)
-                    AppendTraceWords(trace, operands, traceStart);
-                if (operands.Count != 0)
-                    lastArgument = operands[^1];
+                else
+                {
+                    var operands = new List<ShellValue>();
+                    if (includesName)
+                        AddOperand(operands, command.CommandValue);
+                    var traceStart = operands.Count;
+                    for (var index = 1; index < words.Count; index++)
+                    {
+                        await AppendOperandValuesAsync(words[index], scope, operands).ConfigureAwait(false);
+                        if (_state.HasPendingExpansionError)
+                            break;
+                    }
+                    byteOperands = operands;
+                    if (declaration == null && !_state.HasPendingExpansionError)
+                        AppendTraceWords(trace, operands, traceStart);
+                    if (operands.Count != 0)
+                        lastArgument = operands[^1];
+                }
             }
             else
             {

@@ -152,7 +152,22 @@ internal static class BuiltinClassification
 }
 
 /// <summary>A classified builtin name, with its UTF-8 spelling retained for help pattern matching.</summary>
-internal sealed record BuiltinRegistration(string Name, BuiltinKind Kind)
+internal sealed record BuiltinRegistration
 {
-    public ReadOnlyMemory<byte> NameBytes { get; } = Utf8Text.Encode(Name);
+    public string Name { get; }
+    public BuiltinKind Kind { get; }
+    public ShellValue NameValue { get; }
+    public ReadOnlyMemory<byte> NameBytes => NameValue.Bytes;
+    internal IReadOnlyList<ShellValue> NameOnlyOperands { get; }
+
+    public BuiltinRegistration(string name, BuiltinKind kind)
+    {
+        Name = name;
+        Kind = kind;
+        NameValue = ShellValue.FromBytes(Utf8Text.Encode(name));
+        NameOnlyOperands = Array.AsReadOnly<ShellValue>([NameValue]);
+    }
+
+    public void Deconstruct(out string name, out BuiltinKind kind) =>
+        (name, kind) = (Name, Kind);
 }
