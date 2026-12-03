@@ -510,8 +510,8 @@ public sealed partial class Variables
         private HashSet<BindingName> _prefixes;
         private bool _ownsPrefixNames;
         private readonly Variables _saved;
-        private readonly Variables _retained;
-        private readonly HashSet<BindingName> _retainedNames;
+        private Variables? _retained;
+        private HashSet<BindingName>? _retainedNames;
         private (BindingName Name, GetoptsCursor Entry)? _functionGetoptsPrefix;
         private long _retainedCopyCapacity;
 
@@ -538,8 +538,6 @@ public sealed partial class Variables
             _preparedPrefixes = prefixes as PreparedPrefixNames;
             _prefixes = prefixes;
             _saved = new Variables();
-            _retained = new Variables();
-            _retainedNames = new HashSet<BindingName>();
             var deferFieldSeparators = suppressTemporaryLookup && prefixes.Contains(FieldSeparators.Name);
             var indexedIfs = owner._indexedIfs;
             if (deferFieldSeparators)
@@ -560,9 +558,6 @@ public sealed partial class Variables
             _ownsPrefixNames = true;
             _saved = source._saved.Clone(shellOwner: owner);
             _functionGetoptsPrefix = source._functionGetoptsPrefix;
-            // Child contexts never restore the caller's pending output assignments.
-            _retained = new Variables();
-            _retainedNames = new HashSet<BindingName>();
         }
 
         /// <summary>Saves the caller slots behind the cloned assignment-prefix view.</summary>
@@ -574,8 +569,6 @@ public sealed partial class Variables
             _prefixes = [];
             _ownsPrefixNames = true;
             _saved = new Variables();
-            _retained = new Variables();
-            _retainedNames = new HashSet<BindingName>();
             AddCapturedBindings(caller, names, memory, cancellationToken);
         }
 
@@ -638,7 +631,9 @@ public sealed partial class Variables
             if (Contains(GlobIgnoreName))
                 _owner.RefreshShellBinding(GlobIgnoreName, activatePrefix: true);
         }
-        internal bool RetainsBinding(BindingName name) => _retainedNames.Contains(name);
+        internal bool RetainsBinding(BindingName name) => _retainedNames?.Contains(name) == true;
+        private Variables Retained => _retained ??= new();
+        private void MarkRetainedBinding(BindingName name) => (_retainedNames ??= new()).Add(name);
         internal Variables SavedVariables => _saved;
         internal IReadOnlySet<BindingName> PrefixNames => _prefixes;
         internal Variables SelectCallerOwner(BindingName name) => Contains(name) ? _saved : _owner;
@@ -689,8 +684,8 @@ public sealed partial class Variables
                 _prefixes.Remove(name);
             else
                 _prefixes = EmptyPrefixes;
-            _retained.ClearBinding(name);
-            _retainedNames.Remove(name);
+            _retained?.ClearBinding(name);
+            _retainedNames?.Remove(name);
         }
 
         /// <summary>Publishes an arithmetic output to its selected binding across command prefixes.</summary>
@@ -711,7 +706,7 @@ public sealed partial class Variables
             if (!element && authoredName == reference.Name && !_owner.TryApplyArithmeticAssignment(reference, value, memory))
                 return false;
 
-            _retainedNames.Add(reference.Name);
+            MarkRetainedBinding(reference.Name);
             return true;
         }
 
@@ -726,19 +721,19 @@ public sealed partial class Variables
         {
             if (!CanRetainOutput(name))
                 return _owner;
-            if (!_retainedNames.Contains(name))
+            if (!RetainsBinding(name))
             {
                 if (element && !_saved.HasBindingOrAttributes(name))
                     return _owner;
                 StageRetainedBinding(_saved, name, memory, cancellationToken);
             }
-            return _retained;
+            return Retained;
         }
 
         internal void CompleteOutput(BindingName name, Variables destination)
         {
             if (ReferenceEquals(destination, _retained))
-                _retainedNames.Add(name);
+                MarkRetainedBinding(name);
         }
 
         /// <summary>Selects storage for one selector write, preserving prior outputs and untouched caller elements.</summary>
@@ -746,12 +741,12 @@ public sealed partial class Variables
         {
             if (!_prefixes.Contains(name))
                 return null;
-            if (!_retainedNames.Contains(name))
+            if (!RetainsBinding(name))
             {
                 StageRetainedBinding(_saved, name, memory, cancellationToken);
-                _retainedNames.Add(name);
+                MarkRetainedBinding(name);
             }
-            return _retained;
+            return Retained;
         }
 
         /// <summary>Retains an explicit builtin write even when its target was a temporary prefix.</summary>
@@ -796,7 +791,7 @@ public sealed partial class Variables
             else
             {
                 StageRetainedBinding(_owner, name, memory, cancellationToken);
-                _retainedNames.Add(name);
+                MarkRetainedBinding(name);
             }
         }
 
@@ -804,27 +799,28 @@ public sealed partial class Variables
         internal void RetainScalarBinding(BindingName name, ShellValue value, EvaluationMemory memory,
             CancellationToken cancellationToken, BindingAttributes assignmentAttributes)
         {
-            var previousCursor = _retained._getoptsCursor;
-            _retained.TryGetBinding(name, out var previous);
+            var retained = Retained;
+            var previousCursor = retained._getoptsCursor;
+            retained.TryGetBinding(name, out var previous);
             StageRetainedBinding(_saved, name, memory, cancellationToken);
             try
             {
-                _retained.UpdateBindingAttributes(name, assignmentAttributes, BindingAttributes.None);
-                _retained.SetResolvedValuePreservingArray(name, value, memory);
+                retained.UpdateBindingAttributes(name, assignmentAttributes, BindingAttributes.None);
+                retained.SetResolvedValuePreservingArray(name, value, memory);
             }
             catch (MemoryBudgetExceededException)
             {
                 // The staged replacement was never selected. Preserve an earlier output.
                 if (previous != null)
-                    _retained.StoreBinding(name, previous);
+                    retained.StoreBinding(name, previous);
                 else
-                    _retained.ClearBinding(name);
-                _retained._getoptsCursor = previousCursor;
+                    retained.ClearBinding(name);
+                retained._getoptsCursor = previousCursor;
                 throw;
             }
-            _retained.SetAttribute(name, BindingAttributes.Readonly, _owner.IsReadonlyBinding(name));
-            _retained.SetExported(name, _owner.IsExported(name));
-            _retainedNames.Add(name);
+            retained.SetAttribute(name, BindingAttributes.Readonly, _owner.IsReadonlyBinding(name));
+            retained.SetExported(name, _owner.IsExported(name));
+            MarkRetainedBinding(name);
         }
 
         private void StageRetainedBinding(Variables source, BindingName name,
@@ -833,14 +829,15 @@ public sealed partial class Variables
             cancellationToken.ThrowIfCancellationRequested();
             // The surrounding command owns this store and the overlapping replacement.
             // Reuse admitted capacity when a later write stages a binding of the same size.
-            var required = checked(_retained.EstimatedMemoryBytes + source.EstimateBindingBytes(name) + BindingNameSetEntryBytes);
+            var retained = Retained;
+            var required = checked(retained.EstimatedMemoryBytes + source.EstimateBindingBytes(name) + BindingNameSetEntryBytes);
             if (required > _retainedCopyCapacity)
             {
                 memory.Charge(required - _retainedCopyCapacity);
                 _retainedCopyCapacity = required;
             }
             cancellationToken.ThrowIfCancellationRequested();
-            _retained.CopyBindingFrom(source, name, borrowedCopyAdmitted: true, shellOwner: null);
+            retained.CopyBindingFrom(source, name, borrowedCopyAdmitted: true, shellOwner: null);
         }
 
         public void Dispose()
@@ -849,13 +846,12 @@ public sealed partial class Variables
             var refreshGetoptsDiagnostics = Contains(GetoptsDiagnosticsName);
             foreach (var name in _prefixes)
             {
-                var retained = _retainedNames.Contains(name);
-                if (retained)
-                    _retained.SetAttribute(name, BindingAttributes.Temporary, _saved.IsTemporaryBinding(name));
+                var retained = RetainsBinding(name) ? Retained : null;
+                retained?.SetAttribute(name, BindingAttributes.Temporary, _saved.IsTemporaryBinding(name));
                 var cursor = _owner._getoptsCursor;
                 // Pending users have settled. The selected store can give its slot back to the caller.
-                _owner.TransferBindingFrom(retained ? _retained : _saved, name);
-                (retained ? _saved : _retained).ClearBinding(name);
+                _owner.TransferBindingFrom(retained ?? _saved, name);
+                (retained == null ? _retained : _saved)?.ClearBinding(name);
                 // Functions restore their entry cursor. Simple commands keep the reached bundle
                 // and reselect its index from the restored binding.
                 if (_functionGetoptsPrefix is { } getopts && name == getopts.Name)
@@ -864,7 +860,7 @@ public sealed partial class Variables
                     _owner._getoptsCursor = cursor.InvalidateIndex();
             }
             _prefixes = EmptyPrefixes;
-            _retainedNames.Clear();
+            _retainedNames?.Clear();
             if (refreshGlobIgnore)
                 _owner.RefreshShellBinding(GlobIgnoreName);
             if (refreshGetoptsDiagnostics)
