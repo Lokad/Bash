@@ -48,25 +48,25 @@ The preceding interpreter in `dcd1c4e` matches `f278ee0`.
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
 | Raw operand control | `f1bae13` | 131,072 loop visits | 154 | 146 | 1.055× |
-| Arithmetic and branching, scale 16 | `7a6d4ba` | 262,144 loop iterations | 391 | 387 | 1.010× |
-| Positional shifts, scale 16 | `7a6d4ba` | 262,144 shifts | 454 | 453 | 1.002× |
-| Small prefix assignments | `f278ee0` | 262,144 prefix commands against eight bindings | 619 | 644 | 0.961× |
-| Small prefix assignments, scale 16 | `f278ee0` | 65,536 prefix commands against eight bindings | 236 | 246 | 0.959× |
+| Positional shifts, scale 16 | `7a6d4ba` | 262,144 shifts | 457 | 442 | 1.034× |
+| Arithmetic and branching, scale 16 | `7a6d4ba` | 262,144 loop iterations | 396 | 404 | 0.980× |
+| Small prefix assignments, scale 16 | `7a6d4ba` | 65,536 prefix commands against eight bindings | 235 | 244 | 0.963× |
 | Small prefix assignments, scale 64 | `7a6d4ba` | 131,072 prefix commands against eight bindings | 342 | 357 | 0.958× |
-| Function calls, scale 16 | `f278ee0` | 65,536 calls with three arguments | 169 | 178 | 0.949× |
-| Arithmetic and branching, scale 64 | `f278ee0` | 262,144 loop iterations | 290 | 312 | 0.929× |
-| Formatted output, scale 64 | `f278ee0` | 65,536 formatted records | 174 | 190 | 0.916× |
+| Small prefix assignments | `7a6d4ba` | 262,144 prefix commands against eight bindings | 614 | 651 | 0.943× |
+| Arithmetic and branching, scale 64 | `7a6d4ba` | 262,144 loop iterations | 295 | 313 | 0.942× |
 | Formatted operand control | `5813c16` | 131,072 loop visits | 176 | 193 | 0.912× |
-| Arithmetic and branching | `f278ee0` | 262,144 loop iterations | 262 | 290 | 0.903× |
-| IFS splitting, scale 16 | `f278ee0` | 262,144 IFS-separated fields | 229 | 256 | 0.895× |
+| Arithmetic and branching | `7a6d4ba` | 262,144 loop iterations | 264 | 290 | 0.910× |
+| Function calls, scale 16 | `7a6d4ba` | 65,536 calls with three arguments | 165 | 182 | 0.907× |
+| Formatted output, scale 64 | `7a6d4ba` | 65,536 formatted records | 175 | 195 | 0.897× |
 | Formatted output, scale 16 | `7a6d4ba` | 65,536 formatted records | 181 | 204 | 0.887× |
 | Compound arithmetic control, scale 16 | `dc61491` | 262,144 loop iterations | 341 | 386 | 0.883× |
-| Function calls, scale 64 | `f278ee0` | 131,072 calls with three arguments | 272 | 310 | 0.877× |
 | Formatted output | `f278ee0` | 65,536 formatted records | 170 | 194 | 0.876× |
 | Indexed insertion | `f1bae13` | 262,144 assignments | 311 | 356 | 0.874× |
+| Function calls, scale 64 | `7a6d4ba` | 131,072 calls with three arguments | 274 | 314 | 0.873× |
 | Positional shifts, scale 64 | `7a6d4ba` | 262,144 shifts | 307 | 353 | 0.870× |
 | Function calls | `f278ee0` | 262,144 calls with three arguments | 523 | 603 | 0.867× |
 | Wide prefix assignments, scale 16 | `f278ee0` | 8,192 prefix commands against 256 bindings | 204 | 238 | 0.857× |
+| IFS splitting, scale 16 | `7a6d4ba` | 262,144 IFS-separated fields | 226 | 268 | 0.843× |
 | Positional shifts, scale 256 | `f278ee0` | 524,288 shifts | 553 | 677 | 0.817× |
 | Wide prefix assignments, scale 64 | `f278ee0` | 32,768 prefix commands against 1,024 bindings | 803 | 992 | 0.809× |
 | Array aggregation, scale 16 | `f278ee0` | 131,072 insertions and aggregation terms | 268 | 333 | 0.805× |
@@ -102,9 +102,10 @@ The preceding interpreter in `dcd1c4e` matches `f278ee0`.
 | Sparse indexed-array windows | `49aff58` | 262,144 windows | 702 | 4,816 | 0.146× |
 
 Rows without an explicit scale use 256. Paired scale-16 shift medians
-fell from 462 managed ms on `f278ee0` to 454 ms on `7a6d4ba`. The new
-launch ratios ranged from 0.978× to 1.009×. Both interpreters took 391
-managed ms for scale-16 branching in the same window.
+fell from 462 managed ms on `f278ee0` to 454 ms on `7a6d4ba`. Two
+independent repeats on `7a6d4ba` took 459 and 457 managed ms. The three
+shift ratios were 1.002×, 1.022× and 1.034×. Scale-16 branching ratios
+were 1.010×, 1.000× and 0.980× across the same three windows.
 
 The formatted-output and raw-output rows, formatted operand control,
 scale-64 branching, scale-256 shifts, function calls with three arguments,
