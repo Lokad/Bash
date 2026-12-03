@@ -45,22 +45,20 @@ Each launch discarded six warmup batches unless indicated.
 
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Positional shifts, scale 16 | `d22ae5a` | 262,144 shifts | 532 | 448 | 1.188× |
-| Formatted output, scale 16 | `2c700e7` | 65,536 formatted records | 228 | 197 | 1.157× |
-| Formatted output, scale 64 | `2c700e7` | 65,536 formatted records | 216 | 188 | 1.149× |
-| Formatted output | `5813c16` | 65,536 formatted records | 218 | 190 | 1.147× |
-| Sparse indexed-array windows, scale 16 | `60a71b6` | 32,768 windows | 169 | 148 | 1.142× |
-| Small prefix assignments | `1822568` | 262,144 prefix commands against eight bindings | 731 | 642 | 1.139× |
-| IFS splitting, scale 16 | `5bdca73` | 262,144 IFS-separated fields | 312 | 275 | 1.135× |
-| Raw byte output, scale 64 | `14f8f2b` | 65,536 two-byte records | 188 | 166 | 1.133× |
+| IFS splitting, scale 16 | `e86d70b` | 262,144 IFS-separated fields | 299 | 253 | 1.182× |
+| Positional shifts, scale 16 | `d1f39c9` | 262,144 shifts | 526 | 448 | 1.174× |
+| Formatted output, scale 16 | `d1f39c9` | 65,536 formatted records | 227 | 199 | 1.141× |
+| Formatted output, scale 64 | `5bee73c` | 65,536 formatted records | 222 | 195 | 1.138× |
+| Raw byte output, scale 16 | `5bee73c` | 65,536 two-byte records | 199 | 176 | 1.131× |
+| Raw byte output, scale 64 | `5bee73c` | 65,536 two-byte records | 192 | 170 | 1.129× |
+| Formatted output | `d1f39c9` | 65,536 formatted records | 212 | 188 | 1.128× |
 | Quoted literal operands, scale 64 | `05e38cc` | 196,608 operand expansions | 137 | 122 | 1.123× |
-| Arithmetic and branching, scale 16 | `5bee73c` | 262,144 loop iterations | 457 | 407 | 1.123× |
 | Small prefix assignments, scale 16 | `2c700e7` | 65,536 prefix commands against eight bindings | 276 | 246 | 1.122× |
 | Small prefix assignments, scale 64 | `2c700e7` | 131,072 prefix commands against eight bindings | 394 | 356 | 1.107× |
 | Arithmetic and branching | `d72f89d` | 262,144 loop iterations | 320 | 290 | 1.103× |
-| Function calls | `d37ad78` | 262,144 calls with three arguments | 663 | 601 | 1.103× |
+| Arithmetic and branching, scale 16 | `904065c` | 262,144 loop iterations | 456 | 414 | 1.101× |
 | Arithmetic and branching, scale 64 | `2c700e7` | 262,144 loop iterations | 337 | 312 | 1.080× |
-| Raw byte output, scale 16 | `14f8f2b` | 65,536 two-byte records | 198 | 184 | 1.076× |
+| Small prefix assignments | `5bee73c` | 262,144 prefix commands against eight bindings | 696 | 647 | 1.076× |
 | Array aggregation, scale 16 | `05e38cc` | 131,072 insertions and aggregation terms | 378 | 352 | 1.074× |
 | Function calls, scale 16 | `6e61298` | 65,536 calls with three arguments | 195 | 184 | 1.060× |
 | Raw operand control | `f1bae13` | 131,072 loop visits | 154 | 146 | 1.055× |
@@ -70,25 +68,27 @@ Each launch discarded six warmup batches unless indicated.
 | Quoted literal operands, scale 16 | `17b71df` | 393,216 operand expansions | 307 | 300 | 1.023× |
 | Positional shifts, scale 64 | `2c700e7` | 262,144 shifts | 357 | 350 | 1.020× |
 | Positional shifts, scale 256 | `5813c16` | 524,288 shifts | 685 | 689 | 0.994× |
+| Function calls | `5bee73c` | 262,144 calls with three arguments | 588 | 601 | 0.978× |
 | Array aggregation | `db96f66` | 262,144 insertions and aggregation terms | 541 | 557 | 0.971× |
 | Array aggregation, scale 64 | `05e38cc` | 131,072 insertions and aggregation terms | 259 | 273 | 0.949× |
-| IFS splitting, scale 64 | `5bdca73` | 262,144 IFS-separated fields | 174 | 184 | 0.946× |
 | Wide prefix assignments, scale 16 | `2c700e7` | 8,192 prefix commands against 256 bindings | 228 | 241 | 0.946× |
 | Parameter slicing and length, scale 16 | `14f8f2b` | 262,144 loop iterations | 650 | 688 | 0.945× |
 | Wide prefix assignments | `dfdefce` | 32,768 temporary prefixes after 524,288 scalar assignments | 1,156 | 1,224 | 0.944× |
+| IFS splitting, scale 64 | `e86d70b` | 262,144 IFS-separated fields | 168 | 178 | 0.944× |
 | Wide function calls, scale 16 | `05e38cc` | 131,072 calls with 16 arguments | 480 | 513 | 0.936× |
-| Sparse indexed-array windows, scale 64 | `d37ad78` | 131,072 windows | 660 | 718 | 0.919× |
 | Formatted operand control | `5813c16` | 131,072 loop visits | 176 | 193 | 0.912× |
 | Wide prefix assignments, scale 64 | `0ffd67d` | 32,768 prefix commands against 1,024 bindings | 907 | 998 | 0.909× |
 | Unicode patterns, scale 16 | `1822568` | 49,152 pattern operations | 225 | 252 | 0.893× |
 | Indexed insertion | `f1bae13` | 262,144 assignments | 311 | 356 | 0.874× |
 | Malformed-byte patterns, scale 16 | `1822568` | 131,072 pattern selections | 194 | 228 | 0.851× |
 | Malformed-byte patterns, scale 64 | `037a964` | 131,072 pattern selections | 297 | 369 | 0.805× |
+| Sparse indexed-array windows, scale 16 | `d1f39c9` | 32,768 windows | 119 | 148 | 0.804× |
 | No-match patterns, scale 16 | `1822568` | 8,192 pattern operations | 97 | 139 | 0.698× |
 | Unicode parameter slicing, scale 16 | `0ffd67d` | 131,072 three-scalar slices | 251 | 370 | 0.678× |
 | Global literal replacement, scale 64 | `a6ce9d0` | 32,768 replacements | 106 | 157 | 0.675× |
 | Global literal replacement, scale 16 | `1822568` | 32,768 replacements | 58 | 86 | 0.674× |
 | Wide function calls, scale 64 | `05e38cc` | 16,384 calls with 64 arguments | 90 | 136 | 0.662× |
+| Sparse indexed-array windows, scale 64 | `d1f39c9` | 131,072 windows | 372 | 724 | 0.514× |
 | Unicode patterns, scale 64 | `a6ce9d0` | 12,288 pattern operations | 94 | 192 | 0.490× |
 | Malformed-byte patterns | `0ffd67d` | 131,072 pattern selections | 450 | 986 | 0.456× |
 | Unicode parameter slicing, scale 64 | `e7a4f90` | 131,072 three-scalar slices | 259 | 609 | 0.425× |
@@ -108,10 +108,14 @@ Deferring retained prefix output storage lowered managed time from 284 to
 276 ms at scale 16 and from 410 to 394 ms at scale 64. The paired wide
 prefix medians were 225 and 228 managed ms, each against 241 ms for Bash.
 
-Reusing the active assignment binder for terminal operands reduced the
-scale-16 compound arithmetic control from 667 to 652 ms and from 660 to
-648 ms in a repeat. The paired Bash medians were 396 and 393 ms, and
-380 and 394 ms. This control uses a compound expression in the loop body.
+Direct group dispatch and synchronous reads of prepared integers lowered the
+scale-16 compound arithmetic control from 653 to 579 managed ms. The paired
+Bash medians were 398 and 376 ms. On the combined checkpoint the control
+reached 587 / 391 ms (1.501×).
+
+Reading one indexed entry directly for a standalone assignment reduced paired
+managed sparse-window medians from 168 to 118 ms at scale 16 and from 565 to
+372 ms at scale 64.
 
 With direct quoted scalar operands, the paired managed medians for formatted
 output fell from 487 to 466 ms at scale 16 and from 229 to 218 ms at scale
