@@ -2505,9 +2505,15 @@ public sealed partial class Evaluation : IFileTester
                     {
                         CheckCancellation();
                         var word = words[index];
+                        ShellValue? singleArgument = null;
                         if (GetLiteralWithoutGlob(word) is { } literal)
+                            singleArgument = literal.ToValue(Memory);
+                        else if (WordExpansion.TryGetStandaloneQuotedName(word, out var name)
+                            && scope.Variables.TryReadPlainScalar(name.ToUtf8String(), out var scalar))
+                            singleArgument = RetainOperandValue(scalar, out _);
+                        if (singleArgument is { } argument)
                         {
-                            lastArgument = literal.ToValue(Memory);
+                            lastArgument = argument;
                             if (declaration == null)
                                 AppendTraceWord(trace, lastArgument);
                             if (scanPwdOptions && !pwdOptions.Finished)
