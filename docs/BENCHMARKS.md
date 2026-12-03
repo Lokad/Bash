@@ -46,12 +46,12 @@ Each launch discarded six warmup batches unless indicated.
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
 | Positional shifts, scale 16 | `55eb5a6` | 262,144 shifts | 503 | 445 | 1.130× |
-| Arithmetic and branching, scale 16 | `55eb5a6` | 262,144 loop iterations | 446 | 397 | 1.123× |
-| Small prefix assignments, scale 64 | `55eb5a6` | 131,072 prefix commands against eight bindings | 389 | 354 | 1.099× |
-| Small prefix assignments | `55eb5a6` | 262,144 prefix commands against eight bindings | 701 | 650 | 1.078× |
-| Arithmetic and branching, scale 64 | `fdc7c5b` | 262,144 loop iterations | 333 | 310 | 1.074× |
-| Small prefix assignments, scale 16 | `55eb5a6` | 65,536 prefix commands against eight bindings | 262 | 245 | 1.069× |
+| Arithmetic and branching, scale 16 | `55eb5a6` | 262,144 loop iterations | 436 | 393 | 1.109× |
+| Small prefix assignments, scale 64 | `0546e25` | 131,072 prefix commands against eight bindings | 382 | 356 | 1.073× |
+| Small prefix assignments, scale 16 | `0546e25` | 65,536 prefix commands against eight bindings | 263 | 245 | 1.073× |
+| Small prefix assignments | `0546e25` | 262,144 prefix commands against eight bindings | 685 | 649 | 1.055× |
 | Raw operand control | `f1bae13` | 131,072 loop visits | 154 | 146 | 1.055× |
+| Arithmetic and branching, scale 64 | `55eb5a6` | 262,144 loop iterations | 330 | 314 | 1.051× |
 | IFS splitting, scale 16 | `fdc7c5b` | 262,144 IFS-separated fields | 266 | 256 | 1.039× |
 | Arithmetic and branching | `fdc7c5b` | 262,144 loop iterations | 298 | 289 | 1.031× |
 | Function calls, scale 16 | `fdc7c5b` | 65,536 calls with three arguments | 186 | 182 | 1.022× |
@@ -106,9 +106,10 @@ managed shift medians from 532 to 500 ms at scale 16 and from 361 to
 352 ms at scale 64. A scale-16 repeat took 503 / 445 ms (1.130×).
 The scale-64 candidate launch ratios ranged from 0.983× to 1.020×.
 
-Deferring retained prefix output storage lowered managed time from 284 to
-276 ms at scale 16 and from 410 to 394 ms at scale 64. The paired wide
-prefix medians were 225 and 228 managed ms, each against 241 ms for Bash.
+Publishing temporary prefix attributes in one binding update lowered the
+scale-256 managed median from 698 to 685 ms. The candidate launch medians
+were 679–690 ms and the baseline medians were 696–704 ms. At scales 16
+and 64 the managed launch ranges overlapped.
 
 Reusing prepared scalar operations in a short-circuiting assignment took
 the paired scale-16 compound control from 573 / 395 ms to 341 / 386 ms.
