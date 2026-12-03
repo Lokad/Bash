@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Lokad.Bash.Syntax;
 
@@ -7,7 +8,7 @@ namespace Lokad.Bash.Evaluation;
 
 public sealed partial class Evaluation
 {
-    private const int FunctionContinuationInterval = 8;
+    private const int FunctionContinuationInterval = 4;
 
     /// <summary>
     /// Evaluates a function invocation, managing positional parameters and local variables.
@@ -81,8 +82,8 @@ public sealed partial class Evaluation
             }
             finally
             {
-                // A completed body can resume callers inline, including during failure unwinding.
-                if (yieldAtBoundary)
+                // Inline continuations also need stack space during cancellation and other unwinding.
+                if (yieldAtBoundary || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
                     await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             }
 
