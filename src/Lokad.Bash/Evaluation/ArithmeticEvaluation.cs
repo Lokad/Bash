@@ -1057,7 +1057,11 @@ public static partial class ArithmeticEvaluation
                 _parsed = valid ? new ParseResult(true, number) : default;
                 return valid ? PrepareTrailingReference() : null;
             }
-            return kind == ArithmeticTokenKind.Identifier ? PrepareReference() : ParsePrefix(this);
+            if (kind == ArithmeticTokenKind.Identifier)
+                return PrepareReference();
+            if (kind == ArithmeticTokenKind.Operator && token is [(byte)'('])
+                return ParseGroup(this);
+            return ParsePrefix(this);
 
             IEnumerator<ParseStep>? PrepareReference()
             {
@@ -1169,32 +1173,31 @@ public static partial class ArithmeticEvaluation
                     yield break;
                 }
 
-                if (parser.Span[parser._index] == (byte)'(')
+                parser.Error ??= parser.CreateError(ArithmeticErrorKind.OperandExpected, parser.CurrentTokenStart());
+                parser._parsed = default;
+            }
+
+            static IEnumerator<ParseStep> ParseGroup(Parser<TTarget> parser)
+            {
+                parser._cancellationToken.ThrowIfCancellationRequested();
+                var production = parser._operand.Syntax?.GetGroupProduction(parser._index) ?? ParseProduction.Expression;
+                parser.ConsumeToken(1);
+                if (!parser.TryEnterNestedProduction())
+                    yield break;
+                try { yield return parser.Call(parser.StartProduction(production)); }
+                finally { parser._nestedParseDepth--; }
+                if (!parser._parsed.Success)
+                    yield break;
+                if (parser.TryMatch(")"u8))
                 {
-                    var production = parser._operand.Syntax?.GetGroupProduction(parser._index) ?? ParseProduction.Expression;
-                    parser.ConsumeToken(1);
-                    if (!parser.TryEnterNestedProduction())
-                        yield break;
-                    try { yield return parser.Call(parser.StartProduction(production)); }
-                    finally { parser._nestedParseDepth--; }
-                    if (!parser._parsed.Success)
-                        yield break;
-                    if (parser.TryMatch(")"u8))
-                    {
-                        var trailing = parser.PrepareTrailingReference();
-                        if (trailing != null)
-                            yield return parser.Call(trailing);
-                    }
-                    else
-                    {
-                        if (parser.IsNextTokenValid())
-                            parser.Error = parser.CreateError(ArithmeticErrorKind.MissingParenthesis, parser.CurrentTokenStart());
-                        parser._parsed = default;
-                    }
+                    var trailing = parser.PrepareTrailingReference();
+                    if (trailing != null)
+                        yield return parser.Call(trailing);
                     yield break;
                 }
 
-                parser.Error ??= parser.CreateError(ArithmeticErrorKind.OperandExpected, parser.CurrentTokenStart());
+                if (parser.IsNextTokenValid())
+                    parser.Error = parser.CreateError(ArithmeticErrorKind.MissingParenthesis, parser.CurrentTokenStart());
                 parser._parsed = default;
             }
 
