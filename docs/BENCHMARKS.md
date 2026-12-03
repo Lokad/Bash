@@ -40,23 +40,26 @@ redirected stdout pipe. Both builds used the interpreter source from
 
 ## Hot interpreter checkpoint
 
-The December 3 jq VM run used interpreter revision `aff1c8c` with the
-same .NET 11 runtime, pinned Bash, and warmup and sampling protocol.
+The December 3 jq VM runs used the same .NET 11 runtime, pinned Bash,
+and warmup and sampling protocol.
 
-| Workload, scale 256 | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
-| --- | ---: | ---: | ---: | ---: |
-| Positional shifts | 262,144 shifts | 760 | 336 | 2.262× |
-| Raw operand control | 131,072 loop visits | 217 | 140 | 1.550× |
-| Quoted literal operands | 786,432 operand expansions | 690 | 477 | 1.447× |
-| Arithmetic and branching | 262,144 loop iterations | 430 | 306 | 1.405× |
+| Workload, scale 256 | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Positional shifts | `661b1d3` | 262,144 shifts | 664 | 339 | 1.959× |
+| Formatted output | `661b1d3` | 65,536 formatted records | 257 | 189 | 1.360× |
+| Arithmetic and branching | `661b1d3` | 262,144 loop iterations | 392 | 292 | 1.342× |
+| Raw operand control | `661b1d3` | 131,072 loop visits | 185 | 140 | 1.321× |
+| Quoted literal operands | `661b1d3` | 786,432 operand expansions | 602 | 467 | 1.289× |
+| Wide prefix assignments | `dfdefce` | 32,768 temporary prefixes after 524,288 scalar assignments | 1,156 | 1,224 | 0.944× |
+| Global literal replacement | `aff1c8c` | 8,192 replacements | 74 | 105 | 0.705× |
 
 ## Setup overhead
 
 The separate fresh-process `:` control includes launching the engine,
 preparing the empty command, and exiting. The initial baseline's pooled
 median was **169.71 ms** for Lokad.Bash and **1.31 ms** for GNU Bash.
-The hot interpreter checkpoint's corresponding 12-launch medians were
-**169.99 ms** and **1.22 ms**. Setup is outside the ratios.
+The `661b1d3` run's corresponding 21-launch medians were **162.90 ms**
+and **1.22 ms**. Setup is outside the ratios.
 
 ## Refresh the comparison
 
