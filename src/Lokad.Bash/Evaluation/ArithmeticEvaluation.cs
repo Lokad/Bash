@@ -511,8 +511,7 @@ public static partial class ArithmeticEvaluation
             var frameCount = 0;
             var admittedFrames = 0;
             AdmitNextFrame();
-            // Prepared operands without comma, assignment, ternary or selectors
-            // can enter the existing binary grammar directly.
+            // Prepared operands with a binary root can enter that grammar directly.
             var root = _operand.Syntax is { CanStartWithBinary: true }
                 ? TryParseBinary(ArithmeticPrecedence.LogicalOr)
                 : TryParseExpression();

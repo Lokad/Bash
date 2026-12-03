@@ -320,6 +320,7 @@ public static partial class ArithmeticEvaluation
             Dictionary<int, int>? blanks = null;
             var bytes = source.AsSpan();
             var previousEnd = 0;
+            var groupDepth = 0;
             var canStartWithBinary = true;
             while (true)
             {
@@ -354,7 +355,21 @@ public static partial class ArithmeticEvaluation
 
                 RememberBlanks(previousEnd, index);
                 var assignment = GetAssignment(token);
-                canStartWithBinary &= assignment == null && token[0] is not ((byte)'?' or (byte)',');
+                if (shape.Kind == ArithmeticTokenKind.Operator)
+                {
+                    // Parenthesized operands still enter the full expression grammar.
+                    if (groupDepth == 0)
+                        canStartWithBinary &= assignment == null && token[0] is not ((byte)'?' or (byte)',');
+                    if (token[0] == (byte)'(')
+                        groupDepth++;
+                    else if (token[0] == (byte)')')
+                    {
+                        if (groupDepth == 0)
+                            canStartWithBinary = false;
+                        else
+                            groupDepth--;
+                    }
+                }
                 memory?.Grow(256);
                 (tokens ??= new()).Add(index, new CachedToken(shape, numberError, value,
                     GetBinaryToken(token, shape.Kind, bytes[end..], CancellationToken.None), assignment));
@@ -397,7 +412,7 @@ public static partial class ArithmeticEvaluation
             _tokens = tokens;
             _references = references;
             _blanks = blanks;
-            CanStartWithBinary = canStartWithBinary;
+            CanStartWithBinary = canStartWithBinary && groupDepth == 0;
             Binary = PrepareBinary(bytes, tokens, references, memory);
             if (Binary == null)
             {
