@@ -262,18 +262,18 @@ internal static partial class WordExpansion
 
     /// <summary>Evaluates through shared reference selection without recursive asynchronous callback stacks.</summary>
     internal static ValueTask<long?> EvaluateArithmeticAsync(
-        ArithmeticOperand expression, ScopedEvaluation scope, ArithmeticFailureMode failureMode) =>
+        ArithmeticOperand expression, in ScopedEvaluation scope, ArithmeticFailureMode failureMode) =>
         EvaluateArithmeticAsync(expression, scope, failureMode, null, ShellValue.Empty);
 
     internal static ValueTask<long?> EvaluateArithmeticAsync(
-        ArithmeticOperand expression, ScopedEvaluation scope, ArithmeticFailureMode failureMode, ShellValue command) =>
+        ArithmeticOperand expression, in ScopedEvaluation scope, ArithmeticFailureMode failureMode, ShellValue command) =>
         EvaluateArithmeticAsync(expression, scope, failureMode, null, command);
 
     internal delegate bool ArithmeticOutputAssignment(VariableReference reference, ResolvedVariableReference target,
         ShellValue value, bool usesSavedProjection);
 
     internal static ValueTask<long?> EvaluateArithmeticAsync(
-        ArithmeticOperand expression, ScopedEvaluation scope, ArithmeticFailureMode failureMode,
+        ArithmeticOperand expression, in ScopedEvaluation scope, ArithmeticFailureMode failureMode,
         ArithmeticOutputAssignment? assignOutput, ShellValue command)
     {
         if (scope.Arithmetic is { } parent)
@@ -328,7 +328,7 @@ internal static partial class WordExpansion
             scope.Effects.Memory.ArithmeticParsers.EvaluateAsync(expression, scope, failureMode, assignOutput, command);
     }
 
-    private static bool TryEvaluatePreparedOperation(ArithmeticOperand expression, ScopedEvaluation scope, out long value)
+    private static bool TryEvaluatePreparedOperation(ArithmeticOperand expression, in ScopedEvaluation scope, out long value)
     {
         value = 0;
         var binary = expression.Syntax?.Binary;

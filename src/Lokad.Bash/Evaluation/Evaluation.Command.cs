@@ -17,7 +17,7 @@ public sealed partial class Evaluation
     /// </summary>
     private ValueTask<EvaluationResult> EvaluateCommandAsync(
         ICommand command,
-        ScopedEvaluation scope,
+        in ScopedEvaluation scope,
         bool negated) =>
         EvaluateCommandAsync(command, scope, negated, deferExpressionStatus: false,
             authoredReader: null, readerUnit: -1, renderedReader: null);
@@ -459,7 +459,7 @@ public sealed partial class Evaluation
         }
     }
 
-    private ScopedEvaluation BeginPreparedCommandUnit(ScopedEvaluation scope, ICommand command, bool beginsExecutionUnit)
+    private ScopedEvaluation BeginPreparedCommandUnit(in ScopedEvaluation scope, ICommand command, bool beginsExecutionUnit)
     {
         var coordinates = scope.Context.Coordinates;
         if (coordinates.Locations is { } locations

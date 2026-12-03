@@ -92,7 +92,7 @@ public sealed partial class Evaluation
     private ValueTask<PreparedCommand> PrepareCommandAsync(
         CommandWords sourceWords,
         ShellValue commandValue,
-        ScopedEvaluation scope,
+        in ScopedEvaluation scope,
         ByteMemoryBuilder? trace)
     {
         var resolution = ResolveCommandName(commandValue, CommandLookupMode.Normal, out var registeredName);
@@ -111,7 +111,7 @@ public sealed partial class Evaluation
     }
 
     private ValueTask<PreparedCommand> PrepareResolvedCommandAsync(
-        CommandWords sourceWords, ShellValue commandValue, ScopedEvaluation scope, ByteMemoryBuilder? trace,
+        CommandWords sourceWords, ShellValue commandValue, in ScopedEvaluation scope, ByteMemoryBuilder? trace,
         CommandResolution resolution, string commandName)
     {
         if (resolution is CommandResolution.EvaluatorBuiltin

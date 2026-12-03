@@ -55,7 +55,7 @@ internal sealed class EvaluationMemory
         }
     }
 
-    internal Command BeginCommand(ScopedEvaluation scope)
+    internal Command BeginCommand(in ScopedEvaluation scope)
     {
         if (_command == null)
         {
@@ -152,7 +152,7 @@ internal sealed class EvaluationMemory
         _retainedBytes = retained;
     }
 
-    private static long RetainedBytes(ScopedEvaluation scope)
+    private static long RetainedBytes(in ScopedEvaluation scope)
     {
         var savedBytes = scope.Context.FunctionContext?.Locals.SavedMemoryTracker?.Bytes ?? 0;
         return checked(scope.Variables.EstimatedMemoryBytes + scope.Effects.RetainedTrapMemoryBytes
@@ -187,7 +187,7 @@ internal sealed class EvaluationMemory
         internal long ExpandingForItemValueBytes { get; set; }
         internal CaptureDocumentReads DocumentReads => _documentReads ??= new CaptureDocumentReads(owner.Budget);
 
-        internal void Begin(ScopedEvaluation scope, Command? parent, long baseline)
+        internal void Begin(in ScopedEvaluation scope, Command? parent, long baseline)
         {
             _scope = scope;
             _parent = parent;
