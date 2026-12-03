@@ -255,6 +255,13 @@ public static partial class ArithmeticEvaluation
         if (text.IsEmpty)
             return ArithmeticErrorKind.InvalidNumber;
 
+        if (text.Length <= 9 && (text.Length == 1 || text[0] != T.CreateChecked('0'))
+            && TryReadShortDecimal(text, out var decimalValue))
+        {
+            value = negative ? -decimalValue : decimalValue;
+            return null;
+        }
+
         var radix = 10;
         if (text.Length > 1 && text[0] == T.CreateChecked('0'))
         {
@@ -309,6 +316,19 @@ public static partial class ArithmeticEvaluation
         }
         value = negative ? unchecked(-number) : number;
         return null;
+    }
+
+    private static bool TryReadShortDecimal<T>(ReadOnlySpan<T> text, out int value) where T : IBinaryInteger<T>
+    {
+        value = 0;
+        foreach (var character in text)
+        {
+            var digit = int.CreateChecked(character) - '0';
+            if ((uint)digit > 9)
+                return false;
+            value = value * 10 + digit;
+        }
+        return true;
     }
 
     private sealed class AssignmentLog
