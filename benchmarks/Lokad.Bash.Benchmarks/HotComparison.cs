@@ -27,8 +27,8 @@ internal static class HotComparison
         if (!OperatingSystem.IsLinux() || Environment.Version.Major != 11)
             throw new InvalidOperationException("Hot comparisons require direct Linux Bash and .NET 11.");
         var repetitions = args.Length > required ? int.Parse(args[required], NumberStyles.None, CultureInfo.InvariantCulture) : 1;
-        if (repetitions is < 1 or > 1024)
-            throw new ArgumentOutOfRangeException(nameof(args), "Repetitions must be in [1, 1024].");
+        if (repetitions is < 1 or > 4096)
+            throw new ArgumentOutOfRangeException(nameof(args), "Repetitions must be in [1, 4096].");
         var warmups = measure ? DefaultWarmups : 1;
         if (args.Length > required + 1)
         {
