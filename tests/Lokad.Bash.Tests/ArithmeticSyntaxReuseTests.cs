@@ -56,6 +56,33 @@ public sealed class ArithmeticSyntaxReuseTests
     }
 
     [Fact]
+    public async Task PreparedUpdatePublishesToTheReachedBindingWithCurrentAttributes()
+    {
+        var syntax = Parser.Parse("""
+            step() { ((value++)); }
+            value='value=12,4'
+            set -a
+            step
+            set +a
+            printf '<%s:%s>' "$value" "${value@a}"
+            unset value
+            value=(7 keep)
+            step
+            printf '<%s:%s>' "${value[0]}" "${value[1]}"
+            unset value
+            target=8
+            declare -n value=target
+            step
+            printf '<%s>' "$target"
+            """);
+        await using var host = new TestHost();
+        var result = await new Engine().RunAsync(new Evaluation.Evaluation(syntax), host);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<5:x><8:keep><9>", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+    }
+
+    [Fact]
     public async Task PreparedPositionalCountReadsTheCurrentArgumentsAfterEachShift()
     {
         var syntax = Parser.Parse("""

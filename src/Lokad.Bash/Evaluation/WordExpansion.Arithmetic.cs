@@ -475,6 +475,17 @@ internal static partial class WordExpansion
             if (_scope.AssignsCaptureArithmetic && reference.Kind == VariableReferenceKind.Name
                 && _scope.ExposeCaptureAssignment(reference.Name))
                 binding = await SelectAsync(selected, ArithmeticReferenceUse.Assign, savedProjection: null).ConfigureAwait(false);
+            ShellValue? formattedValue = null;
+            if (_assignOutput == null && binding.Use == ArithmeticReferenceUse.Read
+                && selected.PreparedScalar is { } prepared && ReferenceEquals(binding.Location, prepared)
+                && _scope.SelectorBindings == null && _scope.ExpansionWriteTarget == null && _scope.CanExpand)
+            {
+                // A stored expression or RHS can change the binding after the read.
+                formattedValue = ShellValue.FromInteger(value);
+                if (_scope.Variables.TryReplaceOwnedScalar(reference.Name, formattedValue.Value,
+                    _scope.Effects.Memory, _scope.Effects.AllexportEnabled))
+                    return null;
+            }
             // A reached read can require a new write selection after the RHS runs.
             if (binding.Fallback == null && binding.Use == ArithmeticReferenceUse.Read)
             {
@@ -517,7 +528,7 @@ internal static partial class WordExpansion
             // A diagnosed invalid write still returns its numeric value without changing storage.
             if (target == null)
                 return null;
-            var formatted = ShellValue.FromInteger(value);
+            var formatted = formattedValue ?? ShellValue.FromInteger(value);
             // Builtin output selects its local fallback before checking that destination's readonly state.
             if (_assignOutput != null && _assignOutput(reference, target, formatted, binding.UsesSavedProjection))
             {
