@@ -107,6 +107,22 @@ public sealed class LineNumberTests
 
     [Theory]
     [BothExecutionModes]
+    public Task RepeatedWhilePreservesConditionAndFunctionLines(bool prepared) =>
+        CheckScriptAsync(prepared, """
+            i=0
+            while ((
+              line=LINENO, i<2
+            )); do
+              printf 'condition=%s body=%s\n' "$line" "$LINENO"
+              probe() { printf 'function=%s\n' "$LINENO"; }
+              probe
+              ((i+=1))
+            done
+            printf 'condition=%s after=%s\n' "$line" "$LINENO"
+            """, "condition=4 body=5\nfunction=6\ncondition=4 body=5\nfunction=6\ncondition=4 after=10\n");
+
+    [Theory]
+    [BothExecutionModes]
     public Task ContinuedArithmeticLoopExpandsItsRedirectionAtTheHeaderOpening(bool prepared) =>
         CheckScriptAsync(prepared, ":\n" + ContinuedArithmeticLoop + " 2>\"${file:=$LINENO}\"\n" + ObserveArithmeticLoop,
             "body=4\nstatus=0 after=6 target=3 clauses=3:3:3\n", check: host => Assert.Equal("", host.ReadFile("/3")));
