@@ -177,10 +177,9 @@ public sealed partial class Evaluation
             status.ExitCode != 0 && _state.ErrexitEnabled && !scope.Context.ErrexitIgnored && !status.TestedStatus;
     }
 
-    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<EvaluationResult> EvaluateCommandCoreAsync(
+    private ValueTask<EvaluationResult> EvaluateCommandCoreAsync(
         ICommand command,
-        ScopedEvaluation scope,
+        in ScopedEvaluation scope,
         bool negated,
         ICommand locationCommand,
         bool skipExecution,
@@ -192,9 +191,24 @@ public sealed partial class Evaluation
         CheckCancellation();
         var coordinates = scope.Context.Coordinates;
         if (_state.FatalExpansion is { } failure)
-            return EvaluationResult.Exit(failure.ExitCode);
+            return new(EvaluationResult.Exit(failure.ExitCode));
         var readDiagnostics = coordinates.Locations?.GetReadDiagnostics(command) ?? default;
         ApplyReadFunctionBraceLine(coordinates.Offset, readDiagnostics.FunctionBraceLine);
+
+        if (authoredReader != null && readerUnit >= 0
+            || readDiagnostics.HereDocumentWarnings != null || readDiagnostics.CompoundItems != null)
+            return ReportReadDiagnosticsAndDispatchAsync(command, scope, negated, locationCommand, skipExecution,
+                deferExpressionStatus, authoredReader, readerUnit, renderedReader, readDiagnostics);
+        return DispatchCommandAsync(command, scope, negated, locationCommand, skipExecution,
+            deferExpressionStatus, authoredReader, renderedReader);
+    }
+
+    private async ValueTask<EvaluationResult> ReportReadDiagnosticsAndDispatchAsync(
+        ICommand command, ScopedEvaluation scope, bool negated, ICommand locationCommand, bool skipExecution,
+        bool deferExpressionStatus, ParsedScript.AuthoredReader? authoredReader, int readerUnit,
+        ParsedScript? renderedReader, CommandReadDiagnostics readDiagnostics)
+    {
+        var coordinates = scope.Context.Coordinates;
         if (authoredReader != null && readerUnit >= 0)
             await ReportReaderHereDocumentsAsync(new ReaderInput(authoredReader.Source, authoredReader.Unit(readerUnit), authoredReader.Spelling),
                 readDiagnostics.HereDocumentWarnings, coordinates.Offset, scope.Context.DiagnosticName,
@@ -207,8 +221,16 @@ public sealed partial class Evaluation
                 .ConfigureAwait(false) is { } readFailure)
             return EvaluationResult.Exit(readFailure.ExitCode);
 
+        return await DispatchCommandAsync(command, scope, negated, locationCommand, skipExecution,
+            deferExpressionStatus, authoredReader, renderedReader).ConfigureAwait(false);
+    }
+
+    private ValueTask<EvaluationResult> DispatchCommandAsync(
+        ICommand command, in ScopedEvaluation scope, bool negated, ICommand locationCommand, bool skipExecution,
+        bool deferExpressionStatus, ParsedScript.AuthoredReader? authoredReader, ParsedScript? renderedReader)
+    {
         if (skipExecution)
-            return EvaluationResult.FromExitCode(_state.LastExitCode.GetValueOrDefault());
+            return new(EvaluationResult.FromExitCode(_state.LastExitCode.GetValueOrDefault()));
 
         if (locationCommand is SimpleCommand { IsEmpty: false } or ArithmeticCommand or ConditionalCommand)
             _state.SelectBashCommand(locationCommand, scope.Context.SourceMemory);
@@ -216,7 +238,7 @@ public sealed partial class Evaluation
         switch (command)
         {
             case ScriptCommand scriptCommand:
-                return ApplyNegation(await EvaluateCommandUnitsAsync(scriptCommand.Source, scope,
+                return ApplyCommandNegationAsync(new(EvaluateCommandUnitsAsync(scriptCommand.Source, scope,
                         scriptCommand.SourceReader switch
                         {
                             ScriptCommand.Reader.LegacyCapture => ScriptExecutionKind.LegacyCapture,
@@ -225,86 +247,95 @@ public sealed partial class Evaluation
                         },
                         scriptCommand.SourceReader != ScriptCommand.Reader.Root ? SyntaxDiagnosticOrigin.CommandSubstitution
                             : scope.Context.SourceMemory?.Kind == SourceMemory.ReaderKind.CommandString ? SyntaxDiagnosticOrigin.CommandString
-                            : SyntaxDiagnosticOrigin.Script)
-                    .ConfigureAwait(false), negated);
+                            : SyntaxDiagnosticOrigin.Script)), negated);
             case ListCommand listCommand:
-                return await EvaluateListAsync(listCommand, scope, negated, authoredReader, renderedReader)
-                    .ConfigureAwait(false);
+                return new(EvaluateListAsync(listCommand, scope, negated, authoredReader, renderedReader));
             case TimedCommand timedCommand:
-                return await EvaluateTimedCommandAsync(timedCommand, scope, negated).ConfigureAwait(false);
+                return new(EvaluateTimedCommandAsync(timedCommand, scope, negated));
             case GroupCommand groupCommand:
-                return await EvaluateGroupAsync(groupCommand, scope, negated).ConfigureAwait(false);
+                return new(EvaluateGroupAsync(groupCommand, scope, negated));
             case RedirectedCommand redirectedCommand:
-                return await EvaluateRedirectedCommandAsync(redirectedCommand, scope, negated)
-                    .ConfigureAwait(false);
+                return new(EvaluateRedirectedCommandAsync(redirectedCommand, scope, negated));
             case SubshellCommand subshellCommand:
-                return await EvaluateSubshellAsync(subshellCommand, scope, negated, redirections: null).ConfigureAwait(false);
+                return new(EvaluateSubshellAsync(subshellCommand, scope, negated, redirections: null));
             case IfCommand ifCommand:
-                return await EvaluateIfAsync(ifCommand, scope, negated).ConfigureAwait(false);
+                return EvaluateIfAsync(ifCommand, scope, negated);
             case WhileCommand whileCommand:
-                return await EvaluateLoopAsync(
-                        LoopKind.While,
-                        whileCommand.Condition,
-                        whileCommand.Body,
-                        scope,
-                        negated)
-                    .ConfigureAwait(false);
+                return new(EvaluateLoopAsync(LoopKind.While, whileCommand.Condition, whileCommand.Body, scope, negated));
             case UntilCommand untilCommand:
-                return await EvaluateLoopAsync(
-                        LoopKind.Until,
-                        untilCommand.Condition,
-                        untilCommand.Body,
-                        scope,
-                        negated)
-                    .ConfigureAwait(false);
+                return new(EvaluateLoopAsync(LoopKind.Until, untilCommand.Condition, untilCommand.Body, scope, negated));
             case ForCommand forCommand:
-                return await EvaluateForAsync(forCommand, scope, negated).ConfigureAwait(false);
+                return new(EvaluateForAsync(forCommand, scope, negated));
             case FunctionDefinition functionDefinition:
-                if (functionDefinition.Name.Syntax.HasFlag(FunctionNameSyntax.Invalid))
-                {
-                    await ReportInvalidIdentifierAsync(functionDefinition.Name.Value, scope, coordinates.FunctionDefinitionDiagnosticLine)
-                        .ConfigureAwait(false);
-                    return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
-                }
-                if (!_state.TryRegisterFunction(functionDefinition, scope.Context, Memory))
-                {
-                    await WriteDiagnosticAsync([functionDefinition.Name.Value], [ShellValue.FromText("readonly function")],
-                        _builtinDiagnostics, ClosedStderrHandling.AttemptWrite,
-                        GetCommandDiagnosticPrefix(scope.Context, coordinates.FunctionDefinitionDiagnosticLine)).ConfigureAwait(false);
-                    return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
-                }
-                return FinalizeResult(EvaluationResult.FromExitCode(0), negated);
+                return EvaluateFunctionDefinitionAsync(functionDefinition, scope, negated);
             case ArithmeticForCommand arithmeticForCommand:
-                return await EvaluateArithmeticForAsync(arithmeticForCommand, scope, negated).ConfigureAwait(false);
+                return EvaluateArithmeticForAsync(arithmeticForCommand, scope, negated);
             case PipelineCommand pipelineCommand:
-                return await EvaluatePipelineAsync(pipelineCommand, scope, negated).ConfigureAwait(false);
+                return new(EvaluatePipelineAsync(pipelineCommand, scope, negated));
             case ArithmeticCommand arithmeticCommand:
-                _state.PreparationDiagnosticName = ArithmeticDiagnosticName;
-                if (!deferExpressionStatus)
-                    PreparePipelineStatusStorage(1);
-                var arithmeticScope = scope with { AssignsCaptureArithmetic = true };
-                var arithmeticResult = await EvaluateArithmeticCommandOperandAsync(arithmeticCommand.Syntax, arithmeticScope, loopClause: false)
-                    .ConfigureAwait(false);
-                var arithmeticStatus = arithmeticResult is null or 0 ? 1 : 0;
-                return FinalizeResult(
-                    EvaluationResult.FromExitCode(arithmeticStatus), negated);
+                return EvaluateArithmeticCommandAsync(arithmeticCommand, scope, negated, deferExpressionStatus);
             case ConditionalCommand conditionalCommand:
                 _state.PreparationDiagnosticName = ConditionalDiagnosticName;
                 if (!deferExpressionStatus)
                     PreparePipelineStatusStorage(1);
-                return await EvaluateConditionalCommandAsync(conditionalCommand, scope, negated).ConfigureAwait(false);
+                return new(EvaluateConditionalCommandAsync(conditionalCommand, scope, negated));
             case CaseCommand caseCommand:
-                return await EvaluateCaseAsync(caseCommand, scope, negated).ConfigureAwait(false);
+                return new(EvaluateCaseAsync(caseCommand, scope, negated));
             case SimpleCommand captureInput when ReferenceEquals(captureInput, _finalCaptureInput):
-                var captureResult = await ReadInputSubstitutionAsync(captureInput.Redirections, scope, writeToCapture: true)
-                    .ConfigureAwait(false);
-                return EvaluationResult.FromExitCode(captureResult.ExitCode);
+                return EvaluateFinalCaptureInputAsync(captureInput, scope);
             case SimpleCommand simpleCommand:
-                var simpleResult = await EvaluateSimpleCommandAsync(simpleCommand, scope).ConfigureAwait(false);
-                return ApplyNegation(simpleResult, negated);
+                return ApplyCommandNegationAsync(EvaluateSimpleCommandAsync(simpleCommand, scope), negated);
             default:
                 throw new NotSupportedException($"Cannot evaluate command kind {command.GetType().Name}.");
         }
+    }
+
+    private ValueTask<EvaluationResult> ApplyCommandNegationAsync(ValueTask<EvaluationResult> execution, bool negated) =>
+        execution.IsCompletedSuccessfully
+            ? new(ApplyNegation(execution.Result, negated))
+            : AwaitCommandNegationAsync(execution, negated);
+
+    private async ValueTask<EvaluationResult> AwaitCommandNegationAsync(ValueTask<EvaluationResult> execution, bool negated) =>
+        ApplyNegation(await execution.ConfigureAwait(false), negated);
+
+    private async ValueTask<EvaluationResult> EvaluateFunctionDefinitionAsync(
+        FunctionDefinition function, ScopedEvaluation scope, bool negated)
+    {
+        var line = scope.Context.Coordinates.FunctionDefinitionDiagnosticLine;
+        if (function.Name.Syntax.HasFlag(FunctionNameSyntax.Invalid))
+            await ReportInvalidIdentifierAsync(function.Name.Value, scope, line).ConfigureAwait(false);
+        else if (_state.TryRegisterFunction(function, scope.Context, Memory))
+            return FinalizeResult(EvaluationResult.FromExitCode(0), negated);
+        else
+            await WriteDiagnosticAsync([function.Name.Value], [ShellValue.FromText("readonly function")],
+                _builtinDiagnostics, ClosedStderrHandling.AttemptWrite,
+                GetCommandDiagnosticPrefix(scope.Context, line)).ConfigureAwait(false);
+        return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
+    }
+
+    private ValueTask<EvaluationResult> EvaluateArithmeticCommandAsync(
+        ArithmeticCommand command, in ScopedEvaluation scope, bool negated, bool deferExpressionStatus)
+    {
+        _state.PreparationDiagnosticName = ArithmeticDiagnosticName;
+        if (!deferExpressionStatus)
+            PreparePipelineStatusStorage(1);
+        var operand = EvaluateArithmeticCommandOperandAsync(
+            command.Syntax, scope with { AssignsCaptureArithmetic = true }, loopClause: false);
+        return operand.IsCompletedSuccessfully
+            ? new(FinalizeArithmeticCommand(operand.Result, negated))
+            : AwaitArithmeticCommandAsync(operand, negated);
+    }
+
+    private async ValueTask<EvaluationResult> AwaitArithmeticCommandAsync(ValueTask<long?> operand, bool negated) =>
+        FinalizeArithmeticCommand(await operand.ConfigureAwait(false), negated);
+
+    private EvaluationResult FinalizeArithmeticCommand(long? value, bool negated) =>
+        FinalizeResult(EvaluationResult.FromExitCode(value is null or 0 ? 1 : 0), negated);
+
+    private async ValueTask<EvaluationResult> EvaluateFinalCaptureInputAsync(SimpleCommand input, ScopedEvaluation scope)
+    {
+        var result = await ReadInputSubstitutionAsync(input.Redirections, scope, writeToCapture: true).ConfigureAwait(false);
+        return EvaluationResult.FromExitCode(result.ExitCode);
     }
 
     private async Task<EvaluationResult> EvaluateTimedCommandAsync(TimedCommand timed, ScopedEvaluation scope, bool negated)
