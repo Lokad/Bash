@@ -377,6 +377,22 @@ public partial class EvaluationTests
     }
 
     [Fact]
+    public void SingleForegroundStatusRetainsItsSnapshotWhenTheOriginalArrayChanges()
+    {
+        var original = IndexedArray.FromForegroundStatuses(new(7), previous: null, CancellationToken.None);
+        var snapshot = original.Clone();
+        var later = IndexedArrayIndex.FromUnsigned(4);
+        original.Set(later, ShellValue.FromText("manual"));
+        original.Remove(default);
+
+        Assert.Equal([4L], original.EntriesByPosition.Select(entry => entry.Key));
+        Assert.Equal([ShellValue.FromText("manual")], original.PresentValues);
+        Assert.Equal([0L], snapshot.EntriesByPosition.Select(entry => entry.Key));
+        Assert.Equal([ShellValue.FromText("7")], snapshot.CaptureDenseValues());
+        Assert.Equal([ShellValue.FromText("7")], snapshot.ValuesFrom(default, 1));
+    }
+
+    [Fact]
     public void PipelineStatusOverwritesOnlyPreservedPositionsReachedByTheAppend()
     {
         var previous = new IndexedArray(isInitialized: true);

@@ -84,7 +84,7 @@ internal sealed class IndexedArray
     private const long PositionNodeBytes = 64;
     // Recovery creates an assigned empty array with immutable contents. Each binding owns its attributes.
     internal static IndexedArray EmptyRecoveryPipelineStatus { get; } = new(isInitialized: true);
-    private Dictionary<long, ShellValue?> _elements;
+    private IndexedStorage _elements;
     // Consecutive positions starting at zero already have an implicit order.
     // The precharged tree is built when a write or removal first creates a gap.
     private SortedSet<long>? _positions;
@@ -146,7 +146,7 @@ internal sealed class IndexedArray
         var view = new IndexedArray(owner, _callerKind);
         if (_editedCallerNames)
         {
-            view._elements = new Dictionary<long, ShellValue?>(_elements);
+            view._elements = _elements.Clone();
             view._positions = _positions == null ? null : new SortedSet<long>(_positions);
             view._maximumIndex = _maximumIndex;
             view._positionOffset = _positionOffset;
@@ -160,7 +160,7 @@ internal sealed class IndexedArray
     internal void RebindDirectoryStack(EvaluationState directoryStack) => DirectoryStack = directoryStack;
 
     private IndexedArray(
-        Dictionary<long, ShellValue?> elements,
+        IndexedStorage elements,
         SortedSet<long>? positions,
         long? maximumIndex,
         bool isInitialized)
@@ -515,6 +515,17 @@ internal sealed class IndexedArray
         // appending at ordinal positions. A shorter status list rebuilds from position zero.
         var preserved = previous != null && previous._elements.Count <= count && previous._maximumIndex >= previous._elements.Count
             ? previous : null;
+        if (preserved == null && statuses.SingleStatus is >= 0 and <= 9 and var digit)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return new IndexedArray(new IndexedStorage((byte)digit), positions: null, maximumIndex: 0,
+                isInitialized: previous?.IsInitialized ?? true)
+            {
+                _entryCapacity = 1,
+                _valueBytes = Variables.EstimateValueBytes(ShellValue.FromInteger(digit))
+            };
+        }
+
         var capacity = count;
         if (preserved != null)
         {
@@ -674,10 +685,7 @@ internal sealed class IndexedArray
                 destination[index] = ReadDense(index);
         }
         else
-        {
-            foreach (var entry in _elements)
-                destination[checked((int)(entry.Key + _positionOffset))] = entry.Value.GetValueOrDefault();
-        }
+            _elements.CopyTo(destination, _positionOffset);
         return values;
     }
 
@@ -688,7 +696,7 @@ internal sealed class IndexedArray
             return _editedCallerNames ? ForCallerOwner(_callerOwner) : this;
         if (HasFixedStorage || DirectoryStack != null)
             return this;
-        return new IndexedArray(new Dictionary<long, ShellValue?>(_elements),
+        return new IndexedArray(_elements.Clone(),
             _positions == null ? null : new SortedSet<long>(_positions), _maximumIndex, IsInitialized)
         {
             _valueBytes = _valueBytes,
@@ -710,6 +718,56 @@ internal sealed class IndexedArray
                 snapshot.Set(IndexedArrayIndex.FromUnsigned((uint)position), value, memory, prepaidBytes: ElementMemoryBytes);
         }
         return snapshot;
+    }
+
+    /// <summary>Keeps an admitted single-digit foreground status inline until a write needs its table.</summary>
+    private struct IndexedStorage
+    {
+        private Dictionary<long, ShellValue?>? _entries;
+        private readonly byte _status;
+
+        internal IndexedStorage(int capacity) => _entries = new(capacity);
+        internal IndexedStorage(byte status) => _status = status;
+        private IndexedStorage(Dictionary<long, ShellValue?> entries) => _entries = entries;
+
+        internal readonly int Count => _entries?.Count ?? 1;
+        private readonly ShellValue StatusValue => ShellValue.FromInteger(_status);
+
+        internal ShellValue? this[long position]
+        {
+            readonly get => _entries is { } entries ? entries[position]
+                : position == 0 ? StatusValue : throw new KeyNotFoundException();
+            set => GetMutableEntries()[position] = value;
+        }
+
+        internal readonly bool TryGetValue(long position, out ShellValue? value)
+        {
+            if (_entries is { } entries)
+                return entries.TryGetValue(position, out value);
+            value = position == 0 ? StatusValue : null;
+            return value.HasValue;
+        }
+
+        internal readonly bool ContainsKey(long position) => _entries?.ContainsKey(position) ?? position == 0;
+        internal int EnsureCapacity(int capacity) => GetMutableEntries().EnsureCapacity(capacity);
+        internal bool Remove(long position, out ShellValue? value) => GetMutableEntries().Remove(position, out value);
+
+        internal readonly IndexedStorage Clone() => _entries is { } entries
+            ? new IndexedStorage(new Dictionary<long, ShellValue?>(entries)) : this;
+
+        internal readonly void CopyTo(Span<ShellValue> destination, long positionOffset)
+        {
+            if (_entries is { } entries)
+            {
+                foreach (var entry in entries)
+                    destination[checked((int)(entry.Key + positionOffset))] = entry.Value.GetValueOrDefault();
+            }
+            else
+                destination[checked((int)positionOffset)] = StatusValue;
+        }
+
+        private Dictionary<long, ShellValue?> GetMutableEntries() =>
+            _entries ??= new Dictionary<long, ShellValue?>(1) { [0] = StatusValue };
     }
 }
 

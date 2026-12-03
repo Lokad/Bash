@@ -1,4 +1,3 @@
-using System.Reflection;
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
@@ -134,8 +133,7 @@ public sealed class CollectionOwnershipTests
         var original = ShellValue.FromText("original");
         Assert.True(variables.TryAssignArray("a", Enumerable.Repeat(original, 1024).ToArray(), ArrayKind.Indexed));
         var array = variables.IndexedArrays["a"];
-        var elements = Assert.IsType<Dictionary<long, ShellValue?>>(typeof(IndexedArray)
-            .GetField("_elements", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(array));
+        var elements = CollectionBacking.IndexedEntries(array);
         var capacity = elements.EnsureCapacity(0);
         for (var index = array.Count; index < capacity; index++)
         {
