@@ -1488,6 +1488,19 @@ internal static partial class WordExpansion
         // Operand expansion may have changed which values the selected array holds.
         void EmitTransformedFields(Func<ShellValue, MemoryCapacity, ShellValue> project)
         {
+            if (output.Purpose == ExpansionPurpose.Assignment && quoteContext == ExpansionQuoteContext.Unquoted
+                && parsed.Modifier == ParameterModifier.None && parameter is
+                {
+                    Kind: VariableReferenceKind.Name or VariableReferenceKind.Element,
+                    RangeSource: null, FieldJoin: ParameterFieldJoin.Default, Fields: [var field],
+                })
+            {
+                scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+                using var scratch = new MemoryCapacity(scope.Effects.Memory.Budget, 0);
+                output.AppendExpansion(project(field, scratch), allowWordSplitting, globQuoted);
+                return;
+            }
+
             if (quoteContext == ExpansionQuoteContext.DoubleQuoted && output.Purpose == ExpansionPurpose.Normal
                 && parameter.FieldJoin == ParameterFieldJoin.IfsOrSpace && parameter.Kind == VariableReferenceKind.At
                 && parameter.RangeSource is (ParameterSource.Indexed or ParameterSource.Associative) && parameter.FieldCount > 1
