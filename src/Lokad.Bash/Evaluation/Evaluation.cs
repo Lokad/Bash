@@ -1894,6 +1894,13 @@ public sealed partial class Evaluation : IFileTester
 
                 lastArgument = declaration.LastArgument ?? lastArgument;
             }
+            else if (command.Resolution is CommandResolution.Function && trace == null && scope.CanExpand
+                && command.Words.LiteralFunctionArguments is { } literalArguments)
+            {
+                CheckCancellation();
+                byteOperands = literalArguments;
+                lastArgument = literalArguments[^1];
+            }
             else if (kind is null or BuiltinKind.Printf or BuiltinKind.Echo or BuiltinKind.Hash or BuiltinKind.Type or BuiltinKind.Help
                 or BuiltinKind.Set or BuiltinKind.Source or BuiltinKind.Getopts or BuiltinKind.Eval or BuiltinKind.Let
                 or BuiltinKind.Read or BuiltinKind.Mapfile or BuiltinKind.Unset or BuiltinKind.Return or BuiltinKind.Trap or BuiltinKind.Test
@@ -8895,6 +8902,8 @@ public sealed partial class Evaluation : IFileTester
         public int Count => checked(captures.Length + (source.Count - start));
         public ShellValue? LiteralTail => start == 0 && captures.IsEmpty && source is PreparedSimpleCommandWords prepared
             ? prepared.LiteralTail : null;
+        public IReadOnlyList<ShellValue>? LiteralFunctionArguments =>
+            start == 0 && captures.IsEmpty && source is PreparedSimpleCommandWords prepared ? prepared.LiteralFunctionArguments : null;
 
         public Word this[int index] => index < captures.Length
             ? captures.Span[index] : source[start + (index - captures.Length)];

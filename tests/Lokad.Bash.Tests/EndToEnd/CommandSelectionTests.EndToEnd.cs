@@ -63,6 +63,23 @@ public sealed class CommandSelectionTestsEndToEnd
     }
 
     [Fact]
+    public async Task LiteralFunctionArgumentsSurviveChangesToTheCalleePositionals()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            view() { printf '<%s:%s>' "$1" "$2"; shift; printf '<%s>' "$1"; set -- changed; }
+            repeat() { view 'a b*' tail; }
+            set -- caller
+            repeat
+            repeat
+            printf '<%s>' "$1"
+            """);
+
+        Assert.Equal("<a b*:tail><tail><a b*:tail><tail><caller>", result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [Fact]
     public async Task Evaluation_CommandInvocation_CommandPositionPreservesAggregateFields()
     {
         var script = @"command=(echo hello); ""${command[@]}""";

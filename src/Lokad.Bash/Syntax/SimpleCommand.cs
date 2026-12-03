@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Formatting;
+using Lokad.Bash.Memory;
 
 namespace Lokad.Bash.Syntax;
 
@@ -40,14 +41,21 @@ public sealed record SimpleCommand(
 internal sealed class PreparedSimpleCommandWords : List<Word>
 {
     internal const int InlinePrintfArgumentCapacity = 8;
+    private const int LiteralFunctionArgumentCapacity = 8;
     internal ShellValue? LiteralTail { get; private set; }
+    internal IReadOnlyList<ShellValue>? LiteralFunctionArguments { get; private set; }
     internal bool HasLiteralPositionalArguments { get; private set; }
     internal bool HasPreparedPrintfArguments { get; private set; }
 
-    internal void Prepare()
+    internal void Prepare(MemoryCapacity? memory)
     {
         this[0].PrepareBuiltin();
         var kind = this[0].PreparedBuiltin?.Kind;
+        if (kind == null)
+        {
+            LiteralFunctionArguments = PrepareLiteralFunctionArguments(memory);
+            return;
+        }
         if (kind == BuiltinKind.Printf)
         {
             if (Count > 1 && TryReadLiteral(1, out var format))
@@ -86,6 +94,22 @@ internal sealed class PreparedSimpleCommandWords : List<Word>
                     return false;
             return true;
         }
+    }
+
+    private ShellValue[]? PrepareLiteralFunctionArguments(MemoryCapacity? memory)
+    {
+        var count = Count - 1;
+        if (count < 1 || count > LiteralFunctionArgumentCapacity || !TryReadLiteral(0, out _))
+            return null;
+        for (var index = 1; index < Count; index++)
+            if (!TryReadLiteral(index, out _))
+                return null;
+
+        memory?.Grow(MemoryCapacity.ArrayBackingBytes<ShellValue>(count));
+        var arguments = new ShellValue[count];
+        for (var index = 0; index < count; index++)
+            _ = TryReadLiteral(index + 1, out arguments[index]);
+        return arguments;
     }
 
     internal bool TryReadLiteral(int index, out ShellValue value)
