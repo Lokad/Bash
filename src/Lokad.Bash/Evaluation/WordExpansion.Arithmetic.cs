@@ -18,8 +18,13 @@ internal static partial class WordExpansion
         PrepareArithmeticAsync(source, null, scope, purpose, null, ArithmeticDocumentRead.None);
 
     internal static ValueTask<ArithmeticOperand?> PrepareArithmeticAsync(
-        ArithmeticSource syntax, ScopedEvaluation scope, ExpansionPurpose purpose) =>
-        PrepareArithmeticAsync(syntax.Source, syntax, scope, purpose, null, ArithmeticDocumentRead.None);
+        ArithmeticSource syntax, in ScopedEvaluation scope, ExpansionPurpose purpose)
+    {
+        if (syntax.DirectOperand is { } direct && !scope.Effects.CancellationToken.IsCancellationRequested)
+            return ValueTask.FromResult<ArithmeticOperand?>(scope.CanExpand ? direct : null);
+
+        return PrepareArithmeticAsync(syntax.Source, syntax, scope, purpose, null, ArithmeticDocumentRead.None);
+    }
 
     private static async ValueTask<ArithmeticOperand?> PrepareArithmeticAsync(
         ShellSource source, ArithmeticSource? syntax, ScopedEvaluation scope, ExpansionPurpose purpose,
