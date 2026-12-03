@@ -373,7 +373,7 @@ public static partial class ArithmeticEvaluation
 
     internal abstract class Parser<TTarget>
     {
-        private const int InlineFrameCapacity = 4;
+        private const int InlineFrameCapacity = 12;
         private static readonly ArithmeticOperand EmptyOperand = ArithmeticOperand.FromValue(ShellValue.Empty);
         private ArithmeticOperand _operand = EmptyOperand;
         private ShellValue _expression;
