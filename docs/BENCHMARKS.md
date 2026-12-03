@@ -45,14 +45,13 @@ Each launch discarded six warmup batches unless indicated.
 
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Arithmetic and branching, scale 16 | `6e61298` | 262,144 loop iterations | 468 | 390 | 1.200× |
-| Positional shifts, scale 16 | `6e61298` | 262,144 shifts | 536 | 448 | 1.196× |
-| Function calls, scale 16 | `05e38cc` | 65,536 calls with three arguments | 221 | 191 | 1.157× |
-| Formatted output, scale 64 | `5bdca73` | 65,536 formatted records | 220 | 191 | 1.152× |
-| Formatted output, scale 16 | `17b71df` | 131,072 formatted records | 451 | 393 | 1.148× |
+| Formatted output, scale 16 | `cddc6f0` | 65,536 formatted records | 228 | 195 | 1.169× |
 | Formatted output | `5813c16` | 65,536 formatted records | 218 | 190 | 1.147× |
 | Small prefix assignments, scale 64 | `5813c16` | 131,072 prefix commands against eight bindings | 407 | 355 | 1.146× |
+| Arithmetic and branching, scale 16 | `cddc6f0` | 262,144 loop iterations | 466 | 407 | 1.145× |
 | Sparse indexed-array windows, scale 16 | `60a71b6` | 32,768 windows | 169 | 148 | 1.142× |
+| Formatted output, scale 64 | `cddc6f0` | 65,536 formatted records | 219 | 192 | 1.141× |
+| Positional shifts, scale 16 | `e86bb76` | 262,144 shifts | 528 | 463 | 1.140× |
 | Small prefix assignments | `1822568` | 262,144 prefix commands against eight bindings | 731 | 642 | 1.139× |
 | IFS splitting, scale 16 | `5bdca73` | 262,144 IFS-separated fields | 312 | 275 | 1.135× |
 | Raw byte output, scale 64 | `14f8f2b` | 65,536 two-byte records | 188 | 166 | 1.133× |
@@ -60,14 +59,15 @@ Each launch discarded six warmup batches unless indicated.
 | Quoted literal operands, scale 64 | `05e38cc` | 196,608 operand expansions | 137 | 122 | 1.123× |
 | Arithmetic and branching | `d72f89d` | 262,144 loop iterations | 320 | 290 | 1.103× |
 | Function calls | `d37ad78` | 262,144 calls with three arguments | 663 | 601 | 1.103× |
-| Positional shifts, scale 64 | `6e61298` | 262,144 shifts | 386 | 351 | 1.100× |
+| Arithmetic and branching, scale 64 | `d22ae5a` | 262,144 loop iterations | 338 | 312 | 1.083× |
 | Raw byte output, scale 16 | `14f8f2b` | 65,536 two-byte records | 198 | 184 | 1.076× |
 | Array aggregation, scale 16 | `05e38cc` | 131,072 insertions and aggregation terms | 378 | 352 | 1.074× |
-| Arithmetic and branching, scale 64 | `5bdca73` | 262,144 loop iterations | 334 | 311 | 1.074× |
-| Function calls, scale 64 | `05e38cc` | 131,072 calls with three arguments | 331 | 310 | 1.068× |
+| Function calls, scale 16 | `6e61298` | 65,536 calls with three arguments | 195 | 184 | 1.060× |
 | Raw operand control | `f1bae13` | 131,072 loop visits | 154 | 146 | 1.055× |
 | Raw byte output | `e43aecb` | 65,536 two-byte records | 179 | 171 | 1.047× |
 | Quoted literal operands | `f1bae13` | 786,432 operand expansions | 508 | 486 | 1.045× |
+| Positional shifts, scale 64 | `cddc6f0` | 262,144 shifts | 362 | 353 | 1.025× |
+| Function calls, scale 64 | `6e61298` | 131,072 calls with three arguments | 322 | 314 | 1.025× |
 | Quoted literal operands, scale 16 | `17b71df` | 393,216 operand expansions | 307 | 300 | 1.023× |
 | Wide prefix assignments, scale 16 | `05e38cc` | 8,192 prefix commands against 256 bindings | 244 | 241 | 1.012× |
 | Positional shifts, scale 256 | `5813c16` | 524,288 shifts | 685 | 689 | 0.994× |
@@ -100,6 +100,9 @@ the scale-16 malformed-byte case moved from 2.622× on `e7a4f90` to
 `e43aecb` moved scale-16 shifts from 570 ms to 545 ms, with Bash at
 452 ms in both runs. The independent repeat moved from 567 ms to 556 ms.
 At scale 256, the `5813c16` launch ratios ranged from 0.988× to 1.010×.
+Settling ready bare builtins inline lowered paired managed shifts from
+542 to 524 ms at scale 16 and from 381 to 362 ms at scale 64. The
+corresponding Bash medians were 454 and 455 ms, and 353 and 352 ms.
 
 With direct quoted scalar operands, the paired managed medians for formatted
 output fell from 487 to 466 ms at scale 16 and from 229 to 218 ms at scale
@@ -116,9 +119,11 @@ entry for grouped arithmetic and wider parser frames lowered the compound
 control from 822 / 389 ms (2.113×) on `c6b3325` to 750 / 397 ms (1.889×)
 on `5bdca73`. Extending binary entry inside parentheses lowered a later
 paired run from 752 / 393 ms (1.913×) to 726 / 396 ms (1.833×) on `6e61298`.
-In that pair, ordinary branching stayed at 468 managed ms and scale-64
-shifts moved from 384 to 386 managed ms. Bash ran faster in both candidate
-comparisons.
+Choosing simpler productions for grouped assignments brought a new pair
+from 737 / 394 ms (1.871×) on `e86bb76` to 689 / 393 ms (1.753×) on
+`cddc6f0`. Folding the nesting check into the existing parser continuation
+lowered a later pair from 704 / 392 ms (1.796×) to 672 / 384 ms (1.750×)
+on `d22ae5a`.
 
 In the six-warmup no-match run, managed samples were still falling during
 measurement. The runner from `b1ad59b` repeated the same workload body
