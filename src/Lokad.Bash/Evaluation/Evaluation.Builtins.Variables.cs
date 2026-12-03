@@ -337,7 +337,23 @@ public sealed partial class Evaluation
     /// Handles the <c>set</c> builtin by updating positional parameters or options.
     /// </summary>
     /// <returns>The finalized evaluation result.</returns>
-    private async Task<EvaluationResult> EvaluateBuiltinSetAsync(
+    private ValueTask<EvaluationResult> EvaluateBuiltinSetAsync(
+        IReadOnlyList<ShellValue> words,
+        Variables commandVars,
+        in EvaluationContext context,
+        bool negated)
+    {
+        if (words.Count > 1 && words[1].Bytes.Span.SequenceEqual("--"u8))
+        {
+            CheckCancellation();
+            ReplaceSetPositionals(words, 2, commandVars, context.FunctionContext != null);
+            return FinalizeResultAsync(EvaluationResult.FromExitCode(0), negated);
+        }
+
+        return new(EvaluateBuiltinSetOptionsAsync(words, commandVars, context, negated));
+    }
+
+    private async Task<EvaluationResult> EvaluateBuiltinSetOptionsAsync(
         IReadOnlyList<ShellValue> words,
         Variables commandVars,
         EvaluationContext context,
@@ -441,10 +457,7 @@ public sealed partial class Evaluation
         }
 
         if (replacePositionals || index < words.Count)
-        {
-            Memory.Charge(checked(32L * (words.Count - index)));
-            commandVars.ReplacePositionalParametersFromSet(words, index, inFunction: context.FunctionContext != null);
-        }
+            ReplaceSetPositionals(words, index, commandVars, context.FunctionContext != null);
         return await FinishAsync(status).ConfigureAwait(false);
 
         static bool IsSetOption(ReadOnlySpan<byte> bytes) =>
@@ -479,6 +492,13 @@ public sealed partial class Evaluation
                     _builtinDiagnostics, ClosedStderrHandling.AttemptWrite, sourcePrefix).ConfigureAwait(false);
             return await FinishAsync(exitCode).ConfigureAwait(false);
         }
+    }
+
+    private void ReplaceSetPositionals(IReadOnlyList<ShellValue> words, int start,
+        Variables variables, bool inFunction)
+    {
+        Memory.Charge(checked(32L * (words.Count - start)));
+        variables.ReplacePositionalParametersFromSet(words, start, inFunction);
     }
 
     /// <summary>

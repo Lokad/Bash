@@ -6,6 +6,25 @@ namespace Lokad.Bash.Tests;
 
 public sealed class PositionalParameterTests
 {
+    [Fact]
+    public async Task RepeatedSetKeepsLiteralOperandsAfterShifting()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            print_args() {
+                set -- --help '' '-v'
+                printf '<%s>' "$1"
+                shift
+                printf '<%s>' "$@"
+            }
+            print_args
+            print_args
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<--help><><-v><--help><><-v>", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
     [Theory]
     [InlineData("$((IFS[3]=7))$*")]
     [InlineData("\"$((IFS[3]=7))\"${*}")]

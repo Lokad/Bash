@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Formatting;
 using Lokad.Bash.Memory;
@@ -42,15 +43,18 @@ internal sealed class PreparedSimpleCommandWords : List<Word>
 {
     internal const int InlinePrintfArgumentCapacity = 8;
     private const int LiteralFunctionArgumentCapacity = 8;
+    private const int LiteralPositionalArgumentCapacity = 32;
     internal ShellValue? LiteralTail { get; private set; }
     internal IReadOnlyList<ShellValue>? LiteralFunctionArguments { get; private set; }
     internal bool HasLiteralPositionalArguments { get; private set; }
+    internal IReadOnlyList<ShellValue>? LiteralPositionalArguments { get; private set; }
     internal bool HasPreparedPrintfArguments { get; private set; }
 
     internal void Prepare(MemoryCapacity? memory)
     {
         this[0].PrepareBuiltin();
-        var kind = this[0].PreparedBuiltin?.Kind;
+        var builtin = this[0].PreparedBuiltin;
+        var kind = builtin?.Kind;
         if (kind == null)
         {
             LiteralFunctionArguments = PrepareLiteralFunctionArguments(memory);
@@ -81,8 +85,17 @@ internal sealed class PreparedSimpleCommandWords : List<Word>
                 return;
             last = value;
         }
-        if (kind == BuiltinKind.Set)
+        if (builtin?.Kind == BuiltinKind.Set)
+        {
             HasLiteralPositionalArguments = true;
+            if (Count - 2 <= LiteralPositionalArgumentCapacity)
+            {
+                memory?.Grow(MemoryCapacity.ArrayBackingBytes<ShellValue>(Count));
+                var operands = new ShellValue[Count];
+                CopyLiteralPositionalArguments(operands, builtin.NameValue, CancellationToken.None);
+                LiteralPositionalArguments = operands;
+            }
+        }
         else
             LiteralTail = last;
 
@@ -93,6 +106,18 @@ internal sealed class PreparedSimpleCommandWords : List<Word>
                 if (!TryReadLiteral(index, out _) && !WordExpansion.TryGetStandaloneQuotedName(this[index], out _, out _))
                     return false;
             return true;
+        }
+    }
+
+    internal void CopyLiteralPositionalArguments(Span<ShellValue> operands, ShellValue name,
+        CancellationToken cancellationToken)
+    {
+        operands[0] = name;
+        for (var index = 1; index < operands.Length; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!TryReadLiteral(index, out operands[index]))
+                throw new InvalidOperationException("Missing prepared literal positional argument.");
         }
     }
 

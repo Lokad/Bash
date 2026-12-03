@@ -657,19 +657,14 @@ public sealed partial class Evaluation : IFileTester
     /// <returns>The updated evaluation result with the correct exit code and flow.</returns>
     private EvaluationResult ApplyNegation(EvaluationResult result, bool negated)
     {
-        if (result.Flow != FlowControlKind.Exit)
-            _state.LastExitCode = result.ExitCode;
-
-        // Return/exit unwind past enclosing negation; their caller negates the consumed status.
-        if (!negated || result.Flow is FlowControlKind.Exit or FlowControlKind.Return)
+        if (result.Flow == FlowControlKind.Exit)
             return result;
 
-        var exitCode = EvaluationRules.ApplyNegation(result.ExitCode, true);
-        var updated = result.WithExitCode(exitCode);
-        if (updated.Flow != FlowControlKind.Exit)
-            _state.LastExitCode = updated.ExitCode;
-
-        return updated;
+        // Return unwinds past enclosing negation. Its caller negates the consumed status.
+        if (negated && result.Flow != FlowControlKind.Return)
+            result = result.WithExitCode(EvaluationRules.ApplyNegation(result.ExitCode, true));
+        _state.LastExitCode = result.ExitCode;
+        return result;
     }
 
     /// <summary>
@@ -1481,8 +1476,8 @@ public sealed partial class Evaluation : IFileTester
             }
             else
             {
-                var operands = words.HasLiteralPositionalArguments
-                    ? PrepareLiteralPositionalArguments(words, builtin.NameValue) : builtin.NameOnlyOperands;
+                var operands = words.LiteralPositionalArguments ?? (words.HasLiteralPositionalArguments
+                    ? PrepareLiteralPositionalArguments(words, builtin.NameValue) : builtin.NameOnlyOperands);
                 return EvaluatePreparedBuiltinAsync(builtin, operands, words.LiteralTail ?? operands[^1], scope,
                     reached.PublishesStatus);
             }
@@ -1532,14 +1527,7 @@ public sealed partial class Evaluation : IFileTester
     {
         Memory.Charge(MemoryCapacity.ArrayBackingBytes<ShellValue>(words.Count));
         var operands = new ShellValue[words.Count];
-        operands[0] = name;
-        for (var index = 1; index < operands.Length; index++)
-        {
-            CheckCancellation();
-            if (words[index].LiteralFields is not [{ Segments: [var segment] }])
-                throw new InvalidOperationException("Missing prepared literal positional argument.");
-            operands[index] = segment.Content;
-        }
+        words.CopyLiteralPositionalArguments(operands, name, CancellationToken);
         return operands;
     }
 
@@ -1635,7 +1623,7 @@ public sealed partial class Evaluation : IFileTester
         IReadOnlyList<ShellValue> operands, Variables variables, in ScopedEvaluation scope) =>
         kind switch
         {
-            BuiltinKind.Set => new(EvaluateBuiltinSetAsync(operands, variables, scope.Context, negated: false)),
+            BuiltinKind.Set => EvaluateBuiltinSetAsync(operands, variables, scope.Context, negated: false),
             BuiltinKind.Shift => AwaitWordExpansionAsync(EvaluateBuiltinShiftAsync(operands, variables, scope, negated: false)),
             _ => new(FinalizeResult(EvaluationResult.FromExitCode(kind == BuiltinKind.False ? 1 : 0), negated: false))
         };
