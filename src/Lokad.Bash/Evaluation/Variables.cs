@@ -1378,7 +1378,7 @@ public sealed partial class Variables
     internal bool TryReadPlainScalar(BindingName name, out ShellValue value)
     {
         if (TryGetBinding(name, detachBorrowed: false, out var slot)
-            && slot is ScalarSlot scalar && scalar.GetType() == typeof(ScalarSlot))
+            && slot is ScalarSlot { IsArrayNameref: false } scalar && scalar.GetType() == typeof(ScalarSlot))
         {
             value = scalar.Value;
             return true;

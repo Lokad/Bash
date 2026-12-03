@@ -1758,11 +1758,20 @@ internal static partial class WordExpansion
         }
     }
 
-    /// <summary>Expands an arithmetic operand once, preserving its writes and first failure.</summary>
-    private static async ValueTask<(ShellValue Value, ResolvedVariableReference.AggregateNameref? Aggregate)?> ReadShortParameterAsync(
-        ShellSource name, ScopedEvaluation scope, bool hereDocument)
+    /// <summary>Reads an unbraced named parameter and preserves selected array fields.</summary>
+    private static ValueTask<(ShellValue Value, ResolvedVariableReference.AggregateNameref? Aggregate)?> ReadShortParameterAsync(
+        ShellSource name, in ScopedEvaluation scope, bool hereDocument)
     {
-        var target = await ResolveReferenceAsync(VariableReference.ForName(name.ToUtf8String()), ReferenceUse.ShortRead,
+        var binding = (BindingName)name.ToUtf8String();
+        return scope.CanExpand && scope.Variables.TryReadPlainScalar(binding, out var value)
+            ? new((value, null))
+            : ReadSelectedShortParameterAsync(binding, name, scope, hereDocument);
+    }
+
+    private static async ValueTask<(ShellValue Value, ResolvedVariableReference.AggregateNameref? Aggregate)?> ReadSelectedShortParameterAsync(
+        BindingName binding, ShellSource name, ScopedEvaluation scope, bool hereDocument)
+    {
+        var target = await ResolveReferenceAsync(VariableReference.ForName(binding), ReferenceUse.ShortRead,
             scope, ExpansionPurpose.ArithmeticSource).ConfigureAwait(false);
         if (target is ResolvedVariableReference.AggregateNameref aggregate)
             return (ShellValue.Empty, aggregate);
