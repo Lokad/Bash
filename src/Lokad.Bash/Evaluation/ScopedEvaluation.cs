@@ -157,11 +157,17 @@ internal readonly record struct ScopedEvaluation(
     internal ArithmeticContext? Arithmetic { get; init; }
     internal bool AssignsCaptureArithmetic { get; init; }
 
+    private readonly ExpansionBindings _expansionWriteTarget;
+
     /// <summary>
     /// Receives prefix-RHS writes in the caller, or caller redirection writes in temporary command bindings.
     /// Child evaluations construct their own scopes and do not inherit this target.
     /// </summary>
-    public ExpansionBindings? ExpansionWriteTarget { get; init; }
+    public ExpansionBindings? ExpansionWriteTarget
+    {
+        get => _expansionWriteTarget.HasTarget ? _expansionWriteTarget : null;
+        init => _expansionWriteTarget = value.GetValueOrDefault();
+    }
 
     /// <summary>Retains builtin selector writes that belong to the caller rather than a temporary prefix.</summary>
     internal Variables.CommandBindings? SelectorBindings { get; init; }
@@ -258,19 +264,38 @@ internal readonly record struct ScopedEvaluation(
         Context.Fork(Variables, directoryStack, Effects.Memory, Effects.CancellationToken, InNestedCommandUnits);
 
     /// <summary>The current simple command owns the prefix-name set, adding names as their bindings are prepared.</summary>
-    internal readonly record struct ExpansionBindings(Variables Variables, IReadOnlySet<BindingName> PreparedPrefixNames)
+    internal readonly record struct ExpansionBindings
     {
-        private Variables.CommandBindings? SavedPrefixes { get; init; }
-        internal IReadOnlySet<BindingName> PrefixNames => SavedPrefixes?.PrefixNames ?? PreparedPrefixNames;
+        private readonly object? _variablesOrSavedBindings;
+        private readonly IReadOnlySet<BindingName>? _preparedPrefixNames;
+
+        internal ExpansionBindings(Variables variables, IReadOnlySet<BindingName> prefixNames)
+        {
+            _variablesOrSavedBindings = variables;
+            _preparedPrefixNames = prefixNames;
+        }
+
+        private ExpansionBindings(Variables.CommandBindings bindings) => _variablesOrSavedBindings = bindings;
+
+        internal bool HasTarget => _variablesOrSavedBindings != null;
+        internal Variables Variables => _variablesOrSavedBindings switch
+        {
+            Variables variables => variables,
+            Variables.CommandBindings bindings => bindings.SavedVariables,
+            _ => throw new InvalidOperationException("Missing expansion write target.")
+        };
+
+        internal IReadOnlySet<BindingName> PrefixNames => _variablesOrSavedBindings is Variables.CommandBindings bindings
+            ? bindings.PrefixNames : _preparedPrefixNames ?? throw new InvalidOperationException("Missing prepared prefix names.");
         internal bool PreparingPrefixes { get; init; }
         internal bool CapturesPreparedPrefixes { get; init; }
         /// <summary>The receiving store contains saved prefix bindings.</summary>
-        internal bool OnlyPrefixNames => SavedPrefixes != null;
+        internal bool OnlyPrefixNames => _variablesOrSavedBindings is Variables.CommandBindings;
         /// <summary>Element writes in a declaration selector reach an existing caller binding or remain temporary.</summary>
         internal bool DeclarationSelector { get; init; }
 
         internal static ExpansionBindings ForSavedPrefixes(Variables.CommandBindings bindings) =>
-            new(bindings.SavedVariables, bindings.PrefixNames) { SavedPrefixes = bindings };
+            new(bindings);
     }
 
     internal ShellValue SetExpansionValueIgnoringReadonly(BindingName name, ShellValue value, bool exportArray)
