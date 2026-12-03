@@ -95,6 +95,11 @@ public sealed class MemoryCapacity : IDisposable
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         ArgumentOutOfRangeException.ThrowIfNegative(bytes);
+        return TryResizeValidated(bytes, retainedBaseline);
+    }
+
+    private bool TryResizeValidated(long bytes, long retainedBaseline)
+    {
         var previous = _reservation?.Bytes ?? 0;
         if (bytes > previous)
         {
@@ -147,7 +152,8 @@ public sealed class MemoryCapacity : IDisposable
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         ArgumentOutOfRangeException.ThrowIfNegative(bytes);
-        Resize(checked(Bytes + bytes));
+        if (!TryResizeValidated(checked(Bytes + bytes), _retainedBaseline))
+            throw new MemoryBudgetExceededException();
     }
 
     internal static long ArrayBackingBytes<T>(int capacity) =>

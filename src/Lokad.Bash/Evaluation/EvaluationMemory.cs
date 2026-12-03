@@ -148,6 +148,11 @@ internal sealed class EvaluationMemory
 
     private void ResizeWorkspace(long retained, long bytes)
     {
+        if (retained == _retainedBytes)
+        {
+            _memory.Resize(bytes);
+            return;
+        }
         _memory.ResizeWithRetainedBaseline(bytes, GrowthBaseline(retained));
         _retainedBytes = retained;
     }
@@ -182,7 +187,7 @@ internal sealed class EvaluationMemory
             Evaluation Effects, Variables Variables, Variables.LocalBindings? Locals);
 
         private RetainedBindings _bindings;
-        private (int Line, ShellValue? ReaderName) _diagnosticLocation;
+        private (SourceMemory? Reader, int Line, bool InFunction) _diagnosticLocation;
         private Command? _parent;
         private long _baseline;
         private CaptureDocumentReads? _documentReads;
@@ -197,14 +202,16 @@ internal sealed class EvaluationMemory
         internal void Begin(in ScopedEvaluation scope, Command? parent, long baseline)
         {
             _bindings = new(scope.Effects, scope.Variables, scope.Context.FunctionContext?.Locals);
-            _diagnosticLocation = (scope.Context.Coordinates.Line, scope.Context.DiagnosticName);
+            // The active command already borrows this reader for its syntax and coordinates.
+            _diagnosticLocation = (scope.Context.SourceMemory, scope.Context.Coordinates.Line,
+                scope.Context.ReturnTarget == Evaluation.ReturnTargetKind.Function);
             _parent = parent;
             _baseline = baseline;
         }
 
         internal void RecordGlobIgnoreDiagnostic(ShellSource source, ParserFailure failure) =>
             _bindings.Effects.RecordGlobIgnoreDiagnostic(source, failure, _diagnosticLocation.Line,
-                _diagnosticLocation.ReaderName);
+                _diagnosticLocation.Reader?.GetDiagnosticName(_diagnosticLocation.InFunction));
 
         internal void PrepareRetainedStorage(long bytes)
         {

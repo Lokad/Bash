@@ -36,7 +36,7 @@ public sealed partial class Variables
 
     private static bool IsUnchangedCompactStatus(VariableSlot? slot, int status) =>
         status is >= 0 and <= 9 && slot is IndexedSlot { DirectoryListing: null, RemovedDirectoryListingIndex: null } indexed
-        && indexed.Value.HasCompactStatus(ShellValue.FromInteger(status));
+        && indexed.Value.HasCompactStatus(status);
 
     private void SetPipelineStatuses(ForegroundStatuses statuses, in Evaluation.EvaluationContext context, CancellationToken cancellationToken)
     {
