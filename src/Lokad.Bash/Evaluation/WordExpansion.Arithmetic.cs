@@ -368,13 +368,15 @@ internal static partial class WordExpansion
             return false;
         // A prepared write can complete here only when it has no separate bindings to publish.
         if (binary == null && (scope.SelectorBindings != null || scope.ExpansionWriteTarget != null
-            || scope.AssignsCaptureArithmetic && scope.Context.CaptureEnvironment != null
-            || assignment?.Operator == ArithmeticEvaluation.AssignmentOperator.Assign))
+            || scope.AssignsCaptureArithmetic && scope.Context.CaptureEnvironment != null))
             return false;
 
         var cancellation = scope.Effects.CancellationToken;
         cancellation.ThrowIfCancellationRequested();
-        if (!TryReadPreparedInteger(scope.Variables, selected.Name, cancellation, out var current))
+        // A plain assignment uses the prepared RHS without evaluating the old destination value.
+        var current = 0L;
+        if ((binary != null || update != null || assignment?.Operator != ArithmeticEvaluation.AssignmentOperator.Assign)
+            && !TryReadPreparedInteger(scope.Variables, selected.Name, cancellation, out current))
             return false;
         cancellation.ThrowIfCancellationRequested();
         if (binary != null)

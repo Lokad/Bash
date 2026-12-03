@@ -62,6 +62,27 @@ public sealed class ArithmeticSyntaxReuseTests
     }
 
     [Fact]
+    public async Task PreparedPlainAssignmentOverwritesTheReachedValueWithoutReadingIt()
+    {
+        Assert.NotNull(new ArithmeticSource(ShellSource.FromText("value=42")).Syntax?.Assignment);
+        var syntax = Parser.Parse("""
+            step() { ((value=42)); }
+            marker=0 value='marker=81,9'
+            step
+            printf '<%s:%s>' "$value" "$marker"
+            value=(5 keep)
+            step
+            printf '<%s:%s>' "${value[0]}" "${value[1]}"
+            """);
+        await using var host = new TestHost();
+        var result = await new Engine().RunAsync(new Evaluation.Evaluation(syntax), host);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<42:0><42:keep>", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+    }
+
+    [Fact]
     public async Task PreparedCompoundAssignmentReadsTheLeftValueBeforeTheNamedOperand()
     {
         Assert.NotNull(new ArithmeticSource(ShellSource.FromText("total+=operand")).Syntax?.Assignment?.OperandName);
