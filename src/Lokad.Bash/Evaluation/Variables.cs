@@ -876,7 +876,7 @@ public sealed partial class Variables
         private readonly CommandBindings? _prefixes;
         private readonly GetoptsCursor _entryGetoptsCursor;
         private readonly HashSet<BindingName> _names = new();
-        private readonly Variables _saved = new();
+        private Variables? _saved;
         private readonly HashSet<BindingName> _unsetNames = new();
         private readonly HashSet<BindingName> _declaredPrefixes = new();
         private readonly HashSet<BindingName> _promotedPrefixes = new();
@@ -900,10 +900,16 @@ public sealed partial class Variables
 
         internal EvaluationMemory.SavedLocalMemory? SavedMemoryTracker { get; private set; }
 
+        private Variables Saved => _saved ??= new Variables
+        {
+            _savedLocalBindings = SavedMemoryTracker == null ? null : this
+        };
+
         internal void TrackSavedMemory(EvaluationMemory.SavedLocalMemory tracker)
         {
             SavedMemoryTracker = tracker;
-            _saved._savedLocalBindings = this;
+            if (_saved is { } saved)
+                saved._savedLocalBindings = this;
             RefreshSavedMemory();
         }
 
@@ -922,11 +928,12 @@ public sealed partial class Variables
                 return;
             tracker.Bytes -= _trackedSavedBytes;
             _trackedSavedBytes = 0;
-            _saved._savedLocalBindings = null;
+            if (_saved is { } saved)
+                saved._savedLocalBindings = null;
             SavedMemoryTracker = null;
         }
 
-        internal long SavedMemoryBytes => _saved.EstimatedMemoryBytes;
+        internal long SavedMemoryBytes => _saved?.EstimatedMemoryBytes ?? FieldSeparators.Default.EstimatedMemoryBytes;
         internal long ForkMemoryBytes => checked(256 + SavedMemoryBytes + (long)BindingNameSetEntryBytes
             * (_names.EnsureCapacity(0) + (long)_unsetNames.EnsureCapacity(0)
                 + _declaredPrefixes.EnsureCapacity(0) + _promotedPrefixes.EnsureCapacity(0)));
@@ -946,7 +953,7 @@ public sealed partial class Variables
         }
 
         internal Variables? SavedBindings => _parent == null ? _saved : null;
-        internal Variables? NonEmptySavedBindings => _saved._bindings.Count != 0 ? SavedBindings : null;
+        internal Variables? NonEmptySavedBindings => SavedBindings is { _bindings.Count: > 0 } saved ? saved : null;
         internal bool IsTemporaryPrefixScope => _parent != null;
         internal IReadOnlySet<BindingName> SavedNames => _names;
         internal IReadOnlySet<BindingName> PromotedPrefixes => _promotedPrefixes;
@@ -1292,7 +1299,7 @@ public sealed partial class Variables
             if (_names.Contains(name))
                 return;
             memory.Charge(active.EstimateBindingBytes(name));
-            _saved.CopyBindingFrom(active, name, borrowedCopyAdmitted: true, shellOwner: null);
+            Saved.CopyBindingFrom(active, name, borrowedCopyAdmitted: true, shellOwner: null);
             _names.Add(name);
         }
 
@@ -1317,8 +1324,9 @@ public sealed partial class Variables
             child._unsetNames.UnionWith(_unsetNames);
             child._declaredPrefixes.UnionWith(_declaredPrefixes);
             child._promotedPrefixes.UnionWith(_promotedPrefixes);
-            foreach (var name in _names)
-                child._saved.CopyBindingFrom(_saved, name, borrowedCopyAdmitted: false, shellOwner: variables);
+            if (_saved is { } saved)
+                foreach (var name in _names)
+                    child.Saved.CopyBindingFrom(saved, name, borrowedCopyAdmitted: false, shellOwner: variables);
             return child;
         }
 
@@ -1327,11 +1335,12 @@ public sealed partial class Variables
         {
             foreach (var name in _names)
             {
+                var saved = Saved;
                 if (!_promotedPrefixes.Contains(name) || !_owner.HasBinding(name))
                 {
                     var isOptind = name.CachedText == "OPTIND";
                     var isOptindReference = isOptind && _owner.HasNamerefAttribute(name);
-                    _owner.TransferBindingFrom(_saved, name);
+                    _owner.TransferBindingFrom(saved, name);
                     _owner.RefreshShellBinding(name);
                     if (isOptindReference)
                         _owner._getoptsCursor = _owner.SelectGetoptsIndex();
@@ -1339,7 +1348,7 @@ public sealed partial class Variables
                         _owner._getoptsCursor = _entryGetoptsCursor;
                 }
                 else
-                    _saved.ClearBinding(name);
+                    saved.ClearBinding(name);
             }
             _names.Clear();
             _owner.RefreshIndexedFieldSeparators();
