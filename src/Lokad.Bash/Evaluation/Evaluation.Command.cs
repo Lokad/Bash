@@ -356,8 +356,9 @@ public sealed partial class Evaluation
             CheckCancellation();
             return new(FinalizeArithmeticCommand(scope.CanExpand ? scope.Variables.PositionalParameterCount : null, negated));
         }
-        var operand = EvaluateArithmeticCommandOperandAsync(
-            command.Syntax, scope with { AssignsCaptureArithmetic = true }, loopClause: false);
+        var operand = scope.Context.CaptureEnvironment == null
+            ? EvaluateArithmeticCommandOperandAsync(command.Syntax, scope, loopClause: false)
+            : EvaluateArithmeticCommandOperandAsync(command.Syntax, scope with { AssignsCaptureArithmetic = true }, loopClause: false);
         return operand.IsCompletedSuccessfully
             ? new(FinalizeArithmeticCommand(operand.Result, negated))
             : AwaitArithmeticCommandAsync(operand, negated);

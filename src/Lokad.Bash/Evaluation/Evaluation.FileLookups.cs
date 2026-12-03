@@ -9,6 +9,8 @@ public sealed partial class Evaluation
 
     private FileLookupBoundary BeginFileLookupBoundary(bool active)
     {
+        if (!active && !_fileLookups.Active)
+            return default;
         var boundary = new FileLookupBoundary(this, _fileLookups);
         _fileLookups = (active, null);
         return boundary;
@@ -17,10 +19,12 @@ public sealed partial class Evaluation
     private CommandFileLookupFrame? GetFileLookupFrame() =>
         _fileLookups.Active ? _fileLookups.Frame ??= new CommandFileLookupFrame() : null;
 
-    private readonly struct FileLookupBoundary(Evaluation owner, (bool Active, CommandFileLookupFrame? Frame) saved)
+    private readonly struct FileLookupBoundary(Evaluation? owner, (bool Active, CommandFileLookupFrame? Frame) saved)
     {
         public ValueTask EndAsync(bool commandCompleted)
         {
+            if (owner == null)
+                return ValueTask.CompletedTask;
             var frame = owner._fileLookups.Frame;
             owner._fileLookups = saved;
             if (frame?.Scope is not { } scope)

@@ -8,7 +8,7 @@ namespace Lokad.Bash.Evaluation;
 
 internal sealed partial class EvaluationState
 {
-    private readonly record struct BashCommandSelection(ICommand? Node, ShellValue? Text, bool WrapArithmetic,
+    private record struct BashCommandSelection(ICommand? Node, ShellValue? Text, bool WrapArithmetic,
         SourceMemory? Owner, long OwnedBytes);
     private const int CompactCommandSourceBytes = 16 * 1024;
 
@@ -17,8 +17,15 @@ internal sealed partial class EvaluationState
 
     internal void SelectBashCommand(ICommand command, SourceMemory? owner)
     {
-        if (Traps?.ExitTrapStatus == null && !ReferenceEquals(_bashCommand.Node, command))
-            ChangeBashCommand(new BashCommandSelection(command, null, false, owner, 0));
+        if (Traps?.ExitTrapStatus != null || ReferenceEquals(_bashCommand.Node, command))
+            return;
+        if (_bashCommand.Node != null && ReferenceEquals(_bashCommand.Owner, owner))
+        {
+            // A syntax selection has no separately owned text to retire.
+            _bashCommand.Node = command;
+            return;
+        }
+        ChangeBashCommand(new BashCommandSelection(command, null, false, owner, 0));
     }
 
     internal void SelectBashArithmetic(ShellValue expression, ShellSource source, SourceMemory? owner)

@@ -25,7 +25,7 @@ public sealed partial class Evaluation
         if (await EvaluateArithmeticForOperandAsync(initExpression, scope).ConfigureAwait(false) == null)
             return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated);
 
-        var loopContext = scope.Context.WithLoopDepth(scope.Context.LoopDepth + 1);
+        var bodyScope = scope with { Context = scope.Context.WithLoopDepth(scope.Context.LoopDepth + 1) };
         var lastBodyResult = EvaluationResult.FromExitCode(0);
 
         while (true)
@@ -42,7 +42,7 @@ public sealed partial class Evaluation
                     break;
             }
 
-            var bodyResult = await EvaluateCommandAsync(arithmeticForCommand.Body, scope with { Context = loopContext }, negated: false)
+            var bodyResult = await EvaluateCommandAsync(arithmeticForCommand.Body, bodyScope, negated: false)
                 .ConfigureAwait(false);
             if (bodyResult.TryPropagateLoopFlow(out var outward))
                 return ApplyNegation(outward, negated);
