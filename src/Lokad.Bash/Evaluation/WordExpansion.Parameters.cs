@@ -17,10 +17,19 @@ internal enum CaseTransformation { Lowercase, Uppercase, Capitalize }
 internal static partial class WordExpansion
 {
     private const int ParameterCharacterBlockBytes = 4096;
-    private static readonly SearchValues<byte> VerbatimPatternOperandBytes = SearchValues.Create(
-        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.*?-"u8);
+    private static readonly SearchValues<byte> VerbatimPatternOperandBytes = CreateVerbatimPatternOperandBytes();
     private static readonly SearchValues<byte> UnchangedUpperAscii = UnchangedCaseAscii((byte)'a');
     private static readonly SearchValues<byte> UnchangedLowerAscii = UnchangedCaseAscii((byte)'A');
+
+    private static SearchValues<byte> CreateVerbatimPatternOperandBytes()
+    {
+        ReadOnlySpan<byte> ascii = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.*?-"u8;
+        Span<byte> values = stackalloc byte[ascii.Length + 128];
+        ascii.CopyTo(values);
+        for (var index = 0; index < 128; index++)
+            values[ascii.Length + index] = (byte)(128 + index);
+        return SearchValues.Create(values);
+    }
 
     private static SearchValues<byte> UnchangedCaseAscii(byte firstChanged)
     {
@@ -2611,13 +2620,14 @@ internal static partial class WordExpansion
 
     private static bool TryReadVerbatimPatternOperand(ShellSource source, out ShellValue value)
     {
-        if (source.IsEmpty || source.AsSpan().ContainsAnyExcept(VerbatimPatternOperandBytes))
+        var bytes = source.AsSpan();
+        if (bytes.IsEmpty || bytes.ContainsAnyExcept(VerbatimPatternOperandBytes) || !Utf8.IsValid(bytes))
         {
             value = default;
             return false;
         }
 
-        // These unquoted bytes remain unchanged during expansion. Glob activity stays with the caller.
+        // These unquoted characters remain unchanged during expansion. Glob activity stays with the caller.
         value = source.ToValue();
         return true;
     }
