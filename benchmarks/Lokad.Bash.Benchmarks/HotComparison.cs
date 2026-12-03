@@ -9,7 +9,7 @@ namespace Lokad.Bash.Benchmarks;
 /// <summary>Compares repeated timed batches in resident shells after discarding warmup batches.</summary>
 internal static class HotComparison
 {
-    private const int Warmups = 6;
+    private const int DefaultWarmups = 6;
     private const int Samples = 7;
     private const int Launches = 3;
     private const double MinimumSampleMs = 50;
@@ -22,13 +22,20 @@ internal static class HotComparison
         if (measure) throw new InvalidOperationException("Measurement requires Release.");
 #endif
         var required = measure ? 5 : 4;
-        if (args.Length < required || args.Length > required + 1)
-            throw new ArgumentException("measure-hot DIRECTORY BASH_PATH CASE_ID VM_JSON [REPETITIONS]; hot-check DIRECTORY BASH_PATH CASE_ID [REPETITIONS]");
+        if (args.Length < required || args.Length > required + (measure ? 2 : 1))
+            throw new ArgumentException("measure-hot DIRECTORY BASH_PATH CASE_ID VM_JSON [REPETITIONS [WARMUP_BATCHES]]; hot-check DIRECTORY BASH_PATH CASE_ID [REPETITIONS]");
         if (!OperatingSystem.IsLinux() || Environment.Version.Major != 11)
             throw new InvalidOperationException("Hot comparisons require direct Linux Bash and .NET 11.");
-        var repetitions = args.Length == required ? 1 : int.Parse(args[required], NumberStyles.None, CultureInfo.InvariantCulture);
+        var repetitions = args.Length > required ? int.Parse(args[required], NumberStyles.None, CultureInfo.InvariantCulture) : 1;
         if (repetitions is < 1 or > 1024)
             throw new ArgumentOutOfRangeException(nameof(args), "Repetitions must be in [1, 1024].");
+        var warmups = measure ? DefaultWarmups : 1;
+        if (args.Length > required + 1)
+        {
+            warmups = int.Parse(args[required + 1], NumberStyles.None, CultureInfo.InvariantCulture);
+            if (warmups is < DefaultWarmups or > 64)
+                throw new ArgumentOutOfRangeException(nameof(args), $"Warmup batches must be in [{DefaultWarmups}, 64].");
+        }
 
         var source = MeasurementDispatch.IdentifySource();
         var vm = measure ? JsonSerializer.Deserialize<VmDeclaration>(File.ReadAllBytes(args[4]), WorkloadCatalog.Json) : null;
@@ -58,7 +65,6 @@ internal static class HotComparison
             [workload.Id], nativeExecutable, probe, vm);
         verification.Validate(timing: measure, catalog);
 
-        var warmups = measure ? Warmups : 1;
         var samples = measure ? Samples : 1;
         var sampleCount = warmups + samples;
         var driver = TimedDriver(workload, sampleCount, repetitions);
