@@ -1058,6 +1058,15 @@ internal static partial class WordExpansion
                     && scope.Variables.TryReadPlainScalar(reference.Name, out var scalarValue))
                     return ReadCharacterLength(scalarValue, isSet: true, scope);
 
+                if (modifier == ParameterModifier.None && parsed.Modifier == ParameterModifier.None
+                    && (removesPattern || parsed.Kind == BracedParameterOperatorKind.Replace)
+                    && reference.Kind == VariableReferenceKind.Name
+                    && scope.Variables.TryReadPlainScalar(reference.Name, out var patternValue))
+                {
+                    scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+                    return new ParameterValue(reference.Kind, [patternValue], true, reference, null);
+                }
+
                 if (reference.IsAggregate)
                 {
                     var selected = await ResolveReadBindingAsync(reference,
