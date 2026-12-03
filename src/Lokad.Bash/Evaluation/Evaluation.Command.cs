@@ -141,8 +141,15 @@ public sealed partial class Evaluation
         // fresh status. Compound commands retain the tested origin of their final status.
         if (result.TestedStatus && command is SimpleCommand)
             result = result.WithTestedStatus(false);
-        if (result is { Flow: FlowControlKind.None, ExitCode: 0, DeferredErrexit: null })
-            return result;
+        if (result is { Flow: FlowControlKind.None, DeferredErrexit: null })
+        {
+            if (result.ExitCode == 0)
+                return result;
+            if (scope.Context.ErrexitIgnored)
+                return result.WithTestedStatus(true);
+            if (!ShouldExitForFailure(result, scope))
+                return result;
+        }
 
         return await CompleteCommandFlowAsync(command, scope, result).ConfigureAwait(false);
     }
