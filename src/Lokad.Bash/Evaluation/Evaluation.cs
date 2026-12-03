@@ -1465,22 +1465,66 @@ public sealed partial class Evaluation : IFileTester
                 DeclarationAssignments.Count: 0, Redirections.Count: 0 }
             && words[0].PreparedBuiltin is { } builtin
             && (words.Count == 1 && builtin.Kind is BuiltinKind.Colon or BuiltinKind.True or BuiltinKind.False or BuiltinKind.Shift
-                || words.HasLiteralPositionalArguments || builtin.Kind == BuiltinKind.Printf && words.LiteralTail.HasValue)
+                || words.HasLiteralPositionalArguments || builtin.Kind == BuiltinKind.Printf
+                    && (words.LiteralTail.HasValue || words.HasPreparedPrintfArguments))
             && !reached.PipelineStage && scope.Context.CaptureEnvironment == null
             && !Tracing && !_state.HasOption(ShellOption.Keyword) && scope.CanExpand
             && !_state.MightShadowBuiltin(builtin.Kind))
         {
             CheckCancellation();
-            if (builtin.Kind == BuiltinKind.Printf && words.LiteralTail is { } output)
-                return EvaluatePreparedBuiltinAsync(builtin, [], scope, reached.PublishesStatus, output);
-            var operands = words.HasLiteralPositionalArguments
-                ? PrepareLiteralPositionalArguments(words, builtin.NameValue) : builtin.NameOnlyOperands;
-            return EvaluatePreparedBuiltinAsync(builtin, operands, scope, reached.PublishesStatus);
+            if (builtin.Kind == BuiltinKind.Printf)
+            {
+                if (words.LiteralTail is { } output)
+                    return EvaluatePreparedBuiltinAsync(builtin, [], scope, reached.PublishesStatus, output);
+                if (TryPreparePrintfArguments(words, scope.Variables, out var arguments))
+                    return EvaluatePreparedBuiltinAsync(builtin, arguments, scope, reached.PublishesStatus);
+            }
+            else
+            {
+                var operands = words.HasLiteralPositionalArguments
+                    ? PrepareLiteralPositionalArguments(words, builtin.NameValue) : builtin.NameOnlyOperands;
+                return EvaluatePreparedBuiltinAsync(builtin, operands, scope, reached.PublishesStatus);
+            }
         }
         var syntax = WordExpansion.CheckWordSyntaxAsync(command.Words, scope);
         return syntax.IsCompletedSuccessfully
             ? ContinueSimpleCommandAsync(reached, scope, syntax.Result)
             : AwaitSimpleCommandSyntaxAsync(syntax, reached, scope);
+    }
+
+    [InlineArray(PreparedSimpleCommandWords.InlinePrintfArgumentCapacity)]
+    private struct PreparedPrintfArguments
+    {
+        private ShellValue _value;
+    }
+
+    private bool TryPreparePrintfArguments(PreparedSimpleCommandWords words, Variables variables,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ShellValue[]? arguments)
+    {
+        PreparedPrintfArguments values = default;
+        var bindingArguments = 0;
+        var count = words.Count - 1;
+        for (var index = 0; index < count; index++)
+        {
+            CheckCancellation();
+            if (words.TryReadLiteral(index + 1, out values[index]))
+                continue;
+            var word = words[index + 1];
+            if (!WordExpansion.TryGetStandaloneQuotedName(word, out var name, out var preparedName)
+                || !variables.TryReadPlainScalar(preparedName ?? name.ToUtf8String(), out values[index]))
+            {
+                arguments = null;
+                return false;
+            }
+            bindingArguments |= 1 << index;
+        }
+
+        // All reads above are effect-free. Let normal expansion handle aliases and projected values.
+        Memory.Charge(MemoryCapacity.ArrayBackingBytes<ShellValue>(count));
+        arguments = new ShellValue[count];
+        for (var index = 0; index < count; index++)
+            arguments[index] = (bindingArguments & (1 << index)) == 0 ? values[index] : RetainOperandValue(values[index], out _);
+        return true;
     }
 
     private ShellValue[] PrepareLiteralPositionalArguments(PreparedSimpleCommandWords words, ShellValue name)
@@ -1510,10 +1554,13 @@ public sealed partial class Evaluation : IFileTester
             ValueTask<EvaluationResult> invocation;
             try
             {
-                invocation = preparedOutput is { } output
-                    ? AwaitWordExpansionAsync(WritePreparedBuiltinOutputAsync(builtin.Name, output.Bytes, outputMemory: null,
-                        scope.Context, negated: false))
-                    : InvokeControlBuiltinAsync(builtin.Kind, operands, scope.Variables, scope);
+                if (preparedOutput is { } output)
+                    invocation = AwaitWordExpansionAsync(WritePreparedBuiltinOutputAsync(builtin.Name, output.Bytes,
+                        outputMemory: null, scope.Context, negated: false));
+                else if (builtin.Kind == BuiltinKind.Printf)
+                    invocation = InvokePreparedPrintfAsync(operands, scope);
+                else
+                    invocation = InvokeControlBuiltinAsync(builtin.Kind, operands, scope.Variables, scope);
             }
             catch (MemoryBudgetExceededException refusal)
             {
@@ -1535,6 +1582,24 @@ public sealed partial class Evaluation : IFileTester
         {
             diagnosticName.Dispose();
             throw;
+        }
+    }
+
+    private ValueTask<EvaluationResult> InvokePreparedPrintfAsync(IReadOnlyList<ShellValue> operands, in ScopedEvaluation scope)
+    {
+        var result = AwaitWordExpansionAsync(EvaluateBuiltinPrintfAsync(operands, scope.Variables, bindings: null,
+            scope.Context, negated: false));
+        return result.IsCompletedSuccessfully && !_state.PendingTraceDescriptor.HasValue && _globIgnoreDiagnostics == null
+            && !HasFatalGlobIgnoreSyntax ? result : CompleteAsync(result, scope);
+
+        async ValueTask<EvaluationResult> CompleteAsync(ValueTask<EvaluationResult> invocation, ScopedEvaluation active)
+        {
+            var completed = await invocation.ConfigureAwait(false);
+            // Count assignments can change tracing or queue GLOBIGNORE diagnostics.
+            if (_state.PendingTraceDescriptor.HasValue)
+                await ApplyTraceDescriptorAsync(active).ConfigureAwait(false);
+            await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
+            return HasFatalGlobIgnoreSyntax ? EvaluationResult.Exit(2) : completed;
         }
     }
 

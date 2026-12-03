@@ -39,8 +39,10 @@ public sealed record SimpleCommand(
 /// <summary>Parser-owned words with preparation for literal command operands.</summary>
 internal sealed class PreparedSimpleCommandWords : List<Word>
 {
+    internal const int InlinePrintfArgumentCapacity = 8;
     internal ShellValue? LiteralTail { get; private set; }
     internal bool HasLiteralPositionalArguments { get; private set; }
+    internal bool HasPreparedPrintfArguments { get; private set; }
 
     internal void Prepare()
     {
@@ -48,9 +50,15 @@ internal sealed class PreparedSimpleCommandWords : List<Word>
         var kind = this[0].PreparedBuiltin?.Kind;
         if (kind == BuiltinKind.Printf)
         {
-            if (Count == 3 && TryReadLiteral(1, out var format) && PrintfFormatting.IsPlainStringFormat(format)
-                && TryReadLiteral(2, out var operand) && PrintfFormatting.TryBorrowStringArgument(operand, out _))
-                LiteralTail = operand;
+            if (Count > 1 && TryReadLiteral(1, out var format))
+            {
+                if (Count == 3 && PrintfFormatting.IsPlainStringFormat(format)
+                    && TryReadLiteral(2, out var operand) && PrintfFormatting.TryBorrowStringArgument(operand, out _))
+                    LiteralTail = operand;
+                else if (Count - 1 <= InlinePrintfArgumentCapacity
+                    && format.Bytes.Span is not [(byte)'-', ..])
+                    HasPreparedPrintfArguments = CanPreparePrintfArguments();
+            }
             return;
         }
         if (Count == 1 || kind is not (BuiltinKind.Colon or BuiltinKind.True or BuiltinKind.False or BuiltinKind.Set))
@@ -70,16 +78,25 @@ internal sealed class PreparedSimpleCommandWords : List<Word>
         else
             LiteralTail = last;
 
-        bool TryReadLiteral(int index, out ShellValue value)
+        bool CanPreparePrintfArguments()
         {
-            if (this[index].LiteralFields is [var field] && field.Segments is [var segment]
-                && !GlobPattern.RequiresExpansion(field))
-            {
-                value = segment.Content;
-                return true;
-            }
-            value = default;
-            return false;
+            // These operands need no syntax recovery, pathname lookup or effectful expansion.
+            for (var index = 2; index < Count; index++)
+                if (!TryReadLiteral(index, out _) && !WordExpansion.TryGetStandaloneQuotedName(this[index], out _, out _))
+                    return false;
+            return true;
         }
+    }
+
+    internal bool TryReadLiteral(int index, out ShellValue value)
+    {
+        if (this[index].LiteralFields is [var field] && field.Segments is [var segment]
+            && !GlobPattern.RequiresExpansion(field))
+        {
+            value = segment.Content;
+            return true;
+        }
+        value = default;
+        return false;
     }
 }

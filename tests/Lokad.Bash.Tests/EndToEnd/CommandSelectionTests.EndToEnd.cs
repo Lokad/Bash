@@ -23,6 +23,28 @@ public sealed class CommandSelectionTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
     }
     [Fact]
+    public async Task PreparedFormattedOutputReadsTheCurrentBindingAndKeepsExpansionFallbacks()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            emit() { printf '<%04d:%s>\n' "$number" "$word"; echo "last=$_"; }
+            number=3 word=first
+            emit
+            number=5 word=second
+            emit
+            unset number
+            declare -n number=other
+            other=7
+            emit
+            printf 'count:%n%s\n' count "$word"
+            echo "$count"
+            """);
+
+        Assert.Equal("<0003:first>\nlast=first\n<0005:second>\nlast=second\n<0007:second>\nlast=second\ncount:second\n6\n", result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [Fact]
     public async Task Evaluation_CommandInvocation_CommandPositionPreservesAggregateFields()
     {
         var script = @"command=(echo hello); ""${command[@]}""";

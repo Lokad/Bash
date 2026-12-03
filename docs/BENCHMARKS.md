@@ -46,9 +46,6 @@ Each launch discarded six warmup batches unless indicated.
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
 | Positional shifts, scale 16 | `bf5a234` | 262,144 shifts | 529 | 446 | 1.186× |
-| Formatted output | `e86d70b` | 65,536 formatted records | 215 | 185 | 1.162× |
-| Formatted output, scale 64 | `e86d70b` | 65,536 formatted records | 218 | 191 | 1.141× |
-| Formatted output, scale 16 | `bf5a234` | 65,536 formatted records | 225 | 198 | 1.136× |
 | Quoted literal operands, scale 64 | `05e38cc` | 196,608 operand expansions | 137 | 122 | 1.123× |
 | Small prefix assignments, scale 16 | `2c700e7` | 65,536 prefix commands against eight bindings | 276 | 246 | 1.122× |
 | Small prefix assignments, scale 64 | `2c700e7` | 131,072 prefix commands against eight bindings | 394 | 356 | 1.107× |
@@ -71,10 +68,13 @@ Each launch discarded six warmup batches unless indicated.
 | Wide prefix assignments, scale 16 | `2c700e7` | 8,192 prefix commands against 256 bindings | 228 | 241 | 0.946× |
 | Parameter slicing and length, scale 16 | `14f8f2b` | 262,144 loop iterations | 650 | 688 | 0.945× |
 | Wide prefix assignments | `dfdefce` | 32,768 temporary prefixes after 524,288 scalar assignments | 1,156 | 1,224 | 0.944× |
+| Formatted output, scale 16 | `49aff58` | 65,536 formatted records | 190 | 202 | 0.941× |
 | Wide function calls, scale 16 | `05e38cc` | 131,072 calls with 16 arguments | 480 | 513 | 0.936× |
 | Formatted operand control | `5813c16` | 131,072 loop visits | 176 | 193 | 0.912× |
+| Formatted output, scale 64 | `49aff58` | 65,536 formatted records | 173 | 190 | 0.911× |
 | Wide prefix assignments, scale 64 | `0ffd67d` | 32,768 prefix commands against 1,024 bindings | 907 | 998 | 0.909× |
 | Unicode patterns, scale 16 | `1822568` | 49,152 pattern operations | 225 | 252 | 0.893× |
+| Formatted output | `49aff58` | 65,536 formatted records | 175 | 197 | 0.888× |
 | Indexed insertion | `f1bae13` | 262,144 assignments | 311 | 356 | 0.874× |
 | Malformed-byte patterns, scale 16 | `1822568` | 131,072 pattern selections | 194 | 228 | 0.851× |
 | Raw byte output, scale 16 | `bf5a234` | 65,536 two-byte records | 148 | 176 | 0.841× |
@@ -118,10 +118,10 @@ Reading one indexed entry directly for a standalone assignment reduced paired
 managed sparse-window medians from 168 to 118 ms at scale 16 and from 565 to
 372 ms at scale 64.
 
-With direct quoted scalar operands, the paired managed medians for formatted
-output fell from 487 to 466 ms at scale 16 and from 229 to 218 ms at scale
-256. Scale-16 launch ratios ranged from 1.220× to 1.275× on `e43aecb`
-and from 1.095× to 1.182× on `5813c16`.
+Passing prepared literal and quoted scalar operands directly to the shared
+`printf` formatter lowered paired managed medians from 233 to 190 ms,
+215 to 173 ms and 213 to 175 ms across scales 16, 64 and 256. These runs
+discarded 12 warmup batches per launch.
 
 Dispatching a prepared literal `printf '%s'` through the common writer
 lowered paired raw-output medians from 197 to 148 ms, 191 to 134 ms, and
