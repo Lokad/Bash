@@ -68,7 +68,8 @@ public sealed partial class Evaluation
         try
         {
             using var memory = Memory.BeginCommand(scope);
-            await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
+            if (_globIgnoreDiagnostics != null)
+                await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
             if (!skipExecution && _state.PendingTraceDescriptor.HasValue)
                 await ApplyTraceDescriptorAsync(scope).ConfigureAwait(false);
             if (captureEnvironment != null)
@@ -95,7 +96,8 @@ public sealed partial class Evaluation
                 if (refreshTrace)
                     await RefreshTraceDescriptorAsync(scope.Variables, GetTraceDescriptorDiagnosticPrefix(scope)).ConfigureAwait(false);
             }
-            await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
+            if (_globIgnoreDiagnostics != null)
+                await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
             if (!skipExecution && _state.PendingTraceDescriptor.HasValue)
                 await ApplyTraceDescriptorAsync(scope).ConfigureAwait(false);
             if (HasFatalGlobIgnoreSyntax)
@@ -120,8 +122,8 @@ public sealed partial class Evaluation
                 catch (MemoryBudgetExceededException) { Memory.ReleaseUnusedCapacity(); }
             }
             await ReportMemoryRefusalAsync("shell").ConfigureAwait(false);
-            result = await FinalizeResultAsync(EvaluationResult.FromExitCode(1),
-                negated ^ command is PipelineCommand { Negated: true }).ConfigureAwait(false);
+            result = FinalizeResult(EvaluationResult.FromExitCode(1),
+                negated ^ command is PipelineCommand { Negated: true });
         }
 
         if (skipExecution)
@@ -262,16 +264,16 @@ public sealed partial class Evaluation
                 {
                     await ReportInvalidIdentifierAsync(functionDefinition.Name.Value, scope, coordinates.FunctionDefinitionDiagnosticLine)
                         .ConfigureAwait(false);
-                    return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+                    return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
                 }
                 if (!_state.TryRegisterFunction(functionDefinition, scope.Context, Memory))
                 {
                     await WriteDiagnosticAsync([functionDefinition.Name.Value], [ShellValue.FromText("readonly function")],
                         _builtinDiagnostics, ClosedStderrHandling.AttemptWrite,
                         GetCommandDiagnosticPrefix(scope.Context, coordinates.FunctionDefinitionDiagnosticLine)).ConfigureAwait(false);
-                    return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+                    return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
                 }
-                return await FinalizeResultAsync(EvaluationResult.FromExitCode(0), negated);
+                return FinalizeResult(EvaluationResult.FromExitCode(0), negated);
             case ArithmeticForCommand arithmeticForCommand:
                 return await EvaluateArithmeticForAsync(arithmeticForCommand, scope, negated).ConfigureAwait(false);
             case PipelineCommand pipelineCommand:
@@ -284,7 +286,7 @@ public sealed partial class Evaluation
                 var arithmeticResult = await EvaluateArithmeticCommandOperandAsync(arithmeticCommand.Syntax, arithmeticScope, loopClause: false)
                     .ConfigureAwait(false);
                 var arithmeticStatus = arithmeticResult is null or 0 ? 1 : 0;
-                return await FinalizeResultAsync(
+                return FinalizeResult(
                     EvaluationResult.FromExitCode(arithmeticStatus), negated);
             case ConditionalCommand conditionalCommand:
                 _state.PreparationDiagnosticName = ConditionalDiagnosticName;

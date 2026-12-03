@@ -312,7 +312,7 @@ public sealed partial class Evaluation
         var shifted = scope.Variables.TryShiftPositionalParameters(count);
         if (!shifted && _state.HasOption(ShellOption.ShiftVerbose))
             return await ReportCountErrorAsync(words.Count > 1 ? words[1] : null, outOfRange).ConfigureAwait(false);
-        return await FinalizeResultAsync(EvaluationResult.FromExitCode(shifted ? 0 : 1), negated).ConfigureAwait(false);
+        return FinalizeResult(EvaluationResult.FromExitCode(shifted ? 0 : 1), negated);
 
         async Task<EvaluationResult> ReportCountErrorAsync(ShellValue? operand, string message)
         {

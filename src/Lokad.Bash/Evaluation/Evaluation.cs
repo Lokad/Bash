@@ -697,18 +697,21 @@ public sealed partial class Evaluation : IFileTester
     /// <summary>
     /// Applies deferred expansion errors and negation before returning.
     /// </summary>
-    private ValueTask<EvaluationResult> FinalizeResultAsync(EvaluationResult result, bool negated)
+    private EvaluationResult FinalizeResult(EvaluationResult result, bool negated)
     {
         if (_state.FatalExpansion is { } failure)
-            return ValueTask.FromResult(EvaluationResult.Exit(failure.ExitCode));
+            return EvaluationResult.Exit(failure.ExitCode);
 
         if (result.Flow != FlowControlKind.Exit && _state.TryConsumeExpansionError(out var errorExitCode))
         {
             result = result.WithExitCode(errorExitCode);
         }
 
-        return ValueTask.FromResult(ApplyNegation(result, negated));
+        return ApplyNegation(result, negated);
     }
+
+    private ValueTask<EvaluationResult> FinalizeResultAsync(EvaluationResult result, bool negated) =>
+        ValueTask.FromResult(FinalizeResult(result, negated));
 
     /// <summary>
     /// Evaluates the top-level script using a provided evaluation context.
@@ -2063,9 +2066,8 @@ public sealed partial class Evaluation : IFileTester
 
                     var builtinResult = evaluatorBuiltin.Kind switch
                     {
-                        BuiltinKind.Colon or BuiltinKind.True or BuiltinKind.False => await FinalizeResultAsync(
-                            EvaluationResult.FromExitCode(evaluatorBuiltin.Kind == BuiltinKind.False ? 1 : 0), false)
-                            .ConfigureAwait(false),
+                        BuiltinKind.Colon or BuiltinKind.True or BuiltinKind.False => FinalizeResult(
+                            EvaluationResult.FromExitCode(evaluatorBuiltin.Kind == BuiltinKind.False ? 1 : 0), false),
                         BuiltinKind.Break or BuiltinKind.Continue => await EvaluateBuiltinLoopControlAsync(
                             evaluatorBuiltin.Kind, byteOperands, builtinScope, false).ConfigureAwait(false),
                         BuiltinKind.Exit => await EvaluateBuiltinExitAsync(byteOperands, builtinScope, executable.Completion).ConfigureAwait(false),
