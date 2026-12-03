@@ -265,19 +265,37 @@ internal static partial class WordExpansion
         word.LiteralFields == null && scope.Effects.BraceExpansionEnabled ? BraceExpansion.ExpandAlternatives(
             word, scope.Effects.Memory, scope.Effects.CancellationToken) : null;
 
-    internal static async Task<bool> CheckWordSyntaxAsync(IReadOnlyList<Word> words, ScopedEvaluation scope)
+    internal static ValueTask<bool> CheckWordSyntaxAsync(IReadOnlyList<Word> words, in ScopedEvaluation scope)
     {
         if (!scope.Effects.BraceExpansionEnabled)
-            return true;
+            return ValueTask.FromResult(true);
         var echo = scope.Effects.CanEchoCaptureSource;
-        for (var index = 0; index < words.Count; index++)
+        var index = FindCandidate(words, 0, echo);
+        return index == words.Count
+            ? ValueTask.FromResult(true) : CheckCandidatesAsync(words, index, scope, echo);
+
+        static int FindCandidate(IReadOnlyList<Word> words, int index, bool echo)
         {
-            var word = words[index];
-            if ((word.HasDecodedNulCapture || word.HasBraceDelimiterCandidate || echo && word.HasCaptureDocuments)
-                && !await CheckWordSyntaxAsync(word, scope, protectSubscript: false).ConfigureAwait(false))
-                return false;
+            for (; index < words.Count; index++)
+            {
+                var word = words[index];
+                if (word.HasDecodedNulCapture || word.HasBraceDelimiterCandidate || echo && word.HasCaptureDocuments)
+                    break;
+            }
+            return index;
         }
-        return true;
+
+        static async ValueTask<bool> CheckCandidatesAsync(IReadOnlyList<Word> words, int index,
+            ScopedEvaluation scope, bool echo)
+        {
+            do
+            {
+                if (!await CheckWordSyntaxAsync(words[index], scope, protectSubscript: false).ConfigureAwait(false))
+                    return false;
+                index = FindCandidate(words, index + 1, echo);
+            } while (index < words.Count);
+            return true;
+        }
     }
 
     internal static Task<bool> CheckWordSyntaxAsync(Word word, ScopedEvaluation scope) =>

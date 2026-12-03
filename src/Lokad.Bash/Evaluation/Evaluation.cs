@@ -5681,7 +5681,17 @@ public sealed partial class Evaluation : IFileTester
     /// Opens a lexical redirection scope and records ownership of every descriptor it creates.
     /// The command's execution policy determines which bindings can reach the enclosing scope.
     /// </summary>
-    private async ValueTask<RedirectionScope> OpenRedirectionScopeAsync(
+    private ValueTask<RedirectionScope> OpenRedirectionScopeAsync(
+        IReadOnlyList<Redirection> redirections,
+        in ScopedEvaluation scope,
+        RedirectionPersistence persistence,
+        RedirectionLifetime lifetime,
+        RedirectionOrigin origin,
+        bool reportMoveRestorationFailure) =>
+        redirections.Count == 0 ? ValueTask.FromResult(InactiveRedirectionScope)
+            : OpenNonEmptyRedirectionScopeAsync(redirections, scope, persistence, lifetime, origin, reportMoveRestorationFailure);
+
+    private async ValueTask<RedirectionScope> OpenNonEmptyRedirectionScopeAsync(
         IReadOnlyList<Redirection> redirections,
         ScopedEvaluation scope,
         RedirectionPersistence persistence,
@@ -5689,9 +5699,6 @@ public sealed partial class Evaluation : IFileTester
         RedirectionOrigin origin,
         bool reportMoveRestorationFailure)
     {
-        if (redirections.Count == 0)
-            return InactiveRedirectionScope;
-
         if (_state.CurrentRedirectionTable == null)
             throw new InvalidOperationException("Redirection setup requires an enclosing descriptor table.");
         if (_state.HasOption(ShellOption.VarRedirClose))
