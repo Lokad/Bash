@@ -97,6 +97,25 @@ public sealed class EvaluationForTestsEndToEnd
         Assert.Empty(result.StdErr);
     }
 
+    [Theory]
+    [BothExecutionModes]
+    public async Task SplitItemsKeepOwnedBytesAcrossJoiningAndRebinding(bool prepared)
+    {
+        const string script = "IFS=:; value=$'left::\\377'; suffix=:tail; saved=(); "
+            + "for part in $value\"$suffix\"; do saved+=(\"$part\"); value=changed; done; "
+            + "printf '<%s>' \"${saved[@]}\"";
+        await using var host = new TestHost();
+
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        byte[] expected = [.."<left><><"u8, 0xff, ..":tail>"u8];
+        Assert.Equal(expected, host.StandardOutput.Content.ToArray());
+        Assert.Empty(host.StandardError.Content.ToArray());
+    }
+
     [Fact]
     public async Task Evaluation_ForCommand_RebindsNamerefWithoutMutatingItsTarget()
     {

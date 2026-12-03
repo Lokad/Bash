@@ -2201,7 +2201,7 @@ internal sealed class ExpandedWordBuilder
                 field.Add(segment);
             }
 
-            void AppendBytes(ReadOnlyMemory<byte> bytes, bool globQuoted, bool borrowInput)
+            void AppendBytes(ReadOnlyMemory<byte> bytes, bool globQuoted, bool borrowInput, bool compactCopy = false)
             {
                 combineLeadingAggregateDelimiter = false;
                 if (operandJoin != null)
@@ -2220,6 +2220,8 @@ internal sealed class ExpandedWordBuilder
                 }
                 if (borrowInput)
                     field[^1].AppendBorrowed(bytes);
+                else if (compactCopy)
+                    field[^1].AppendCompact(bytes.Span);
                 else
                     field[^1].AppendCopy(bytes.Span);
             }
@@ -2370,8 +2372,8 @@ internal sealed class ExpandedWordBuilder
                     }
                     if (!buffered)
                     {
-                        // Case fields and their immutable input share the pattern workspace.
-                        AppendBytes(bytes[start..end], pendingSliceQuoted, borrowInput: splitCasePattern);
+                        // Case fields can share their input. Other fields own their retained bytes.
+                        AppendBytes(bytes[start..end], pendingSliceQuoted, borrowInput: splitCasePattern, compactCopy: true);
                         return;
                     }
                     AppendQuoteRuns(start, end);
@@ -2913,6 +2915,19 @@ internal sealed class ExpandedWordBuilder
                 _retained = ShellValue.FromBytes(bytes);
             else
                 AppendCopy(bytes.Span);
+        }
+
+        /// <summary>Copies a short first fragment directly to compact, owned backing.</summary>
+        public void AppendCompact(ReadOnlySpan<byte> bytes)
+        {
+            if (_bytes != null || !_retained.IsEmpty || bytes.Length > 32)
+            {
+                AppendCopy(bytes);
+                return;
+            }
+
+            _memory.Charge(_storage, MemoryCapacity.ArrayBackingBytes<byte>(bytes.Length));
+            _retained = ShellValue.FromBytes(bytes.ToArray());
         }
 
         public bool TryPrependJoin(ReadOnlySpan<byte> prefix, int skip)
