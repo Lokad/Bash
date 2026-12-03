@@ -5841,7 +5841,8 @@ public sealed partial class Evaluation : IFileTester
     private CommandResolution ResolveCommandName(ShellValue commandName, CommandLookupMode lookupMode,
         out string? registeredName, BuiltinRegistration? preparedBuiltin = null)
     {
-        if (FindCommandFunction(commandName, lookupMode) is { } function)
+        if ((preparedBuiltin == null || _state.MightShadowBuiltin(preparedBuiltin.Kind))
+            && FindCommandFunction(commandName, lookupMode) is { } function)
         {
             // Functions can have byte-valued names that need no text representation for dispatch.
             registeredName = string.Empty;

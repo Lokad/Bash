@@ -660,4 +660,19 @@ public sealed class ChildShellLaunchTests
         Assert.Empty(host.StandardError.Content.ToArray());
         Assert.Equal(0, host.OpenFileCount);
     }
+
+    [Fact]
+    public async Task ExportedFunctionShadowsBuiltinNameInChildFile()
+    {
+        await using var host = new ExportTestHost();
+        host.AddFile("/sub/unit", "set -- first second\nshift\nprintf 'args:%s:%s\\n' \"$#\" \"$1\"\n");
+
+        var result = await host.RunAsync(
+            "shift() { printf 'shadow\\n'; }; export -f shift; cd sub; /usr/bin/bash ./unit", CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("shadow\nargs:2:first\n", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.Content.ToArray());
+        Assert.Equal(0, host.OpenFileCount);
+    }
 }

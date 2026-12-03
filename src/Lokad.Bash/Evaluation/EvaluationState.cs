@@ -347,6 +347,8 @@ internal sealed partial class EvaluationState
 
     /// <summary>One function namespace for invocation, attributes and inspection; independent of variables.</summary>
     private readonly Dictionary<ShellValue, int> _functions = [];
+    // A bit stays set until the namespace is retired. Alias collisions and unsets still use live lookup.
+    private ulong _possibleBuiltinShadows;
     private readonly List<FunctionSlot> _functionSlots = [];
     private const int FunctionSlotsPerBlock = 64;
     private const uint InitialFunctionBucketCount = 512;
@@ -692,6 +694,8 @@ internal sealed partial class EvaluationState
     internal int FunctionCount => _functions.Count;
     internal bool HasExportedFunctions => _exportedFunctionCount != 0;
 
+    internal bool MightShadowBuiltin(BuiltinKind kind) => (_possibleBuiltinShadows & (1UL << (int)kind)) != 0;
+
     internal bool TryGetFunction(ShellValue name, [NotNullWhen(true)] out FunctionBinding? binding)
     {
         var found = _functions.TryGetValue(name, out var slot);
@@ -1005,6 +1009,7 @@ internal sealed partial class EvaluationState
             SuppressTemporaryLookup = kind != ShellForkKind.CommandSubstitution && SuppressTemporaryLookup,
             ForkKind = kind,
             Traps = Traps?.Fork(kind),
+            _possibleBuiltinShadows = _possibleBuiltinShadows,
             _functionBucketCount = _functionBucketCount,
             _functionInsertionSequence = _functionInsertionSequence,
             _oddFunctionRehash = _oddFunctionRehash
@@ -1020,13 +1025,13 @@ internal sealed partial class EvaluationState
         if (_occupiedFunctionBlocks is { } occupiedBlocks)
         {
             foreach (var position in EnumerateFunctionSlots(occupiedBlocks, exported: false))
-                clone.SetFunctionBinding(GetFunctionBinding(position), _functionSlots[position].InsertionRank);
+                clone.SetFunctionBinding(GetFunctionBinding(position), _functionSlots[position].InsertionRank, recordBuiltinShadow: false);
         }
         else
         {
             foreach (var slot in _functionSlots)
                 if (slot.Binding is { } binding)
-                    clone.SetFunctionBinding(binding, slot.InsertionRank);
+                    clone.SetFunctionBinding(binding, slot.InsertionRank, recordBuiltinShadow: false);
         }
 
         return clone;
@@ -1148,7 +1153,7 @@ internal sealed partial class EvaluationState
             InvalidateExportEnvironment();
     }
 
-    private void SetFunctionBinding(FunctionBinding function, long inheritedRank)
+    private void SetFunctionBinding(FunctionBinding function, long inheritedRank, bool recordBuiltinShadow = true)
     {
         var name = function.Definition.Name.Value;
         var previous = _functions.TryGetValue(name, out var position) ? GetFunctionBinding(position) : null;
@@ -1158,6 +1163,8 @@ internal sealed partial class EvaluationState
         {
             position = AllocateSlot();
             SetOccupiedMembership(position, occupied: true);
+            if (recordBuiltinShadow && BuiltinClassification.TryResolve(name.Bytes.Span, out var builtin))
+                _possibleBuiltinShadows |= 1UL << (int)builtin;
         }
         // Replacing a dictionary value preserves its original key. Keep source-backed
         // name storage with the new definition's owner, rather than the retired source.
@@ -1289,6 +1296,7 @@ internal sealed partial class EvaluationState
         _oddFunctionRehash = false;
         _functionSlots.Clear();
         _functions.Clear();
+        _possibleBuiltinShadows = 0;
     }
 
     public void ResetDirectoryStack()
