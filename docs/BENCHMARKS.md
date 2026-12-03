@@ -45,25 +45,24 @@ Each launch discarded six warmup batches unless indicated.
 
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Positional shifts, scale 16 | `55eb5a6` | 262,144 shifts | 503 | 445 | 1.130× |
-| Arithmetic and branching, scale 16 | `55eb5a6` | 262,144 loop iterations | 436 | 393 | 1.109× |
-| Small prefix assignments, scale 64 | `0546e25` | 131,072 prefix commands against eight bindings | 382 | 356 | 1.073× |
+| Positional shifts, scale 16 | `72a153b` | 262,144 shifts | 502 | 455 | 1.103× |
+| Small prefix assignments, scale 64 | `72a153b` | 131,072 prefix commands against eight bindings | 388 | 353 | 1.099× |
+| Arithmetic and branching, scale 16 | `72a153b` | 262,144 loop iterations | 434 | 398 | 1.090× |
 | Small prefix assignments, scale 16 | `0546e25` | 65,536 prefix commands against eight bindings | 263 | 245 | 1.073× |
 | Small prefix assignments | `0546e25` | 262,144 prefix commands against eight bindings | 685 | 649 | 1.055× |
 | Raw operand control | `f1bae13` | 131,072 loop visits | 154 | 146 | 1.055× |
-| Arithmetic and branching, scale 64 | `55eb5a6` | 262,144 loop iterations | 330 | 314 | 1.051× |
-| IFS splitting, scale 16 | `fdc7c5b` | 262,144 IFS-separated fields | 266 | 256 | 1.039× |
-| Arithmetic and branching | `fdc7c5b` | 262,144 loop iterations | 298 | 289 | 1.031× |
-| Function calls, scale 16 | `fdc7c5b` | 65,536 calls with three arguments | 186 | 182 | 1.022× |
-| Positional shifts, scale 64 | `55eb5a6` | 262,144 shifts | 352 | 348 | 1.011× |
+| Arithmetic and branching | `0546e25` | 262,144 loop iterations | 301 | 289 | 1.042× |
+| Arithmetic and branching, scale 64 | `72a153b` | 262,144 loop iterations | 319 | 316 | 1.009× |
+| Function calls, scale 16 | `72a153b` | 65,536 calls with three arguments | 178 | 180 | 0.989× |
+| Formatted output, scale 16 | `0546e25` | 65,536 formatted records | 194 | 199 | 0.975× |
+| IFS splitting, scale 16 | `72a153b` | 262,144 IFS-separated fields | 269 | 277 | 0.971× |
 | Function calls, scale 64 | `fdc7c5b` | 131,072 calls with three arguments | 304 | 313 | 0.971× |
+| Positional shifts, scale 64 | `72a153b` | 262,144 shifts | 344 | 359 | 0.958× |
 | Wide prefix assignments, scale 16 | `49aff58` | 8,192 prefix commands against 256 bindings | 228 | 240 | 0.950× |
 | Parameter slicing and length, scale 16 | `14f8f2b` | 262,144 loop iterations | 650 | 688 | 0.945× |
 | Positional shifts, scale 256 | `55eb5a6` | 524,288 shifts | 640 | 678 | 0.944× |
 | Wide prefix assignments | `dfdefce` | 32,768 temporary prefixes after 524,288 scalar assignments | 1,156 | 1,224 | 0.944× |
-| Formatted output, scale 16 | `fdc7c5b` | 65,536 formatted records | 187 | 199 | 0.940× |
 | Wide function calls, scale 16 | `05e38cc` | 131,072 calls with 16 arguments | 480 | 513 | 0.936× |
-| Array aggregation, scale 16 | `49aff58` | 131,072 insertions and aggregation terms | 303 | 329 | 0.921× |
 | Function calls | `fdc7c5b` | 262,144 calls with three arguments | 559 | 613 | 0.912× |
 | Formatted operand control | `5813c16` | 131,072 loop visits | 176 | 193 | 0.912× |
 | Formatted output, scale 64 | `49aff58` | 65,536 formatted records | 173 | 190 | 0.911× |
@@ -71,19 +70,20 @@ Each launch discarded six warmup batches unless indicated.
 | IFS splitting, scale 64 | `49aff58` | 262,144 IFS-separated fields | 160 | 177 | 0.904× |
 | Unicode patterns, scale 16 | `1822568` | 49,152 pattern operations | 225 | 252 | 0.893× |
 | Formatted output | `49aff58` | 65,536 formatted records | 175 | 197 | 0.888× |
+| Array aggregation, scale 16 | `0546e25` | 131,072 insertions and aggregation terms | 295 | 334 | 0.883× |
 | Compound arithmetic control, scale 16 | `dc61491` | 262,144 loop iterations | 341 | 386 | 0.883× |
 | Indexed insertion | `f1bae13` | 262,144 assignments | 311 | 356 | 0.874× |
 | Malformed-byte patterns, scale 16 | `1822568` | 131,072 pattern selections | 194 | 228 | 0.851× |
+| Raw byte output, scale 16 | `0546e25` | 65,536 two-byte records | 148 | 179 | 0.827× |
 | Quoted literal operands, scale 16 | `fdc7c5b` | 393,216 operand expansions | 243 | 295 | 0.824× |
 | Raw byte output, scale 64 | `49aff58` | 65,536 two-byte records | 134 | 163 | 0.822× |
 | Parameter slicing and length, scale 64 | `49aff58` | 262,144 parameter slices and length queries | 482 | 592 | 0.814× |
-| Raw byte output, scale 16 | `dc61491` | 65,536 two-byte records | 150 | 185 | 0.811× |
 | Malformed-byte patterns, scale 64 | `037a964` | 131,072 pattern selections | 297 | 369 | 0.805× |
 | Sparse indexed-array windows, scale 16 | `d1f39c9` | 32,768 windows | 119 | 148 | 0.804× |
 | Array aggregation, scale 64 | `49aff58` | 131,072 insertions and aggregation terms | 221 | 277 | 0.798× |
 | Raw byte output | `49aff58` | 65,536 two-byte records | 131 | 165 | 0.794× |
 | Parameter slicing and length | `49aff58` | 262,144 parameter slices and length queries | 442 | 566 | 0.781× |
-| Quoted literal operands, scale 64 | `fdc7c5b` | 196,608 operand expansions | 92 | 121 | 0.760× |
+| Quoted literal operands, scale 64 | `0546e25` | 196,608 operand expansions | 92 | 122 | 0.754× |
 | No-match patterns, scale 16 | `1822568` | 8,192 pattern operations | 97 | 139 | 0.698× |
 | Array aggregation | `49aff58` | 262,144 insertions and aggregation terms | 379 | 554 | 0.684× |
 | IFS splitting | `8575afb` | 524,288 IFS-separated fields | 222 | 326 | 0.681× |
@@ -103,8 +103,9 @@ Rows without an explicit scale use 256. The scale-16 malformed-byte
 case moved from 2.622× on `e7a4f90` to 0.851× on `1822568` at the same
 work count. Compact flow results and value-returning lists lowered paired
 managed shift medians from 532 to 500 ms at scale 16 and from 361 to
-352 ms at scale 64. A scale-16 repeat took 503 / 445 ms (1.130×).
-The scale-64 candidate launch ratios ranged from 0.983× to 1.020×.
+352 ms at scale 64. Packing command coordinates then moved the paired
+scale-16 shift median from 510 to 489 managed ms. A second window moved
+from 516 to 502 ms, with 455 ms in Bash for the candidate.
 
 Publishing temporary prefix attributes in one binding update lowered the
 scale-256 managed median from 698 to 685 ms. The candidate launch medians
