@@ -280,7 +280,7 @@ public sealed partial class Evaluation
                             : scope.Context.SourceMemory?.Kind == SourceMemory.ReaderKind.CommandString ? SyntaxDiagnosticOrigin.CommandString
                             : SyntaxDiagnosticOrigin.Script)), negated);
             case ListCommand listCommand:
-                return new(EvaluateListAsync(listCommand, scope, negated, authoredReader, renderedReader));
+                return EvaluateListAsync(listCommand, scope, negated, authoredReader, renderedReader);
             case TimedCommand timedCommand:
                 return new(EvaluateTimedCommandAsync(timedCommand, scope, negated));
             case GroupCommand groupCommand:
@@ -396,7 +396,7 @@ public sealed partial class Evaluation
         return result;
     }
 
-    private async Task<EvaluationResult> EvaluateListAsync(
+    private async ValueTask<EvaluationResult> EvaluateListAsync(
         ListCommand listCommand,
         ScopedEvaluation listScope,
         bool listNegated,
