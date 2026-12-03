@@ -1778,6 +1778,7 @@ internal sealed class ExpandedWordBuilder
             if (operandJoin == null)
                 _memory.Charge(fieldStorage, 256);
             var field = new List<SegmentBuilder>();
+            SegmentBuilder? firstUnquotedSegment = null;
             var borrowedTail = false;
             var emitEmpty = false;
             SegmentBuilder? loneSliceEscapeInField = null;
@@ -2201,7 +2202,7 @@ internal sealed class ExpandedWordBuilder
                 field.Add(segment);
             }
 
-            void AppendBytes(ReadOnlyMemory<byte> bytes, bool globQuoted, bool borrowInput)
+            void AppendBytes(ReadOnlyMemory<byte> bytes, bool globQuoted, bool borrowInput, bool compactCopy = false)
             {
                 combineLeadingAggregateDelimiter = false;
                 if (operandJoin != null)
@@ -2212,14 +2213,26 @@ internal sealed class ExpandedWordBuilder
                 var protectedCaseBytes = encodesCaseQuoting && globQuoted;
                 if (field.Count == 0 || borrowedTail || field[^1].IsGlobQuoted != globQuoted)
                 {
-                    AddFieldSegment(new SegmentBuilder(globQuoted, _memory, fieldStorage)
+                    if (compactCopy && !borrowInput && !globQuoted && field.Count == 0)
                     {
-                        IsCasePatternIfsProtected = protectedCaseBytes,
-                    });
+                        // Field completion retains the bytes independently of the builder.
+                        firstUnquotedSegment ??= new SegmentBuilder(false, _memory, fieldStorage);
+                        firstUnquotedSegment.ClearCompletedField();
+                        AddFieldSegment(firstUnquotedSegment);
+                    }
+                    else
+                    {
+                        AddFieldSegment(new SegmentBuilder(globQuoted, _memory, fieldStorage)
+                        {
+                            IsCasePatternIfsProtected = protectedCaseBytes,
+                        });
+                    }
                     borrowedTail = false;
                 }
                 if (borrowInput)
                     field[^1].AppendBorrowed(bytes);
+                else if (compactCopy)
+                    field[^1].AppendCompact(bytes.Span);
                 else
                     field[^1].AppendCopy(bytes.Span);
             }
@@ -2370,8 +2383,8 @@ internal sealed class ExpandedWordBuilder
                     }
                     if (!buffered)
                     {
-                        // Case fields and their immutable input share the pattern workspace.
-                        AppendBytes(bytes[start..end], pendingSliceQuoted, borrowInput: splitCasePattern);
+                        // Case fields can share their input. Other fields own their retained bytes.
+                        AppendBytes(bytes[start..end], pendingSliceQuoted, borrowInput: splitCasePattern, compactCopy: true);
                         return;
                     }
                     AppendQuoteRuns(start, end);
@@ -2913,6 +2926,27 @@ internal sealed class ExpandedWordBuilder
                 _retained = ShellValue.FromBytes(bytes);
             else
                 AppendCopy(bytes.Span);
+        }
+
+        /// <summary>Copies a short first fragment directly to compact, owned backing.</summary>
+        public void AppendCompact(ReadOnlySpan<byte> bytes)
+        {
+            if (_bytes != null || !_retained.IsEmpty || bytes.Length > 32)
+            {
+                AppendCopy(bytes);
+                return;
+            }
+
+            _memory.Charge(_storage, MemoryCapacity.ArrayBackingBytes<byte>(bytes.Length));
+            _retained = ShellValue.FromBytes(bytes.ToArray());
+        }
+
+        /// <summary>Drops builder references after the field has retained its own values.</summary>
+        public void ClearCompletedField()
+        {
+            _retained = default;
+            _bytes = null;
+            _byteStart = 0;
         }
 
         public bool TryPrependJoin(ReadOnlySpan<byte> prefix, int skip)
