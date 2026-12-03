@@ -42,26 +42,26 @@ redirected stdout pipe. Both builds used the interpreter source from
 
 The December 3 jq VM runs used the same .NET 11 runtime and pinned Bash.
 Each launch discarded six warmup batches unless indicated.
-The interpreter in `2d5ccf0` matches the benchmark source in `8a91e10`.
+The interpreter in `99e3e4b` matches the benchmark source in `56645d1`.
 
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Positional shifts, scale 16 | `8a91e10` | 262,144 shifts | 501 | 456 | 1.099× |
-| Arithmetic and branching, scale 16 | `72a153b` | 262,144 loop iterations | 434 | 398 | 1.090× |
-| Small prefix assignments, scale 16 | `8a91e10` | 65,536 prefix commands against eight bindings | 260 | 243 | 1.070× |
-| Small prefix assignments, scale 64 | `8a91e10` | 131,072 prefix commands against eight bindings | 381 | 358 | 1.064× |
+| Positional shifts, scale 16 | `56645d1` | 262,144 shifts | 487 | 436 | 1.117× |
+| Arithmetic and branching, scale 16 | `8a91e10` | 262,144 loop iterations | 439 | 404 | 1.087× |
 | Raw operand control | `f1bae13` | 131,072 loop visits | 154 | 146 | 1.055× |
-| Small prefix assignments | `72a153b` | 262,144 prefix commands against eight bindings | 679 | 646 | 1.051× |
+| Small prefix assignments, scale 16 | `56645d1` | 65,536 prefix commands against eight bindings | 251 | 245 | 1.024× |
 | Arithmetic and branching, scale 64 | `72a153b` | 262,144 loop iterations | 319 | 316 | 1.009× |
 | Arithmetic and branching | `72a153b` | 262,144 loop iterations | 292 | 291 | 1.003× |
+| Small prefix assignments, scale 64 | `56645d1` | 131,072 prefix commands against eight bindings | 356 | 357 | 0.997× |
 | Function calls, scale 16 | `72a153b` | 65,536 calls with three arguments | 178 | 180 | 0.989× |
 | Positional shifts, scale 64 | `8a91e10` | 262,144 shifts | 352 | 362 | 0.972× |
-| IFS splitting, scale 16 | `72a153b` | 262,144 IFS-separated fields | 269 | 277 | 0.971× |
+| Small prefix assignments | `56645d1` | 262,144 prefix commands against eight bindings | 634 | 657 | 0.965× |
 | Formatted output, scale 16 | `72a153b` | 65,536 formatted records | 192 | 203 | 0.946× |
 | Positional shifts, scale 256 | `55eb5a6` | 524,288 shifts | 640 | 678 | 0.944× |
 | Wide prefix assignments | `dfdefce` | 32,768 temporary prefixes after 524,288 scalar assignments | 1,156 | 1,224 | 0.944× |
 | Formatted output, scale 64 | `8a91e10` | 65,536 formatted records | 173 | 184 | 0.940× |
 | Function calls, scale 64 | `8a91e10` | 131,072 calls with three arguments | 294 | 315 | 0.933× |
+| IFS splitting, scale 16 | `8a91e10` | 262,144 IFS-separated fields | 256 | 278 | 0.921× |
 | Function calls | `fdc7c5b` | 262,144 calls with three arguments | 559 | 613 | 0.912× |
 | Formatted operand control | `5813c16` | 131,072 loop visits | 176 | 193 | 0.912× |
 | Wide prefix assignments, scale 64 | `0ffd67d` | 32,768 prefix commands against 1,024 bindings | 907 | 998 | 0.909× |
@@ -80,14 +80,14 @@ The interpreter in `2d5ccf0` matches the benchmark source in `8a91e10`.
 | Raw byte output, scale 64 | `49aff58` | 65,536 two-byte records | 134 | 163 | 0.822× |
 | Parameter slicing and length, scale 64 | `49aff58` | 262,144 parameter slices and length queries | 482 | 592 | 0.814× |
 | Malformed-byte patterns, scale 64 | `037a964` | 131,072 pattern selections | 297 | 369 | 0.805× |
-| Sparse indexed-array windows, scale 16 | `d1f39c9` | 32,768 windows | 119 | 148 | 0.804× |
 | Array aggregation, scale 64 | `49aff58` | 131,072 insertions and aggregation terms | 221 | 277 | 0.798× |
 | Raw byte output | `49aff58` | 65,536 two-byte records | 131 | 165 | 0.794× |
 | Parameter slicing and length | `49aff58` | 262,144 parameter slices and length queries | 442 | 566 | 0.781× |
+| Sparse indexed-array windows, scale 16 | `8a91e10` | 32,768 windows | 115 | 150 | 0.767× |
 | Quoted literal operands, scale 64 | `0546e25` | 196,608 operand expansions | 92 | 122 | 0.754× |
+| IFS splitting | `8a91e10` | 262,144 IFS-separated fields | 114 | 162 | 0.704× |
 | No-match patterns, scale 16 | `1822568` | 8,192 pattern operations | 97 | 139 | 0.698× |
 | Array aggregation | `49aff58` | 262,144 insertions and aggregation terms | 379 | 554 | 0.684× |
-| IFS splitting | `8575afb` | 524,288 IFS-separated fields | 222 | 326 | 0.681× |
 | Unicode parameter slicing, scale 16 | `0ffd67d` | 131,072 three-scalar slices | 251 | 370 | 0.678× |
 | Quoted literal operands | `fdc7c5b` | 786,432 operand expansions | 315 | 466 | 0.676× |
 | Global literal replacement, scale 64 | `a6ce9d0` | 32,768 replacements | 106 | 157 | 0.675× |
@@ -112,6 +112,12 @@ Caching owned invocation estimates lowered the paired scale-16 shift
 median from 514 to 492 managed ms (1.077×), then from 504 to 501 ms
 (1.099×) in the repeat. Scale-64 shifts took 352 ms with the cache and
 350 ms on the paired baseline.
+
+The combined prefix changes lowered managed medians from 259 to 251 ms,
+376 to 356 ms and 674 to 634 ms at scales 16, 64 and 256. The scale-16
+shift control took 487 ms on that build and 492 ms on its paired baseline.
+Scale-64 prefix launch ratios ranged from 0.980× to 1.008×. All scale-256
+prefix launches were below parity.
 
 Publishing temporary prefix attributes in one binding update lowered the
 scale-256 managed median from 698 to 685 ms. The candidate launch medians
@@ -164,9 +170,9 @@ medians were 0.712× and 0.698×. The scale-16 literal replacement row
 uses 24 discarded batches.
 
 The formatted-output and raw-output rows, formatted operand control,
-scale-64 arithmetic and branching, scale-256 shifts, scale-256 IFS
-splitting, function calls with three arguments, small prefix assignments,
-and scale-16 wide prefix assignments use 12 discarded batches.
+scale-64 arithmetic and branching, scale-256 shifts, function calls with
+three arguments, small prefix assignments, and scale-16 wide prefix
+assignments use 12 discarded batches.
 
 Scale-256 Unicode parameter slicing on `1822568` stayed below the managed
 timing floor over 16,384 slices per batch after 24 warmups. Its conservative
