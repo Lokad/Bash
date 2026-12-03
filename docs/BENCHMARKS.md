@@ -45,7 +45,6 @@ Each launch discarded six warmup batches unless indicated.
 
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
-| IFS splitting, scale 16 | `5813c16` | 262,144 IFS-separated fields | 316 | 253 | 1.249× |
 | Positional shifts, scale 16 | `5813c16` | 262,144 shifts | 542 | 438 | 1.237× |
 | Arithmetic and branching, scale 16 | `5813c16` | 262,144 loop iterations | 479 | 396 | 1.210× |
 | Formatted output, scale 16 | `5813c16` | 131,072 formatted records | 466 | 397 | 1.174× |
@@ -59,6 +58,7 @@ Each launch discarded six warmup batches unless indicated.
 | Small prefix assignments | `1822568` | 262,144 prefix commands against eight bindings | 731 | 642 | 1.139× |
 | Raw byte output, scale 64 | `14f8f2b` | 65,536 two-byte records | 188 | 166 | 1.133× |
 | Small prefix assignments, scale 16 | `1822568` | 65,536 prefix commands against eight bindings | 277 | 245 | 1.131× |
+| IFS splitting, scale 16 | `17b71df` | 262,144 IFS-separated fields | 305 | 271 | 1.125× |
 | Quoted literal operands, scale 64 | `05e38cc` | 196,608 operand expansions | 137 | 122 | 1.123× |
 | Arithmetic and branching | `d72f89d` | 262,144 loop iterations | 320 | 290 | 1.103× |
 | Function calls | `d37ad78` | 262,144 calls with three arguments | 663 | 601 | 1.103× |
@@ -69,9 +69,9 @@ Each launch discarded six warmup batches unless indicated.
 | Raw operand control | `f1bae13` | 131,072 loop visits | 154 | 146 | 1.055× |
 | Raw byte output | `e43aecb` | 65,536 two-byte records | 179 | 171 | 1.047× |
 | Quoted literal operands | `f1bae13` | 786,432 operand expansions | 508 | 486 | 1.045× |
-| IFS splitting, scale 64 | `5813c16` | 262,144 IFS-separated fields | 185 | 178 | 1.039× |
 | Wide prefix assignments, scale 16 | `05e38cc` | 8,192 prefix commands against 256 bindings | 244 | 241 | 1.012× |
 | Positional shifts, scale 256 | `5813c16` | 524,288 shifts | 685 | 689 | 0.994× |
+| IFS splitting, scale 64 | `17b71df` | 262,144 IFS-separated fields | 173 | 175 | 0.989× |
 | Array aggregation | `db96f66` | 262,144 insertions and aggregation terms | 541 | 557 | 0.971× |
 | Array aggregation, scale 64 | `05e38cc` | 131,072 insertions and aggregation terms | 259 | 273 | 0.949× |
 | Parameter slicing and length, scale 16 | `14f8f2b` | 262,144 loop iterations | 650 | 688 | 0.945× |
@@ -105,6 +105,10 @@ With direct quoted scalar operands, the paired managed medians for formatted
 output fell from 487 to 466 ms at scale 16 and from 229 to 218 ms at scale
 256. Scale-16 launch ratios ranged from 1.220× to 1.275× on `e43aecb`
 and from 1.095× to 1.182× on `5813c16`.
+
+Compact copies and builder reuse lowered the paired managed IFS medians
+from 327 to 305 ms at scale 16 and from 187 to 173 ms at scale 64.
+At scale 64, the `17b71df` launch ratios ranged from 0.983× to 1.006×.
 
 In the six-warmup no-match run, managed samples were still falling during
 measurement. The runner from `b1ad59b` repeated the same workload body
