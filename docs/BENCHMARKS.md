@@ -45,16 +45,17 @@ and warmup and sampling protocol.
 
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Malformed-byte patterns, scale 16 | `a6ce9d0` | 131,072 pattern selections | 360 | 229 | 1.572× |
-| Positional shifts, scale 64 | `0ffd67d` | 262,144 shifts | 579 | 370 | 1.565× |
-| Positional shifts, scale 16 | `0ffd67d` | 262,144 shifts | 698 | 459 | 1.521× |
-| Positional shifts, scale 256 | `0ffd67d` | 262,144 shifts | 494 | 352 | 1.403× |
-| Global literal replacement, scale 16 | `0ffd67d` | 32,768 replacements | 125 | 90 | 1.389× |
+| Positional shifts, scale 64 | `d72f89d` | 262,144 shifts | 564 | 352 | 1.602× |
+| Positional shifts, scale 16 | `d72f89d` | 262,144 shifts | 694 | 443 | 1.567× |
+| Malformed-byte patterns, scale 16 | `d72f89d` | 131,072 pattern selections | 336 | 229 | 1.467× |
+| Unicode patterns, scale 16 | `d72f89d` | 12,288 pattern operations | 96 | 66 | 1.455× |
+| Positional shifts, scale 256 | `d72f89d` | 262,144 shifts | 471 | 340 | 1.385× |
 | Formatted output | `05e38cc` | 65,536 formatted records | 230 | 183 | 1.257× |
-| Sparse indexed-array windows, scale 16 | `e7a4f90` | 32,768 windows | 191 | 155 | 1.232× |
+| No-match patterns, scale 16 | `a6ce9d0` | 4,096 pattern operations | 80 | 64 | 1.250× |
 | Small prefix assignments, scale 64 | `05e38cc` | 131,072 prefix commands against eight bindings | 430 | 353 | 1.218× |
 | Small prefix assignments, scale 16 | `05e38cc` | 65,536 prefix commands against eight bindings | 316 | 260 | 1.215× |
 | Small prefix assignments | `e7a4f90` | 262,144 prefix commands against eight bindings | 796 | 660 | 1.206× |
+| Sparse indexed-array windows, scale 16 | `a6ce9d0` | 32,768 windows | 178 | 149 | 1.195× |
 | Formatted output, scale 16 | `e7a4f90` | 65,536 formatted records | 248 | 209 | 1.187× |
 | IFS splitting, scale 16 | `05e38cc` | 262,144 IFS-separated fields | 337 | 285 | 1.182× |
 | Raw byte output | `05e38cc` | 65,536 two-byte records | 204 | 174 | 1.172× |
@@ -62,14 +63,14 @@ and warmup and sampling protocol.
 | Function calls, scale 16 | `05e38cc` | 65,536 calls with three arguments | 221 | 191 | 1.157× |
 | IFS splitting, scale 64 | `f1bae13` | 262,144 IFS-separated fields | 211 | 185 | 1.141× |
 | Quoted literal operands, scale 64 | `05e38cc` | 196,608 operand expansions | 137 | 122 | 1.123× |
+| Global literal replacement, scale 16 | `d72f89d` | 32,768 replacements | 98 | 88 | 1.114× |
+| Arithmetic and branching | `d72f89d` | 262,144 loop iterations | 320 | 290 | 1.103× |
 | Function calls | `d37ad78` | 262,144 calls with three arguments | 663 | 601 | 1.103× |
-| Arithmetic and branching | `0ffd67d` | 262,144 loop iterations | 329 | 300 | 1.097× |
 | Array aggregation, scale 16 | `05e38cc` | 131,072 insertions and aggregation terms | 378 | 352 | 1.074× |
 | Function calls, scale 64 | `05e38cc` | 131,072 calls with three arguments | 331 | 310 | 1.068× |
 | Raw operand control | `f1bae13` | 131,072 loop visits | 154 | 146 | 1.055× |
 | Quoted literal operands | `f1bae13` | 786,432 operand expansions | 508 | 486 | 1.045× |
 | Wide prefix assignments, scale 16 | `05e38cc` | 8,192 prefix commands against 256 bindings | 244 | 241 | 1.012× |
-| Malformed-byte patterns, scale 64 | `a6ce9d0` | 131,072 pattern selections | 365 | 363 | 1.006× |
 | Array aggregation | `db96f66` | 262,144 insertions and aggregation terms | 541 | 557 | 0.971× |
 | Array aggregation, scale 64 | `05e38cc` | 131,072 insertions and aggregation terms | 259 | 273 | 0.949× |
 | Wide prefix assignments | `dfdefce` | 32,768 temporary prefixes after 524,288 scalar assignments | 1,156 | 1,224 | 0.944× |
@@ -77,10 +78,12 @@ and warmup and sampling protocol.
 | Formatted operand control | `f1bae13` | 131,072 loop visits | 168 | 180 | 0.933× |
 | Sparse indexed-array windows, scale 64 | `d37ad78` | 131,072 windows | 660 | 718 | 0.919× |
 | Wide prefix assignments, scale 64 | `0ffd67d` | 32,768 prefix commands against 1,024 bindings | 907 | 998 | 0.909× |
+| Malformed-byte patterns, scale 64 | `d72f89d` | 131,072 pattern selections | 331 | 368 | 0.899× |
 | Indexed insertion | `f1bae13` | 262,144 assignments | 311 | 356 | 0.874× |
-| Global literal replacement, scale 64 | `0ffd67d` | 32,768 replacements | 123 | 155 | 0.794× |
 | Unicode parameter slicing, scale 16 | `0ffd67d` | 131,072 three-scalar slices | 251 | 370 | 0.678× |
+| Global literal replacement, scale 64 | `a6ce9d0` | 32,768 replacements | 106 | 157 | 0.675× |
 | Wide function calls, scale 64 | `05e38cc` | 16,384 calls with 64 arguments | 90 | 136 | 0.662× |
+| Unicode patterns, scale 64 | `a6ce9d0` | 12,288 pattern operations | 94 | 192 | 0.490× |
 | Malformed-byte patterns | `0ffd67d` | 131,072 pattern selections | 450 | 986 | 0.456× |
 | Unicode parameter slicing, scale 64 | `e7a4f90` | 131,072 three-scalar slices | 259 | 609 | 0.425× |
 | Global literal replacement | `a6ce9d0` | 32,768 replacements | 107 | 418 | 0.256× |
@@ -88,8 +91,12 @@ and warmup and sampling protocol.
 Rows without an explicit scale use 256. The scale-16 formatted-output
 case also measured 249 ms against 197 ms (1.264×) on `e7a4f90`
 in a separate VM window. Across the pattern comparisons, the scale-16
-case moved from 2.622× on `e7a4f90` to 1.572× on `a6ce9d0` at the
-same work count.
+malformed-byte case moved from 2.622× on `e7a4f90` to 1.467× on
+`d72f89d` at the same work count.
+
+Unmatched prefix and suffix patterns on `d72f89d` stayed below the managed
+timing floor. The conservative upper bounds were **≤0.544×**, **≤0.341×**
+and **≤0.023×** at scales 16, 64 and 256.
 
 ## Setup overhead
 
@@ -120,8 +127,11 @@ dotnet "$tool" verify-native "$catalog" "$native"
 ```
 
 Choose an exact case ID and enough repetitions for both engines' timed
-batches to reach 50 ms. Create `vm.json` with `quietDedicated` set to `true`
-and record `machineLabel`, `isolation`, `backgroundLoad` and `powerPolicy`.
+batches to reach 50 ms. If all managed samples stay below 50 ms and all
+Bash samples reach it, the runner records an upper bound using 50 ms
+divided by the shortest Bash sample. Create `vm.json` with `quietDedicated`
+set to `true` and record `machineLabel`, `isolation`, `backgroundLoad`
+and `powerPolicy`.
 
 ```bash
 case_id=pattern-replacement-256-amortized
