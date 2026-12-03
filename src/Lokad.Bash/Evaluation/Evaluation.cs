@@ -1497,23 +1497,66 @@ public sealed partial class Evaluation : IFileTester
     }
 
     // Command entry, status publication and flow still belong to their usual boundaries.
-    private async ValueTask<EvaluationResult> EvaluateBareControlBuiltinAsync(
-        BuiltinRegistration builtin, IReadOnlyList<ShellValue> operands, ScopedEvaluation scope, bool publishesStatus)
+    private ValueTask<EvaluationResult> EvaluateBareControlBuiltinAsync(
+        BuiltinRegistration builtin, IReadOnlyList<ShellValue> operands, in ScopedEvaluation scope, bool publishesStatus)
     {
-        using var diagnosticName = new EvaluationState.CommandDiagnosticScope(_state, builtin.NameValue);
-        EvaluationResult result;
+        var diagnosticName = new EvaluationState.CommandDiagnosticScope(_state, builtin.NameValue);
         try
         {
-            result = await InvokeControlBuiltinAsync(builtin.Kind, operands, scope.Variables, scope)
-                .ConfigureAwait(false);
+            ValueTask<EvaluationResult> invocation;
+            try
+            {
+                invocation = InvokeControlBuiltinAsync(builtin.Kind, operands, scope.Variables, scope);
+            }
+            catch (MemoryBudgetExceededException refusal)
+            {
+                invocation = ValueTask.FromException<EvaluationResult>(refusal);
+            }
+
+            if (!invocation.IsCompletedSuccessfully)
+                return AwaitBareControlInvocationAsync(invocation, builtin.Name, operands, scope, publishesStatus, diagnosticName);
+
+            var completion = CompleteSimpleCommandAsync(invocation.Result, closeError: null, operands[^1], scope,
+                publishesStatus, publishesStatus);
+            if (!completion.IsCompletedSuccessfully)
+                return AwaitBareControlSettlementAsync(completion, diagnosticName);
+
+            diagnosticName.Dispose();
+            return completion;
         }
-        catch (MemoryBudgetExceededException)
+        catch
         {
-            await ReportMemoryRefusalAsync(builtin.Name).ConfigureAwait(false);
-            result = FinalizeResult(EvaluationResult.FromExitCode(1), negated: false);
+            diagnosticName.Dispose();
+            throw;
         }
-        return await CompleteSimpleCommandAsync(result, closeError: null, operands[^1], scope,
-            publishesStatus, publishesStatus).ConfigureAwait(false);
+    }
+
+    private async ValueTask<EvaluationResult> AwaitBareControlInvocationAsync(
+        ValueTask<EvaluationResult> invocation, string name, IReadOnlyList<ShellValue> operands, ScopedEvaluation scope,
+        bool publishesStatus, EvaluationState.CommandDiagnosticScope diagnosticName)
+    {
+        using (diagnosticName)
+        {
+            EvaluationResult result;
+            try
+            {
+                result = await invocation.ConfigureAwait(false);
+            }
+            catch (MemoryBudgetExceededException)
+            {
+                await ReportMemoryRefusalAsync(name).ConfigureAwait(false);
+                result = FinalizeResult(EvaluationResult.FromExitCode(1), negated: false);
+            }
+            return await CompleteSimpleCommandAsync(result, closeError: null, operands[^1], scope,
+                publishesStatus, publishesStatus).ConfigureAwait(false);
+        }
+    }
+
+    private static async ValueTask<EvaluationResult> AwaitBareControlSettlementAsync(
+        ValueTask<EvaluationResult> completion, EvaluationState.CommandDiagnosticScope diagnosticName)
+    {
+        using (diagnosticName)
+            return await completion.ConfigureAwait(false);
     }
 
     private ValueTask<EvaluationResult> InvokeControlBuiltinAsync(BuiltinKind kind,
