@@ -45,8 +45,8 @@ and warmup and sampling protocol.
 
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Positional shifts, scale 64 | `51fd5dc` | 262,144 shifts | 714 | 347 | 2.058× |
-| Positional shifts, scale 256 | `51fd5dc` | 262,144 shifts | 633 | 337 | 1.878× |
+| Positional shifts, scale 64 | `232958f` | 262,144 shifts | 672 | 352 | 1.909× |
+| Positional shifts, scale 256 | `232958f` | 262,144 shifts | 588 | 340 | 1.729× |
 | Sparse indexed-array windows, scale 16 | `9592c38` | 16,384 windows | 109 | 74 | 1.473× |
 | Arithmetic and branching | `661b1d3` | 262,144 loop iterations | 392 | 292 | 1.342× |
 | Raw operand control | `661b1d3` | 131,072 loop visits | 185 | 140 | 1.321× |
