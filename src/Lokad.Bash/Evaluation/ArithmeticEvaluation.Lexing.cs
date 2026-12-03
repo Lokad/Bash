@@ -277,6 +277,42 @@ public static partial class ArithmeticEvaluation
         internal NameAssignment? Assignment { get; }
         internal bool CanStartWithBinary { get; }
 
+        private LexicalSyntax(NameBinary binary)
+        {
+            Binary = binary;
+            CanStartWithBinary = true;
+        }
+
+        /// <summary>Prepares a read-only index with one name and one literal without retaining token tables.</summary>
+        internal static LexicalSyntax? TryPrepareIndexBinary(ShellSource source, MemoryCapacity? memory)
+        {
+            var bytes = source.AsSpan();
+            var firstStart = SkipArithmeticBlanks(bytes, 0, CancellationToken.None);
+            var first = ReadTokenShape(bytes[firstStart..], CancellationToken.None);
+            if (first.Kind is not (ArithmeticTokenKind.Identifier or ArithmeticTokenKind.Number))
+                return null;
+            var operatorStart = SkipArithmeticBlanks(bytes, firstStart + first.Length, CancellationToken.None);
+            var operation = ReadTokenShape(bytes[operatorStart..], CancellationToken.None);
+            var operatorEnd = operatorStart + operation.Length;
+            var binary = GetBinaryToken(bytes[operatorStart..operatorEnd], operation.Kind, bytes[operatorEnd..], CancellationToken.None);
+            if (!IsPreparedBinaryOperator(binary, operation.Length))
+                return null;
+            var lastStart = SkipArithmeticBlanks(bytes, operatorEnd, CancellationToken.None);
+            var last = ReadTokenShape(bytes[lastStart..], CancellationToken.None);
+            var constantFirst = first.Kind == ArithmeticTokenKind.Number;
+            if (last.Kind != (constantFirst ? ArithmeticTokenKind.Identifier : ArithmeticTokenKind.Number)
+                || SkipArithmeticBlanks(bytes, lastStart + last.Length, CancellationToken.None) != bytes.Length)
+                return null;
+            var number = constantFirst ? bytes.Slice(firstStart, first.Length) : bytes.Slice(lastStart, last.Length);
+            if (ReadIntegerLiteral(number, CancellationToken.None, out var value) != null)
+                return null;
+
+            var name = constantFirst ? source.Slice(lastStart, last.Length) : source.Slice(firstStart, first.Length);
+            memory?.Grow(checked(256L + 2L * name.Length));
+            var selected = new WordExpansion.ResolvedVariableReference.Scalar(name.ToUtf8String()) { IsWholeBindingRead = true };
+            return new LexicalSyntax(new NameBinary(selected, binary.Operator, value, constantFirst));
+        }
+
         public LexicalSyntax(ShellSource source, MemoryCapacity? memory)
         {
             Dictionary<int, CachedToken>? tokens = null;
@@ -389,12 +425,7 @@ public static partial class ArithmeticEvaluation
             var first = tokens[firstStart];
             var operatorStart = SkipArithmeticBlanks(bytes, firstStart + first.Shape.Length, CancellationToken.None);
             if (!tokens.TryGetValue(operatorStart, out var operation)
-                || operation.Binary.Length != operation.Shape.Length
-                || operation.Binary.Operator is not (
-                    BinaryOperator.Equal or BinaryOperator.NotEqual or BinaryOperator.Less or BinaryOperator.LessOrEqual
-                    or BinaryOperator.Greater or BinaryOperator.GreaterOrEqual or BinaryOperator.Add or BinaryOperator.Subtract
-                    or BinaryOperator.Multiply or BinaryOperator.LeftShift or BinaryOperator.RightShift
-                    or BinaryOperator.BitwiseAnd or BinaryOperator.BitwiseXor or BinaryOperator.BitwiseOr))
+                || !IsPreparedBinaryOperator(operation.Binary, operation.Shape.Length))
                 return null;
 
             var lastStart = SkipArithmeticBlanks(bytes, operatorStart + operation.Shape.Length, CancellationToken.None);
@@ -412,6 +443,13 @@ public static partial class ArithmeticEvaluation
             memory?.Grow(64);
             return new NameBinary(name, operation.Binary.Operator, constant.Number, constantFirst);
         }
+
+        private static bool IsPreparedBinaryOperator(BinaryToken binary, int length) =>
+            binary.Length == length && binary.Operator is (
+                BinaryOperator.Equal or BinaryOperator.NotEqual or BinaryOperator.Less or BinaryOperator.LessOrEqual
+                or BinaryOperator.Greater or BinaryOperator.GreaterOrEqual or BinaryOperator.Add or BinaryOperator.Subtract
+                or BinaryOperator.Multiply or BinaryOperator.LeftShift or BinaryOperator.RightShift
+                or BinaryOperator.BitwiseAnd or BinaryOperator.BitwiseXor or BinaryOperator.BitwiseOr);
 
         private static NameUpdate? PrepareUpdate(ReadOnlySpan<byte> bytes, Dictionary<int, CachedToken>? tokens,
             Dictionary<int, CachedReference>? references, MemoryCapacity? memory)

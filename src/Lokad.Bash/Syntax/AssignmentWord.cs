@@ -46,13 +46,15 @@ public readonly struct AssignmentWord
         AssignmentOperator operation, MemoryCapacity? memory)
     {
         var subscript = target.Slice(nameLength + 1, target.Length - nameLength - 2);
-        if (!VariableNames.IsValidVariableName(subscript.AsSpan()))
+        var plainName = VariableNames.IsValidVariableName(subscript.AsSpan());
+        var binary = plainName ? null : ArithmeticEvaluation.LexicalSyntax.TryPrepareIndexBinary(subscript, memory);
+        if (!plainName && binary == null)
             return new AssignmentWord(target, value, operation);
 
         // The name and operand belong to the immutable assignment syntax.
         memory?.Grow(checked(256L + 4L * nameLength));
         var reference = VariableReference.ForElement(target.Slice(0, nameLength).ToUtf8String(), subscript);
-        var index = ArithmeticOperand.FromSyntax(subscript, new ArithmeticEvaluation.LexicalSyntax(subscript, memory));
+        var index = ArithmeticOperand.FromSyntax(subscript, binary ?? new ArithmeticEvaluation.LexicalSyntax(subscript, memory));
         return new AssignmentWord(target, value, operation, new PreparedBareElement(reference, index));
     }
 

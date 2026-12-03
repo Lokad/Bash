@@ -50,6 +50,33 @@ public sealed class ArrayAssignmentTargetTestsEndToEnd
     }
 
     [Theory]
+    [BothExecutionModes]
+    public async Task BinarySelectorUsesTheReachedArrayKindAndArithmeticBinding(bool prepared)
+    {
+        const string script = """
+            store() { a[i*2]=$1; }
+            a=()
+            i=2; store first
+            i=3; store second
+            i='j++'; j=4; store third
+            printf '<%s:%s:%s:%s>' "${a[4]}" "${a[6]}" "${a[8]}" "$j"
+            i=3; a[2-i]=tail
+            printf '<%s>' "${a[8]}"
+            unset a
+            declare -A a
+            store literal
+            printf '<%s:%s>' "${a[i*2]}" "${a[6]-missing}"
+            """;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("<first:second:third:5><tail><literal:missing>", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+    }
+
+    [Theory]
     [InlineData("arr[-1]=x", "line 1: arr[-1]: bad array subscript\n", true)]
     [InlineData("arr[1/0]=x", "line 1: 1/0: division by 0 (error token is \"0\")\n", false)]
     [InlineData("arr[$((1/0))]=x", "line 1: 1/0: division by 0 (error token is \"0\")\n", true)]

@@ -434,13 +434,20 @@ internal static partial class WordExpansion
     {
         if (!scope.CanExpand || scope.Arithmetic != null || scope.SelectorBindings != null
             || scope.ExpansionWriteTarget != null || scope.EchoSelectorOperands || scope.HereDocumentReads != null
-            || scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument
-            || prepared.Index.Syntax?.SingleName is not { } selector)
+            || scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument)
             return false;
 
         var cancellation = scope.Effects.CancellationToken;
         cancellation.ThrowIfCancellationRequested();
-        if (!TryReadPreparedInteger(scope.Variables, selector.Name, cancellation, out var number))
+        var syntax = prepared.Index.Syntax;
+        long number;
+        if (syntax?.Binary != null)
+        {
+            if (!TryEvaluatePreparedOperation(prepared.Index, scope, out number))
+                return false;
+        }
+        else if (syntax?.SingleName is not { } selector
+            || !TryReadPreparedInteger(scope.Variables, selector.Name, cancellation, out number))
             return false;
         cancellation.ThrowIfCancellationRequested();
         return IndexedArrayIndex.TryCreate(number, out var index)
