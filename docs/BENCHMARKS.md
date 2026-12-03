@@ -47,13 +47,13 @@ The preceding interpreter in `4b55357` matches `53d2530`.
 
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Positional shifts, scale 16 | `f278ee0` | 262,144 shifts | 465 | 434 | 1.071× |
 | Raw operand control | `f1bae13` | 131,072 loop visits | 154 | 146 | 1.055× |
-| Arithmetic and branching, scale 16 | `f278ee0` | 262,144 loop iterations | 403 | 399 | 1.010× |
-| Small prefix assignments, scale 64 | `f278ee0` | 131,072 prefix commands against eight bindings | 348 | 354 | 0.983× |
-| Formatted output, scale 16 | `f278ee0` | 65,536 formatted records | 188 | 193 | 0.974× |
-| Small prefix assignments, scale 16 | `f278ee0` | 65,536 prefix commands against eight bindings | 236 | 243 | 0.971× |
+| Positional shifts, scale 16 | `f278ee0` | 262,144 shifts | 459 | 444 | 1.034× |
+| Arithmetic and branching, scale 16 | `f278ee0` | 262,144 loop iterations | 390 | 388 | 1.005× |
+| Formatted output, scale 16 | `f278ee0` | 65,536 formatted records | 188 | 192 | 0.979× |
+| Small prefix assignments, scale 64 | `f278ee0` | 131,072 prefix commands against eight bindings | 343 | 356 | 0.963× |
 | Small prefix assignments | `f278ee0` | 262,144 prefix commands against eight bindings | 619 | 644 | 0.961× |
+| Small prefix assignments, scale 16 | `f278ee0` | 65,536 prefix commands against eight bindings | 236 | 246 | 0.959× |
 | Function calls, scale 16 | `f278ee0` | 65,536 calls with three arguments | 169 | 178 | 0.949× |
 | Arithmetic and branching, scale 64 | `f278ee0` | 262,144 loop iterations | 290 | 312 | 0.929× |
 | Formatted output, scale 64 | `f278ee0` | 65,536 formatted records | 174 | 190 | 0.916× |
@@ -67,45 +67,44 @@ The preceding interpreter in `4b55357` matches `53d2530`.
 | Indexed insertion | `f1bae13` | 262,144 assignments | 311 | 356 | 0.874× |
 | Function calls | `f278ee0` | 262,144 calls with three arguments | 523 | 603 | 0.867× |
 | Wide prefix assignments, scale 16 | `f278ee0` | 8,192 prefix commands against 256 bindings | 204 | 238 | 0.857× |
-| Wide prefix assignments, scale 64 | `53d2530` | 32,768 prefix commands against 1,024 bindings | 811 | 981 | 0.827× |
-| Quoted literal operands, scale 16 | `fdc7c5b` | 393,216 operand expansions | 243 | 295 | 0.824× |
-| Raw byte output, scale 64 | `49aff58` | 65,536 two-byte records | 134 | 163 | 0.822× |
 | Positional shifts, scale 256 | `f278ee0` | 524,288 shifts | 553 | 677 | 0.817× |
-| Parameter slicing and length, scale 64 | `49aff58` | 262,144 parameter slices and length queries | 482 | 592 | 0.814× |
+| Wide prefix assignments, scale 64 | `f278ee0` | 32,768 prefix commands against 1,024 bindings | 803 | 992 | 0.809× |
 | Array aggregation, scale 16 | `f278ee0` | 131,072 insertions and aggregation terms | 268 | 333 | 0.805× |
-| Malformed-byte patterns, scale 64 | `037a964` | 131,072 pattern selections | 297 | 369 | 0.805× |
-| Array aggregation, scale 64 | `49aff58` | 131,072 insertions and aggregation terms | 221 | 277 | 0.798× |
 | Wide function calls, scale 16 | `f278ee0` | 131,072 calls with 16 arguments | 411 | 516 | 0.797× |
-| Raw byte output | `49aff58` | 65,536 two-byte records | 131 | 165 | 0.794× |
 | Parameter slicing and length, scale 16 | `f278ee0` | 262,144 loop iterations | 538 | 679 | 0.792× |
+| Raw byte output, scale 64 | `f278ee0` | 65,536 two-byte records | 126 | 160 | 0.787× |
 | Raw byte output, scale 16 | `f278ee0` | 65,536 two-byte records | 136 | 174 | 0.782× |
-| Parameter slicing and length | `49aff58` | 262,144 parameter slices and length queries | 442 | 566 | 0.781× |
 | Unicode patterns, scale 16 | `f278ee0` | 49,152 pattern operations | 200 | 258 | 0.775× |
 | IFS splitting, scale 64 | `f278ee0` | 262,144 IFS-separated fields | 136 | 178 | 0.764× |
-| Quoted literal operands, scale 64 | `0546e25` | 196,608 operand expansions | 92 | 122 | 0.754× |
+| Raw byte output | `f278ee0` | 65,536 two-byte records | 122 | 161 | 0.758× |
 | Malformed-byte patterns, scale 16 | `f278ee0` | 131,072 pattern selections | 171 | 227 | 0.753× |
-| Sparse indexed-array windows, scale 16 | `53d2530` | 32,768 windows | 106 | 148 | 0.716× |
-| IFS splitting | `8a91e10` | 262,144 IFS-separated fields | 114 | 162 | 0.704× |
-| No-match patterns, scale 16 | `1822568` | 8,192 pattern operations | 97 | 139 | 0.698× |
-| Array aggregation | `49aff58` | 262,144 insertions and aggregation terms | 379 | 554 | 0.684× |
-| Unicode parameter slicing, scale 16 | `0ffd67d` | 131,072 three-scalar slices | 251 | 370 | 0.678× |
-| Quoted literal operands | `fdc7c5b` | 786,432 operand expansions | 315 | 466 | 0.676× |
+| Array aggregation, scale 64 | `f278ee0` | 131,072 insertions and aggregation terms | 195 | 272 | 0.717× |
+| Parameter slicing and length, scale 64 | `f278ee0` | 262,144 parameter slices and length queries | 419 | 588 | 0.713× |
+| Sparse indexed-array windows, scale 16 | `f278ee0` | 32,768 windows | 104 | 148 | 0.703× |
+| Quoted literal operands, scale 16 | `f278ee0` | 393,216 operand expansions | 201 | 291 | 0.691× |
+| Parameter slicing and length | `f278ee0` | 262,144 parameter slices and length queries | 389 | 570 | 0.682× |
 | Global literal replacement, scale 64 | `a6ce9d0` | 32,768 replacements | 106 | 157 | 0.675× |
 | Global literal replacement, scale 16 | `1822568` | 32,768 replacements | 58 | 86 | 0.674× |
 | Wide function calls, scale 64 | `05e38cc` | 16,384 calls with 64 arguments | 90 | 136 | 0.662× |
 | Wide prefix assignments | `53d2530` | 32,768 temporary prefixes after 524,288 scalar assignments | 798 | 1,210 | 0.660× |
+| Quoted literal operands, scale 64 | `f278ee0` | 196,608 operand expansions | 79 | 121 | 0.653× |
+| Array aggregation | `f278ee0` | 262,144 insertions and aggregation terms | 334 | 545 | 0.613× |
+| IFS splitting | `f278ee0` | 262,144 IFS-separated fields | 101 | 165 | 0.612× |
+| No-match patterns, scale 16 | `f278ee0` | 8,192 pattern operations | 87 | 144 | 0.604× |
+| Quoted literal operands | `f278ee0` | 786,432 operand expansions | 267 | 461 | 0.579× |
+| Unicode parameter slicing, scale 16 | `f278ee0` | 131,072 three-scalar slices | 192 | 363 | 0.529× |
 | Unicode patterns, scale 64 | `a6ce9d0` | 12,288 pattern operations | 94 | 192 | 0.490× |
 | Sparse indexed-array windows, scale 64 | `53d2530` | 65,536 windows | 171 | 357 | 0.479× |
+| Malformed-byte patterns, scale 64 | `f278ee0` | 131,072 pattern selections | 172 | 372 | 0.462× |
 | Malformed-byte patterns | `0ffd67d` | 131,072 pattern selections | 450 | 986 | 0.456× |
 | Unicode parameter slicing, scale 64 | `e7a4f90` | 131,072 three-scalar slices | 259 | 609 | 0.425× |
 | Global literal replacement | `a6ce9d0` | 32,768 replacements | 107 | 418 | 0.256× |
 | Sparse indexed-array windows | `49aff58` | 262,144 windows | 702 | 4,816 | 0.146× |
 
-Rows without an explicit scale use 256. Paired scale-16 medians on
-`53d2530` and `f278ee0` fell from 481 to 459 ms for shifts and from
-417 to 402 ms for branching. The repeat on `f278ee0` reached 465 and
-403 managed ms. Scale-16 shift ratios were 1.029× and 1.071× across
-the two windows, and branching reached 0.998× and 1.010×.
+Rows without an explicit scale use 256. Across three windows on
+`f278ee0`, scale-16 shift medians ranged from 459 to 465 managed ms
+and ratios from 1.029× to 1.071×. Scale-16 branching medians ranged
+from 390 to 403 managed ms and ratios from 0.998× to 1.010×.
 
 The formatted-output and raw-output rows, formatted operand control,
 scale-64 branching, scale-256 shifts, function calls with three arguments,
