@@ -752,8 +752,8 @@ public static partial class ArithmeticEvaluation
             var saved = (_index, _lastTokenStart);
             var hasReference = TryParseReference(out var reference);
             var afterReference = (_index, _lastTokenStart);
-            if (hasReference && TryMatchAssignmentOperator(out var op))
-                return ParseAssignment(reference, op);
+            if (hasReference && TryMatchAssignmentOperator(out var op, out var hasAtomicRight))
+                return ParseAssignment(reference, op, hasAtomicRight);
             if (Error != null)
             {
                 _parsed = default;
@@ -765,7 +765,7 @@ public static partial class ArithmeticEvaluation
             return TryParseConditional(rejectAssignment: true);
         }
 
-        private IEnumerator<ParseStep> ParseAssignment(ArithmeticReference reference, AssignmentOperator op)
+        private IEnumerator<ParseStep> ParseAssignment(ArithmeticReference reference, AssignmentOperator op, bool hasAtomicRight)
         {
             ArithmeticBinding<TTarget>.Bound? binding = null;
             if (op != AssignmentOperator.Assign && !IsSuppressed)
@@ -783,7 +783,7 @@ public static partial class ArithmeticEvaluation
                 _parsed = new ParseResult(true, rhs);
             else
             {
-                yield return Call(TryParseNested(ParseProduction.Assignment));
+                yield return Call(TryParseNested(hasAtomicRight ? ParseProduction.Unary : ParseProduction.Assignment));
                 if (!_parsed.TryGet(out rhs) || !IsNextTokenValid())
                 {
                     _parsed = default;
@@ -914,7 +914,7 @@ public static partial class ArithmeticEvaluation
 
         private void RejectAssignmentWithoutTarget(bool enabled)
         {
-            if (!enabled || !_parsed.Success || IsAtEnd || !TryMatchAssignmentOperator(out _))
+            if (!enabled || !_parsed.Success || IsAtEnd || !TryMatchAssignmentOperator(out _, out _))
                 return;
             Error = CreateError(ArithmeticErrorKind.AssignmentToNonVariable, _lastTokenStart);
             _parsed = default;
@@ -1142,8 +1142,7 @@ public static partial class ArithmeticEvaluation
 
                 if (parser.Span[parser._index] == (byte)'(')
                 {
-                    var production = parser._operand.Syntax?.CanStartGroupWithBinary(parser._index) == true
-                        ? ParseProduction.Binary : ParseProduction.Expression;
+                    var production = parser._operand.Syntax?.GetGroupProduction(parser._index) ?? ParseProduction.Expression;
                     parser.ConsumeToken(1);
                     yield return parser.Call(parser.TryParseNested(production));
                     if (!parser._parsed.Success)
@@ -1458,7 +1457,7 @@ public static partial class ArithmeticEvaluation
             return Span.Slice(_index, token.Length);
         }
 
-        private bool TryMatchAssignmentOperator(out AssignmentOperator op)
+        private bool TryMatchAssignmentOperator(out AssignmentOperator op, out bool hasAtomicRight)
         {
             AssignmentOperator? assignment;
             int length;
@@ -1466,12 +1465,14 @@ public static partial class ArithmeticEvaluation
             {
                 assignment = cached.Assignment;
                 length = cached.Shape.Length;
+                hasAtomicRight = cached.HasAtomicAssignmentRight;
             }
             else
             {
                 var token = ReadTokenAtCursor(out _);
                 assignment = GetAssignment(token);
                 length = token.Length;
+                hasAtomicRight = false;
             }
             op = assignment.GetValueOrDefault();
             if (!assignment.HasValue)
@@ -1510,13 +1511,14 @@ public static partial class ArithmeticEvaluation
             return true;
         }
 
-        private enum ParseProduction
-        {
-            Expression,
-            Assignment,
-            Unary,
-            Conditional,
-            Binary,
-        }
+    }
+
+    internal enum ParseProduction
+    {
+        Expression,
+        Assignment,
+        Unary,
+        Conditional,
+        Binary,
     }
 }

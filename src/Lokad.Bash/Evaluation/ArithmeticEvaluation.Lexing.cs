@@ -68,7 +68,8 @@ public static partial class ArithmeticEvaluation
     internal readonly record struct CachedToken(TokenShape Shape, ArithmeticErrorKind? NumberError, long Number,
         BinaryToken Binary, AssignmentOperator? Assignment)
     {
-        internal bool StartsBinaryGroup { get; init; }
+        internal ParseProduction GroupProduction { get; init; }
+        internal bool HasAtomicAssignmentRight { get; init; }
     }
     internal readonly record struct CachedReference(VariableReference Syntax, int End, int Bracket, bool IsIncomplete)
     {
@@ -270,7 +271,7 @@ public static partial class ArithmeticEvaluation
     /// <summary>Immutable lexical decisions owned by source syntax; no binding or execution state is retained.</summary>
     internal sealed class LexicalSyntax
     {
-        private readonly record struct Group(int Start, bool OuterCanStartWithBinary);
+        private readonly record struct Group(int Start, ParseProduction OuterProduction);
 
         private readonly Dictionary<int, CachedToken>? _tokens;
         private readonly Dictionary<int, CachedReference>? _references;
@@ -329,7 +330,7 @@ public static partial class ArithmeticEvaluation
             // Track shallow groups with fixed scratch. Deeper operands use ordinary entry.
             Span<Group> groups = stackalloc Group[8];
             var groupDepth = 0;
-            var canStartWithBinary = true;
+            var production = ParseProduction.Binary;
             var onlyScalarReferences = true;
             while (true)
             {
@@ -370,29 +371,37 @@ public static partial class ArithmeticEvaluation
                     {
                         if (groupDepth < groups.Length)
                         {
-                            groups[groupDepth] = new Group(index, canStartWithBinary);
-                            canStartWithBinary = true;
+                            groups[groupDepth] = new Group(index, production);
+                            production = ParseProduction.Binary;
                         }
                         groupDepth++;
                     }
                     else if (token[0] == (byte)')')
                     {
                         if (groupDepth == 0)
-                            canStartWithBinary = false;
+                            production = ParseProduction.Expression;
                         else if (--groupDepth < groups.Length)
                         {
                             var group = groups[groupDepth];
-                            if (canStartWithBinary && tokens != null)
-                                tokens[group.Start] = tokens[group.Start] with { StartsBinaryGroup = true };
-                            canStartWithBinary = group.OuterCanStartWithBinary;
+                            if (production != ParseProduction.Expression && tokens != null)
+                                tokens[group.Start] = tokens[group.Start] with { GroupProduction = production };
+                            production = group.OuterProduction;
                         }
                     }
                     else if (groupDepth <= groups.Length)
-                        canStartWithBinary &= assignment == null && token[0] is not ((byte)'?' or (byte)',');
+                    {
+                        if (token[0] == (byte)',')
+                            production = ParseProduction.Expression;
+                        else if (production == ParseProduction.Binary && (assignment.HasValue || token[0] == (byte)'?'))
+                            production = ParseProduction.Assignment;
+                    }
                 }
                 memory?.Grow(256);
                 (tokens ??= new()).Add(index, new CachedToken(shape, numberError, value,
-                    GetBinaryToken(token, shape.Kind, bytes[end..], CancellationToken.None), assignment));
+                    GetBinaryToken(token, shape.Kind, bytes[end..], CancellationToken.None), assignment)
+                {
+                    HasAtomicAssignmentRight = assignment.HasValue && IsAtomicAssignmentRight(bytes, end),
+                });
                 if (shape.Kind == ArithmeticTokenKind.Operator && token.Length == 2
                     && token[0] == token[1] && token[0] is (byte)'+' or (byte)'-')
                 {
@@ -433,7 +442,7 @@ public static partial class ArithmeticEvaluation
             _references = references;
             _blanks = blanks;
             _onlyScalarReferences = onlyScalarReferences;
-            CanStartWithBinary = canStartWithBinary && groupDepth == 0 && onlyScalarReferences;
+            CanStartWithBinary = production == ParseProduction.Binary && groupDepth == 0 && onlyScalarReferences;
             Binary = PrepareBinary(bytes, tokens, references, memory);
             if (Binary == null)
             {
@@ -451,8 +460,19 @@ public static partial class ArithmeticEvaluation
             }
         }
 
-        internal bool CanStartGroupWithBinary(int start) => _onlyScalarReferences
-            && TryGetToken(start, out var token) && token.StartsBinaryGroup;
+        internal ParseProduction GetGroupProduction(int start) => _onlyScalarReferences && TryGetToken(start, out var token)
+            ? token.GroupProduction : ParseProduction.Expression;
+
+        private static bool IsAtomicAssignmentRight(ReadOnlySpan<byte> bytes, int start)
+        {
+            start = SkipArithmeticBlanks(bytes, start, CancellationToken.None);
+            var token = ReadTokenShape(bytes[start..], CancellationToken.None);
+            if (token.Kind is not (ArithmeticTokenKind.Identifier or ArithmeticTokenKind.Number))
+                return false;
+
+            var end = SkipArithmeticBlanks(bytes, start + token.Length, CancellationToken.None);
+            return end == bytes.Length || bytes[end] == (byte)')';
+        }
 
         private static NameBinary? PrepareBinary(ReadOnlySpan<byte> bytes, Dictionary<int, CachedToken>? tokens,
             Dictionary<int, CachedReference>? references, MemoryCapacity? memory)
