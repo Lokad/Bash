@@ -34,6 +34,9 @@ internal static partial class WordExpansion
     internal static bool TryGetStandaloneQuotedName(Word word, out ShellSource name, out string? preparedName) =>
         TryGetStandaloneName(word, WordPartKind.DoubleQuoted, out name, out preparedName);
 
+    internal static bool TryGetStandaloneUnquotedName(Word word, out ShellSource name) =>
+        TryGetStandaloneName(word, WordPartKind.Unquoted, out name, out _);
+
     private static bool TryGetStandaloneName(Word word, WordPartKind kind, out ShellSource name, out string? preparedName)
     {
         if (word.Parts is [SourceWordPart { EndsAtDecodedNul: false,

@@ -44,6 +44,8 @@ internal sealed class GlobPattern
     /// </summary>
     public bool IsAbsolute => Pattern.Length > 0 && Pattern[0] == '/';
 
+    internal static bool MayRequireExpansion(ReadOnlySpan<byte> unquoted) => unquoted.ContainsAny(PathnameMarkersUtf8);
+
     /// <summary>Tests quote-aware fields before allocating pathname metadata.</summary>
     internal static bool RequiresExpansion(ExpandedWord word)
     {

@@ -1407,6 +1407,24 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
     }
 
+    [Fact]
+    public async Task PlainScalarSplitFieldsSurviveRebindingAndKeepTheirByteBoundaries()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            IFS=:
+            value=$':left::right\r:'
+            for item in $value; do
+                printf '<%s>' "$item"
+                value=changed
+                IFS=,
+            done
+            """);
+
+        Assert.Equal("<><left><><right\r>", result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
     [Theory]
     [InlineData("set --; x=' : '; y=': '", """$x"$@"$y""", "1<>")]
     [InlineData("set --; x=' '; y=':'", "$x${missing:-$@}$y", "0")]

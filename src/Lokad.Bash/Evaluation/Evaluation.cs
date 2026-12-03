@@ -6365,8 +6365,49 @@ public sealed partial class Evaluation : IFileTester
 
         if (TryAppendQuotedScalarSuffix(word, scope, operands, backingOwner))
             return Task.CompletedTask;
+        if (TryAppendSplitScalarOperand(word, scope, operands, backingOwner))
+            return Task.CompletedTask;
 
         return AwaitWordExpansionAsync(AppendDynamicOperandValuesAsync(word, scope, operands, backingOwner));
+    }
+
+    private bool TryAppendSplitScalarOperand(
+        Word word, ScopedEvaluation scope, List<ShellValue> operands, MemoryCapacity backingOwner)
+    {
+        if (!WordExpansion.TryGetStandaloneUnquotedName(word, out var name))
+            return false;
+        CheckCancellation();
+        var separators = FieldSeparators.FromVariables(scope.Variables);
+        if (separators.UsesIndexedBinding || separators.Bytes.Span is not [> 0 and < 0x80 and var separator]
+            || separators.CaseQuoteDelimiters != CaseQuoteBytes.None
+            || FieldSeparators.HasWhitespaceSemantics(new Rune(separator)))
+            return false;
+
+        if (!scope.Variables.TryReadPlainScalar(name.ToUtf8String(), out var value))
+            return false;
+        var remaining = value.Bytes;
+        var bytes = remaining.Span;
+        // Keep the scans bounded between cancellation checks. Pathname expansion owns fields with active patterns.
+        if (bytes.Length > 4096 || !_state.HasOption(ShellOption.Noglob) && GlobPattern.MayRequireExpansion(bytes))
+            return false;
+        if (bytes.IsEmpty)
+            return true;
+
+        var count = bytes.Count(separator) + (bytes[^1] == separator ? 0 : 1);
+        Memory.PrepareListCapacity(backingOwner, operands, count);
+        while (!remaining.IsEmpty)
+        {
+            var boundary = remaining.Span.IndexOf(separator);
+            if (boundary < 0)
+            {
+                AppendRetainedOperand(ShellValue.FromBytes(remaining), operands, backingOwner);
+                break;
+            }
+            // A separator emits the field before it, including a leading or adjacent empty field.
+            AppendRetainedOperand(ShellValue.FromBytes(remaining[..boundary]), operands, backingOwner);
+            remaining = remaining[(boundary + 1)..];
+        }
+        return true;
     }
 
     private bool TryAppendQuotedScalarSuffix(
