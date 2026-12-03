@@ -45,16 +45,18 @@ and warmup and sampling protocol.
 
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Positional shifts, scale 64 | `d37ad78` | 262,144 shifts | 650 | 354 | 1.836× |
-| Positional shifts, scale 16 | `d37ad78` | 262,144 shifts | 800 | 449 | 1.782× |
-| Positional shifts, scale 256 | `d37ad78` | 262,144 shifts | 568 | 342 | 1.661× |
-| IFS splitting, scale 16 | `d37ad78` | 262,144 IFS-separated fields | 366 | 267 | 1.371× |
-| Arithmetic and branching | `661b1d3` | 262,144 loop iterations | 392 | 292 | 1.342× |
+| Positional shifts, scale 64 | `f1bae13` | 262,144 shifts | 604 | 354 | 1.706× |
+| Positional shifts, scale 16 | `f1bae13` | 262,144 shifts | 741 | 441 | 1.680× |
+| Positional shifts, scale 256 | `f1bae13` | 262,144 shifts | 533 | 337 | 1.582× |
+| IFS splitting, scale 16 | `f1bae13` | 262,144 IFS-separated fields | 357 | 260 | 1.373× |
 | Raw operand control | `661b1d3` | 131,072 loop visits | 185 | 140 | 1.321× |
-| Sparse indexed-array windows, scale 16 | `d37ad78` | 16,384 windows | 99 | 75 | 1.320× |
 | Quoted literal operands | `661b1d3` | 786,432 operand expansions | 602 | 467 | 1.289× |
 | Formatted output, scale 16 | `d37ad78` | 65,536 formatted records | 265 | 206 | 1.286× |
+| Sparse indexed-array windows, scale 16 | `f1bae13` | 16,384 windows | 95 | 74 | 1.284× |
 | Formatted output | `d37ad78` | 65,536 formatted records | 239 | 191 | 1.251× |
+| Small prefix assignments | `d37ad78` | 262,144 prefix commands against eight bindings | 789 | 642 | 1.229× |
+| Arithmetic and branching | `f1bae13` | 262,144 loop iterations | 345 | 290 | 1.190× |
+| Raw byte output | `d37ad78` | 65,536 two-byte records | 196 | 166 | 1.181× |
 | Function calls | `d37ad78` | 262,144 calls with three arguments | 663 | 601 | 1.103× |
 | Indexed insertion | `db96f66` | 262,144 assignments | 365 | 343 | 1.064× |
 | Array aggregation | `db96f66` | 262,144 insertions and aggregation terms | 541 | 557 | 0.971× |
