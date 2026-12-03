@@ -2312,7 +2312,7 @@ public sealed partial class Evaluation : IFileTester
                         continue;
                     }
 
-                    var target = await DecodeExpandedValueAsync(assignment.Target.ToValue())
+                    var target = assignment.PreparedScalarName ?? await DecodeExpandedValueAsync(assignment.Target.ToValue())
                         .ConfigureAwait(false);
                     if (_state.TryConsumeExpansionError(out var error))
                         return error;

@@ -74,22 +74,23 @@ internal static partial class WordExpansion
         return (ShellValue.Empty, builder.Build());
     }
 
-    internal static async ValueTask<ShellValue> ExpandAssignmentValueAsync(Word word, ScopedEvaluation scope)
+    internal static ValueTask<ShellValue> ExpandAssignmentValueAsync(Word word, ScopedEvaluation scope)
     {
         if (!scope.CanExpand)
-            return ShellValue.Empty;
+            return ValueTask.FromResult(ShellValue.Empty);
         scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+        if (word.LiteralFields is { } literal)
+            return ValueTask.FromResult(ExpandedWord.JoinValuesWithSpaces(literal, scope.Effects.Memory));
         if (TryGetStandaloneName(word, WordPartKind.Unquoted, out var name))
         {
             scope.Effects.Memory.Charge(24L + 2L * name.Length);
             if (scope.Variables.TryReadPlainScalar(name.ToUtf8String(), out var value))
-                return scope.Effects.RetainOperandValue(value, out _);
+                return ValueTask.FromResult(scope.Effects.RetainOperandValue(value, out _));
         }
         else if (TryReadStandaloneScalarSlice(word, scope, out var slice))
-            return scope.Effects.RetainOperandValue(slice, out _);
+            return ValueTask.FromResult(scope.Effects.RetainOperandValue(slice, out _));
 
-        return await ExpandUnsplitValueAsync(word, scope, ExpansionPurpose.Assignment, TildeExpansion.Assignment)
-            .ConfigureAwait(false);
+        return new(ExpandUnsplitValueAsync(word, scope, ExpansionPurpose.Assignment, TildeExpansion.Assignment));
     }
 
     internal static async Task<ShellValue> ExpandPromptStringAsync(ShellSource source, ScopedEvaluation scope)

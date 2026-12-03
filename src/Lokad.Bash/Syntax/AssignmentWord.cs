@@ -17,13 +17,15 @@ public readonly struct AssignmentWord
     public AssignmentWord(ShellSource target, Word value, AssignmentOperator operation)
         : this(target, value, operation, preparedBareElement: null) { }
 
-    private AssignmentWord(ShellSource target, Word value, AssignmentOperator operation, PreparedBareElement? preparedBareElement)
+    private AssignmentWord(ShellSource target, Word value, AssignmentOperator operation,
+        PreparedBareElement? preparedBareElement, string? preparedScalarName = null)
     {
         Target = target;
         Value = value;
         Operator = operation;
         ArrayValues = null;
         BareElement = preparedBareElement;
+        PreparedScalarName = preparedScalarName;
     }
 
     /// <summary>Creates a compound assignment. The caller must not mutate the item list.</summary>
@@ -38,6 +40,7 @@ public readonly struct AssignmentWord
     internal sealed record PreparedBareElement(VariableReference Reference, ArithmeticOperand Index);
 
     internal PreparedBareElement? BareElement { get; }
+    internal string? PreparedScalarName { get; }
 
     internal static AssignmentWord FromParsedElement(ShellSource target, int nameLength, Word value,
         AssignmentOperator operation, MemoryCapacity? memory)
@@ -71,10 +74,11 @@ public readonly struct AssignmentWord
             return false;
 
         // Keep the retained name independent of the original assignment word's value bytes.
-        memory?.Grow(MemoryCapacity.ArrayBackingBytes<byte>(name.Length));
+        memory?.Grow(checked(MemoryCapacity.ArrayBackingBytes<byte>(name.Length) + 24L + 2L * name.Length));
         var target = ShellSource.FromBytes(name.ToArray());
         var operation = append ? AssignmentOperator.Append : AssignmentOperator.Replace;
-        assignment = new AssignmentWord(target, word.AfterSourcePrefix(part, equals + 1, memory), operation);
+        assignment = new AssignmentWord(target, word.AfterSourcePrefix(part, equals + 1, memory), operation,
+            preparedBareElement: null, preparedScalarName: target.ToUtf8String());
         return true;
     }
 

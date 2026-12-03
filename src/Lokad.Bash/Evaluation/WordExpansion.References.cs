@@ -384,6 +384,8 @@ internal static partial class WordExpansion
         VariableReference reference;
         if (prepared != null)
             reference = prepared.Reference;
+        else if (assignment.PreparedScalarName is { } name)
+            reference = VariableReference.ForName(name);
         else if (!VariableReference.TryParse(assignment.Target, scope.Effects.Memory, out reference))
             return false;
 
