@@ -131,6 +131,18 @@ internal sealed class ShellPattern
     internal ReadOnlySpan<byte> GetMatchBytes(ShellValue value, MemoryCapacity scratch, CancellationToken cancellationToken) =>
         (_literal && _ignoreAsciiCase ? FoldAscii(value, scratch, cancellationToken) : value).Bytes.Span;
 
+    internal bool TryGetCaseSensitiveLiteralByte(out byte value)
+    {
+        if (_literal && !_ignoreAsciiCase && _value.Bytes.Span is [var literal])
+        {
+            value = literal;
+            return true;
+        }
+
+        value = default;
+        return false;
+    }
+
     private static ShellValue FoldAscii(ShellValue value, MemoryCapacity owner, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();

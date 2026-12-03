@@ -17,6 +17,8 @@ internal enum CaseTransformation { Lowercase, Uppercase, Capitalize }
 internal static partial class WordExpansion
 {
     private const int ParameterCharacterBlockBytes = 4096;
+    private static readonly SearchValues<byte> VerbatimPatternOperandBytes = SearchValues.Create(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.*?-"u8);
     private static readonly SearchValues<byte> UnchangedUpperAscii = UnchangedCaseAscii((byte)'a');
     private static readonly SearchValues<byte> UnchangedLowerAscii = UnchangedCaseAscii((byte)'A');
 
@@ -423,14 +425,23 @@ internal static partial class WordExpansion
                     return;
                 }
 
-                var operand = await ExpandOperatorWordAsync(
-                        parsed.Word, GetScanContext(), scope, ExpansionQuoteContext.Unquoted, ExpansionPurpose.Scalar,
-                        ImplicitEmptyPolicy.Preserve, TildeExpansion.Leading, enclosingWord: null)
-                    .ConfigureAwait(false);
-                if (!scope.CanExpand)
-                    return;
                 var budget = scope.Effects.Memory;
-                var pattern = ShellPattern.FromWords(operand?.Build() ?? [], budget, scope.Effects.CancellationToken);
+                var cancellationToken = scope.Effects.CancellationToken;
+                ShellPattern? pattern;
+                if (TryReadVerbatimPatternOperand(parsed.Word, out var direct))
+                {
+                    pattern = ShellPattern.FromUnescaped(direct, GlobMask.AllActive, budget, cancellationToken);
+                }
+                else
+                {
+                    var operand = await ExpandOperatorWordAsync(
+                            parsed.Word, GetScanContext(), scope, ExpansionQuoteContext.Unquoted, ExpansionPurpose.Scalar,
+                            ImplicitEmptyPolicy.Preserve, TildeExpansion.Leading, enclosingWord: null)
+                        .ConfigureAwait(false);
+                    if (!scope.CanExpand)
+                        return;
+                    pattern = ShellPattern.FromWords(operand?.Build() ?? [], budget, cancellationToken);
+                }
                 EmitTransformedFields(RemoveField);
                 return;
 
@@ -438,7 +449,7 @@ internal static partial class WordExpansion
                 {
                     if (pattern == null)
                         return value;
-                    var slice = ApplyPatternRemoval(value, pattern, parsed.Kind, scope.Effects.CancellationToken);
+                    var slice = ApplyPatternRemoval(value, pattern, parsed.Kind, cancellationToken);
                     if (slice.Length == value.Bytes.Length)
                         return value;
                     if (slice.IsEmpty)
@@ -1047,6 +1058,15 @@ internal static partial class WordExpansion
                     && scope.Variables.TryReadPlainScalar(reference.Name, out var scalarValue))
                     return ReadCharacterLength(scalarValue, isSet: true, scope);
 
+                if (modifier == ParameterModifier.None && parsed.Modifier == ParameterModifier.None
+                    && (removesPattern || parsed.Kind == BracedParameterOperatorKind.Replace)
+                    && reference.Kind == VariableReferenceKind.Name
+                    && scope.Variables.TryReadPlainScalar(reference.Name, out var patternValue))
+                {
+                    scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+                    return new ParameterValue(reference.Kind, [patternValue], true, reference, null);
+                }
+
                 if (reference.IsAggregate)
                 {
                     var selected = await ResolveReadBindingAsync(reference,
@@ -1477,6 +1497,19 @@ internal static partial class WordExpansion
         // Operand expansion may have changed which values the selected array holds.
         void EmitTransformedFields(Func<ShellValue, MemoryCapacity, ShellValue> project)
         {
+            if (output.Purpose == ExpansionPurpose.Assignment && quoteContext == ExpansionQuoteContext.Unquoted
+                && parsed.Modifier == ParameterModifier.None && parameter is
+                {
+                    Kind: VariableReferenceKind.Name or VariableReferenceKind.Element,
+                    RangeSource: null, FieldJoin: ParameterFieldJoin.Default, Fields: [var field],
+                })
+            {
+                scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+                using var scratch = new MemoryCapacity(scope.Effects.Memory.Budget, 0);
+                output.AppendExpansion(project(field, scratch), allowWordSplitting, globQuoted);
+                return;
+            }
+
             if (quoteContext == ExpansionQuoteContext.DoubleQuoted && output.Purpose == ExpansionPurpose.Normal
                 && parameter.FieldJoin == ParameterFieldJoin.IfsOrSpace && parameter.Kind == VariableReferenceKind.At
                 && parameter.RangeSource is (ParameterSource.Indexed or ParameterSource.Associative) && parameter.FieldCount > 1
@@ -1682,6 +1715,9 @@ internal static partial class WordExpansion
                     var bytes = value.Bytes.Span;
                     if (pattern.IsEmpty && mode is ParameterReplacementMode.First or ParameterReplacementMode.All)
                         return value;
+                    if (mode == ParameterReplacementMode.All && syntaxStart < 0 && replacement.Value.Bytes.Span is [var newByte]
+                        && pattern.TryGetCaseSensitiveLiteralByte(out var oldByte))
+                        return ReplaceAllLiteralBytes(value, oldByte, newByte, scratch);
                     var matchBytes = pattern.GetMatchBytes(value, scratch, cancellationToken);
                     var byteCharacters = pattern.UsesByteCharacters(bytes);
                     var validSuffixStart = -1;
@@ -1798,6 +1834,30 @@ internal static partial class WordExpansion
                         builder.Append(content);
                     }
                 }
+
+                ShellValue ReplaceAllLiteralBytes(ShellValue value, byte oldByte, byte newByte, MemoryCapacity scratch)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (oldByte == newByte)
+                        return value;
+
+                    var source = value.Bytes.Span;
+                    var firstMatch = source.IndexOf(oldByte);
+                    if (firstMatch < 0)
+                        return value;
+
+                    scratch.Grow(MemoryCapacity.ArrayBackingBytes<byte>(source.Length));
+                    var result = new byte[source.Length];
+                    source[..firstMatch].CopyTo(result);
+                    for (var start = firstMatch; start < source.Length;)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var count = Math.Min(ParameterCharacterBlockBytes, source.Length - start);
+                        source.Slice(start, count).Replace(result.AsSpan(start, count), oldByte, newByte);
+                        start += count;
+                    }
+                    return ShellValue.FromBytes(result);
+                }
             }
 
             var caseOperand = parsed.Word.IsEmpty ? null
@@ -1836,8 +1896,13 @@ internal static partial class WordExpansion
                 return success;
             }
 
-            async Task<ParameterOperand> ExpandOperandAsync(ShellSource source, ExpansionPurpose purpose, bool needsMask)
+            async ValueTask<ParameterOperand> ExpandOperandAsync(ShellSource source, ExpansionPurpose purpose, bool needsMask)
             {
+                if (TryReadVerbatimPatternOperand(source, out var direct))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return new ParameterOperand(direct, needsMask ? GlobMask.AllActive : null);
+                }
                 var operand = await ExpandOperandWordAsync(source, purpose, ImplicitEmptyPolicy.Preserve).ConfigureAwait(false);
                 var fields = operand?.Build() ?? [];
                 return needsMask ? JoinOperandFields(fields)
@@ -2673,6 +2738,19 @@ internal static partial class WordExpansion
         {
             builder?.Dispose();
         }
+    }
+
+    private static bool TryReadVerbatimPatternOperand(ShellSource source, out ShellValue value)
+    {
+        if (source.IsEmpty || source.AsSpan().ContainsAnyExcept(VerbatimPatternOperandBytes))
+        {
+            value = default;
+            return false;
+        }
+
+        // These unquoted bytes remain unchanged during expansion. Glob activity stays with the caller.
+        value = source.ToValue();
+        return true;
     }
 
     private sealed record ParameterOperand(ShellValue Value, GlobMask? Mask);
