@@ -80,6 +80,34 @@ public static partial class ArithmeticEvaluation
     internal sealed record NameAssignment(WordExpansion.ResolvedVariableReference.Scalar Name, AssignmentOperator Operator,
         long Operand, int OperandStart, WordExpansion.ResolvedVariableReference.Scalar? OperandName);
 
+    internal static NameAssignment? PrepareLengthAssignment(ShellSource source, int expansionStart, int expansionEnd,
+        MemoryCapacity? memory)
+    {
+        var bytes = source.AsSpan();
+        if (SkipArithmeticBlanks(bytes, expansionEnd, CancellationToken.None) != bytes.Length)
+            return null;
+        var prefix = bytes[..expansionStart];
+        var start = SkipArithmeticBlanks(prefix, 0, CancellationToken.None);
+        if (start == prefix.Length)
+            return null;
+        var name = ReadTokenShape(prefix[start..], CancellationToken.None);
+        if (name.Kind != ArithmeticTokenKind.Identifier)
+            return null;
+        var operatorStart = SkipArithmeticBlanks(prefix, start + name.Length, CancellationToken.None);
+        if (operatorStart == prefix.Length)
+            return null;
+        var operation = ReadTokenShape(prefix[operatorStart..], CancellationToken.None);
+        var operatorEnd = operatorStart + operation.Length;
+        if (GetAssignment(prefix[operatorStart..operatorEnd]) is not { } assignment
+            || SkipArithmeticBlanks(prefix, operatorEnd, CancellationToken.None) != prefix.Length)
+            return null;
+
+        memory?.Grow(160);
+        var target = new WordExpansion.ResolvedVariableReference.Scalar(ReadReferenceName(source, start, name.Length, memory))
+            { IsWholeBindingRead = true };
+        return new NameAssignment(target, assignment, Operand: 0, OperandStart: expansionStart, OperandName: null);
+    }
+
     private static bool IsArithmeticBlank(byte value) => value is (byte)' ' or (byte)'\t' or (byte)'\n';
 
     private static int SkipArithmeticBlanks(ReadOnlySpan<byte> bytes, int start, CancellationToken cancellationToken)

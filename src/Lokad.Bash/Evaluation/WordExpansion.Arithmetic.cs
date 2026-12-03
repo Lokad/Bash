@@ -58,7 +58,8 @@ internal static partial class WordExpansion
         ShellSource source, ArithmeticSource.ParameterLength length, ShellValue value, ScopedEvaluation scope)
     {
         Span<byte> number = stackalloc byte[24];
-        var digits = NumberFormatting.FormatNumber(CountParameterCharacters(value, scope), number);
+        var count = CountParameterCharacters(value, scope);
+        var digits = NumberFormatting.FormatNumber(count, number);
         var size = (long)length.Start + digits.Length + source.Length - length.End;
         if (size >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
             throw new ByteMemoryBuilder.LimitExceededException();
@@ -67,7 +68,10 @@ internal static partial class WordExpansion
         source.AsSpan()[..length.Start].CopyTo(expanded);
         digits.CopyTo(expanded.AsSpan(length.Start));
         source.AsSpan()[length.End..].CopyTo(expanded.AsSpan(length.Start + digits.Length));
-        return ArithmeticOperand.FromValue(ShellValue.FromBytes(expanded));
+        var expandedValue = ShellValue.FromBytes(expanded);
+        return length.Assignment is { } assignment
+            ? ArithmeticOperand.FromExpandedAssignment(expandedValue, assignment, count)
+            : ArithmeticOperand.FromValue(expandedValue);
     }
 
     private static async ValueTask<ArithmeticOperand?> ExpandDynamicArithmeticAsync(

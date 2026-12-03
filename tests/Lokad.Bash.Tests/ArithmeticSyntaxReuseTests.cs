@@ -112,7 +112,9 @@ public sealed class ArithmeticSyntaxReuseTests
     [Fact]
     public async Task PreparedArithmeticWordReadsEachEvaluatorsCurrentParameter()
     {
-        Assert.NotNull(new ArithmeticSource(ShellSource.FromText("sum+=${#value}")).ParameterWord);
+        var arithmetic = new ArithmeticSource(ShellSource.FromText("sum+=${#value}"));
+        Assert.NotNull(arithmetic.ParameterWord);
+        Assert.NotNull(arithmetic.LengthExpansion?.Assignment);
         var syntax = Parser.Parse("""
             value=$1
             sum=0

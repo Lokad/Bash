@@ -344,8 +344,10 @@ public static partial class ArithmeticEvaluation
             var syntax = _operand.Syntax;
             if (syntax?.LiteralValue is { } literal)
                 return new ArithmeticResult(literal, null);
-            if (syntax?.Assignment is { } assignment)
-                return await EvaluateNameAssignmentAsync(assignment).ConfigureAwait(false);
+            var expandedAssignment = _operand.ExpandedAssignment;
+            if ((expandedAssignment?.Template ?? syntax?.Assignment) is { } assignment)
+                return await EvaluateNameAssignmentAsync(assignment, expandedAssignment?.Value ?? assignment.Operand)
+                    .ConfigureAwait(false);
             var comparison = syntax?.Comparison;
             var update = syntax?.Update;
             if ((syntax?.SingleName ?? comparison?.Name ?? update?.Name) is { } name)
@@ -607,7 +609,7 @@ public static partial class ArithmeticEvaluation
             yield break;
         }
 
-        private async ValueTask<ArithmeticResult> EvaluateNameAssignmentAsync(NameAssignment assignment)
+        private async ValueTask<ArithmeticResult> EvaluateNameAssignmentAsync(NameAssignment assignment, long operand)
         {
             var reference = new ArithmeticReference(VariableReference.ForName(assignment.Name.Name), null, assignment.Name);
             var use = assignment.Operator == AssignmentOperator.Assign ? ArithmeticReferenceUse.Assign : ArithmeticReferenceUse.Read;
@@ -617,7 +619,6 @@ public static partial class ArithmeticEvaluation
                 return new ArithmeticResult(0, error);
 
             var selected = binding.Selected.GetValueOrDefault();
-            var operand = assignment.Operand;
             if (assignment.OperandName is { } name)
             {
                 // Read the RHS after capturing the left value, including any effects of a stored expression.

@@ -21,7 +21,7 @@ internal sealed class ArithmeticSource
     internal bool ExtendedQuotesDisabled { get; init; }
     internal IReadOnlyList<ShellScanContext.CaptureRead>? Captures { get; init; }
 
-    internal sealed record ParameterLength(BindingName Name, int Start, int End);
+    internal sealed record ParameterLength(BindingName Name, int Start, int End, ArithmeticEvaluation.NameAssignment? Assignment);
 
     public ArithmeticSource(ShellSource source) : this(source, null)
     {
@@ -52,7 +52,8 @@ internal sealed class ArithmeticSource
                 {
                     var name = source[(bounds.Start + 3)..(bounds.End - 1)];
                     memory?.Grow(checked(96L + 4L * name.Length));
-                    LengthExpansion = new ParameterLength(name.ToUtf8String(), bounds.Start, bounds.End);
+                    LengthExpansion = new ParameterLength(name.ToUtf8String(), bounds.Start, bounds.End,
+                        ArithmeticEvaluation.PrepareLengthAssignment(source, bounds.Start, bounds.End, memory));
                 }
             }
             return;

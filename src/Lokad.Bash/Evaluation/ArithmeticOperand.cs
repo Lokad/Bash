@@ -19,9 +19,13 @@ internal sealed class ArithmeticOperand
     public bool IsStoredValue { get; private init; }
     public IReadOnlyDictionary<int, Subscript> Subscripts { get; }
     public ArithmeticEvaluation.LexicalSyntax? Syntax { get; }
+    internal (ArithmeticEvaluation.NameAssignment Template, long Value)? ExpandedAssignment { get; private init; }
 
     /// <summary>Operand bytes without prepared shell selectors, as used by let and text adapters.</summary>
     public static ArithmeticOperand FromValue(ShellValue value) => new(value, NoSubscripts, null);
+
+    internal static ArithmeticOperand FromExpandedAssignment(ShellValue value, ArithmeticEvaluation.NameAssignment template, long number) =>
+        new(value, NoSubscripts, null) { ExpandedAssignment = (template, number) };
 
     internal static ArithmeticOperand FromStoredValue(ShellValue value) => new(value, NoSubscripts, null) { IsStoredValue = true };
 
