@@ -284,13 +284,12 @@ public sealed class EvaluationGlobTestsEndToEnd
             using var owner = governor.CreateScope();
             var evaluation = new Evaluation.Evaluation(Parser.Parse(":"));
             evaluation.Memory.Budget = owner;
-            var scope = new ScopedEvaluation(evaluation, Variables.CreateEmpty(), default);
             var source = ShellSource.FromText(new string('x', spellingLength));
             var failure = new ParserFailure(new SyntaxError("Missing delimiter", spellingLength), ParserFailureKind.Delimiter)
             {
                 UnclosedDelimiter = new UnclosedDelimiter(')', spellingLength)
             };
-            evaluation.RecordGlobIgnoreDiagnostic(source, failure, scope);
+            evaluation.RecordGlobIgnoreDiagnostic(source, failure, readerLine: 0, reader: null);
             var queued = governor.ReservedBytes;
             Assert.True(queued > 0);
 
@@ -339,7 +338,7 @@ public sealed class EvaluationGlobTestsEndToEnd
             UnclosedDelimiter = new UnclosedDelimiter(')', source.Length)
         };
         // Queue the diagnostic while the last redirection is waiting on the host.
-        evaluation.RecordGlobIgnoreDiagnostic(source, failure, new ScopedEvaluation(evaluation, Variables.CreateEmpty(), default));
+        evaluation.RecordGlobIgnoreDiagnostic(source, failure, readerLine: 0, reader: null);
         open.SetResult(FileOpenResult.Opened(opened, readSize: null));
 
         var warning = Assert.IsType<WriteOperation>(await evaluation.WaitForNextStepAsync(deadline.Token));

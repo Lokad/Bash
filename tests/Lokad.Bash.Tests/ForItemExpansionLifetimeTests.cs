@@ -44,7 +44,7 @@ public sealed class ForItemExpansionLifetimeTests
             Assert.Equal(pattern, state.Variables["GLOBIGNORE"]);
             Assert.Equal("line 1: unset_value: " + pattern.ToUtf8String() + "\n", System.Text.Encoding.UTF8.GetString(report.Content.Span));
             var active = Assert.IsType<EvaluationMemory.Command>(state.Memory.ActiveCommand);
-            var retained = active.Scope.Variables.EstimatedMemoryBytes + state.RetainedShellStateBytes
+            var retained = active.Variables.EstimatedMemoryBytes + state.RetainedShellStateBytes
                 + state.RetainedFunctionMemoryBytes + state.RetainedDescriptorMemoryBytes + state.RetainedTrapMemoryBytes;
             Assert.True(state.Memory.Workspace.Bytes >= retained);
             var pending = (state.Memory.Workspace.Bytes, governor.ReservedBytes);

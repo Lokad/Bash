@@ -152,12 +152,15 @@ internal sealed class EvaluationMemory
         _retainedBytes = retained;
     }
 
-    private static long RetainedBytes(in ScopedEvaluation scope)
+    private static long RetainedBytes(in ScopedEvaluation scope) =>
+        RetainedBytes(scope.Effects, scope.Variables, scope.Context.FunctionContext?.Locals);
+
+    private static long RetainedBytes(Evaluation effects, Variables variables, Variables.LocalBindings? locals)
     {
-        var savedBytes = scope.Context.FunctionContext?.Locals.SavedMemoryTracker?.Bytes ?? 0;
-        return checked(scope.Variables.EstimatedMemoryBytes + scope.Effects.RetainedTrapMemoryBytes
-            + scope.Effects.RetainedFunctionMemoryBytes + scope.Effects.RetainedDescriptorMemoryBytes
-            + scope.Effects.RetainedShellStateBytes + savedBytes);
+        var savedBytes = locals?.SavedMemoryTracker?.Bytes ?? 0;
+        return checked(variables.EstimatedMemoryBytes + effects.RetainedTrapMemoryBytes
+            + effects.RetainedFunctionMemoryBytes + effects.RetainedDescriptorMemoryBytes
+            + effects.RetainedShellStateBytes + savedBytes);
     }
 
     // Active scopes read this total at command boundaries. Frames enter and leave in stack order,
@@ -175,12 +178,16 @@ internal sealed class EvaluationMemory
 
     internal sealed class Command(EvaluationMemory owner) : IDisposable
     {
-        private ScopedEvaluation _scope;
+        private readonly record struct RetainedBindings(
+            Evaluation Effects, Variables Variables, Variables.LocalBindings? Locals);
+
+        private RetainedBindings _bindings;
+        private (int Line, ShellValue? ReaderName) _diagnosticLocation;
         private Command? _parent;
         private long _baseline;
         private CaptureDocumentReads? _documentReads;
-        internal CancellationToken CancellationToken => _scope.Effects.CancellationToken;
-        internal ScopedEvaluation Scope => _scope;
+        internal CancellationToken CancellationToken => _bindings.Effects.CancellationToken;
+        internal Variables Variables => _bindings.Variables;
         internal EvaluationState.GlobIgnorePrefix? PreparedGlobIgnorePrefix { get; set; }
         internal bool ExpandingGlobIgnorePrefix { get; set; }
         internal List<ShellValue>? ExpandingForItemList { get; set; }
@@ -189,16 +196,21 @@ internal sealed class EvaluationMemory
 
         internal void Begin(in ScopedEvaluation scope, Command? parent, long baseline)
         {
-            _scope = scope;
+            _bindings = new(scope.Effects, scope.Variables, scope.Context.FunctionContext?.Locals);
+            _diagnosticLocation = (scope.Context.Coordinates.Line, scope.Context.DiagnosticName);
             _parent = parent;
             _baseline = baseline;
         }
+
+        internal void RecordGlobIgnoreDiagnostic(ShellSource source, ParserFailure failure) =>
+            _bindings.Effects.RecordGlobIgnoreDiagnostic(source, failure, _diagnosticLocation.Line,
+                _diagnosticLocation.ReaderName);
 
         internal void PrepareRetainedStorage(long bytes)
         {
             var staged = ExpandingForItemList is { } items
                 ? MemoryCapacity.ArrayBackingBytes<ShellValue>(items.Capacity) + ExpandingForItemValueBytes : 0;
-            var required = checked(_baseline + RetainedBytes(_scope) + staged + bytes);
+            var required = checked(_baseline + GetRetainedBytes() + staged + bytes);
             if (required > owner._memory.Bytes)
                 owner.Charge(required - owner._memory.Bytes);
         }
@@ -208,7 +220,7 @@ internal sealed class EvaluationMemory
         {
             if (!ReferenceEquals(owner._command, this))
                 return false;
-            var required = checked(RetainedBytes(_scope) + Math.Max(_baseline, scratchBytes));
+            var required = checked(GetRetainedBytes() + Math.Max(_baseline, scratchBytes));
             var knownRetirement = MemoryCapacity.ArrayBackingBytes<ShellValue>(items?.Capacity ?? 0) + stagedValueBytes;
             var priorUsage = owner._memory.Bytes - knownRetirement;
             if (required >= priorUsage)
@@ -229,7 +241,7 @@ internal sealed class EvaluationMemory
         internal void ResetWorkspace(long liveWorkspaceBytes)
         {
             RetireDocumentReads();
-            var retained = RetainedBytes(_scope);
+            var retained = GetRetainedBytes();
             owner.ResizeWorkspace(retained, checked(_baseline + retained + liveWorkspaceBytes));
             if (owner._refused)
             {
@@ -239,6 +251,8 @@ internal sealed class EvaluationMemory
             else
                 owner._memory.TrimExcess();
         }
+
+        private long GetRetainedBytes() => RetainedBytes(_bindings.Effects, _bindings.Variables, _bindings.Locals);
 
         private void RetireDocumentReads()
         {
@@ -255,7 +269,8 @@ internal sealed class EvaluationMemory
                 return;
 
             // A sibling can reuse the administrative record after its workspace has settled.
-            _scope = default;
+            _bindings = default;
+            _diagnosticLocation = default;
             _parent = null;
             PreparedGlobIgnorePrefix = null;
             ExpandingGlobIgnorePrefix = false;

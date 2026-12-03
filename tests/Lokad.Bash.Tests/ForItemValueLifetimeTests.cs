@@ -89,7 +89,7 @@ public sealed class ForItemValueLifetimeTests
             Assert.True(state.Variables["held"].Bytes.Equals(part.Bytes));
             Assert.True(state.PositionalParameters[0].Bytes.Equals(part.Bytes));
             var active = Assert.IsType<EvaluationMemory.Command>(state.Memory.ActiveCommand);
-            var retained = active.Scope.Variables.EstimatedMemoryBytes + state.RetainedShellStateBytes
+            var retained = active.Variables.EstimatedMemoryBytes + state.RetainedShellStateBytes
                 + state.RetainedFunctionMemoryBytes + state.RetainedDescriptorMemoryBytes + state.RetainedTrapMemoryBytes;
             var held = (Workspace: state.Memory.Workspace.Bytes, Reserved: governor.ReservedBytes);
             report.SetResult(DescriptorWriteResult.Open);

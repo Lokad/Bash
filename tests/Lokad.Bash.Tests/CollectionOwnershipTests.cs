@@ -39,7 +39,7 @@ public sealed class CollectionOwnershipTests
             Assert.Equal(parentBytes, memory.Workspace.Bytes);
             using var sibling = memory.BeginCommand(scope);
             Assert.Same(child, sibling);
-            Assert.Same(scope.Variables, sibling.Scope.Variables);
+            Assert.Same(scope.Variables, sibling.Variables);
             Assert.NotSame(reads, sibling.DocumentReads);
             Assert.Null(sibling.PreparedGlobIgnorePrefix);
             Assert.False(sibling.ExpandingGlobIgnorePrefix);

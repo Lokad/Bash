@@ -16,7 +16,7 @@ public sealed partial class Evaluation
 
     private bool HasFatalGlobIgnoreSyntax => _state.FatalExpansion is { Kind: ExpansionFailureKind.GlobIgnoreSyntax };
 
-    internal void RecordGlobIgnoreDiagnostic(ShellSource source, ParserFailure failure, ScopedEvaluation scope)
+    internal void RecordGlobIgnoreDiagnostic(ShellSource source, ParserFailure failure, int readerLine, ShellValue? reader)
     {
         if (HasFatalGlobIgnoreSyntax || failure is { UnexpectedToken: null, UnclosedDelimiter: null })
             return;
@@ -35,8 +35,7 @@ public sealed partial class Evaluation
         }
         UnexpectedSyntax? token = null;
         var delimiter = failure.UnclosedDelimiter;
-        var line = Math.Max(1, scope.Context.Coordinates.Line);
-        var reader = scope.Context.DiagnosticName;
+        var line = Math.Max(1, readerLine);
         var retainedBytes = 512L + 4L * (reader?.Bytes.Length ?? 0);
         if (delimiter is { } unclosed)
             line += source.AsSpan(0, unclosed.ReadPosition).Count((byte)'\n') + unclosed.LineAdvance + 1;
