@@ -8,11 +8,11 @@ public sealed partial class Evaluation
     /// <summary>
     /// Evaluates while/until loops with proper flow-control handling.
     /// </summary>
-    private async ValueTask<EvaluationResult> EvaluateLoopAsync(
+    private ValueTask<EvaluationResult> EvaluateLoopAsync(
         LoopKind kind,
         ICommand condition,
         ICommand body,
-        ScopedEvaluation scope,
+        in ScopedEvaluation scope,
         bool negated)
     {
         var loopContext = scope.Context.WithLoopDepth(scope.Context.LoopDepth + 1);
@@ -20,6 +20,20 @@ public sealed partial class Evaluation
         var bodyScope = scope with { Context = loopContext };
         var conditionLocation = PrepareLoopCommandLocation(condition, ref conditionScope);
         var bodyLocation = PrepareLoopCommandLocation(body, ref bodyScope);
+        return EvaluateLoopIterationsAsync(kind, condition, body, conditionScope, bodyScope,
+            conditionLocation, bodyLocation, negated);
+    }
+
+    private async ValueTask<EvaluationResult> EvaluateLoopIterationsAsync(
+        LoopKind kind,
+        ICommand condition,
+        ICommand body,
+        ScopedEvaluation conditionScope,
+        ScopedEvaluation bodyScope,
+        CommandLocationSelection conditionLocation,
+        CommandLocationSelection bodyLocation,
+        bool negated)
+    {
         var lastBodyResult = EvaluationResult.FromExitCode(0);
 
         while (true)

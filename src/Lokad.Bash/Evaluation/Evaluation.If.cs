@@ -28,6 +28,16 @@ public sealed partial class Evaluation
             return ApplyNegation(thenResult, negated);
         }
 
+        if (ifCommand.ElifClauses.Count != 0 || ifCommand.ElseBody != null)
+            return await EvaluateIfAlternativesAsync(ifCommand, scope, negated).ConfigureAwait(false);
+
+        return ApplyNegation(EvaluationResult.FromExitCode(0), negated);
+    }
+
+    private async ValueTask<EvaluationResult> EvaluateIfAlternativesAsync(
+        IfCommand ifCommand, ScopedEvaluation scope, bool negated)
+    {
+        var testedScope = scope with { Context = scope.Context.WithErrexitIgnored() };
         for (var index = 0; index < ifCommand.ElifClauses.Count; index++)
         {
             var clause = ifCommand.ElifClauses[index];
