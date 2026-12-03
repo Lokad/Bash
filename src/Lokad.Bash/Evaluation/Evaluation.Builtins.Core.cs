@@ -78,10 +78,11 @@ public sealed partial class Evaluation
     }
 
     /// <summary>
-    /// Writes the prepared <c>echo</c> bytes to stdout.
+    /// Writes a builtin's prepared bytes to stdout and reports any descriptor failure.
     /// </summary>
     /// <returns>The finalized evaluation result.</returns>
-    private async Task<EvaluationResult> EvaluateBuiltinEchoAsync(
+    private async ValueTask<EvaluationResult> WritePreparedBuiltinOutputAsync(
+        string name,
         ReadOnlyMemory<byte> content,
         IMemoryScope? outputMemory,
         EvaluationContext context,
@@ -94,11 +95,11 @@ public sealed partial class Evaluation
         if (write.IsError)
         {
             using var diagnostics = BeginBuiltinDiagnostics();
-            await ReportBuiltinWriteFailureAsync(ShellValue.FromText("echo"), write, GetBuiltinDiagnosticPrefix(context))
+            await ReportBuiltinWriteFailureAsync(ShellValue.FromText(name), write, GetBuiltinDiagnosticPrefix(context))
                 .ConfigureAwait(false);
         }
         var exitCode = write.IsError ? 1 : 0;
-        return await FinalizeResultAsync(EvaluationResult.FromExitCode(exitCode), negated);
+        return FinalizeResult(EvaluationResult.FromExitCode(exitCode), negated);
     }
 
     /// <summary>Handles reset, deletion and queries against the emulator's empty command cache.</summary>

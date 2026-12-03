@@ -2369,8 +2369,8 @@ public sealed partial class Evaluation : IFileTester
                 BuiltinKind.Test => new(EvaluateBuiltinTestAsync(commandName, byteOperands,
                     builtinScope with { Variables = commandVars, SelectorBindings = bindings, AfterPipelineExitReset = true },
                     false)),
-                BuiltinKind.Echo => new(EvaluateBuiltinEchoAsync(
-                    TakeEchoContent(ref echoContent), echoMemory, builtinScope.Context, false)),
+                BuiltinKind.Echo => WritePreparedBuiltinOutputAsync("echo",
+                    TakeEchoContent(ref echoContent), echoMemory, builtinScope.Context, false),
                 BuiltinKind.Type => new(EvaluateBuiltinTypeAsync(byteOperands, commandVars, builtinScope.Context, false)),
                 BuiltinKind.Help => new(AwaitWordExpansionAsync(
                     EvaluateBuiltinHelpAsync(byteOperands, builtinScope.Context, false))),

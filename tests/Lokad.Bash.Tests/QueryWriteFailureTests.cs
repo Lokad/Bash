@@ -14,6 +14,7 @@ public sealed class QueryWriteFailureTests
 {
     [Theory]
     [InlineData("printf x 1>&-", "printf: write error: Bad file descriptor\n")]
+    [InlineData("printf '%s' x 1>&-", "printf: write error: Bad file descriptor\n")]
     [InlineData("printf x 1>&-3", "printf: write error: Bad file descriptor\n")]
     [InlineData("printf x 1>&-0", "printf: write error: Bad file descriptor\n")]
     [InlineData("echo x 1>&-", "echo: write error: Bad file descriptor\n")]

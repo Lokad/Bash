@@ -14,12 +14,23 @@ public sealed partial class Evaluation
 {
     private BuiltinPrintfFormatter? _settledPrintfFormatter;
 
-    /// <summary>
-    /// Formats printf output, applying count writes before selecting the final -v destination.
-    /// </summary>
+    /// <summary>Writes an unmodified string conversion directly, or runs the formatter with its shell bindings.</summary>
+    private ValueTask<EvaluationResult> EvaluateBuiltinPrintfAsync(
+        IReadOnlyList<ShellValue> operands, Variables targetVars, Variables.CommandBindings? bindings,
+        in EvaluationContext context, bool negated)
+    {
+        if (operands.Count > 0 && PrintfFormatting.TryBorrowStringOutput(operands[0], operands, 1, out var output))
+        {
+            CheckCancellation();
+            return WritePreparedBuiltinOutputAsync("printf", output, outputMemory: null, context, negated);
+        }
+        return EvaluateFormattedPrintfAsync(operands, targetVars, bindings, context, negated);
+    }
+
+    /// <summary>Formats printf output and applies count writes before selecting the final -v destination.</summary>
     /// <returns>The finalized evaluation result.</returns>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<EvaluationResult> EvaluateBuiltinPrintfAsync(
+    private async ValueTask<EvaluationResult> EvaluateFormattedPrintfAsync(
         IReadOnlyList<ShellValue> operands,
         Variables targetVars,
         Variables.CommandBindings? bindings,
