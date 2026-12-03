@@ -1682,6 +1682,9 @@ internal static partial class WordExpansion
                     var bytes = value.Bytes.Span;
                     if (pattern.IsEmpty && mode is ParameterReplacementMode.First or ParameterReplacementMode.All)
                         return value;
+                    if (mode == ParameterReplacementMode.All && syntaxStart < 0 && replacement.Value.Bytes.Span is [var newByte]
+                        && pattern.TryGetCaseSensitiveLiteralByte(out var oldByte))
+                        return ReplaceAllLiteralBytes(value, oldByte, newByte, scratch);
                     var matchBytes = pattern.GetMatchBytes(value, scratch, cancellationToken);
                     var byteCharacters = pattern.UsesByteCharacters(bytes);
                     var validSuffixStart = -1;
@@ -1797,6 +1800,30 @@ internal static partial class WordExpansion
                         cancellationToken.ThrowIfCancellationRequested();
                         builder.Append(content);
                     }
+                }
+
+                ShellValue ReplaceAllLiteralBytes(ShellValue value, byte oldByte, byte newByte, MemoryCapacity scratch)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (oldByte == newByte)
+                        return value;
+
+                    var source = value.Bytes.Span;
+                    var firstMatch = source.IndexOf(oldByte);
+                    if (firstMatch < 0)
+                        return value;
+
+                    scratch.Grow(MemoryCapacity.ArrayBackingBytes<byte>(source.Length));
+                    var result = new byte[source.Length];
+                    source[..firstMatch].CopyTo(result);
+                    for (var start = firstMatch; start < source.Length;)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var count = Math.Min(ParameterCharacterBlockBytes, source.Length - start);
+                        source.Slice(start, count).Replace(result.AsSpan(start, count), oldByte, newByte);
+                        start += count;
+                    }
+                    return ShellValue.FromBytes(result);
                 }
             }
 

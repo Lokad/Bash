@@ -11,6 +11,21 @@ namespace Lokad.Bash.Tests;
 
 public sealed class ParameterTransformTests
 {
+    [Fact]
+    public async Task GlobalLiteralByteReplacementPreservesOtherBytesAcrossBlocks()
+    {
+        var input = new byte[8195];
+        input.AsSpan().Fill((byte)'a');
+        input[0] = 0xff;
+        "é"u8.CopyTo(input.AsSpan(4096));
+        input[^1] = (byte)'A';
+        var expected = input.Select(value => value == (byte)'a' ? (byte)'b' : value).ToArray();
+
+        await MeasureFieldsAsync("\"${x//a/b}\"",
+            variables => Assert.True(variables.TrySetScalar("x", ShellValue.FromBytes(input))),
+            fields => Assert.Equal(expected, Assert.Single(Assert.Single(fields).Segments).Content.Bytes.ToArray()));
+    }
+
     [Theory]
     [InlineData(":", "<a!ba><&!ba><&ba>")]
     [InlineData("shopt -u patsub_replacement", "<&!ba><&!ba><\\&ba>")]
