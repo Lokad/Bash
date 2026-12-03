@@ -1461,11 +1461,48 @@ public sealed partial class Evaluation : IFileTester
                 : EvaluateAssignmentCommandAsync(command, scope, command.Assignments, reached.PipelineStage,
                     reached.PublishesStatus, defersCaptureExportRefresh: false);
         }
+        if (command is { Words: [{ PreparedBuiltin: { } builtin }], Assignments.Count: 0,
+                DeclarationAssignments.Count: 0, Redirections.Count: 0 }
+            && builtin.Kind is BuiltinKind.Colon or BuiltinKind.True or BuiltinKind.False or BuiltinKind.Shift
+            && !reached.PipelineStage && scope.Context.CaptureEnvironment == null
+            && !Tracing && !_state.HasOption(ShellOption.Keyword) && scope.CanExpand
+            && !_state.MightShadowBuiltin(builtin.Kind))
+        {
+            CheckCancellation();
+            return EvaluateBareControlBuiltinAsync(builtin, scope, reached.PublishesStatus);
+        }
         var syntax = WordExpansion.CheckWordSyntaxAsync(command.Words, scope);
         return syntax.IsCompletedSuccessfully
             ? ContinueSimpleCommandAsync(reached, scope, syntax.Result)
             : AwaitSimpleCommandSyntaxAsync(syntax, reached, scope);
     }
+
+    // These builtins only need the selected name when used without operands.
+    // Command entry, status publication and flow still belong to their usual boundaries.
+    private async ValueTask<EvaluationResult> EvaluateBareControlBuiltinAsync(
+        BuiltinRegistration builtin, ScopedEvaluation scope, bool publishesStatus)
+    {
+        using var diagnosticName = new EvaluationState.CommandDiagnosticScope(_state, builtin.NameValue);
+        EvaluationResult result;
+        try
+        {
+            result = await InvokeControlBuiltinAsync(builtin.Kind, builtin.NameOnlyOperands, scope.Variables, scope)
+                .ConfigureAwait(false);
+        }
+        catch (MemoryBudgetExceededException)
+        {
+            await ReportMemoryRefusalAsync(builtin.Name).ConfigureAwait(false);
+            result = FinalizeResult(EvaluationResult.FromExitCode(1), negated: false);
+        }
+        return await CompleteSimpleCommandAsync(result, closeError: null, builtin.NameValue, scope,
+            publishesStatus, publishesStatus).ConfigureAwait(false);
+    }
+
+    private ValueTask<EvaluationResult> InvokeControlBuiltinAsync(BuiltinKind kind,
+        IReadOnlyList<ShellValue> operands, Variables variables, in ScopedEvaluation scope) =>
+        kind == BuiltinKind.Shift
+            ? AwaitWordExpansionAsync(EvaluateBuiltinShiftAsync(operands, variables, scope, negated: false))
+            : new(FinalizeResult(EvaluationResult.FromExitCode(kind == BuiltinKind.False ? 1 : 0), negated: false));
 
     private async ValueTask<EvaluationResult> AwaitSimpleCommandSyntaxAsync(
         ValueTask<bool> syntax, ReachedSimpleCommand reached, ScopedEvaluation scope)
@@ -2260,8 +2297,8 @@ public sealed partial class Evaluation : IFileTester
             in ScopedEvaluation builtinScope, Variables.CommandBindings? bindings, Variables.CommandBindings? captureBindings) =>
             kind switch
             {
-                BuiltinKind.Colon or BuiltinKind.True or BuiltinKind.False => new(FinalizeResult(
-                    EvaluationResult.FromExitCode(kind == BuiltinKind.False ? 1 : 0), false)),
+                BuiltinKind.Colon or BuiltinKind.True or BuiltinKind.False or BuiltinKind.Shift =>
+                    InvokeControlBuiltinAsync(kind, byteOperands, commandVars, builtinScope),
                 BuiltinKind.Break or BuiltinKind.Continue => new(EvaluateBuiltinLoopControlAsync(
                     kind, byteOperands, builtinScope, false)),
                 BuiltinKind.Exit => new(EvaluateBuiltinExitAsync(byteOperands, builtinScope, executable.Completion)),
@@ -2310,8 +2347,6 @@ public sealed partial class Evaluation : IFileTester
                 BuiltinKind.Pushd => new(EvaluateBuiltinPushdAsync(byteOperands, commandVars, bindings, builtinScope.Context, false)),
                 BuiltinKind.Popd => new(EvaluateBuiltinPopdAsync(byteOperands, commandVars, bindings, builtinScope.Context, false)),
                 BuiltinKind.Caller => new(EvaluateBuiltinCallerAsync(byteOperands, commandVars, builtinScope.Context, false)),
-                BuiltinKind.Shift => AwaitWordExpansionAsync(EvaluateBuiltinShiftAsync(
-                    byteOperands, commandVars, builtinScope, false)),
                 BuiltinKind.Hash => new(EvaluateBuiltinHashAsync(byteOperands, builtinScope.Context)),
                 _ => throw new InvalidOperationException($"Builtin '{commandName}' has no evaluator dispatch.")
             };
