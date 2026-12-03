@@ -43,15 +43,21 @@ redirected stdout pipe. Both builds used the interpreter source from
 The December 3 jq VM runs used the same .NET 11 runtime, pinned Bash,
 and warmup and sampling protocol.
 
-| Workload, scale 256 | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
+| Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Positional shifts | `661b1d3` | 262,144 shifts | 664 | 339 | 1.959× |
+| Positional shifts, scale 64 | `661b1d3` | 262,144 shifts | 742 | 349 | 2.126× |
+| Sparse indexed-array windows, scale 16 | `5f71dbf` | 16,384 windows | 153 | 74 | 2.068× |
+| Positional shifts, scale 256 | `661b1d3` | 262,144 shifts | 664 | 339 | 1.959× |
 | Formatted output | `661b1d3` | 65,536 formatted records | 257 | 189 | 1.360× |
 | Arithmetic and branching | `661b1d3` | 262,144 loop iterations | 392 | 292 | 1.342× |
 | Raw operand control | `661b1d3` | 131,072 loop visits | 185 | 140 | 1.321× |
 | Quoted literal operands | `661b1d3` | 786,432 operand expansions | 602 | 467 | 1.289× |
+| Indexed insertion | `5f71dbf` | 262,144 assignments | 403 | 370 | 1.089× |
+| Array aggregation | `5f71dbf` | 262,144 insertions and aggregation terms | 584 | 600 | 0.973× |
 | Wide prefix assignments | `dfdefce` | 32,768 temporary prefixes after 524,288 scalar assignments | 1,156 | 1,224 | 0.944× |
 | Global literal replacement | `aff1c8c` | 8,192 replacements | 74 | 105 | 0.705× |
+
+Rows without an explicit scale use 256.
 
 ## Setup overhead
 
