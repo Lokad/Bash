@@ -337,7 +337,7 @@ public static class TextGlobMatcher
                     // An unescaped slash immediately after a wildcard run selects the component boundary.
                     if (p < pattern.Length && pattern.IsActive(p, '/'))
                     {
-                        t = text.FindSlash(t, cancellationToken);
+                        t = text.FindForwardByte(t, (byte)'/', cancellationToken);
                         if (t < 0)
                             return GlobMatchResult.NoMatch;
                         p = pattern.Next(p);
@@ -372,7 +372,8 @@ public static class TextGlobMatcher
                 }
                 if (bracketEnd != p)
                 {
-                    if (!TryAdvanceStar(ref p, ref t, star, starSuffix, ref match, ref origin, ref pattern, text, length >= 0))
+                    if (!TryAdvanceStar(ref p, ref t, star, starSuffix, ref match, ref origin, ref pattern,
+                            text, length >= 0, cancellationToken))
                         break;
                     continue;
                 }
@@ -383,7 +384,8 @@ public static class TextGlobMatcher
                 t += text.Width(t);
                 continue;
             }
-            if (TryAdvanceStar(ref p, ref t, star, starSuffix, ref match, ref origin, ref pattern, text, length >= 0))
+            if (TryAdvanceStar(ref p, ref t, star, starSuffix, ref match, ref origin, ref pattern,
+                    text, length >= 0, cancellationToken))
                 continue;
             break;
         }
@@ -400,14 +402,23 @@ public static class TextGlobMatcher
         return length >= 0 ? GlobMatchResult.Match : GlobMatchResult.NoMatch;
 
         static bool TryAdvanceStar(ref int p, ref int t, int star, int suffix, ref int match, ref int origin,
-            ref PatternInput pattern, scoped GlobInput text, bool found)
+            ref PatternInput pattern, scoped GlobInput text, bool found, CancellationToken cancellationToken)
         {
             // Once a search matches, keep its leftmost start while extending its own stars.
             if (star < 0 || match == text.Length || found && pattern.IsSearchStar(star))
                 return false;
-            match += text.Width(match);
-            if (pattern.Pathname && match < text.Length && text.IsSlash(match))
+            var next = match + text.Width(match);
+            if (text.CanSearchForwardBytes && text.Length - next >= 32 && !pattern.Pathname
+                && pattern.TryGetCaseSensitiveAsciiLiteral(suffix, out var literal))
+            {
+                // An ASCII byte always starts a character in forward UTF-8 traversal.
+                next = text.FindForwardByte(next, literal, cancellationToken);
+                if (next < 0)
+                    return false;
+            }
+            if (pattern.Pathname && next < text.Length && text.IsSlash(next))
                 return false;
+            match = next;
             p = suffix;
             t = match;
             if (pattern.IsSearchStar(star))
@@ -772,6 +783,17 @@ public static class TextGlobMatcher
             || IgnoreAsciiCase && AsciiByte.ToLowerAscii(expected) == AsciiByte.ToLowerAscii(value);
         public bool HasActiveSyntax(int position) => IsSearchStar(position) || _mask[Original(position)] == GlobMask.Active;
         public bool IsActive(int position, int value) => this[position] == value && HasActiveSyntax(position);
+        public bool TryGetCaseSensitiveAsciiLiteral(int position, out byte literal)
+        {
+            literal = 0;
+            if (IgnoreAsciiCase || position >= Length)
+                return false;
+            var value = this[position];
+            if ((uint)value > 127 || value is '*' or '?' or '[' && HasActiveSyntax(position))
+                return false;
+            literal = (byte)value;
+            return true;
+        }
         public int Next(int position) => Reverse || IsSearchStar(position) ? position + 1
             : position + _source.Width(Original(position));
         public bool MatchBracket(ref int position, int value, bool mayRetry, CancellationToken cancellationToken)
@@ -904,18 +926,20 @@ public static class TextGlobMatcher
             _reverse = reverse;
         }
         public int Length => _utf8 ? _bytes.Length : _text.Length;
+        public bool CanSearchForwardBytes => _utf8 && !_reverse;
 
-        // Only the forward byte pathname matcher uses these operations.
+        // The pathname matcher tests slash boundaries in the original byte coordinates.
         public bool IsSlash(int index) => _bytes[index] == (byte)'/';
 
-        public int FindSlash(int start, CancellationToken cancellationToken)
+        public int FindForwardByte(int start, byte value, CancellationToken cancellationToken)
         {
+            Debug.Assert(CanSearchForwardBytes);
             const int ScanBytes = 4096;
             for (var position = start; position < _bytes.Length;)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var length = Math.Min(ScanBytes, _bytes.Length - position);
-                var offset = _bytes.Slice(position, length).IndexOf((byte)'/');
+                var offset = _bytes.Slice(position, length).IndexOf(value);
                 if (offset >= 0)
                     return position + offset;
                 position += length;

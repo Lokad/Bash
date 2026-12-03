@@ -506,6 +506,29 @@ public sealed class PatternTraversalTests
         Assert.Equal(text.Length, length);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ForwardStarRetriesKeepTheFirstStartAndExtendToTheLastLiteral(bool malformed)
+    {
+        var gap = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("é", 4096)));
+        if (malformed)
+            gap[0] = 0xff;
+        byte[] text = [.. gap, (byte)'a', .. gap, (byte)'*', .. gap, (byte)'*', .. gap];
+        var mask = new GlobMaskSpan([GlobMask.Active, GlobMask.Active, 0]);
+
+        Assert.Equal(GlobMatchResult.Match, TextGlobMatcher.FindUtf8("a**"u8, in mask, text,
+            byteCharacters: malformed, ignoreAsciiCase: false, memory: null, CancellationToken.None,
+            out var start, out var length));
+        Assert.Equal(gap.Length, start);
+        Assert.Equal(2 * gap.Length + 3, length);
+
+        var active = default(GlobMaskSpan);
+        Assert.Equal(GlobMatchResult.NoMatch, TextGlobMatcher.FindUtf8("a*b"u8, in active, text,
+            byteCharacters: malformed, ignoreAsciiCase: false, memory: null, CancellationToken.None,
+            out _, out _));
+    }
+
     [Fact]
     public void TerminalWildcardUsesTheSelectedDirectionForSuffixes()
     {
