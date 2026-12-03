@@ -45,29 +45,25 @@ Each launch discarded six warmup batches unless indicated.
 
 | Workload | Interpreter | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Positional shifts, scale 16 | `49aff58` | 262,144 shifts | 516 | 450 | 1.147× |
+| Positional shifts, scale 16 | `dc61491` | 262,144 shifts | 524 | 444 | 1.180× |
 | Small prefix assignments, scale 16 | `49aff58` | 65,536 prefix commands against eight bindings | 269 | 241 | 1.116× |
-| Arithmetic and branching, scale 16 | `49aff58` | 262,144 loop iterations | 452 | 405 | 1.116× |
 | Small prefix assignments, scale 64 | `49aff58` | 131,072 prefix commands against eight bindings | 393 | 356 | 1.104× |
-| Function calls, scale 16 | `49aff58` | 65,536 calls with three arguments | 195 | 181 | 1.077× |
-| Small prefix assignments | `5bee73c` | 262,144 prefix commands against eight bindings | 696 | 647 | 1.076× |
-| Quoted literal operands, scale 64 | `49aff58` | 196,608 operand expansions | 129 | 121 | 1.066× |
+| Arithmetic and branching, scale 16 | `dc61491` | 262,144 loop iterations | 448 | 406 | 1.103× |
+| Small prefix assignments | `49aff58` | 262,144 prefix commands against eight bindings | 698 | 642 | 1.087× |
 | IFS splitting, scale 16 | `49aff58` | 262,144 IFS-separated fields | 274 | 257 | 1.066× |
 | Arithmetic and branching, scale 64 | `49aff58` | 262,144 loop iterations | 332 | 312 | 1.064× |
 | Raw operand control | `f1bae13` | 131,072 loop visits | 154 | 146 | 1.055× |
 | Arithmetic and branching | `49aff58` | 262,144 loop iterations | 301 | 289 | 1.042× |
-| Function calls, scale 64 | `6e61298` | 131,072 calls with three arguments | 322 | 314 | 1.025× |
-| Quoted literal operands, scale 16 | `17b71df` | 393,216 operand expansions | 307 | 300 | 1.023× |
-| Positional shifts, scale 64 | `49aff58` | 262,144 shifts | 361 | 357 | 1.011× |
-| Function calls | `5bee73c` | 262,144 calls with three arguments | 588 | 601 | 0.978× |
-| Array aggregation | `db96f66` | 262,144 insertions and aggregation terms | 541 | 557 | 0.971× |
+| Positional shifts, scale 64 | `dc61491` | 262,144 shifts | 363 | 350 | 1.037× |
+| Function calls, scale 16 | `fdc7c5b` | 65,536 calls with three arguments | 186 | 182 | 1.022× |
+| Function calls, scale 64 | `fdc7c5b` | 131,072 calls with three arguments | 304 | 313 | 0.971× |
+| Function calls | `49aff58` | 262,144 calls with three arguments | 583 | 604 | 0.965× |
 | Quoted literal operands | `49aff58` | 786,432 operand expansions | 446 | 463 | 0.963× |
 | Positional shifts, scale 256 | `49aff58` | 524,288 shifts | 663 | 696 | 0.953× |
-| Array aggregation, scale 64 | `05e38cc` | 131,072 insertions and aggregation terms | 259 | 273 | 0.949× |
-| Wide prefix assignments, scale 16 | `2c700e7` | 8,192 prefix commands against 256 bindings | 228 | 241 | 0.946× |
+| Wide prefix assignments, scale 16 | `49aff58` | 8,192 prefix commands against 256 bindings | 228 | 240 | 0.950× |
 | Parameter slicing and length, scale 16 | `14f8f2b` | 262,144 loop iterations | 650 | 688 | 0.945× |
 | Wide prefix assignments | `dfdefce` | 32,768 temporary prefixes after 524,288 scalar assignments | 1,156 | 1,224 | 0.944× |
-| Formatted output, scale 16 | `49aff58` | 65,536 formatted records | 190 | 202 | 0.941× |
+| Formatted output, scale 16 | `fdc7c5b` | 65,536 formatted records | 187 | 199 | 0.940× |
 | Wide function calls, scale 16 | `05e38cc` | 131,072 calls with 16 arguments | 480 | 513 | 0.936× |
 | Array aggregation, scale 16 | `49aff58` | 131,072 insertions and aggregation terms | 303 | 329 | 0.921× |
 | Formatted operand control | `5813c16` | 131,072 loop visits | 176 | 193 | 0.912× |
@@ -76,16 +72,21 @@ Each launch discarded six warmup batches unless indicated.
 | IFS splitting, scale 64 | `49aff58` | 262,144 IFS-separated fields | 160 | 177 | 0.904× |
 | Unicode patterns, scale 16 | `1822568` | 49,152 pattern operations | 225 | 252 | 0.893× |
 | Formatted output | `49aff58` | 65,536 formatted records | 175 | 197 | 0.888× |
+| Compound arithmetic control, scale 16 | `dc61491` | 262,144 loop iterations | 341 | 386 | 0.883× |
 | Indexed insertion | `f1bae13` | 262,144 assignments | 311 | 356 | 0.874× |
 | Malformed-byte patterns, scale 16 | `1822568` | 131,072 pattern selections | 194 | 228 | 0.851× |
-| Raw byte output, scale 16 | `49aff58` | 65,536 two-byte records | 149 | 176 | 0.847× |
+| Quoted literal operands, scale 16 | `fdc7c5b` | 393,216 operand expansions | 243 | 295 | 0.824× |
 | Raw byte output, scale 64 | `49aff58` | 65,536 two-byte records | 134 | 163 | 0.822× |
 | Parameter slicing and length, scale 64 | `49aff58` | 262,144 parameter slices and length queries | 482 | 592 | 0.814× |
+| Raw byte output, scale 16 | `dc61491` | 65,536 two-byte records | 150 | 185 | 0.811× |
 | Malformed-byte patterns, scale 64 | `037a964` | 131,072 pattern selections | 297 | 369 | 0.805× |
 | Sparse indexed-array windows, scale 16 | `d1f39c9` | 32,768 windows | 119 | 148 | 0.804× |
+| Array aggregation, scale 64 | `49aff58` | 131,072 insertions and aggregation terms | 221 | 277 | 0.798× |
 | Raw byte output | `49aff58` | 65,536 two-byte records | 131 | 165 | 0.794× |
 | Parameter slicing and length | `49aff58` | 262,144 parameter slices and length queries | 442 | 566 | 0.781× |
+| Quoted literal operands, scale 64 | `fdc7c5b` | 196,608 operand expansions | 92 | 121 | 0.760× |
 | No-match patterns, scale 16 | `1822568` | 8,192 pattern operations | 97 | 139 | 0.698× |
+| Array aggregation | `49aff58` | 262,144 insertions and aggregation terms | 379 | 554 | 0.684× |
 | IFS splitting | `8575afb` | 524,288 IFS-separated fields | 222 | 326 | 0.681× |
 | Unicode parameter slicing, scale 16 | `0ffd67d` | 131,072 three-scalar slices | 251 | 370 | 0.678× |
 | Global literal replacement, scale 64 | `a6ce9d0` | 32,768 replacements | 106 | 157 | 0.675× |
@@ -96,6 +97,7 @@ Each launch discarded six warmup batches unless indicated.
 | Malformed-byte patterns | `0ffd67d` | 131,072 pattern selections | 450 | 986 | 0.456× |
 | Unicode parameter slicing, scale 64 | `e7a4f90` | 131,072 three-scalar slices | 259 | 609 | 0.425× |
 | Global literal replacement | `a6ce9d0` | 32,768 replacements | 107 | 418 | 0.256× |
+| Sparse indexed-array windows | `49aff58` | 262,144 windows | 702 | 4,816 | 0.146× |
 
 Rows without an explicit scale use 256. Across the pattern comparisons,
 the scale-16 malformed-byte case moved from 2.622× on `e7a4f90` to
@@ -111,11 +113,12 @@ Deferring retained prefix output storage lowered managed time from 284 to
 276 ms at scale 16 and from 410 to 394 ms at scale 64. The paired wide
 prefix medians were 225 and 228 managed ms, each against 241 ms for Bash.
 
-Direct group dispatch and synchronous reads of prepared integers lowered the
-scale-16 compound arithmetic control from 653 to 579 managed ms. The paired
-Bash medians were 398 and 376 ms. On the combined checkpoint the control
-reached 587 / 391 ms (1.501×). The `49aff58` refresh reached 572 / 374 ms
-(1.529×) over 262,144 loop iterations.
+Reusing prepared scalar operations in a short-circuiting assignment took
+the paired scale-16 compound control from 573 / 395 ms to 341 / 386 ms.
+Prepared control operands lowered the paired quoted cases from 300 to
+243 managed ms at scale 16 and from 127 to 92 ms at scale 64. Prepared
+function arguments lowered the paired call cases from 192 to 186 ms
+and from 318 to 304 ms at the same scales.
 
 Reading one indexed entry directly for a standalone assignment reduced paired
 managed sparse-window medians from 168 to 118 ms at scale 16 and from 565 to
@@ -157,8 +160,8 @@ uses 24 discarded batches.
 
 The formatted-output and raw-output rows, formatted operand control,
 scale-64 arithmetic and branching, scale-256 shifts, scale-256 IFS
-splitting, scale-16 function calls with three arguments, and small prefix
-assignments at scales 16 and 64 use 12 discarded batches.
+splitting, function calls with three arguments, small prefix assignments,
+and scale-16 wide prefix assignments use 12 discarded batches.
 
 Scale-256 Unicode parameter slicing on `1822568` stayed below the managed
 timing floor over 16,384 slices per batch after 24 warmups. Its conservative
