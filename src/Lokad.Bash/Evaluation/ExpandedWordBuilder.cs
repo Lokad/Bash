@@ -2267,20 +2267,26 @@ internal sealed class ExpandedWordBuilder
                 var literalStart = 0;
                 var position = 0;
                 var whitespaceAfterField = false;
-                var searchAsciiSeparator = hereDocumentOperand && !splitOnSpace && singleQuoteSeparator is >= 0 and < 0x80;
+                var searchOrdinarySeparator = !encodesQuoting && !hereDocumentOperand && !splitOnSpace;
+                var singleByteSeparator = singleQuoteSeparator;
+                if (singleByteSeparator < 0 && searchOrdinarySeparator && fieldSeparators.Bytes.Span is [< 0x80 and var separator])
+                    singleByteSeparator = separator;
+                var searchAsciiSeparator = (hereDocumentOperand || searchOrdinarySeparator) && !splitOnSpace
+                    && singleByteSeparator is >= 0 and < 0x80;
                 var span = bytes.Span;
                 while (position < span.Length)
                 {
                     _cancellationToken.ThrowIfCancellationRequested();
                     var firstByte = span[position];
                     if (searchAsciiSeparator && span.Length - position >= 16
-                        && firstByte != singleQuoteSeparator && firstByte != CaseQuoteEscape)
+                        && firstByte != singleByteSeparator && (searchOrdinarySeparator || firstByte != CaseQuoteEscape))
                     {
                         // An ASCII separator cannot be part of a multibyte scalar. Keep the original
                         // bytes for emission and stop before either the separator or a quote escape.
                         // Bound the search so cancellation is checked between windows.
                         var window = span.Slice(position, Math.Min(span.Length - position, 4096));
-                        var next = window.IndexOfAny((byte)singleQuoteSeparator, CaseQuoteEscape);
+                        var next = searchOrdinarySeparator ? window.IndexOf((byte)singleByteSeparator)
+                            : window.IndexOfAny((byte)singleByteSeparator, CaseQuoteEscape);
                         position += next >= 0 ? next : window.Length;
                         whitespaceAfterField = false;
                         continue;
@@ -2303,10 +2309,10 @@ internal sealed class ExpandedWordBuilder
                     {
                         isDelimiter = isCharacter && character.Value == ' ';
                     }
-                    else if (singleQuoteSeparator >= 0)
+                    else if (singleByteSeparator >= 0)
                     {
                         // A single byte serves as its own membership index.
-                        isDelimiter = length == 1 && firstByte == singleQuoteSeparator;
+                        isDelimiter = length == 1 && firstByte == singleByteSeparator;
                     }
                     else
                     {

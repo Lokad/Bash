@@ -100,6 +100,23 @@ public sealed class ByteFieldBoundaryTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
+    [Fact]
+    public void OneAsciiSeparatorPreservesBytesAcrossTheScanBoundary()
+    {
+        var variables = Variables.CreateInitial(
+            new Dictionary<BindingName, ShellValue> { ["IFS"] = ShellValue.FromText(":") }, []);
+        var governor = new MemoryGovernor(TestMemoryBudget.EvaluationBytes);
+        using var owner = governor.CreateScope();
+        var memory = new EvaluationMemory(owner);
+        var builder = new ExpandedWordBuilder(variables, memory, ExpansionPurpose.Normal, ImplicitEmptyPolicy.Preserve);
+        var first = ShellValue.FromText(new string('x', 4095) + "é");
+        var last = ShellValue.FromBytes(new byte[] { 0xff, 0x01 });
+        byte[] source = [.. first.Bytes.Span, (byte)':', (byte)':', .. last.Bytes.Span, (byte)':'];
+        builder.AppendExpansion(ShellValue.FromBytes(source), allowWordSplitting: true, globQuoted: false);
+
+        Assert.Equal(new[] { first, ShellValue.Empty, last }, builder.Build().Select(word => word.ToValue(memory)));
+    }
+
     [Theory]
     [InlineData(false, false, new[] { "707265", "706F7374" })]
     [InlineData(true, false, new[] { "707265C3", "706F7374" })]
