@@ -12,15 +12,18 @@ public sealed partial class Evaluation
     private static readonly ShellValue ArithmeticDiagnosticName = ShellValue.FromText("((");
     private static readonly ShellValue ConditionalDiagnosticName = ShellValue.FromText("[[");
 
+    private enum CommandLocationSelection : byte { Resolve, Missing, Located }
+
     /// <summary>
     /// Dispatches evaluation based on the concrete command kind, handling negation chaining.
     /// </summary>
     private ValueTask<EvaluationResult> EvaluateCommandAsync(
         ICommand command,
         in ScopedEvaluation scope,
-        bool negated) =>
+        bool negated,
+        CommandLocationSelection locationSelection = CommandLocationSelection.Resolve) =>
         EvaluateCommandAsync(command, scope, negated, deferExpressionStatus: false,
-            authoredReader: null, readerUnit: -1, renderedReader: null);
+            authoredReader: null, readerUnit: -1, renderedReader: null, locationSelection);
 
     // Each entered command has one awaiting consumer.
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
@@ -31,7 +34,8 @@ public sealed partial class Evaluation
         bool deferExpressionStatus,
         ParsedScript.AuthoredReader? authoredReader,
         int readerUnit,
-        ParsedScript? renderedReader)
+        ParsedScript? renderedReader,
+        CommandLocationSelection locationSelection = CommandLocationSelection.Resolve)
     {
         // Async calls can all complete synchronously. Resume on a fresh stack
         // before nested functions/source/eval exhaust the embedding thread's stack.
@@ -45,18 +49,20 @@ public sealed partial class Evaluation
         }
         var ignoresErrexit = negated ^ command is PipelineCommand { Negated: true };
         var coordinates = scope.Context.Coordinates;
+        var resolveLocation = locationSelection == CommandLocationSelection.Resolve;
         var updatesCoordinates = coordinates.FunctionBraceBeforeUnit == null && command is not ListCommand;
         if (updatesCoordinates)
-            coordinates = BeginPreparedUnitCoordinates(coordinates, command, beginsExecutionUnit: true);
-        var lineScope = default(Variables.LineNumberScope);
-        var locationCommand = _pipelineStageSource is { } source && IsPipelineStageCommand(command) ? source : command;
-        if (coordinates.Locations is { } locations && locations.TryGet(locationCommand, out var location))
+            coordinates = resolveLocation ? BeginPreparedUnitCoordinates(coordinates, command, beginsExecutionUnit: true)
+                : BeginCommandUnit(coordinates);
+        var locationCommand = resolveLocation && _pipelineStageSource is { } source && IsPipelineStageCommand(command) ? source : command;
+        var hasLocation = locationSelection == CommandLocationSelection.Located;
+        if (resolveLocation && coordinates.Locations is { } locations && locations.TryGet(locationCommand, out var location))
         {
             coordinates = coordinates.At(locationCommand, location);
-            lineScope = scope.Variables.EnterLineNumber(coordinates.Line);
+            hasLocation = true;
             updatesCoordinates = true;
         }
-        using var activeLine = lineScope;
+        using var activeLine = hasLocation ? scope.Variables.EnterLineNumber(coordinates.Line) : default;
         if (updatesCoordinates || ignoresErrexit)
             scope = scope with
             {
@@ -87,7 +93,7 @@ public sealed partial class Evaluation
             try
             {
                 result = await EvaluateCommandCoreAsync(command, scope, negated, locationCommand, skipExecution,
-                    deferExpressionStatus, authoredReader, readerUnit, renderedReader).ConfigureAwait(false);
+                    deferExpressionStatus, authoredReader, readerUnit, renderedReader, resolveLocation).ConfigureAwait(false);
                 commandCompleted = true;
             }
             finally
@@ -210,13 +216,14 @@ public sealed partial class Evaluation
         bool deferExpressionStatus,
         ParsedScript.AuthoredReader? authoredReader,
         int readerUnit,
-        ParsedScript? renderedReader)
+        ParsedScript? renderedReader,
+        bool resolveLocation)
     {
         CheckCancellation();
         var coordinates = scope.Context.Coordinates;
         if (_state.FatalExpansion is { } failure)
             return new(EvaluationResult.Exit(failure.ExitCode));
-        var readDiagnostics = coordinates.Locations?.GetReadDiagnostics(command) ?? default;
+        var readDiagnostics = resolveLocation ? coordinates.Locations?.GetReadDiagnostics(command) ?? default : default;
         ApplyReadFunctionBraceLine(coordinates.Offset, readDiagnostics.FunctionBraceLine);
 
         if (authoredReader != null && readerUnit >= 0
@@ -522,12 +529,16 @@ public sealed partial class Evaluation
 
     private CommandCoordinates BeginPreparedUnitCoordinates(CommandCoordinates coordinates, ICommand command, bool beginsExecutionUnit)
     {
+        coordinates = SelectPreparedUnitReadLine(coordinates, command);
+        return beginsExecutionUnit ? BeginCommandUnit(coordinates) : coordinates;
+    }
+
+    private static CommandCoordinates SelectPreparedUnitReadLine(CommandCoordinates coordinates, ICommand command)
+    {
         if (coordinates.Locations is { } locations
             && locations.TryGet(CommandLocations.UnitLocationAnchor(command), out var location)
             && location.UnitReadLine != 0)
             coordinates = coordinates with { UnitReadLine = coordinates.Offset + location.UnitReadLine };
-        if (beginsExecutionUnit)
-            coordinates = BeginCommandUnit(coordinates);
         return coordinates;
     }
 

@@ -18,12 +18,14 @@ public sealed partial class Evaluation
         var loopContext = scope.Context.WithLoopDepth(scope.Context.LoopDepth + 1);
         var conditionScope = scope with { Context = loopContext.WithErrexitIgnored() };
         var bodyScope = scope with { Context = loopContext };
+        var conditionLocation = PrepareLoopCommandLocation(condition, ref conditionScope);
+        var bodyLocation = PrepareLoopCommandLocation(body, ref bodyScope);
         var lastBodyResult = EvaluationResult.FromExitCode(0);
 
         while (true)
         {
             CheckCancellation();
-            var conditionResult = await EvaluateCommandAsync(condition, conditionScope, negated: false)
+            var conditionResult = await EvaluateCommandAsync(condition, conditionScope, negated: false, conditionLocation)
                 .ConfigureAwait(false);
             if (conditionResult.Flow is FlowControlKind.Return or FlowControlKind.Exit)
                 return ApplyNegation(conditionResult, negated);
@@ -50,7 +52,7 @@ public sealed partial class Evaluation
                 return await FinalizeResultAsync(lastBodyResult, negated);
             }
 
-            var bodyResult = await EvaluateCommandAsync(body, bodyScope, negated: false).ConfigureAwait(false);
+            var bodyResult = await EvaluateCommandAsync(body, bodyScope, negated: false, bodyLocation).ConfigureAwait(false);
             if (bodyResult.TryPropagateLoopFlow(out var bodyOutward))
                 return ApplyNegation(bodyOutward, negated);
 
@@ -58,5 +60,26 @@ public sealed partial class Evaluation
             if (bodyResult.Flow == FlowControlKind.Break)
                 return await FinalizeResultAsync(lastBodyResult, negated).ConfigureAwait(false);
         }
+    }
+
+    private CommandLocationSelection PrepareLoopCommandLocation(ICommand command, ref ScopedEvaluation scope)
+    {
+        var coordinates = scope.Context.Coordinates;
+        if (_pipelineStageSource != null || command is not (ArithmeticCommand or ConditionalCommand or ListCommand or SimpleCommand))
+            return CommandLocationSelection.Resolve;
+        if (coordinates.Locations is not { } locations)
+            return CommandLocationSelection.Missing;
+        if (!locations.GetReadDiagnostics(command).IsEmpty)
+            return CommandLocationSelection.Resolve;
+
+        // A loop repeats the same source coordinates. The reached command still selects
+        // the live function brace line and restores LINENO at its own boundary.
+        if (coordinates.FunctionBraceBeforeUnit == null && command is not ListCommand)
+            coordinates = SelectPreparedUnitReadLine(coordinates, command);
+        var hasLocation = locations.TryGet(command, out var location);
+        if (hasLocation)
+            coordinates = coordinates.At(command, location);
+        scope = scope with { Context = scope.Context.WithCoordinates(coordinates) };
+        return hasLocation ? CommandLocationSelection.Located : CommandLocationSelection.Missing;
     }
 }
