@@ -1870,88 +1870,50 @@ public sealed partial class Evaluation : IFileTester
                 variables.SetExported(target.Name, true);
             }
 
-            [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-            async ValueTask<EvaluationResult> ExecuteWithRedirectionsAsync()
+            ValueTask<EvaluationResult> ExecuteWithRedirectionsAsync()
             {
                 // Exit only the child; the pending error still prevents invoking the command.
                 if (externalRedirections)
                     _state.FatalExpansion = null;
-                if (_state.TryConsumeExpansionError(out var redirectionError, out var errorKind))
+                if (_state.TryConsumeExpansionError(out var error, out var kind))
+                    return FailRedirectionsAsync(error, kind);
+                return preparation.RedirectionLifetime == RedirectionLifetime.Evaluation
+                    ? PreserveAndInvokeAsync() : InvokePreparedCommandAsync();
+            }
+
+            async ValueTask<EvaluationResult> FailRedirectionsAsync(int redirectionError, ExpansionErrorKind errorKind)
+            {
+                if (preparedExports.IsPending && preparedLaunchEnvironment != null
+                    && preparation is PreparedCommand.Executable launch
+                    && await ReachesLaunchAttemptAsync(launch.CommandName, _state.CurrentDirectory, preparedLaunchEnvironment)
+                        .ConfigureAwait(false))
                 {
-                    if (preparedExports.IsPending && preparedLaunchEnvironment != null
-                        && preparation is PreparedCommand.Executable launch
-                        && await ReachesLaunchAttemptAsync(launch.CommandName, _state.CurrentDirectory, preparedLaunchEnvironment)
-                            .ConfigureAwait(false))
-                    {
-                        preparedExports.Prepare(Memory);
-                        preparedExports.Publish();
-                    }
-                    // A failed redirection never enters exec, so it neither replaces the shell
-                    // nor suppresses timing. Fatal expansion errors still terminate the evaluator.
-                    return await CompleteRedirectionFailureAsync(redirectionError, errorKind, scope, commandRedirections,
-                        isolated: externalRedirections, fromSimpleCommand: true).ConfigureAwait(false);
+                    preparedExports.Prepare(Memory);
+                    preparedExports.Publish();
                 }
+                // A failed redirection never enters exec, so it neither replaces the shell
+                // nor suppresses timing. Fatal expansion errors still terminate the evaluator.
+                return await CompleteRedirectionFailureAsync(redirectionError, errorKind, scope, commandRedirections,
+                    isolated: externalRedirections, fromSimpleCommand: true).ConfigureAwait(false);
+            }
 
-                if (preparation.RedirectionLifetime == RedirectionLifetime.Evaluation
-                    && await commandRedirections.PreserveAsync(operationFailed: false).ConfigureAwait(false) is { } preserveError)
+            async ValueTask<EvaluationResult> PreserveAndInvokeAsync()
+            {
+                if (await commandRedirections.PreserveAsync(operationFailed: false).ConfigureAwait(false) is { } preserveError)
                     return await ApplyCloseErrorAsync(EvaluationResult.FromExitCode(0), preserveError).ConfigureAwait(false);
+                return await InvokePreparedCommandAsync().ConfigureAwait(false);
+            }
 
+            ValueTask<EvaluationResult> InvokePreparedCommandAsync()
+            {
                 if (!commandAssignmentsSuccessful)
-                    return await FailPreparationAsync(1).ConfigureAwait(false);
+                    return new(FailPreparationAsync(1));
 
                 var hasStatusPrefix = prefixNames?.Contains(global::Lokad.Bash.Evaluation.Variables.PipelineStatusName) == true;
                 if (preparation is PreparedCommand.Query query)
-                {
-                    publishStatus &= !hasStatusPrefix;
-                    var queryScope = scope with { Variables = commandVars };
-                    if (query.ExecutionOptions is { } queryOptions)
-                    {
-                        var queryName = PrepareExecArgumentZero(queryOptions, "command");
-                        queryScope = ForkExecScope(queryScope, queryName);
-                    }
-                    using var clearedExports = query.ExecutionOptions is { ClearEnvironment: true }
-                        ? ClearExecExports(queryScope, queryScope.Variables) : null;
-                    var queryExitCode = await EvaluateCommandQueryAsync(
-                            BuiltinKind.Command,
-                            query.Arguments,
-                            firstName: 0,
-                            query.OutputMode,
-                            CommandLookupMode.Normal,
-                            listAll: false,
-                            queryScope.Variables,
-                            queryScope.Context)
-                        .ConfigureAwait(false);
-                    var queryResult = await FinalizeResultAsync(EvaluationResult.FromExitCode(queryExitCode), false)
-                        .ConfigureAwait(false);
-                    clearedExports?.Commit();
-                    return CompleteCommandResult(queryResult, query.Completion, commandInvoked: true);
-                }
-
+                    return InvokeQueryAsync(query, hasStatusPrefix);
                 if (preparation is PreparedCommand.Terminal terminal)
-                {
-                    publishStatus &= !hasStatusPrefix;
-                    // Argument/prefix expansion and redirections can supersede a prepared failure.
-                    if (terminal.Help is { } help)
-                    {
-                        var helpResult = await WriteBuiltinHelpUnlessStdoutClosedAsync(help.Name, help.Kind, help.CommandName,
-                            negated: false).ConfigureAwait(false);
-                        return CompleteCommandResult(helpResult, terminal.Completion, commandInvoked: true);
-                    }
-                    if (terminal.Diagnostic is { } diagnostic)
-                    {
-                        var prefix = GetBuiltinDiagnosticPrefix(scope.Context);
-                        if (diagnostic.UsageKind is { } kind)
-                            await WriteBuiltinOptionDiagnosticAsync(diagnostic.Command, ShellValue.Empty, diagnostic.Operand,
-                                diagnostic.Detail, kind, diagnostic.CommandName, prefix).ConfigureAwait(false);
-                        else
-                            await WriteDiagnosticUnlessStderrClosedAsync(
-                                [diagnostic.Command, ShellValue.FromText(": "), diagnostic.Operand],
-                                [ShellValue.FromText(diagnostic.Detail)], scope: null, prefix).ConfigureAwait(false);
-                    }
-                    var terminalResult = await FinalizeResultAsync(terminal.Result, false).ConfigureAwait(false);
-                    return CompleteCommandResult(terminalResult, terminal.Completion, commandInvoked: true);
-                }
-
+                    return InvokeTerminalAsync(terminal, hasStatusPrefix);
                 var executable = (PreparedCommand.Executable)preparation;
                 if (scope.Context.CaptureEnvironment is { CommandActive: true, RetiresAfterInvocation: true } pendingPrefixes)
                     pendingPrefixes.InvocationReached = true;
@@ -1959,201 +1921,268 @@ public sealed partial class Evaluation : IFileTester
                 // A failed redirection must not change exports or $0.
                 ShellValue? argumentZero = executable.ExecutionOptions is { } executionOptions
                     ? PrepareExecArgumentZero(executionOptions, commandName) : null;
-                // A direct pipeline invocation owns its descriptor mapping through completion.
-                var invocationScope = !directPipelineStage && commandRedirections is { IsActive: true, HasRestorableMappings: true }
+                return executable.Resolution switch
+                {
+                    CommandResolution.Function function => InvokeFunctionAsync(executable, function.Binding),
+                    CommandResolution.EvaluatorBuiltin builtin => InvokeBuiltinAsync(executable, builtin, argumentZero, hasStatusPrefix),
+                    _ => InvokeHostAsync(executable, argumentZero)
+                };
+            }
+
+            // A direct pipeline invocation owns its descriptor mapping through completion.
+            ScopedEvaluation SelectInvocationScope() =>
+                !directPipelineStage && commandRedirections is { IsActive: true, HasRestorableMappings: true }
                     ? scope with { ErrexitRedirections = commandRedirections }
                     : scope;
-                if (executable.Resolution is CommandResolution.Function function)
+
+            async ValueTask<EvaluationResult> InvokeQueryAsync(PreparedCommand.Query query, bool hasStatusPrefix)
+            {
+                publishStatus &= !hasStatusPrefix;
+                var queryScope = scope with { Variables = commandVars };
+                if (query.ExecutionOptions is { } queryOptions)
                 {
-                    var functionResult = await EvaluateFunctionAsync(
-                            function.Binding,
-                            byteOperands,
-                            invocationScope,
-                            commandVars,
-                            prefixNames,
-                            terminalLaunch && executable.ExecutionOptions == null && _state.ForkKind == ShellForkKind.CommandSubstitution,
-                            false)
-                        .ConfigureAwait(false);
-                    return CompleteCommandResult(functionResult, executable.Completion, commandInvoked: true);
+                    var queryName = PrepareExecArgumentZero(queryOptions, "command");
+                    queryScope = ForkExecScope(queryScope, queryName);
+                }
+                using var clearedExports = query.ExecutionOptions is { ClearEnvironment: true }
+                    ? ClearExecExports(queryScope, queryScope.Variables) : null;
+                var queryExitCode = await EvaluateCommandQueryAsync(
+                        BuiltinKind.Command,
+                        query.Arguments,
+                        firstName: 0,
+                        query.OutputMode,
+                        CommandLookupMode.Normal,
+                        listAll: false,
+                        queryScope.Variables,
+                        queryScope.Context)
+                    .ConfigureAwait(false);
+                var queryResult = await FinalizeResultAsync(EvaluationResult.FromExitCode(queryExitCode), false)
+                    .ConfigureAwait(false);
+                clearedExports?.Commit();
+                return CompleteCommandResult(queryResult, query.Completion, commandInvoked: true);
+            }
+
+            async ValueTask<EvaluationResult> InvokeTerminalAsync(PreparedCommand.Terminal terminal, bool hasStatusPrefix)
+            {
+                publishStatus &= !hasStatusPrefix;
+                // Argument/prefix expansion and redirections can supersede a prepared failure.
+                if (terminal.Help is { } help)
+                {
+                    var helpResult = await WriteBuiltinHelpUnlessStdoutClosedAsync(help.Name, help.Kind, help.CommandName,
+                        negated: false).ConfigureAwait(false);
+                    return CompleteCommandResult(helpResult, terminal.Completion, commandInvoked: true);
+                }
+                if (terminal.Diagnostic is { } diagnostic)
+                {
+                    var prefix = GetBuiltinDiagnosticPrefix(scope.Context);
+                    if (diagnostic.UsageKind is { } kind)
+                        await WriteBuiltinOptionDiagnosticAsync(diagnostic.Command, ShellValue.Empty, diagnostic.Operand,
+                            diagnostic.Detail, kind, diagnostic.CommandName, prefix).ConfigureAwait(false);
+                    else
+                        await WriteDiagnosticUnlessStderrClosedAsync(
+                            [diagnostic.Command, ShellValue.FromText(": "), diagnostic.Operand],
+                            [ShellValue.FromText(diagnostic.Detail)], scope: null, prefix).ConfigureAwait(false);
+                }
+                var terminalResult = await FinalizeResultAsync(terminal.Result, false).ConfigureAwait(false);
+                return CompleteCommandResult(terminalResult, terminal.Completion, commandInvoked: true);
+            }
+
+            async ValueTask<EvaluationResult> InvokeFunctionAsync(PreparedCommand.Executable executable, FunctionBinding function)
+            {
+                var functionResult = await EvaluateFunctionAsync(
+                        function,
+                        byteOperands,
+                        SelectInvocationScope(),
+                        commandVars,
+                        prefixNames,
+                        terminalLaunch && executable.ExecutionOptions == null && _state.ForkKind == ShellForkKind.CommandSubstitution,
+                        false)
+                    .ConfigureAwait(false);
+                return CompleteCommandResult(functionResult, executable.Completion, commandInvoked: true);
+            }
+
+            [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+            async ValueTask<EvaluationResult> InvokeBuiltinAsync(PreparedCommand.Executable executable,
+                CommandResolution.EvaluatorBuiltin evaluatorBuiltin, ShellValue? argumentZero, bool hasStatusPrefix)
+            {
+                // A piped builtin handles failures from its body after argument and redirection preparation.
+                if (directPipelineStage)
+                    _state.UsesCommandStringExpansionExit = false;
+                // These builtins publish after their temporary environment has retired.
+                // Other builtins see the temporary scalar when selecting the status array.
+                publishStatus &= !hasStatusPrefix || UsesScopedTemporaryBindings(evaluatorBuiltin.Kind);
+                var builtinScope = SelectInvocationScope();
+                if (argumentZero is { } builtinName)
+                {
+                    // Fork before installing temporary bindings so builtin writes cannot reach the caller's frames.
+                    builtinScope = ForkExecScope(builtinScope, builtinName);
+                    if (ReferenceEquals(commandVars, scope.Variables))
+                        commandVars = builtinScope.Variables;
+                    else
+                        commandVars.ArgumentZero = builtinName;
                 }
 
-                if (executable.Resolution is CommandResolution.EvaluatorBuiltin evaluatorBuiltin)
+                // Ordinary builtin lookup skips this invocation's pending prefixes after capture recovery.
+                // Loaded readers and explicit temporary-binding operations still consume them.
+                var useCallerBindings = prefixNames != null && _state.SuppressTemporaryLookup
+                    && evaluatorBuiltin.Kind is not (BuiltinKind.Eval or BuiltinKind.Source or BuiltinKind.Local
+                        or BuiltinKind.Export or BuiltinKind.Readonly or BuiltinKind.Unset);
+                if (useCallerBindings)
                 {
-                    // A piped builtin handles failures from its body after argument and redirection preparation.
-                    if (directPipelineStage)
-                        _state.UsesCommandStringExpansionExit = false;
-                    // These builtins publish after their temporary environment has retired.
-                    // Other builtins see the temporary scalar when selecting the status array.
-                    publishStatus &= !hasStatusPrefix || UsesScopedTemporaryBindings(evaluatorBuiltin.Kind);
-                    var builtinScope = invocationScope;
-                    if (argumentZero is { } builtinName)
-                    {
-                        // Fork before installing temporary bindings so builtin writes cannot reach the caller's frames.
-                        builtinScope = ForkExecScope(invocationScope, builtinName);
-                        if (ReferenceEquals(commandVars, scope.Variables))
-                            commandVars = builtinScope.Variables;
-                        else
-                            commandVars.ArgumentZero = builtinName;
-                    }
+                    commandVars = builtinScope.Variables;
+                    if (prefixNames?.Contains(FieldSeparators.Name) == true)
+                        commandVars.UseVisibleFieldSeparators();
+                }
 
-                    // Ordinary builtin lookup skips this invocation's pending prefixes after capture recovery.
-                    // Loaded readers and explicit temporary-binding operations still consume them.
-                    var useCallerBindings = prefixNames != null && _state.SuppressTemporaryLookup
-                        && evaluatorBuiltin.Kind is not (BuiltinKind.Eval or BuiltinKind.Source or BuiltinKind.Local
-                            or BuiltinKind.Export or BuiltinKind.Readonly or BuiltinKind.Unset);
-                    if (useCallerBindings)
-                    {
-                        commandVars = builtinScope.Variables;
-                        if (prefixNames?.Contains(FieldSeparators.Name) == true)
-                            commandVars.UseVisibleFieldSeparators();
-                    }
+                var captureBindings = builtinScope.Context.CaptureEnvironment is { CommandActive: true } inherited
+                    && !builtinScope.InNestedCommandUnits
+                    && (builtinScope.Context.FunctionContext?.Depth ?? 0) == inherited.FunctionDepth
+                    && (evaluatorBuiltin.Kind is BuiltinKind.Printf or BuiltinKind.Export or BuiltinKind.Readonly
+                        || declaration is { Options.PromotesTemporaryBindings: true }) ? inherited.Bindings : null;
+                // local/declare already publish declarations through the owning function's LocalBindings.
+                var installPrefixes = !useCallerBindings && !(builtinScope.Context.FunctionContext != null
+                    && evaluatorBuiltin.Kind is BuiltinKind.Local or BuiltinKind.Declare);
+                using var installed = installPrefixes && prefixNames != null && captureBindings == null
+                    ? new Variables.CommandBindings(builtinScope.Variables, commandVars, prefixNames,
+                        _state.SuppressTemporaryLookup, Memory, _cancellationToken) : null;
+                var bindings = installed;
+                if (installPrefixes && prefixNames != null && captureBindings != null)
+                {
+                    captureBindings.InstallCaptureCommandBindings(commandVars, prefixNames, Memory, _cancellationToken);
+                    bindings = captureBindings;
+                }
+                if (bindings != null)
+                {
+                    if (prefixNames?.Contains(global::Lokad.Bash.Evaluation.Variables.GlobIgnoreName) == true)
+                        bindings.ActivateGlobIgnorePrefix();
+                    await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
+                    if (HasFatalGlobIgnoreSyntax)
+                        return EvaluationResult.Exit(2);
+                    commandVars = builtinScope.Variables;
+                }
 
-                    var captureBindings = builtinScope.Context.CaptureEnvironment is { CommandActive: true } inherited
-                        && !builtinScope.InNestedCommandUnits
-                        && (builtinScope.Context.FunctionContext?.Depth ?? 0) == inherited.FunctionDepth
-                        && (evaluatorBuiltin.Kind is BuiltinKind.Printf or BuiltinKind.Export or BuiltinKind.Readonly
-                            || declaration is { Options.PromotesTemporaryBindings: true }) ? inherited.Bindings : null;
-                    // local/declare already publish declarations through the owning function's LocalBindings.
-                    var installPrefixes = !useCallerBindings && !(builtinScope.Context.FunctionContext != null
-                        && evaluatorBuiltin.Kind is BuiltinKind.Local or BuiltinKind.Declare);
-                    using var installed = installPrefixes && prefixNames != null && captureBindings == null
-                        ? new Variables.CommandBindings(builtinScope.Variables, commandVars, prefixNames,
-                            _state.SuppressTemporaryLookup, Memory, _cancellationToken) : null;
-                    var bindings = installed;
-                    if (installPrefixes && prefixNames != null && captureBindings != null)
+                var enclosingFunction = builtinScope.Context.FunctionContext;
+                using var scriptFunction = enclosingFunction != null && bindings != null
+                    && evaluatorBuiltin.Kind is BuiltinKind.Eval or BuiltinKind.Source
+                    ? new FunctionContext(enclosingFunction.FunctionName,
+                        enclosingFunction.Locals.WithTemporaryPrefixes(bindings), enclosingFunction)
+                    : null;
+                if (scriptFunction != null)
+                {
+                    builtinScope = builtinScope with
                     {
-                        captureBindings.InstallCaptureCommandBindings(commandVars, prefixNames, Memory, _cancellationToken);
-                        bindings = captureBindings;
-                    }
-                    if (bindings != null)
-                    {
-                        if (prefixNames?.Contains(global::Lokad.Bash.Evaluation.Variables.GlobIgnoreName) == true)
-                            bindings.ActivateGlobIgnorePrefix();
-                        await FlushGlobIgnoreDiagnosticsAsync().ConfigureAwait(false);
-                        if (HasFatalGlobIgnoreSyntax)
-                            return EvaluationResult.Exit(2);
-                        commandVars = builtinScope.Variables;
-                    }
-
-                    var enclosingFunction = builtinScope.Context.FunctionContext;
-                    using var scriptFunction = enclosingFunction != null && bindings != null
-                        && evaluatorBuiltin.Kind is BuiltinKind.Eval or BuiltinKind.Source
-                        ? new FunctionContext(enclosingFunction.FunctionName,
-                            enclosingFunction.Locals.WithTemporaryPrefixes(bindings), enclosingFunction)
-                        : null;
-                    if (scriptFunction != null)
-                    {
-                        builtinScope = builtinScope with
+                        Context = new EvaluationContext(builtinScope.Context.LoopDepth, scriptFunction, builtinScope.Context.ReturnTarget)
                         {
-                            Context = new EvaluationContext(builtinScope.Context.LoopDepth, scriptFunction, builtinScope.Context.ReturnTarget)
-                            {
-                                GlobalPrefixes = builtinScope.Context.GlobalPrefixes,
-                                CallerSource = builtinScope.Context.CallerSource,
-                                ErrexitIgnored = builtinScope.Context.ErrexitIgnored,
-                                SourceMemory = builtinScope.Context.SourceMemory,
-                                TraceReaderDepth = builtinScope.Context.TraceReaderDepth,
-                                Coordinates = builtinScope.Context.Coordinates
-                            }
-                        };
-                    }
-
-                    if (bindings != null && prefixNames != null
-                        && evaluatorBuiltin.Kind is BuiltinKind.Eval or BuiltinKind.Source)
-                    {
-                        builtinScope = builtinScope with
-                        {
-                            Context = new EvaluationContext(builtinScope.Context.LoopDepth, builtinScope.Context.FunctionContext, builtinScope.Context.ReturnTarget)
-                            {
-                                ErrexitIgnored = builtinScope.Context.ErrexitIgnored,
-                                SourceMemory = builtinScope.Context.SourceMemory,
-                                CallerSource = builtinScope.Context.CallerSource,
-                                TraceReaderDepth = builtinScope.Context.TraceReaderDepth,
-                                Coordinates = builtinScope.Context.Coordinates,
-                                GlobalPrefixes = new GlobalPrefixBindings(bindings,
-                                    builtinScope.Context.FunctionContext?.Depth ?? 0, builtinScope.Context.GlobalPrefixes,
-                                    RetiresAfterCommand: false)
-                            }
-                        };
-                    }
-
-                    using var clearedExports = executable.ExecutionOptions is { ClearEnvironment: true }
-                        ? ClearExecExports(builtinScope, commandVars) : null;
-
-                    var builtinResult = evaluatorBuiltin.Kind switch
-                    {
-                        BuiltinKind.Colon or BuiltinKind.True or BuiltinKind.False => FinalizeResult(
-                            EvaluationResult.FromExitCode(evaluatorBuiltin.Kind == BuiltinKind.False ? 1 : 0), false),
-                        BuiltinKind.Break or BuiltinKind.Continue => await EvaluateBuiltinLoopControlAsync(
-                            evaluatorBuiltin.Kind, byteOperands, builtinScope, false).ConfigureAwait(false),
-                        BuiltinKind.Exit => await EvaluateBuiltinExitAsync(byteOperands, builtinScope, executable.Completion).ConfigureAwait(false),
-                        BuiltinKind.Test => await EvaluateBuiltinTestAsync(commandName, byteOperands,
-                            builtinScope with { Variables = commandVars, SelectorBindings = bindings, AfterPipelineExitReset = true },
-                            false).ConfigureAwait(false),
-                        BuiltinKind.Echo => await EvaluateBuiltinEchoAsync(
-                            TakeEchoContent(ref echoContent), echoMemory, builtinScope.Context, false).ConfigureAwait(false),
-                        BuiltinKind.Type => await EvaluateBuiltinTypeAsync(byteOperands, commandVars, builtinScope.Context, false).ConfigureAwait(false),
-                        BuiltinKind.Help => await AwaitWordExpansionAsync(EvaluateBuiltinHelpAsync(byteOperands, builtinScope.Context, false)).ConfigureAwait(false),
-                        BuiltinKind.Printf => await AwaitWordExpansionAsync(EvaluateBuiltinPrintfAsync(
-                            byteOperands, commandVars, bindings ?? captureBindings, builtinScope.Context, false)).ConfigureAwait(false),
-                        BuiltinKind.Read => await AwaitWordExpansionAsync(EvaluateBuiltinReadAsync(
-                            byteOperands, new ScopedEvaluation(this, commandVars, builtinScope.Context), bindings, false)).ConfigureAwait(false),
-                        BuiltinKind.Mapfile => await AwaitWordExpansionAsync(EvaluateBuiltinMapfileAsync(
-                            byteOperands, builtinScope with { Variables = commandVars },
-                            executable.InvokedByBuiltinWrapper ? bindings : null, false))
-                            .ConfigureAwait(false),
-                        BuiltinKind.Export or BuiltinKind.Readonly or BuiltinKind.Declare or BuiltinKind.Local =>
-                            await AwaitWordExpansionAsync(declaration is { } prepared
-                                ? EvaluateBuiltinDeclarationAsync(prepared.Options, prepared.Operands, commandVars,
-                                    bindings ?? captureBindings, builtinScope, false)
-                                : throw new InvalidOperationException("Declaration was not prepared.")).ConfigureAwait(false),
-                        BuiltinKind.Set when byteOperands.Count == 1 => await AwaitWordExpansionAsync(EvaluateBuiltinDeclarationAsync(
-                            new DeclarationOptions(BuiltinKind.Set), [], commandVars, bindings, builtinScope, false)).ConfigureAwait(false),
-                        BuiltinKind.Set => await EvaluateBuiltinSetAsync(byteOperands, commandVars, builtinScope.Context, false).ConfigureAwait(false),
-                        BuiltinKind.Shopt => await EvaluateBuiltinShoptAsync(byteOperands, commandVars, builtinScope.Context, false).ConfigureAwait(false),
-                        BuiltinKind.Unset => await AwaitWordExpansionAsync(EvaluateBuiltinUnsetAsync(byteOperands, commandVars, builtinScope, bindings, false)).ConfigureAwait(false),
-                        BuiltinKind.Eval or BuiltinKind.Source => await EvaluateBuiltinScriptingAsync(evaluatorBuiltin.Kind,
-                            commandName, byteOperands, builtinScope with
-                            {
-                                Variables = commandVars,
-                                InDirectPipelineReader = builtinScope.InDirectPipelineReader
-                                    || directPipelineStage && executable.Completion == CommandCompletion.Continue
-                            }, false).ConfigureAwait(false),
-                        BuiltinKind.Trap => await AwaitWordExpansionAsync(EvaluateBuiltinTrapAsync(byteOperands, builtinScope.Context))
-                            .ConfigureAwait(false),
-                        BuiltinKind.Return => await AwaitWordExpansionAsync(
-                            EvaluateBuiltinReturnAsync(byteOperands, builtinScope, false)).ConfigureAwait(false),
-                        BuiltinKind.Let => await EvaluateBuiltinLetAsync(byteOperands, commandVars, bindings, builtinScope.Context, false).ConfigureAwait(false),
-                        BuiltinKind.Getopts => await AwaitWordExpansionAsync(EvaluateBuiltinGetoptsAsync(
-                            byteOperands, builtinScope with { Variables = commandVars }, bindings, false)).ConfigureAwait(false),
-                        BuiltinKind.Cd => await EvaluateBuiltinCdAsync(byteOperands, commandVars, bindings, builtinScope.Context, false)
-                            .ConfigureAwait(false),
-                        BuiltinKind.Pwd => await EvaluateBuiltinPwdAsync(executable.CommandValue, pwdOptions, builtinScope.Context, false)
-                            .ConfigureAwait(false),
-                        BuiltinKind.Dirs => await EvaluateBuiltinDirsAsync(byteOperands, commandVars, builtinScope.Context, false)
-                            .ConfigureAwait(false),
-                        BuiltinKind.Pushd => await EvaluateBuiltinPushdAsync(byteOperands, commandVars, bindings, builtinScope.Context, false)
-                            .ConfigureAwait(false),
-                        BuiltinKind.Popd => await EvaluateBuiltinPopdAsync(byteOperands, commandVars, bindings, builtinScope.Context, false)
-                            .ConfigureAwait(false),
-                        BuiltinKind.Caller => await EvaluateBuiltinCallerAsync(byteOperands, commandVars, builtinScope.Context, false)
-                            .ConfigureAwait(false),
-                        BuiltinKind.Shift => await AwaitWordExpansionAsync(EvaluateBuiltinShiftAsync(
-                            byteOperands, commandVars, builtinScope, false)).ConfigureAwait(false),
-                        BuiltinKind.Hash => await EvaluateBuiltinHashAsync(byteOperands, builtinScope.Context).ConfigureAwait(false),
-                        _ => throw new InvalidOperationException($"Builtin '{commandName}' has no evaluator dispatch.")
+                            GlobalPrefixes = builtinScope.Context.GlobalPrefixes,
+                            CallerSource = builtinScope.Context.CallerSource,
+                            ErrexitIgnored = builtinScope.Context.ErrexitIgnored,
+                            SourceMemory = builtinScope.Context.SourceMemory,
+                            TraceReaderDepth = builtinScope.Context.TraceReaderDepth,
+                            Coordinates = builtinScope.Context.Coordinates
+                        }
                     };
-                    if (_state.PendingTraceDescriptor.HasValue)
-                        await ApplyTraceDescriptorAsync(builtinScope).ConfigureAwait(false);
-                    if (directPipelineStage && executable.Completion == CommandCompletion.Continue
-                        && builtinResult.Flow is FlowControlKind.None or FlowControlKind.Return)
-                        builtinResult = await RunExitTrapAsync(builtinScope with { Variables = commandVars }, builtinResult)
-                            .ConfigureAwait(false);
-                    if (scriptFunction != null)
-                        CompletePromotions(scriptFunction, enclosingFunction, commandVars, bindings);
-                    clearedExports?.Commit();
-                    return CompleteCommandResult(builtinResult, executable.Completion, commandInvoked: true);
                 }
 
+                if (bindings != null && prefixNames != null
+                    && evaluatorBuiltin.Kind is BuiltinKind.Eval or BuiltinKind.Source)
+                {
+                    builtinScope = builtinScope with
+                    {
+                        Context = new EvaluationContext(builtinScope.Context.LoopDepth, builtinScope.Context.FunctionContext, builtinScope.Context.ReturnTarget)
+                        {
+                            ErrexitIgnored = builtinScope.Context.ErrexitIgnored,
+                            SourceMemory = builtinScope.Context.SourceMemory,
+                            CallerSource = builtinScope.Context.CallerSource,
+                            TraceReaderDepth = builtinScope.Context.TraceReaderDepth,
+                            Coordinates = builtinScope.Context.Coordinates,
+                            GlobalPrefixes = new GlobalPrefixBindings(bindings,
+                                builtinScope.Context.FunctionContext?.Depth ?? 0, builtinScope.Context.GlobalPrefixes,
+                                RetiresAfterCommand: false)
+                        }
+                    };
+                }
+
+                using var clearedExports = executable.ExecutionOptions is { ClearEnvironment: true }
+                    ? ClearExecExports(builtinScope, commandVars) : null;
+
+                var builtinResult = evaluatorBuiltin.Kind switch
+                {
+                    BuiltinKind.Colon or BuiltinKind.True or BuiltinKind.False => FinalizeResult(
+                        EvaluationResult.FromExitCode(evaluatorBuiltin.Kind == BuiltinKind.False ? 1 : 0), false),
+                    BuiltinKind.Break or BuiltinKind.Continue => await EvaluateBuiltinLoopControlAsync(
+                        evaluatorBuiltin.Kind, byteOperands, builtinScope, false).ConfigureAwait(false),
+                    BuiltinKind.Exit => await EvaluateBuiltinExitAsync(byteOperands, builtinScope, executable.Completion).ConfigureAwait(false),
+                    BuiltinKind.Test => await EvaluateBuiltinTestAsync(commandName, byteOperands,
+                        builtinScope with { Variables = commandVars, SelectorBindings = bindings, AfterPipelineExitReset = true },
+                        false).ConfigureAwait(false),
+                    BuiltinKind.Echo => await EvaluateBuiltinEchoAsync(
+                        TakeEchoContent(ref echoContent), echoMemory, builtinScope.Context, false).ConfigureAwait(false),
+                    BuiltinKind.Type => await EvaluateBuiltinTypeAsync(byteOperands, commandVars, builtinScope.Context, false).ConfigureAwait(false),
+                    BuiltinKind.Help => await AwaitWordExpansionAsync(EvaluateBuiltinHelpAsync(byteOperands, builtinScope.Context, false)).ConfigureAwait(false),
+                    BuiltinKind.Printf => await AwaitWordExpansionAsync(EvaluateBuiltinPrintfAsync(
+                        byteOperands, commandVars, bindings ?? captureBindings, builtinScope.Context, false)).ConfigureAwait(false),
+                    BuiltinKind.Read => await AwaitWordExpansionAsync(EvaluateBuiltinReadAsync(
+                        byteOperands, new ScopedEvaluation(this, commandVars, builtinScope.Context), bindings, false)).ConfigureAwait(false),
+                    BuiltinKind.Mapfile => await AwaitWordExpansionAsync(EvaluateBuiltinMapfileAsync(
+                        byteOperands, builtinScope with { Variables = commandVars },
+                        executable.InvokedByBuiltinWrapper ? bindings : null, false))
+                        .ConfigureAwait(false),
+                    BuiltinKind.Export or BuiltinKind.Readonly or BuiltinKind.Declare or BuiltinKind.Local =>
+                        await AwaitWordExpansionAsync(declaration is { } prepared
+                            ? EvaluateBuiltinDeclarationAsync(prepared.Options, prepared.Operands, commandVars,
+                                bindings ?? captureBindings, builtinScope, false)
+                            : throw new InvalidOperationException("Declaration was not prepared.")).ConfigureAwait(false),
+                    BuiltinKind.Set when byteOperands.Count == 1 => await AwaitWordExpansionAsync(EvaluateBuiltinDeclarationAsync(
+                        new DeclarationOptions(BuiltinKind.Set), [], commandVars, bindings, builtinScope, false)).ConfigureAwait(false),
+                    BuiltinKind.Set => await EvaluateBuiltinSetAsync(byteOperands, commandVars, builtinScope.Context, false).ConfigureAwait(false),
+                    BuiltinKind.Shopt => await EvaluateBuiltinShoptAsync(byteOperands, commandVars, builtinScope.Context, false).ConfigureAwait(false),
+                    BuiltinKind.Unset => await AwaitWordExpansionAsync(EvaluateBuiltinUnsetAsync(byteOperands, commandVars, builtinScope, bindings, false)).ConfigureAwait(false),
+                    BuiltinKind.Eval or BuiltinKind.Source => await EvaluateBuiltinScriptingAsync(evaluatorBuiltin.Kind,
+                        commandName, byteOperands, builtinScope with
+                        {
+                            Variables = commandVars,
+                            InDirectPipelineReader = builtinScope.InDirectPipelineReader
+                                || directPipelineStage && executable.Completion == CommandCompletion.Continue
+                        }, false).ConfigureAwait(false),
+                    BuiltinKind.Trap => await AwaitWordExpansionAsync(EvaluateBuiltinTrapAsync(byteOperands, builtinScope.Context))
+                        .ConfigureAwait(false),
+                    BuiltinKind.Return => await AwaitWordExpansionAsync(
+                        EvaluateBuiltinReturnAsync(byteOperands, builtinScope, false)).ConfigureAwait(false),
+                    BuiltinKind.Let => await EvaluateBuiltinLetAsync(byteOperands, commandVars, bindings, builtinScope.Context, false).ConfigureAwait(false),
+                    BuiltinKind.Getopts => await AwaitWordExpansionAsync(EvaluateBuiltinGetoptsAsync(
+                        byteOperands, builtinScope with { Variables = commandVars }, bindings, false)).ConfigureAwait(false),
+                    BuiltinKind.Cd => await EvaluateBuiltinCdAsync(byteOperands, commandVars, bindings, builtinScope.Context, false)
+                        .ConfigureAwait(false),
+                    BuiltinKind.Pwd => await EvaluateBuiltinPwdAsync(executable.CommandValue, pwdOptions, builtinScope.Context, false)
+                        .ConfigureAwait(false),
+                    BuiltinKind.Dirs => await EvaluateBuiltinDirsAsync(byteOperands, commandVars, builtinScope.Context, false)
+                        .ConfigureAwait(false),
+                    BuiltinKind.Pushd => await EvaluateBuiltinPushdAsync(byteOperands, commandVars, bindings, builtinScope.Context, false)
+                        .ConfigureAwait(false),
+                    BuiltinKind.Popd => await EvaluateBuiltinPopdAsync(byteOperands, commandVars, bindings, builtinScope.Context, false)
+                        .ConfigureAwait(false),
+                    BuiltinKind.Caller => await EvaluateBuiltinCallerAsync(byteOperands, commandVars, builtinScope.Context, false)
+                        .ConfigureAwait(false),
+                    BuiltinKind.Shift => await AwaitWordExpansionAsync(EvaluateBuiltinShiftAsync(
+                        byteOperands, commandVars, builtinScope, false)).ConfigureAwait(false),
+                    BuiltinKind.Hash => await EvaluateBuiltinHashAsync(byteOperands, builtinScope.Context).ConfigureAwait(false),
+                    _ => throw new InvalidOperationException($"Builtin '{commandName}' has no evaluator dispatch.")
+                };
+                if (_state.PendingTraceDescriptor.HasValue)
+                    await ApplyTraceDescriptorAsync(builtinScope).ConfigureAwait(false);
+                if (directPipelineStage && executable.Completion == CommandCompletion.Continue
+                    && builtinResult.Flow is FlowControlKind.None or FlowControlKind.Return)
+                    builtinResult = await RunExitTrapAsync(builtinScope with { Variables = commandVars }, builtinResult)
+                        .ConfigureAwait(false);
+                if (scriptFunction != null)
+                    CompletePromotions(scriptFunction, enclosingFunction, commandVars, bindings);
+                clearedExports?.Commit();
+                return CompleteCommandResult(builtinResult, executable.Completion, commandInvoked: true);
+            }
+
+            async ValueTask<EvaluationResult> InvokeHostAsync(PreparedCommand.Executable executable, ShellValue? argumentZero)
+            {
+                var invocationScope = SelectInvocationScope();
                 if (!TryBuildFunctionExports(out var functions, out var functionImports))
                 {
                     await ReportExpansionDiagnosticAsync(ShellValue.FromText(commandName), ShellValue.FromText("exported function limit exceeded"))
