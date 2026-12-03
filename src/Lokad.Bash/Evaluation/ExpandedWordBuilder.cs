@@ -1778,6 +1778,7 @@ internal sealed class ExpandedWordBuilder
             if (operandJoin == null)
                 _memory.Charge(fieldStorage, 256);
             var field = new List<SegmentBuilder>();
+            SegmentBuilder? firstUnquotedSegment = null;
             var borrowedTail = false;
             var emitEmpty = false;
             SegmentBuilder? loneSliceEscapeInField = null;
@@ -2212,10 +2213,20 @@ internal sealed class ExpandedWordBuilder
                 var protectedCaseBytes = encodesCaseQuoting && globQuoted;
                 if (field.Count == 0 || borrowedTail || field[^1].IsGlobQuoted != globQuoted)
                 {
-                    AddFieldSegment(new SegmentBuilder(globQuoted, _memory, fieldStorage)
+                    if (compactCopy && !borrowInput && !globQuoted && field.Count == 0)
                     {
-                        IsCasePatternIfsProtected = protectedCaseBytes,
-                    });
+                        // Field completion retains the bytes independently of the builder.
+                        firstUnquotedSegment ??= new SegmentBuilder(false, _memory, fieldStorage);
+                        firstUnquotedSegment.ClearCompletedField();
+                        AddFieldSegment(firstUnquotedSegment);
+                    }
+                    else
+                    {
+                        AddFieldSegment(new SegmentBuilder(globQuoted, _memory, fieldStorage)
+                        {
+                            IsCasePatternIfsProtected = protectedCaseBytes,
+                        });
+                    }
                     borrowedTail = false;
                 }
                 if (borrowInput)
@@ -2928,6 +2939,14 @@ internal sealed class ExpandedWordBuilder
 
             _memory.Charge(_storage, MemoryCapacity.ArrayBackingBytes<byte>(bytes.Length));
             _retained = ShellValue.FromBytes(bytes.ToArray());
+        }
+
+        /// <summary>Drops builder references after the field has retained its own values.</summary>
+        public void ClearCompletedField()
+        {
+            _retained = default;
+            _bytes = null;
+            _byteStart = 0;
         }
 
         public bool TryPrependJoin(ReadOnlySpan<byte> prefix, int skip)
