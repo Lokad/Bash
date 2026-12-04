@@ -57,7 +57,7 @@ from 0.1.0. Before 1.0, minor releases may change the public API.
 - [Compatibility][compatibility] covers syntax, options and host limits.
 - [Runtime][runtime] and [memory][memory] describe embedding contracts.
 - [Testing][testing] covers the pinned GNU Bash checks and package validation.
-- [Benchmarks][benchmarks] covers verification, measurement and the published baseline.
+- [Benchmarks][benchmarks] gives hot .NET 11 results and reproduction steps.
 
 [changelog]: https://github.com/Lokad/Bash/blob/master/CHANGELOG.md
 [test-host]: https://github.com/Lokad/Bash/blob/master/tests/Lokad.Bash.Tests/EndToEnd/EndToEndHarness.cs

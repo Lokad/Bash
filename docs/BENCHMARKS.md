@@ -1,65 +1,14 @@
 # Benchmarks
 
-**Lokad.Bash / bash** divides the hot .NET 11 elapsed median by GNU Bash's.
-**1× is parity. Lower is better.**
+## Hot results
 
-## Initial hot baseline
+Lokad.Bash is at or below 1× GNU Bash elapsed time in all 57 measured
+cases. **The highest ratio is 0.980×**, for scale-256 small prefix
+assignments. Lower is better.
 
-The December 2, 2026 run used the interpreter from `e5c0fb3` and the hot
-driver from `0016291` on the jq Ubuntu x64 VM. It ran .NET
-`11.0.0-rc.3.26522.148` and pinned GNU Bash 5.2.21. These are the first six
-scale-256 workloads.
-
-| Workload | Work per timed batch | Lokad.Bash ms | bash ms | Lokad.Bash / bash |
-| --- | --- | ---: | ---: | ---: |
-| Arithmetic and branching | 262,144 loop iterations | 2,049 | 292 | 7.017× |
-| Raw byte output | 65,536 two-byte records | 1,124 | 172 | 6.535× |
-| Formatted output | 65,536 formatted records | 1,255 | 195 | 6.436× |
-| IFS splitting | 262,144 IFS-separated fields | 721 | 164 | 4.396× |
-| Global literal replacement | 8,192 replacements | 164 | 109 | 1.505× |
-| Unicode patterns | 768 UTF-8 pattern operations | 105 | 102 | 1.029× |
-
-Both engines prepare the same driver and run it in a resident process. Each
-launch discards six warmup batches and times seven batches. Timing covers
-the repeated workload, loop control and live output. The runner verifies
-status, stdout bytes, stderr timing records and file effects. Reported times
-are medians of three launch medians. Startup, source preparation and warmup
-are outside the ratio. The Unicode launch ratios ranged from 0.980× to
-1.029×.
-
-## Linux output checkpoint
-
-On the same VM, `09e12bf` gives the .NET 11 probe ownership of its
-redirected stdout pipe. Both builds used the interpreter source from
-`c1ebeef`, identical drivers and the same parent byte collector.
-
-| Workload | Console stream ratio | Lokad.Bash ms | bash ms | Owned pipe ratio |
-| --- | ---: | ---: | ---: | ---: |
-| Raw byte output | 4.690× | 312 | 159 | 1.962× |
-| Formatted output | 4.714× | 390 | 185 | 2.108× |
-
-## Hot interpreter checkpoint
-
-On December 3, 2026, the interpreter in `f26f166d` reached parity on all
-57 eligible workloads. Measured source `7135a88` used .NET
-`11.0.0-rc.3.26522.148` and pinned Bash 5.2.21 on the jq Ubuntu x64 VM.
-The highest ratio was **0.980×** for scale-256 small prefix assignments.
-
-Paired scale-16 shift medians fell from 462 to 426 managed ms and
-branching fell from 390 to 382 managed ms. Independent repeats verified
-both cases and scale-16 small prefix assignments. The latest windows
-for these workloads reported the following batch times.
-
-| Workload | Work per timed batch | Lokad.Bash ms | Bash ms | Ratio |
-| --- | ---: | ---: | ---: | ---: |
-| Small prefix assignments, scale 256 | 262,144 prefix commands | 635 | 648 | 0.980× |
-| Small prefix assignments, scale 16 | 65,536 prefix commands | 235 | 242 | 0.971× |
-| Arithmetic and branching, scale 16 | 262,144 iterations | 380 | 398 | 0.955× |
-| Positional shifts, scale 16 | 262,144 shifts | 427 | 450 | 0.949× |
-
-The table below gives the hot ratio for all workload variants. Cases
-measured in multiple windows use the median of those ratios. The **≤**
-cells report conservative upper bounds from the 50 ms timing floor.
+The December 3, 2026 measurements used Ubuntu x64, .NET
+`11.0.0-rc.3.26522.148` and pinned GNU Bash 5.2.21. Measured source
+`7135a88` matches the interpreter in `f26f166d`.
 
 | Workload | Scale 16 | Scale 64 | Scale 256 |
 | --- | ---: | ---: | ---: |
@@ -83,18 +32,41 @@ cells report conservative upper bounds from the 50 ms timing floor.
 | Prefix and suffix patterns | ≤0.550× | ≤0.341× | ≤0.023× |
 | Unicode parameter slicing | 0.531× | 0.325× | ≤0.248× |
 
+Batch medians from individual measurements for four cases near parity.
+
+| Workload | Work per timed batch | Lokad.Bash ms | Bash ms |
+| --- | ---: | ---: | ---: |
+| Small prefix assignments, scale 256 | 262,144 prefix commands | 635 | 648 |
+| Small prefix assignments, scale 16 | 65,536 prefix commands | 235 | 242 |
+| Arithmetic and branching, scale 16 | 262,144 iterations | 380 | 398 |
+| Positional shifts, scale 16 | 262,144 shifts | 427 | 450 |
+
+## Measurement method
+
+Both engines prepare the same driver and run identical batches in resident
+processes. Each measurement uses three launches per engine. Each launch
+discards at least six warmup batches and times seven. Timing includes
+loop control and live output. Startup, source preparation and JIT warmup
+run outside the timed batches. The runner checks exit status, stdout
+bytes, stderr timing records and filesystem state.
+
+The ratio divides Lokad.Bash's elapsed median by GNU Bash's. Each engine
+reports the median of its three launch medians. Cases with repeat
+measurements use the median of their ratios. A **≤** result uses 50 ms
+divided by the shortest Bash sample when all Lokad.Bash samples fall below
+the 50 ms floor and all Bash samples reach it.
+
 ## Setup overhead
 
 The fresh-process `:` control launches the engine, prepares the empty
 command, and exits. Across 180 launches per engine, the medians were
-**124.81 ms** for Lokad.Bash and **1.28 ms** for Bash. The hot
-ratios exclude setup.
+**124.81 ms** for Lokad.Bash and **1.28 ms** for Bash.
 
-## Refresh the comparison
+## Reproduce the comparison
 
-Use a clean Release checkout on a quiet Linux VM, the SDK in `global.json`,
-and the [pinned Bash binary][pins]. Set `DOTNET_ROOT` if using a side-by-side
-SDK. Run from the repository root with a fresh catalog directory.
+Use a clean Release checkout on a quiet Linux VM with the [pinned SDK][sdk]
+and [Bash binary][pins]. Set `DOTNET_ROOT` if using a side-by-side SDK.
+Run from the repository root with a fresh catalog directory.
 
 ```bash
 set -eu
@@ -110,20 +82,18 @@ done
 dotnet "$tool" verify-native "$catalog" "$native"
 ```
 
-Choose an exact case ID and enough repetitions (up to 4,096) for both
-engines' timed batches to reach 50 ms. If all managed samples stay below
-50 ms and all Bash samples reach it, the runner records an upper bound
-using 50 ms divided by the shortest Bash sample. The optional final
-argument increases the discarded warmup batches from six to as many as
-64. Increase warmup and rerun if samples are still trending during the
-measured batches. Create `vm.json` with `quietDedicated`
-set to `true` and record `machineLabel`, `isolation`, `backgroundLoad`
-and `powerPolicy`.
+Choose a case ID from `catalog.json` and enough repetitions for both
+engines' timed batches to reach 50 ms. The limit is 4,096 repetitions.
+Increase warmup to as many as 64 batches if the measured samples still
+trend. Create `vm.json` with `quietDedicated` set to `true` and record
+`machineLabel`, `isolation`, `backgroundLoad` and `powerPolicy`.
 
 ```bash
-case_id=pattern-replacement-256-amortized
-dotnet "$tool" hot-check "$catalog" "$native" "$case_id"
-dotnet "$tool" measure-hot "$catalog" "$native" "$case_id" vm.json 128
+case_id=shift-16-amortized
+repetitions=16
+warmup_batches=6
+dotnet "$tool" hot-check "$catalog" "$native" "$case_id" "$repetitions"
+dotnet "$tool" measure-hot "$catalog" "$native" "$case_id" vm.json "$repetitions" "$warmup_batches"
 ```
 
 Keep the case, repetitions, warmup count, runtime and reference fixed when
@@ -131,3 +101,4 @@ comparing revisions. Keep the raw launch samples and report the measured
 commit with the ratios.
 
 [pins]: ../tests/Lokad.Bash.Tests/Conformance/cases.json
+[sdk]: ../global.json

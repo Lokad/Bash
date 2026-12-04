@@ -2,8 +2,8 @@
 
 Lokad.Bash implements a non-interactive Bash subset. The default profile follows
 the pinned GNU Bash 5.2.21 Linux build. The pinned MSYS build provides a second
-reference where its behavior applies. The conformance catalog records explicit
-expectations when the references or the managed profile differ.
+reference where its behavior applies. The [conformance catalog][catalog]
+records explicit expectations when the references or the managed profile differ.
 
 ## Language
 
@@ -117,5 +117,5 @@ or process environment.
 
 See the [runtime contracts](RUNTIME.md) for embedding and the
 [test guide](TESTING.md) for the pinned references and conformance fixtures.
-The [earlier detailed compatibility notes](https://github.com/Lokad/Bash/blob/e29ef3678510a3fae4ed76bf2e12222ef7f36441/docs/COMPATIBILITY.md)
-retain case-level details for established behavior.
+
+[catalog]: ../tests/Lokad.Bash.Tests/Conformance/cases.json
