@@ -2154,7 +2154,7 @@
       "stdoutHex": "",
       "stderrHex": "6c696e6520313a20746573743a206162633a20696e74656765722065787072657373696f6e2065787065637465640a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "test-keeps-diagnostic-prefix-in-operand",
@@ -2169,7 +2169,7 @@
       "stdoutHex": "",
       "stderrHex": "6c696e6520313a20746573743a206c6f6b61642d636f6e666f726d616e63653a206c696e6520393a206f706572616e643a20696e74656765722065787072657373696f6e2065787065637465640a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "test-keeps-inline-stderr-diagnostic-prefix",
@@ -2184,7 +2184,7 @@
       "stdoutHex": "",
       "stderrHex": "6c6f6b61642d636f6e666f726d616e63653a206c696e6520393a206e6f7465206c696e6520313a20746573743a206162633a20696e74656765722065787072657373696f6e2065787065637465640a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 32
     },
     {
       "id": "test-empty-integer",
@@ -2199,7 +2199,7 @@
       "stdoutHex": "",
       "stderrHex": "6c696e6520313a20746573743a203a20696e74656765722065787072657373696f6e2065787065637465640a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "test-arithmetic-is-not-decimal",
@@ -2214,7 +2214,7 @@
       "stdoutHex": "",
       "stderrHex": "6c696e6520313a20746573743a20312b313a20696e74656765722065787072657373696f6e2065787065637465640a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "test-integer-overflow",
@@ -2229,7 +2229,7 @@
       "stdoutHex": "",
       "stderrHex": "6c696e6520313a20746573743a20393232333337323033363835343737353830383a20696e74656765722065787072657373696f6e2065787065637465640a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "test-error-in-and",
@@ -2244,7 +2244,7 @@
       "stdoutHex": "",
       "stderrHex": "6c696e6520313a20746573743a206162633a20696e74656765722065787072657373696f6e2065787065637465640a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "test-error-in-or",
@@ -2259,7 +2259,7 @@
       "stdoutHex": "",
       "stderrHex": "6c696e6520313a20746573743a206162633a20696e74656765722065787072657373696f6e2065787065637465640a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "test-invalid-byte-integer",
@@ -2274,7 +2274,7 @@
       "stdoutHex": "",
       "stderrHex": "6c696e6520313a20746573743a20ff3a20696e74656765722065787072657373696f6e2065787065637465640a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "test-general-negation-grammar",
@@ -2289,7 +2289,7 @@
       "stdoutHex": "",
       "stderrHex": "6c696e6520313a20746573743a20746f6f206d616e7920617267756d656e74730a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "bracket-missing-close",
@@ -2304,7 +2304,7 @@
       "stdoutHex": "",
       "stderrHex": "6c696e6520313a205b3a206d697373696e6720605d270a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "bracket-empty",
@@ -3131,7 +3131,7 @@
       "stdoutHex": "7374617475733a30",
       "stderrHex": "6c696e6520313a20627265616b3a206f6e6c79206d65616e696e6766756c20696e20612060666f72272c20607768696c65272c206f722060756e74696c27206c6f6f700a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "continue-outside-loop",
@@ -3146,7 +3146,7 @@
       "stdoutHex": "7374617475733a30",
       "stderrHex": "6c696e6520313a20636f6e74696e75653a206f6e6c79206d65616e696e6766756c20696e20612060666f72272c20607768696c65272c206f722060756e74696c27206c6f6f700a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "break-outside-ignores-count",
@@ -3161,7 +3161,7 @@
       "stdoutHex": "7374617475733a30",
       "stderrHex": "6c696e6520313a20627265616b3a206f6e6c79206d65616e696e6766756c20696e20612060666f72272c20607768696c65272c206f722060756e74696c27206c6f6f700a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "continue-outside-ignores-count",
@@ -3176,7 +3176,7 @@
       "stdoutHex": "7374617475733a30",
       "stderrHex": "6c696e6520313a20636f6e74696e75653a206f6e6c79206d65616e696e6766756c20696e20612060666f72272c20607768696c65272c206f722060756e74696c27206c6f6f700a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "break-outside-under-errexit",
@@ -3191,7 +3191,7 @@
       "stdoutHex": "6166746572",
       "stderrHex": "6c696e6520313a20627265616b3a206f6e6c79206d65616e696e6766756c20696e20612060666f72272c20607768696c65272c206f722060756e74696c27206c6f6f700a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "break-loop-zero",
@@ -3206,7 +3206,7 @@
       "stdoutHex": "613a31",
       "stderrHex": "6c696e6520313a20627265616b3a20303a206c6f6f7020636f756e74206f7574206f662072616e67650a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "continue-loop-zero",
@@ -3221,7 +3221,7 @@
       "stdoutHex": "613a31",
       "stderrHex": "6c696e6520313a20636f6e74696e75653a20303a206c6f6f7020636f756e74206f7574206f662072616e67650a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "continue-zero-nested",
@@ -3236,7 +3236,7 @@
       "stdoutHex": "61633a31",
       "stderrHex": "6c696e6520313a20636f6e74696e75653a20303a206c6f6f7020636f756e74206f7574206f662072616e67650a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "break-loop-invalid",
@@ -3251,7 +3251,7 @@
       "stdoutHex": "61",
       "stderrHex": "6c696e6520313a20627265616b3a206261643a206e756d6572696320617267756d656e742072657175697265640a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "continue-loop-invalid",
@@ -3266,7 +3266,7 @@
       "stdoutHex": "61",
       "stderrHex": "6c696e6520313a20636f6e74696e75653a206261643a206e756d6572696320617267756d656e742072657175697265640a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "break-loop-surplus",
@@ -3281,7 +3281,7 @@
       "stdoutHex": "61",
       "stderrHex": "6c696e6520313a20627265616b3a20746f6f206d616e7920617267756d656e74730a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "continue-loop-surplus",
@@ -3296,7 +3296,7 @@
       "stdoutHex": "61",
       "stderrHex": "6c696e6520313a20636f6e74696e75653a20746f6f206d616e7920617267756d656e74730a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "break-loop-surplus-byte",
@@ -3311,7 +3311,7 @@
       "stdoutHex": "",
       "stderrHex": "6c696e6520313a20627265616b3a20746f6f206d616e7920617267756d656e74730a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "break-loop-invalid-byte",
@@ -3326,7 +3326,7 @@
       "stdoutHex": "",
       "stderrHex": "6c696e6520313a20627265616b3a20ff3a206e756d6572696320617267756d656e742072657175697265640a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "break-loop-separator",
@@ -3383,7 +3383,7 @@
       "stdoutHex": "",
       "stderrHex": "6c696e6520313a20657869743a20746f6f206d616e7920617267756d656e74730a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "exit-invalid-before-arity",
@@ -3398,7 +3398,7 @@
       "stdoutHex": "",
       "stderrHex": "6c696e6520313a20657869743a206261643a206e756d6572696320617267756d656e742072657175697265640a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "exit-negative",
@@ -3455,7 +3455,7 @@
       "stdoutHex": "",
       "stderrHex": "6c696e6520313a20657869743a20393232333337323033363835343737353830383a206e756d6572696320617267756d656e742072657175697265640a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "exit-leading-whitespace",
@@ -3512,7 +3512,7 @@
       "stdoutHex": "",
       "stderrHex": "6c696e6520313a20657869743a20ff3a206e756d6572696320617267756d656e742072657175697265640a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "exit-surplus-byte",
@@ -3527,7 +3527,7 @@
       "stdoutHex": "",
       "stderrHex": "6c696e6520313a20657869743a20746f6f206d616e7920617267756d656e74730a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 0
     },
     {
       "id": "pipestatus-initial",
@@ -6493,7 +6493,7 @@
       "stdoutHex": "5b325d",
       "stderrHex": "7072656669786f706572616e646c696e6520313a20636f6d6d616e643a202d783a20696e76616c6964206f7074696f6e0a636f6d6d616e643a2075736167653a20636f6d6d616e64205b2d7056765d20636f6d6d616e64205b617267202e2e2e5d0a",
       "fileEffects": [],
-      "stderrNormalization": "bash-command-name"
+      "referenceStderrPrefixOffset": 13
     },
     {
       "id": "conditional-regex-group-whitespace-captures",

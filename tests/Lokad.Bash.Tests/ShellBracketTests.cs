@@ -11,29 +11,28 @@ namespace Lokad.Bash.Tests;
 public sealed partial class ShellBracketTests
 {
     [Theory]
-    [MemberData(nameof(NativeCases))]
-    public async Task SharedBracketRolesPreserveNativeBytesAndCompleteEffects(
-        string name, string script, string outputHex, string filesJson, string directoriesJson, string entriesJson, bool prepared)
+    [MemberData(nameof(ManagedReplayCases))]
+    public Task SharedBracketRolesPreserveRecordedBytesAndCompleteEffects(string name, bool prepared) =>
+        AssertBracketReplayAsync(ReplayCases[name], prepared);
+
+    private static async Task AssertBracketReplayAsync(BracketReplayCase replay, bool prepared)
     {
-        Assert.NotEmpty(name);
         var governor = new MemoryGovernor(2 * 1024 * 1024);
         using var owner = governor.CreateScope();
         await using var host = new ExportTestHost { MemoryBudget = owner };
-        using var files = JsonDocument.Parse(filesJson);
+        using var files = JsonDocument.Parse(replay.InputFilesJson);
         foreach (var file in files.RootElement.EnumerateObject())
             host.AddFile("/" + file.Name, file.Value.GetString() ?? throw new InvalidDataException());
-        using var directories = JsonDocument.Parse(directoriesJson);
+        using var directories = JsonDocument.Parse(replay.InputDirectoriesJson);
         foreach (var directory in directories.RootElement.EnumerateArray())
             host.AddDirectory("/" + (directory.GetString() ?? throw new InvalidDataException()));
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var result = prepared
-            ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, deadline.Token)
-            : await BashScript.RunAsync(host, script, EvaluationOptions.Default, deadline.Token);
+        var result = await ManagedReplay.RunAsync(replay.Script, prepared, host, owner, deadline.Token);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(outputHex, Convert.ToHexString(host.StandardOutput.Content.Span));
-        Assert.Empty(host.StandardError.Content.ToArray());
-        using var expected = JsonDocument.Parse(entriesJson);
+        Assert.Equal(replay.StdoutHex, Convert.ToHexString(host.StandardOutput.Content.Span));
+        ByteCaptureAssert.Empty(host.StandardError.Content);
+        using var expected = JsonDocument.Parse(replay.FinalEntriesJson);
         var entries = host.CaptureEntries();
         Assert.Equal(expected.RootElement.EnumerateObject().Count(), entries.Count);
         foreach (var entry in expected.RootElement.EnumerateObject())
@@ -41,10 +40,7 @@ public sealed partial class ShellBracketTests
             Assert.True(entries.TryGetValue(entry.Name, out var actual), entry.Name);
             Assert.Equal(entry.Value.GetString(), actual.Kind + ":" + actual.ContentHex);
         }
-        Assert.Equal(0, host.OpenFileCount);
-        if (!prepared) Assert.Equal(0, governor.ReservedBytes);
-        owner.Dispose();
-        Assert.Equal(0, governor.ReservedBytes);
+        ManagedReplay.AssertSettled(host, governor, owner, prepared);
     }
 
     [Theory]
@@ -61,12 +57,12 @@ public sealed partial class ShellBracketTests
             printf '<%s><%s><%s>\n' "${value#*$pattern}" "${tail%$pattern*}" "${value/$pattern/X}"
             printf '<%s>\n' *[[:digit:]abcdefghijklmnop].txt
             """;
-        await SharedBracketRolesPreserveNativeBytesAndCompleteEffects(
+        await AssertBracketReplayAsync(new BracketReplayCase(
             nameof(RetriedBracketsSelectTheSameOperandsAndPathnames), source,
-            Convert.ToHexString("case<><><!!!!!!!!!!!!X>\n<!!!!!!!!!!!!5.txt>\n"u8),
-            """{"!!!!!!!!!!!!5.txt":"selected","!!!!!!!!!!!!Q.txt":"ignored"}""",
-            "[]",
-            """{"!!!!!!!!!!!!5.txt":"File:73656C6563746564","!!!!!!!!!!!!Q.txt":"File:69676E6F726564","effect":"File:6D61746368"}""",
+            StdoutHex: Convert.ToHexString("case<><><!!!!!!!!!!!!X>\n<!!!!!!!!!!!!5.txt>\n"u8),
+            InputFilesJson: """{"!!!!!!!!!!!!5.txt":"selected","!!!!!!!!!!!!Q.txt":"ignored"}""",
+            InputDirectoriesJson: "[]",
+            FinalEntriesJson: """{"!!!!!!!!!!!!5.txt":"File:73656C6563746564","!!!!!!!!!!!!Q.txt":"File:69676E6F726564","effect":"File:6D61746368"}"""),
             prepared);
     }
 
@@ -89,7 +85,7 @@ public sealed partial class ShellBracketTests
         Assert.Equal(0, result.ExitCode);
         // Scalar width follows UTF-8; class membership remains ASCII/C rather than locale-dependent.
         Assert.Equal("<1><0><0><0><0>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Empty(host.CaptureEntries());
         Assert.Equal(0, host.OpenFileCount);
         if (!prepared) Assert.Equal(0, governor.ReservedBytes);

@@ -24,7 +24,7 @@ public sealed partial class TildePrefixTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -47,7 +47,7 @@ public sealed partial class TildePrefixTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -80,7 +80,7 @@ public sealed partial class TildePrefixTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("FF3A7E3AFF3A7E", Convert.ToHexString(host.StandardOutput.Content.Span));
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
@@ -93,7 +93,7 @@ public sealed partial class TildePrefixTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<path=" + prefix + ":before/1:before/2><2>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -109,37 +109,31 @@ public sealed partial class TildePrefixTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<logical></b></a></a></b><logical></c></b>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("selected", host.ReadFile("/b/result"));
         Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
-    [MemberData(nameof(NativeCases))]
-    public async Task PrefixRolesPreserveNativeBytesAndCompleteTrees(
-        string name, string script, string output, string error, int status, string? source, string tree, bool prepared)
+    [MemberData(nameof(ManagedReplayCases))]
+    public async Task PrefixRolesPreserveRecordedBytesAndCompleteTrees(string name, bool prepared)
     {
-        Assert.NotEmpty(name);
+        var replay = ReplayCases[name];
         var governor = new MemoryGovernor(4 * 1024 * 1024);
         using var owner = governor.CreateScope();
         await using var host = new TestHost { MemoryBudget = owner };
-        if (source != null) host.AddFile("/unit", source);
+        if (replay.SourcedInput != null) host.AddFile("/unit", replay.SourcedInput);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
-        var result = prepared
-            ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, deadline.Token)
-            : await BashScript.RunAsync(host, script, EvaluationOptions.Default, deadline.Token);
+        var result = await ManagedReplay.RunAsync(replay.Script, prepared, host, owner, deadline.Token);
 
-        Assert.Equal(status, result.ExitCode);
-        Assert.Equal(output, Convert.ToHexString(host.StandardOutput.Content.Span));
-        Assert.Equal(error, host.StandardError.TextContent);
-        var expected = JsonSerializer.Deserialize<Dictionary<string, string>>(tree) ?? throw new InvalidOperationException();
+        Assert.Equal(replay.ExitCode, result.ExitCode);
+        Assert.Equal(replay.StdoutHex, Convert.ToHexString(host.StandardOutput.Content.Span));
+        Assert.Equal(replay.Stderr, host.StandardError.TextContent);
+        var expected = JsonSerializer.Deserialize<Dictionary<string, string>>(replay.FinalEntriesJson) ?? throw new InvalidOperationException();
         var actual = host.CaptureEntries().ToDictionary(p => p.Key, p => p.Value.Kind + ":" + p.Value.ContentHex);
         Assert.Equal(expected.OrderBy(p => p.Key, StringComparer.Ordinal), actual.OrderBy(p => p.Key, StringComparer.Ordinal));
-        Assert.Equal(0, host.OpenFileCount);
-        if (!prepared) Assert.Equal(0, governor.ReservedBytes);
-        owner.Dispose();
-        Assert.Equal(0, governor.ReservedBytes);
+        ManagedReplay.AssertSettled(host, governor, owner, prepared);
     }
 
     [Theory]

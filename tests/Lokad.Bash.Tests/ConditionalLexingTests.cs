@@ -40,7 +40,7 @@ public sealed partial class ConditionalLexingTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("f () \n{ \n    [[ " + spelling + " ]] && printf hit\n}\nhit", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
@@ -64,7 +64,7 @@ public sealed partial class ConditionalLexingTests
 
         Assert.Equal(0, exitCode);
         Assert.Equal("f () \n{ \n    [[ " + spelling + " ]]\n}\n" + output, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -92,40 +92,36 @@ public sealed partial class ConditionalLexingTests
         Assert.Equal(0, result.ExitCode);
         byte[] expected = [.. "f is a function\nf () \n{ \n    [[ -n '"u8, 0xff, 0x0d, .. "' ]]\n}\n"u8];
         Assert.Equal(expected, host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
-    [MemberData(nameof(NativeCases))]
-    public async Task ConditionalLexicalRolesPreserveNativeBytesAndCompleteEffects(
-        string name, string script, int status, string outputHex, bool diagnostic,
-        string filesJson, string entriesJson, bool invalidSyntax, bool prepared)
+    [MemberData(nameof(ManagedReplayCases))]
+    public async Task ConditionalLexicalRolesPreserveRecordedBytesAndCompleteEffects(string name, bool prepared)
     {
-        Assert.NotEmpty(name);
+        var replay = ReplayCases[name];
         var governor = new MemoryGovernor(2 * 1024 * 1024);
         using var owner = governor.CreateScope();
         await using var host = new ExportTestHost { MemoryBudget = owner };
-        using var files = JsonDocument.Parse(filesJson);
+        using var files = JsonDocument.Parse(replay.InputFilesJson);
         foreach (var file in files.RootElement.EnumerateObject())
             host.AddFile("/" + file.Name, file.Value.GetString() ?? throw new InvalidDataException());
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        if (prepared && invalidSyntax)
+        if (prepared && replay.InvalidSyntax)
         {
             // Complete preparation rejects invalid root syntax before any evaluation.
-            Assert.Throws<SyntaxException>(() => Parser.Parse(script));
-            Assert.Empty(host.StandardOutput.Content.ToArray());
-            Assert.Empty(host.StandardError.Content.ToArray());
+            Assert.Throws<SyntaxException>(() => Parser.Parse(replay.Script));
+            ByteCaptureAssert.Empty(host.StandardOutput.Content);
+            ByteCaptureAssert.Empty(host.StandardError.Content);
         }
         else
         {
-            var result = prepared
-                ? await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, deadline.Token)
-                : await BashScript.RunAsync(host, script, EvaluationOptions.Default, deadline.Token);
-            Assert.Equal(status, result.ExitCode);
-            Assert.Equal(outputHex, Convert.ToHexString(host.StandardOutput.Content.Span));
-            Assert.Equal(diagnostic, !host.StandardError.Content.IsEmpty);
+            var result = await ManagedReplay.RunAsync(replay.Script, prepared, host, owner, deadline.Token);
+            Assert.Equal(replay.ExitCode, result.ExitCode);
+            Assert.Equal(replay.StdoutHex, Convert.ToHexString(host.StandardOutput.Content.Span));
+            Assert.Equal(replay.HasStderr, !host.StandardError.Content.IsEmpty);
         }
-        using var expected = JsonDocument.Parse(entriesJson);
+        using var expected = JsonDocument.Parse(replay.FinalEntriesJson);
         var entries = host.CaptureEntries();
         Assert.Equal(expected.RootElement.EnumerateObject().Count(), entries.Count);
         foreach (var entry in expected.RootElement.EnumerateObject())
@@ -134,10 +130,7 @@ public sealed partial class ConditionalLexingTests
             Assert.Equal(FilePathKind.File, actual.Kind);
             Assert.Equal(entry.Value.GetString(), "File:" + actual.ContentHex);
         }
-        Assert.Equal(0, host.OpenFileCount);
-        if (!prepared) Assert.Equal(0, governor.ReservedBytes);
-        owner.Dispose();
-        Assert.Equal(0, governor.ReservedBytes);
+        ManagedReplay.AssertSettled(host, governor, owner, prepared);
     }
 
     [Theory]
@@ -155,7 +148,7 @@ public sealed partial class ConditionalLexingTests
         Assert.False(Parser.TryParse(source, out _, out _));
         var result = await host.RunAsync(source, CancellationToken.None);
         Assert.Equal(2, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.NotEmpty(host.StandardError.Content.ToArray());
         var entry = Assert.Single(host.CaptureEntries());
         Assert.Equal("before", entry.Key);
@@ -181,7 +174,7 @@ public sealed partial class ConditionalLexingTests
             : await BashScript.RunAsync(host, source, EvaluationOptions.Default, CancellationToken.None);
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("tail", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Empty(host.CaptureEntries());
         Assert.Equal(0, host.OpenFileCount);
         if (!prepared) Assert.Equal(16 * 1024, governor.ReservedBytes);
