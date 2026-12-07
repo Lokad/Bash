@@ -26,7 +26,7 @@ public sealed class EvaluationConditionalTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("equalregex", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -65,7 +65,7 @@ public sealed class EvaluationConditionalTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("matched", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
@@ -340,7 +340,7 @@ public sealed class EvaluationConditionalTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("A<first>B<$(printf b >body-b; printf second)>C<third>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("a"u8.ToArray(), host.ReadFileBytes("/body-a"));
         Assert.Equal("c"u8.ToArray(), host.ReadFileBytes("/body-c"));
         Assert.False(host.FileExists("/pattern"));

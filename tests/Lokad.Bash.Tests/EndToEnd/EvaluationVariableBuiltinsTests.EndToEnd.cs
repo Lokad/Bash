@@ -130,8 +130,8 @@ public sealed class EvaluationVariableBuiltinsTestsEndToEnd
         var result = await host.RunAsync("source ./define.sh\nsource ./invoke.sh", CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         byte[] expected =
         [
             .. "./define.sh: line 2: hash: "u8, 0xff, .. ": not found\n"u8,
@@ -280,7 +280,7 @@ public sealed class EvaluationVariableBuiltinsTestsEndToEnd
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("0:one\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("line 3: shift: 3: shift count out of range\n", host.ReadFile("/note"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -327,8 +327,8 @@ public sealed class EvaluationVariableBuiltinsTestsEndToEnd
             "set -- a b; shift 1 \"$(printf once >fact)\" 2>err; printf unexpected", CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("once", host.ReadFile("/fact"));
         Assert.Equal("line 1: shift: too many arguments\n", host.ReadFile("/err"));
         Assert.Equal(0, host.OpenFileCount);

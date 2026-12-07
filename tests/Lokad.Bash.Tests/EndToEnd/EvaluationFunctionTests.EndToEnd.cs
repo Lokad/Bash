@@ -78,7 +78,7 @@ public sealed class EvaluationFunctionTestsEndToEnd
         var result = await host.RunAsync(script, CancellationToken.None);
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal($"syntax error near unexpected token `{token}'\n`{definition}'\n", host.StandardError.TextContent);
         Assert.Equal("before", host.ReadFile("/before"));
         Assert.False(host.FileExists("/out"));
@@ -114,7 +114,7 @@ public sealed class EvaluationFunctionTestsEndToEnd
         var result = await host.RunAsync(script, CancellationToken.None);
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal($"syntax error near `{token}'\n`{line}'\n", host.StandardError.TextContent);
         Assert.Equal("before", host.ReadFile("/before"));
         Assert.False(host.FileExists("/out"));
@@ -128,7 +128,7 @@ public sealed class EvaluationFunctionTestsEndToEnd
         var result = await host.RunAsync(": >before\nf() {fd}>\\\n", CancellationToken.None);
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal("syntax error\n", host.StandardError.TextContent);
         Assert.True(host.FileExists("/before"));
         Assert.Equal(0, host.OpenFileCount);
@@ -151,7 +151,7 @@ public sealed class EvaluationFunctionTestsEndToEnd
         var result = await host.RunAsync(script, CancellationToken.None);
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal($"syntax error near unexpected token `{token}'\n`{definition}'\n", host.StandardError.TextContent);
         Assert.Equal("before", host.ReadFile("/before"));
         Assert.False(host.FileExists("/out"));
@@ -831,7 +831,7 @@ public sealed class EvaluationFunctionTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("0 source\n0 g\n0 source\n0 f\npast-end:1\ninner-return:7\n"
             + "0 source\n0 f\nouter-return:0\n0 f\nfunction-end:1\nroot:1\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -857,7 +857,7 @@ public sealed class EvaluationFunctionTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("f g main\n7 ./unit\n7 g ./unit\n8 main ./unit\ndeclare -a FUNCNAME\n0 NULL\n",
             host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -877,7 +877,7 @@ public sealed class EvaluationFunctionTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("0 1 4:f custom prior\n4 custom ./unit\n0 3:custom prior\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
@@ -895,7 +895,7 @@ public sealed class EvaluationFunctionTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<1 2>:g main\n<1>:main\n<>:\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
@@ -949,6 +949,6 @@ public sealed class EvaluationFunctionTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("before\nreturned:1:main\nrestored:0:\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 }

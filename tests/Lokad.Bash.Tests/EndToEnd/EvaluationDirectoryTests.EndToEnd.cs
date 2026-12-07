@@ -80,7 +80,7 @@ public sealed class EvaluationDirectoryTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(directory, result.CurrentDirectory.Path);
         Assert.Equal(output, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(requests.Split(','), lookups);
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -99,7 +99,7 @@ public sealed class EvaluationDirectoryTestsEndToEnd
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("/", result.CurrentDirectory.Path);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal($"line 2: cd: choice: {reason}\n", host.StandardError.TextContent);
     }
 
@@ -137,7 +137,7 @@ public sealed class EvaluationDirectoryTestsEndToEnd
         Assert.Equal("/", result.CurrentDirectory.Path);
         Assert.Equal("mapped\n</mapped>\nshopt -u cdable_vars\nshopt -s cdable_vars\nmapped\n</mapped>\n",
             host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -160,7 +160,7 @@ public sealed class EvaluationDirectoryTestsEndToEnd
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("/start", result.CurrentDirectory.Path);
         Assert.Equal("</start></>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal($"line 3: cd: {component}/../finish: {cause}\n", host.ReadFile("/reason"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -178,7 +178,7 @@ public sealed class EvaluationDirectoryTestsEndToEnd
         Assert.Equal("/second/finish", result.CurrentDirectory.Path);
         Assert.Equal(["/first/step", "/second/step", "/second/finish"], lookups);
         Assert.Equal("/second/finish\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -190,7 +190,7 @@ public sealed class EvaluationDirectoryTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("/", result.CurrentDirectory.Path);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]

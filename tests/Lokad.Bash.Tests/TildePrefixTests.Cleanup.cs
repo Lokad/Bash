@@ -69,7 +69,7 @@ public sealed partial class TildePrefixTests
             Assert.Equal(0, Assert.IsType<RunResult>(result).ExitCode);
             Assert.Equal("tail", host.StandardOutput.TextContent);
         }
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(1, host.Closes);
         Assert.Equal(0, host.OpenFileCount);
         var entry = Assert.Single(host.CaptureEntries());

@@ -90,8 +90,8 @@ public sealed class EvaluationEchoExpansionTestsEndToEnd
             """, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(new byte[] { (byte)'a', 0, (byte)'b', 0xff, (byte)'c' }, host.ReadFileBytes("/value"));
         Assert.Equal("reached", host.ReadFile("/effect"));
         Assert.Equal(0, host.OpenFileCount);
@@ -112,7 +112,7 @@ public sealed class EvaluationEchoExpansionTestsEndToEnd
 
         Assert.Equal(0, status);
         Assert.Equal("tail", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("selected", host.ReadFile("/effect"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -127,7 +127,7 @@ public sealed class EvaluationEchoExpansionTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("headend", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("touched", host.ReadFile("/effect"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -139,8 +139,8 @@ public sealed class EvaluationEchoExpansionTestsEndToEnd
         var result = await host.RunAsync("""builtin echo -ne 'pre\0after\x00tail' >effect""", CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("pre\0after\0tail"u8.ToArray(), host.ReadFileBytes("/effect"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -487,7 +487,7 @@ public sealed class EvaluationEchoExpansionTestsEndToEnd
         Assert.Equal(0, status);
         Assert.Equal(Convert.FromHexString("3C726177FF3E3C7072657365727665642073706163653E3C726573746F7265643E"),
             host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]

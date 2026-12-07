@@ -108,7 +108,7 @@ public sealed class UnsetFunctionTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<1><unset><unset>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal<byte>([.. "line 1: unset: `"u8, 0xff, .. "': not a valid identifier\n"u8], host.ReadFileBytes("/diag"));
     }
 
@@ -129,7 +129,7 @@ public sealed class UnsetFunctionTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(output, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal($"line {line}: {diagnostic}", host.ReadFile("/diag"));
         Assert.Equal(0, host.OpenFileCount);
     }

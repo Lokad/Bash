@@ -227,7 +227,7 @@ public sealed partial class FunctionPrefixBindingTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("ABCD", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(new[]
         {
             (true, ShellValue.FromText("prefix")),
@@ -552,7 +552,7 @@ public sealed partial class FunctionPrefixBindingTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(Expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     private sealed class ObservingHost(Eval evaluation) : TestHost

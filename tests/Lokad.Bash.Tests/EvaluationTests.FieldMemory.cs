@@ -37,7 +37,7 @@ public partial class EvaluationTests
             var result = await new Engine().RunAsync(state, host, owner, CancellationToken.None);
 
             Assert.Equal(0, result.ExitCode);
-            Assert.Empty(host.StandardError.Content.ToArray());
+            ByteCaptureAssert.Empty(host.StandardError.Content);
             Assert.Equal("body", host.ReadFile("/out"));
             Assert.Equal(0, host.OpenFileCount);
             owner.Dispose();

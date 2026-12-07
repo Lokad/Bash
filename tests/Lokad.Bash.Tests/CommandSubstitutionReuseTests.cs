@@ -34,7 +34,7 @@ public sealed class CommandSubstitutionReuseTests
         var result = await host.RunAsync("printf '<%s>' \"$((printf wrong >decoy))\"; printf tail", CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal("line 1: printf wrong >decoy: syntax error in expression (error token is \"wrong >decoy\")\n",
             host.StandardError.TextContent);
         Assert.Empty(host.CaptureEntries());

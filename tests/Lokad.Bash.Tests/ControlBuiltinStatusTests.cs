@@ -35,7 +35,7 @@ public sealed class ControlBuiltinStatusTests
         await using var host = new TestHost();
         var result = await host.RunAsync(command + "; printf unexpected", CancellationToken.None);
         Assert.Equal(status, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal("line 1: " + diagnostic, host.StandardError.TextContent);
     }
 
@@ -76,7 +76,7 @@ public sealed class ControlBuiltinStatusTests
 
         Assert.Equal(135, result.ExitCode);
         Assert.Equal($"<135:135:{flag}>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("line 2: break: bad: numeric argument required\n", host.ReadFile("/errors"));
         Assert.Equal(0, host.OpenFileCount);
         Assert.Equal(0, governor.ReservedBytes);
@@ -95,8 +95,8 @@ public sealed class ControlBuiltinStatusTests
             "trap '" + preceding + "; " + command + "; printf unexpected' EXIT\nexit 7", CancellationToken.None);
 
         Assert.Equal(status, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -154,7 +154,7 @@ public sealed class ControlBuiltinStatusTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<1>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("./body: line 4: shift: bad: numeric argument required\n", host.ReadFile("/error"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -203,7 +203,7 @@ public sealed class ControlBuiltinStatusTests
             CancellationToken.None);
 
         Assert.Equal(7, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal($"line 1: {command}: too many arguments\n", host.StandardError.TextContent);
     }
 
@@ -243,7 +243,7 @@ public sealed class ControlBuiltinStatusTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<1:1:outer><1>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("line 3: return: too many arguments\n", host.ReadFile("/errors"));
         Assert.Equal(0, host.OpenFileCount);
         Assert.Equal(0, governor.ReservedBytes);
@@ -263,7 +263,7 @@ public sealed class ControlBuiltinStatusTests
             + "f(){ local x=inner; " + command + "; }; f 2>/errors; printf unexpected", CancellationToken.None);
         Assert.Equal(status, result.ExitCode);
         Assert.Equal($"trap:{status}:{visible}", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(diagnostic, host.ReadFile("/errors"));
         Assert.Equal(0, host.OpenFileCount);
         Assert.Equal(0, governor.ReservedBytes);

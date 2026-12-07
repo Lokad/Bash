@@ -27,7 +27,7 @@ public sealed class HereInputRegistrationTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<one>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
     }
@@ -57,7 +57,7 @@ public sealed class HereInputRegistrationTests
         Assert.True(observed);
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("ready", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Null(Registrations(evaluation));
         Assert.Equal(0, CleanupBytes(evaluation));
         owner.Dispose();
@@ -95,7 +95,7 @@ public sealed class HereInputRegistrationTests
         Assert.True(observed);
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("ready", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(Count, host.Pipes);
         Assert.Null(Registrations(evaluation));
         Assert.Equal(0, CleanupBytes(evaluation));
@@ -128,7 +128,7 @@ public sealed class HereInputRegistrationTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(256, host.Pipes);
         Assert.Equal("ready", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Null(Registrations(evaluation));
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
@@ -170,7 +170,7 @@ public sealed class HereInputRegistrationTests
         }
         else Assert.Equal(0, (await running).ExitCode);
         Assert.Equal("ready", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Null(Registrations(evaluation));
         Assert.Equal(0, CleanupBytes(evaluation));
         owner.Dispose();

@@ -416,7 +416,7 @@ public sealed class DirectoryBookkeepingTests
             : await BashScript.RunAsync(host, script, EvaluationOptions.Default, cancel.Token);
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(Convert.FromHexString(outputHex), host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, memory.ReservedBytes);

@@ -64,7 +64,7 @@ public sealed class ArithmeticCommandBoundaryTestsEndToEnd
         await using var host = new TestHost { MemoryBudget = owner };
         var result = await host.RunAsync(script, CancellationToken.None);
         Assert.Equal(2, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         var line = earlierUnit ? 2 : 1;
         var reason = extraSeparator ? "`;' unexpected" : "arithmetic expression required";
         Assert.Equal($"line {line}: syntax error: {reason}\nline {line}: syntax error: `(({header}))'\n",
@@ -148,7 +148,7 @@ public sealed class ArithmeticCommandBoundaryTestsEndToEnd
         var result = await host.RunAsync(script, CancellationToken.None);
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("tail", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Empty(host.CaptureEntries());
         Assert.Equal(0, host.OpenFileCount);
         Assert.Equal(0, governor.ReservedBytes);

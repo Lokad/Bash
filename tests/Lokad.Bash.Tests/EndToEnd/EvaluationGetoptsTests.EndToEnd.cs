@@ -160,7 +160,7 @@ public sealed class EvaluationGetoptsTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<1:2>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal<byte>([.. "line 1: getopts: `x"u8, 0xff, .. "': not a valid identifier\n"u8], host.ReadFileBytes("/diagnostic"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -765,7 +765,7 @@ public sealed class EvaluationGetoptsTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
         Assert.Equal($"declare -{attributes} OPTIND=\"1\"\n<args:3:-ab:-c:two words>\n<scan:0:a:1>\n"
             + $"<parent:0:{parentIndex}:2:parent:spare>\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);

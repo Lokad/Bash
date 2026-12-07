@@ -30,8 +30,8 @@ public sealed class QuotedEscapeTestsEndToEnd
             CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(new byte[] { 0xff }, host.ReadFileBytes("/text name"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -51,7 +51,7 @@ public sealed class QuotedEscapeTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         if (executes)
             Assert.Equal("x", host.ReadFile("/effect"));
         else

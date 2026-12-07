@@ -23,7 +23,7 @@ public sealed class EvaluationPipelineTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("unset:outer:inner:held", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -38,7 +38,7 @@ public sealed class EvaluationPipelineTestsEndToEnd
 
         Assert.Equal(status, result.ExitCode);
         Assert.Equal(output, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -61,7 +61,7 @@ public sealed class EvaluationPipelineTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("one:two:outer", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 

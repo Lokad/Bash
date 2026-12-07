@@ -27,6 +27,6 @@ public sealed class ImplicitForTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(Convert.FromHexString("3c3e3c613a3a623e3c2a3e3cff3e3a313a6368616e676564"),
             host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 }

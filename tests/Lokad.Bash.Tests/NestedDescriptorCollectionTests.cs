@@ -28,7 +28,7 @@ public sealed class NestedDescriptorCollectionTests
         Assert.Equal("ae", host.ReadFile("/one"));
         Assert.Equal("bd", host.ReadFile("/two"));
         Assert.Equal("c", host.ReadFile("/three"));
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         // Three shell acquisitions and three read handles used by the final cat.
         Assert.Equal(6, host.Closed.Count);
         Assert.Equal(6, host.Closed.Distinct().Count());
@@ -191,7 +191,7 @@ public sealed class NestedDescriptorCollectionTests
         }
         else Assert.Equal(0, (await running).ExitCode);
         Assert.Equal(cancel ? "" : "tail", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Single(host.Closed);
         Assert.Equal(0, host.OpenFileCount);
         Assert.Empty(Scopes(evaluation));

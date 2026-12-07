@@ -16,7 +16,7 @@ public sealed class ArithmeticValueTests
         var result = await host.RunAsync(setup + "; printf '%s' \"$((x))\"; printf unexpected", CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Contains("expression recursion level exceeded (error token is \"", host.StandardError.TextContent);
         Assert.Single(host.StandardError.TextContent.Split('\n', StringSplitOptions.RemoveEmptyEntries));
     }
@@ -48,7 +48,7 @@ public sealed class ArithmeticValueTests
         var result = await host.RunAsync(setup + "; printf '%s' \"$((x))\"; printf unexpected", CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.NotEmpty(host.StandardError.Content.ToArray());
         Assert.DoesNotContain("unexpected", host.StandardError.TextContent);
     }
@@ -64,7 +64,7 @@ public sealed class ArithmeticValueTests
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(ShellValue.FromText("1"), evaluation.Variables["a"]);
         Assert.False(evaluation.Variables.ContainsKey("later"));
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Contains("division by 0", host.StandardError.TextContent);
     }
 }

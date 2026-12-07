@@ -182,7 +182,7 @@ public sealed class EvaluationIntegerDeclarationTestsEndToEnd
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("line 1: " + commandPrefix + "1+: syntax error: operand expected (error token is \"+\")\n", host.StandardError.TextContent);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal(0, host.OpenFileCount);
         var values = state.IndexedArrays["a"];
         Assert.Equal(index + 1, values.Count);

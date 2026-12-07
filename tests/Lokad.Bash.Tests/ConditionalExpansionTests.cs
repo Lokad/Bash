@@ -31,7 +31,7 @@ public sealed class ConditionalExpansionTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -59,7 +59,7 @@ public sealed class ConditionalExpansionTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("left=0 right=0", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
@@ -71,8 +71,8 @@ public sealed class ConditionalExpansionTests
         await using var host = new TestHost();
         var result = await new Engine().RunAsync(evaluation, host, CancellationToken.None);
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -135,7 +135,7 @@ public sealed class ConditionalExpansionTests
         var result = await host.RunAsync(script, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -180,7 +180,7 @@ public sealed class ConditionalExpansionTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -194,7 +194,7 @@ public sealed class ConditionalExpansionTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, host.StandardOutput.TextContent);
         Assert.Equal(string.Empty, host.ReadFile("/marker"));
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -207,7 +207,7 @@ public sealed class ConditionalExpansionTests
         var result = await host.RunAsync($"a=([3]=); {predicate}; printf tail", CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal("line 1: 1+: syntax error: operand expected (error token is \"+\")\n", host.StandardError.TextContent);
     }
 
@@ -246,7 +246,7 @@ public sealed class ConditionalExpansionTests
         var condition = string.Join(" && ", Enumerable.Repeat("x", 10000));
         var result = await host.RunAsync("[[ " + condition + " ]]", CancellationToken.None);
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 }

@@ -19,7 +19,7 @@ public sealed class TestBuiltinTests
 
         Assert.Equal(0, status);
         Assert.Equal(expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -58,8 +58,8 @@ public sealed class TestBuiltinTests
         var result = await host.RunAsync(script, CancellationToken.None);
 
         Assert.Equal(exitCode, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -80,8 +80,8 @@ public sealed class TestBuiltinTests
         var result = await host.RunAsync(script, CancellationToken.None);
 
         Assert.Equal(exitCode, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -134,7 +134,7 @@ public sealed class TestBuiltinTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("0:0:0:0:1", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -158,7 +158,7 @@ public sealed class TestBuiltinTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("1:0:1:0:0", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
@@ -204,7 +204,7 @@ public sealed class TestBuiltinTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<status:2>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("./sample.sh: line 4: test: bad: integer expression expected\n", host.ReadFile("/errors"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -224,7 +224,7 @@ public sealed class TestBuiltinTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<status:2>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("line 7: [: bad: integer expression expected\n", host.ReadFile("/errors"));
         Assert.Equal(0, host.OpenFileCount);
     }

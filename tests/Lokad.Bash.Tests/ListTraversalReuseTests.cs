@@ -26,7 +26,7 @@ public sealed class ListTraversalReuseTests
             var result = await new Engine().RunAsync(new Evaluation.Evaluation(script), host, CancellationToken.None);
             Assert.Equal(0, result.ExitCode);
             Assert.Equal("5000", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
+            ByteCaptureAssert.Empty(host.StandardError.Content);
         }
     }
 
@@ -41,8 +41,8 @@ public sealed class ListTraversalReuseTests
         await using var host = new TestHost();
         var result = await new Engine().RunAsync(new Evaluation.Evaluation(new ParsedScript([tree])), host, CancellationToken.None);
         Assert.Equal(expectedExit, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]

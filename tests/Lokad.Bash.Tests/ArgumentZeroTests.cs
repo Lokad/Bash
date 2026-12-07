@@ -52,7 +52,7 @@ public sealed class ArgumentZeroTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(new byte[] { 0xff }, host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]

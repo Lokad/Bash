@@ -97,7 +97,7 @@ public sealed class DynamicSyntaxMemoryTests
         var result = await new Engine().RunAsync(new Eval(script), host, owner, cancellation.Token);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Contains("shared memory budget exhausted", host.StandardError.TextContent);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
@@ -117,8 +117,8 @@ public sealed class DynamicSyntaxMemoryTests
         var result = await BashScript.RunAsync(host, source, EvaluationOptions.Default, cancellation.Token);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Contains("shared memory budget exhausted", host.ReadFile("/error"));
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
@@ -198,7 +198,7 @@ public sealed class DynamicSyntaxMemoryTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("ready", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
@@ -238,7 +238,7 @@ public sealed class DynamicSyntaxMemoryTests
         var result = await BashScript.RunAsync(host, source, EvaluationOptions.Default, cancellation.Token);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Contains("shared memory budget exhausted", host.StandardError.TextContent);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
@@ -259,7 +259,7 @@ public sealed class DynamicSyntaxMemoryTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("ready", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
     }
@@ -278,7 +278,7 @@ public sealed class DynamicSyntaxMemoryTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("ready", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
@@ -332,7 +332,7 @@ public sealed class DynamicSyntaxMemoryTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(Count.ToString(System.Globalization.CultureInfo.InvariantCulture), host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
@@ -357,7 +357,7 @@ public sealed class DynamicSyntaxMemoryTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("ready", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);

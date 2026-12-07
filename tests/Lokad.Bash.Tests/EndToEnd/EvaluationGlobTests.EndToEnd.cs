@@ -878,7 +878,7 @@ public sealed class EvaluationGlobTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("tail", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("selected", host.ReadFile("/dir/😀/é"));
         Assert.Equal("initial", host.ReadFile("/dir/😀x/é"));
         Assert.Equal(0, host.OpenFileCount);
@@ -891,7 +891,7 @@ public sealed class EvaluationGlobTestsEndToEnd
         var result = await host.RunAsync("printf '<%s>' '\U00010000'* *", CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("3CF09080803E3CEE80803E3CF09080803E",
             Convert.ToHexString(host.StandardOutput.Content.ToArray()));
     }
@@ -907,7 +907,7 @@ public sealed class EvaluationGlobTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("tail", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(expected, host.ReadFile("/chosen"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -944,7 +944,7 @@ public sealed class EvaluationGlobTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("tail", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("dir/", host.ReadFile("/dir/chosen"));
         Assert.Equal("empty/", host.ReadFile("/empty/chosen"));
         Assert.False(await EndToEndHarness.FileExistsAsync(host, "/plainchosen"));
