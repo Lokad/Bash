@@ -14,7 +14,7 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
         Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal("err\n", result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("out\n", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal("out\n", result.Host.ReadFile("/out"));
     }
 
     [Fact]
@@ -28,7 +28,7 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
         Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal("err\n", result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("out\n", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal("out\n", result.Host.ReadFile("/out"));
     }
 
     [Fact]
@@ -42,7 +42,7 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
         Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("first\nsecond\n", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal("first\nsecond\n", result.Host.ReadFile("/out"));
     }
 
     [Fact]
@@ -70,8 +70,8 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
         Assert.Equal("before\nother\n", result.StdOut);
         Assert.Equal("line 5: 3: Bad file descriptor\n", result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("before\n", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
-        Assert.Equal("other\n", await EndToEndHarness.ReadFileAsync(result.Host, "/other"));
+        Assert.Equal("before\n", result.Host.ReadFile("/out"));
+        Assert.Equal("other\n", result.Host.ReadFile("/other"));
     }
 
     [Fact]
@@ -104,7 +104,7 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
         Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("after\n", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal("after\n", result.Host.ReadFile("/out"));
     }
 
     [Fact]
@@ -170,7 +170,7 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
             "exec 3> /out; exec sh -c 'echo leaked >&3' 3>&-");
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Equal(string.Empty, await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal(string.Empty, result.Host.ReadFile("/out"));
     }
 
     [Fact]
@@ -196,7 +196,7 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
         Assert.Equal("/out\n", result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("hi\n", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal("hi\n", result.Host.ReadFile("/out"));
         Assert.False(await EndToEndHarness.FileExistsAsync(result.Host, "/other"));
     }
 }

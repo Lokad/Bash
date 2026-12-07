@@ -71,12 +71,8 @@ public sealed class TestEvaluation
         CancellationToken cancellationToken, ShellOption enabledOptions, EvaluationMemory memory) =>
         new(arguments, firstArgument, argumentLimit, cancellationToken, enabledOptions, memory);
 
-    /// <summary>Collects host predicates; pure predicates are already validated during parsing.</summary>
-    internal IReadOnlyList<UnresolvedFileTest> CollectFileTests(out bool? result)
-    {
-        result = !HasParseError && _files.Count == 0 ? CompleteFileTests([]) : null;
-        return HasParseError ? [] : _files;
-    }
+    /// <summary>File predicates of a valid expression, in the order expected by completion.</summary>
+    internal IReadOnlyList<UnresolvedFileTest> FileTests => HasParseError ? [] : _files;
 
     /// <summary>Completes the parsed expression using filesystem predicate results in collection order.</summary>
     public bool CompleteFileTests(IReadOnlyList<bool> fileResults)
@@ -374,19 +370,10 @@ public sealed class TestEvaluation
 
     private void File(FilePredicateKind kind, ShellValue left, ShellValue? right)
     {
-        _memory?.Charge(checked(4L * (left.Bytes.Length + (long)(right?.Bytes.Length ?? 0))));
-        if (!left.TryGetUtf8Text(out var path))
-        {
-            Fail(left, ": file operand is not valid UTF-8");
-            return;
-        }
-        string? otherPath = null;
-        if (right.HasValue && !right.Value.TryGetUtf8Text(out otherPath))
-        {
-            Fail(right.Value, ": file operand is not valid UTF-8");
-            return;
-        }
-        AppendFileTest(new(kind, path, otherPath));
+        if (UnresolvedFileTest.TryCreatePaths(kind, left, right, _memory, out var test, out var invalidOperand))
+            AppendFileTest(test);
+        else
+            Fail(invalidOperand, ": file operand is not valid UTF-8");
     }
 
     private void AppendFileTest(UnresolvedFileTest test)

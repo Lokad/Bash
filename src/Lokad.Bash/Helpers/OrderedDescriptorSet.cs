@@ -9,17 +9,17 @@ namespace Lokad.Bash.Helpers;
 /// <remarks>One serialized owner mutates the set. Enumeration borrows it and must finish before mutation.</remarks>
 internal sealed class OrderedDescriptorSet : IReadOnlyCollection<FileDescriptor>
 {
-    private readonly Dictionary<FileDescriptor, int> _positions = new();
-    private readonly List<Entry> _entries = new();
+    private Dictionary<FileDescriptor, int>? _positions;
+    private List<Entry>? _entries;
     private int _first = -1;
     private int _last = -1;
     private int _free = -1;
 
-    public int Count => _positions.Count;
-    public long EstimatedMemoryBytes => _entries.Capacity == 0 ? 0
-        : checked(256L + 16L * _entries.Capacity + 32L * _positions.EnsureCapacity(0));
+    public int Count => _positions?.Count ?? 0;
+    public long EstimatedMemoryBytes => _entries is { Capacity: > 0 } entries
+        ? checked(256L + 16L * entries.Capacity + 32L * (_positions?.EnsureCapacity(0) ?? 0)) : 0;
 
-    public bool Contains(FileDescriptor descriptor) => _positions.ContainsKey(descriptor);
+    public bool Contains(FileDescriptor descriptor) => _positions?.ContainsKey(descriptor) == true;
 
     /// <summary>Admits replacement overlap before growing either backing container.</summary>
     public void PrepareAdditional(int additional, MemoryCapacity? memory)
@@ -28,8 +28,8 @@ internal sealed class OrderedDescriptorSet : IReadOnlyCollection<FileDescriptor>
         if (additional > int.MaxValue - Count)
             throw new ByteMemoryBuilder.LimitExceededException();
         var required = Count + additional;
-        var indexCapacity = _positions.EnsureCapacity(0);
-        var entryCapacity = _entries.Capacity;
+        var indexCapacity = _positions?.EnsureCapacity(0) ?? 0;
+        var entryCapacity = _entries?.Capacity ?? 0;
         if (required <= indexCapacity && required <= entryCapacity)
             return;
         var indexTarget = required <= indexCapacity ? indexCapacity : Grow(indexCapacity, required);
@@ -38,9 +38,9 @@ internal sealed class OrderedDescriptorSet : IReadOnlyCollection<FileDescriptor>
             + (entryTarget == entryCapacity ? 0 : 16L * entryTarget));
         memory?.Grow(estimate);
         if (indexTarget != indexCapacity)
-            _positions.EnsureCapacity(indexTarget);
+            (_positions ??= new()).EnsureCapacity(indexTarget);
         if (entryTarget != entryCapacity)
-            _entries.Capacity = entryTarget;
+            (_entries ??= new()).Capacity = entryTarget;
 
         static int Grow(int capacity, int required) =>
             (int)Math.Min(int.MaxValue, Math.Max(required, Math.Max(4L, 2L * capacity)));
@@ -49,79 +49,118 @@ internal sealed class OrderedDescriptorSet : IReadOnlyCollection<FileDescriptor>
     /// <summary>Publishes a handle using previously prepared capacity; existing handles keep their order.</summary>
     public bool AddPrepared(FileDescriptor descriptor)
     {
-        if (_positions.ContainsKey(descriptor))
+        if (Contains(descriptor))
             return false;
-        if (Count >= _positions.EnsureCapacity(0) || Count >= _entries.Capacity)
+        AddNewPrepared(descriptor);
+        return true;
+    }
+
+    /// <summary>Publishes a handle whose absence and capacity were established by the caller.</summary>
+    public void AddNewPrepared(FileDescriptor descriptor) => AddNewPrepared(descriptor, atFront: false);
+
+    /// <summary>Prepends a newly encountered handle, preserving the position of an existing handle.</summary>
+    public bool AddFirstPrepared(FileDescriptor descriptor)
+    {
+        if (Contains(descriptor))
+            return false;
+        AddNewPrepared(descriptor, atFront: true);
+        return true;
+    }
+
+    private void AddNewPrepared(FileDescriptor descriptor, bool atFront)
+    {
+        var positions = _positions;
+        var entries = _entries;
+        if (positions == null || entries == null || positions.Count >= positions.EnsureCapacity(0)
+            || positions.Count >= entries.Capacity)
             throw new InvalidOperationException("Descriptor tracking capacity was not prepared.");
-        int index;
+        var index = _free >= 0 ? _free : entries.Count;
+        positions.Add(descriptor, index);
+        var entry = atFront ? new Entry(descriptor, -1, _first) : new Entry(descriptor, _last, -1);
         if (_free >= 0)
         {
-            index = _free;
-            _free = _entries[index].Next;
-            _entries[index] = new Entry(descriptor, _last, -1);
+            _free = entries[index].Next;
+            entries[index] = entry;
         }
         else
-        {
-            index = _entries.Count;
-            _entries.Add(new Entry(descriptor, _last, -1));
-        }
-        if (_last >= 0)
-        {
-            var previous = _entries[_last];
-            previous.Next = index;
-            _entries[_last] = previous;
-        }
-        else
-            _first = index;
-        _last = index;
-        _positions.Add(descriptor, index);
-        return true;
+            entries.Add(entry);
+        Link(entries, index, entry);
     }
 
     public bool Remove(FileDescriptor descriptor)
     {
-        if (!_positions.Remove(descriptor, out var index))
+        if (_entries is not { } entries || _positions is not { } positions || !positions.Remove(descriptor, out var index))
             return false;
-        var entry = _entries[index];
+        Unlink(entries, entries[index]);
+        entries[index] = new Entry(default, -1, _free);
+        _free = index;
+        return true;
+    }
+
+    /// <summary>Moves an existing handle to the end without changing its backing slot or membership.</summary>
+    public bool MoveToLast(FileDescriptor descriptor)
+    {
+        if (_entries is not { } entries || _positions is not { } positions || !positions.TryGetValue(descriptor, out var index))
+            return false;
+        if (index == _last)
+            return true;
+
+        Unlink(entries, entries[index]);
+        var entry = new Entry(descriptor, _last, -1);
+        entries[index] = entry;
+        Link(entries, index, entry);
+        return true;
+    }
+
+    private void Link(List<Entry> entries, int index, Entry entry)
+    {
         if (entry.Previous >= 0)
         {
-            var previous = _entries[entry.Previous];
+            var previous = entries[entry.Previous];
+            previous.Next = index;
+            entries[entry.Previous] = previous;
+        }
+        else
+            _first = index;
+        if (entry.Next >= 0)
+        {
+            var next = entries[entry.Next];
+            next.Previous = index;
+            entries[entry.Next] = next;
+        }
+        else
+            _last = index;
+    }
+
+    private void Unlink(List<Entry> entries, Entry entry)
+    {
+        if (entry.Previous >= 0)
+        {
+            var previous = entries[entry.Previous];
             previous.Next = entry.Next;
-            _entries[entry.Previous] = previous;
+            entries[entry.Previous] = previous;
         }
         else
             _first = entry.Next;
         if (entry.Next >= 0)
         {
-            var next = _entries[entry.Next];
+            var next = entries[entry.Next];
             next.Previous = entry.Previous;
-            _entries[entry.Next] = next;
+            entries[entry.Next] = next;
         }
         else
             _last = entry.Previous;
-        _entries[index] = new Entry(default, -1, _free);
-        _free = index;
-        return true;
     }
 
     public bool TryPeekFirst(out FileDescriptor descriptor)
     {
-        descriptor = _first >= 0 ? _entries[_first].Descriptor : default;
-        return _first >= 0;
-    }
-
-    /// <summary>Reverses encounter order in place, retaining reusable slots and membership.</summary>
-    public void Reverse()
-    {
-        for (var index = _first; index >= 0;)
+        if (_first >= 0 && _entries is { } entries)
         {
-            var entry = _entries[index];
-            var next = entry.Next;
-            (entry.Previous, entry.Next) = (entry.Next, entry.Previous);
-            _entries[index] = entry;
-            index = next;
+            descriptor = entries[_first].Descriptor;
+            return true;
         }
-        (_first, _last) = (_last, _first);
+        descriptor = default;
+        return false;
     }
 
     /// <summary>Ends a consumed batch while retaining its admitted backing storage.</summary>
@@ -138,17 +177,16 @@ internal sealed class OrderedDescriptorSet : IReadOnlyCollection<FileDescriptor>
     {
         if (Count != 0)
             throw new InvalidOperationException("Live descriptors still require cleanup.");
-        _positions.Clear();
-        _positions.TrimExcess();
-        _entries.Clear();
-        _entries.Capacity = 0;
+        _positions = null;
+        _entries = null;
         _first = _last = _free = -1;
     }
 
     public IEnumerator<FileDescriptor> GetEnumerator()
     {
-        for (var index = _first; index >= 0; index = _entries[index].Next)
-            yield return _entries[index].Descriptor;
+        if (_entries is { } entries)
+            for (var index = _first; index >= 0; index = entries[index].Next)
+                yield return entries[index].Descriptor;
     }
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();

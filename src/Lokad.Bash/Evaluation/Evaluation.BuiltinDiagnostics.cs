@@ -110,7 +110,7 @@ public sealed partial class Evaluation
         ShellValue name, BuiltinKind kind, string commandName, BuiltinHelpLayout layout, bool negated)
     {
         if (GetStdOutDescriptor().IsClosed)
-            return FinalizeResultAsync(EvaluationResult.FromExitCode(2), negated).AsTask();
+            return Task.FromResult(FinalizeResult(EvaluationResult.FromExitCode(2), negated));
         var documentation = BuiltinDocumentation.For(kind);
         return WriteBuiltinHelpAsync(name, documentation.Synopsis(commandName), documentation.Description,
             layout, negated);
@@ -132,7 +132,7 @@ public sealed partial class Evaluation
         encoding.GetBytes(description.AsSpan(), output.AppendSpan(descriptionLength));
         output.Append((byte)'\n');
         await ExecuteWriteAsync(GetStdOutDescriptor(), output.ToMemory()).ConfigureAwait(false);
-        return await FinalizeResultAsync(EvaluationResult.FromExitCode(2), negated).ConfigureAwait(false);
+        return FinalizeResult(EvaluationResult.FromExitCode(2), negated);
     }
 
     /// <summary>Reports a known output failure through the builtin's current stderr mapping.</summary>

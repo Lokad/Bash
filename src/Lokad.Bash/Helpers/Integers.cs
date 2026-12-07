@@ -35,20 +35,15 @@ public static class Integers
     public static bool TryParseDescriptor(ReadOnlySpan<char> span, out int descriptor) =>
         TryParseExitStatus(span, out descriptor);
 
+    /// <summary>Parses a complete ASCII Int32 with an optional single leading sign.</summary>
     public static bool TryParseInt(ReadOnlySpan<char> span, out int value)
     {
         value = 0;
-        if (span.IsEmpty)
-        {
+        if (!TryParseNumber(span, out var parsed) || parsed is < int.MinValue or > int.MaxValue)
             return false;
-        }
 
-        if (span[0] == '+')
-        {
-            span = span[1..];
-        }
-
-        return TryParseNumberToken(span, out value, out _, out _);
+        value = (int)parsed;
+        return true;
     }
 
     /// <summary>Parses a complete signed 64-bit decimal without whitespace or base prefixes.</summary>

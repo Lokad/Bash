@@ -285,7 +285,7 @@ public sealed class ArithmeticErrorTestsEndToEnd
             CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Contains("bad substitution", host.StandardError.TextContent, StringComparison.Ordinal);
         Assert.Equal("early", host.ReadFile("/before"));
         Assert.False(await EndToEndHarness.FileExistsAsync(host, "/inner"));
@@ -471,28 +471,19 @@ public sealed class ArithmeticErrorTestsEndToEnd
     [InlineData("exec cat <<< \"$((1/0))\"; printf after", "", 1, "division by 0")]
     [InlineData("cat <<< \"$((1/0))\"; printf '%s' \"$((2/0))\"; printf after", "", 1, "division by 0")]
     [InlineData("cat 2>/error <<< \"$((1/0))\"; printf 'after:%s\\n' \"$?\"; cat /error", "after:1\nline 1: 1/0: division by 0 (error token is \"0\")\n", 0, "")]
-    public async Task ArithmeticErrors_PreserveEarlierEffectsAndApplyContextStatus(
-        string script, string expectedOutput, int expectedStatus, string diagnostic)
-    {
-        var result = await EvaluationTestHelper.RunAsync(script);
-
-        Assert.Equal(expectedOutput, result.StdOut);
-        Assert.Equal(expectedStatus, result.ExitCode);
-        if (diagnostic.Length == 0)
-            Assert.Empty(result.StdErr);
-        else
-            Assert.Contains(diagnostic, result.StdErr, StringComparison.Ordinal);
-    }
+    public Task ArithmeticErrors_PreserveEarlierEffectsAndApplyContextStatus(
+        string script, string expectedOutput, int expectedStatus, string diagnostic) =>
+        EvaluationTestHelper.AssertTextOutcomeAsync(script, expectedOutput, expectedStatus, diagnostic);
 
     [Fact]
     public async Task Let_FailurePreservesArrayBytesOutsideTheWrittenElement()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        var result = await EndToEndHarness.RunScriptBytesAsync(
             "a=(10 $'\\377'); a=20 let 'a=30,1/0' 'a=40'; printf '%s:<%s>:<%s>' \"$?\" \"${a[0]}\" \"${a[1]}\"",
             EndToEndHarness.BuildTree([]));
 
-        Assert.Equal(Convert.FromHexString("313A3C33303E3A3CFF3E"), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal("line 1: let: a=30,1/0: division by 0 (error token is \"0\")\n", result.StdErr);
+        Assert.Equal(Convert.FromHexString("313A3C33303E3A3CFF3E"), result.StdOut);
+        Assert.Equal("line 1: let: a=30,1/0: division by 0 (error token is \"0\")\n", System.Text.Encoding.UTF8.GetString(result.StdErr));
         Assert.Equal(0, result.ExitCode);
     }
 
@@ -504,6 +495,19 @@ public sealed class ArithmeticErrorTestsEndToEnd
 
         Assert.Equal("1:<30>:<20>\n", result.StdOut);
         Assert.Equal("line 1: locked: readonly variable\n", result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [Theory]
+    [InlineData("2", "<1:10:0>")]
+    [InlineData("'ticks+=1'", "<1:10:1>")]
+    public async Task CompoundAssignmentWithBinaryRhsChecksReadonlyAfterOperandEvaluation(string value, string expected)
+    {
+        var source = $"readonly sum=10; ticks=0; i={value}\n((sum+=i+1))\nprintf '<%s:%s:%s>' \"$?\" \"$sum\" \"$ticks\"";
+        var result = await EvaluationTestHelper.RunPreparedWithoutFixturesAsync(source);
+
+        Assert.Equal(expected, result.StdOut);
+        Assert.Equal("line 2: sum: readonly variable\n", result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }
 

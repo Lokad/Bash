@@ -118,6 +118,39 @@ public sealed class EvaluationTraceTests
     }
 
     [Theory]
+    [BothExecutionModes("", "\"$@\"", "''", false)]
+    [BothExecutionModes("''", "\"$@\"", "''", false)]
+    [BothExecutionModes("'' ''", "\"$@\"", " ", true)]
+    [BothExecutionModes("", "'prefix'\"$unset_name\"' suffix'", "prefix suffix", true)]
+    public async Task ConditionalStringStatusMatchesTracedJoinedBytes(
+        bool prepared, string positional, string operand, string spelling, bool nonempty)
+    {
+        foreach (var traced in new[] { false, true })
+        {
+            var script = $$"""
+                set -- {{positional}}
+                {{(traced ? "set -x" : "")}}
+                [[ {{operand}} ]]
+                printf '<%s>' "$?"
+                [[ -n {{operand}} ]]
+                printf '<%s>' "$?"
+                [[ -z {{operand}} ]]
+                printf '<%s>' "$?"
+                """;
+            await using var host = new TestHost();
+            Assert.Equal(0, await RunAsync(script, host, prepared));
+            var nonemptyStatus = nonempty ? 0 : 1;
+            var emptyStatus = nonempty ? 1 : 0;
+            Assert.Equal($"<{nonemptyStatus}><{nonemptyStatus}><{emptyStatus}>", host.StandardOutput.TextContent);
+            Assert.Equal(traced
+                ? $"+ [[ -n {spelling} ]]\n+ printf '<%s>' {nonemptyStatus}\n"
+                    + $"+ [[ -n {spelling} ]]\n+ printf '<%s>' {nonemptyStatus}\n"
+                    + $"+ [[ -z {spelling} ]]\n+ printf '<%s>' {emptyStatus}\n"
+                : "", host.StandardError.TextContent);
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task RegexTraceQuotesPunctuationAcrossExpansionAndBracketBoundaries(bool prepared)
@@ -388,6 +421,104 @@ public sealed class EvaluationTraceTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReadOnlyTraceSelectionKeepsThePreviousOutputHandle(bool prepared)
+    {
+        const string script = """
+            exec 8>trace 9<input
+            BASH_XTRACEFD=8
+            set -x
+            BASH_XTRACEFD=9
+            : after
+            set +x
+            """;
+
+        await using var host = new TestHost();
+        host.AddFile("/input", "input");
+        Assert.Equal(0, await RunAsync(script, host, prepared));
+        Assert.Equal("line 4: BASH_XTRACEFD: 9: cannot open as FILE\n", host.StandardError.TextContent);
+        Assert.Equal("+ BASH_XTRACEFD=9\n+ : after\n+ set +x\n", host.ReadFile("/trace"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TraceRemapAndUnsetCloseOnlyUnreferencedHandlesInOrder(bool keepAlias)
+    {
+        var source = $$"""
+            exec 8>/first 9</input
+            BASH_XTRACEFD=8
+            set -x
+            : before
+            exec 8>/trace{{(keepAlias ? " 7>&8" : "")}}
+            : rebound
+            BASH_XTRACEFD=9
+            : rejected
+            unset BASH_XTRACEFD
+            : fallback
+            set +x
+            {{(keepAlias ? "printf alias >&7; exec 7>&-" : "")}}
+            exec 9<&-
+            """;
+        var state = new Eval(Parser.Parse(source));
+        using var owner = new MemoryGovernor(256 * 1024).CreateScope();
+        state.Memory.Budget = owner;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var first = new FileDescriptor(81);
+        var input = new FileDescriptor(91);
+        var trace = new FileDescriptor(82);
+
+        await OpenAsync("/first", FileOpenMode.WriteTruncate, first);
+        await OpenAsync("/input", FileOpenMode.Read, input);
+        await WriteAsync(first, "+ : before\n");
+        await WriteAsync(first, "+ exec\n");
+        await OpenAsync("/trace", FileOpenMode.WriteTruncate, trace);
+        await CloseAsync(first);
+        await WriteAsync(trace, "+ : rebound\n");
+        await WriteAsync(trace, "+ BASH_XTRACEFD=9\n");
+        await WriteAsync(FileDescriptor.StdErr, "line 7: BASH_XTRACEFD: 9: cannot open as FILE\n");
+        await WriteAsync(trace, "+ : rejected\n");
+        await WriteAsync(trace, "+ unset BASH_XTRACEFD\n");
+        if (!keepAlias) await CloseAsync(trace);
+        await WriteAsync(FileDescriptor.StdErr, "+ : fallback\n");
+        await WriteAsync(FileDescriptor.StdErr, "+ set +x\n");
+        if (keepAlias)
+        {
+            await WriteAsync(trace, "alias");
+            await CloseAsync(trace);
+        }
+        await CloseAsync(input);
+        Assert.Null(await state.GetNextStep(deadline.Token));
+        Assert.Equal(0, state.LastExitCode);
+        Assert.Empty(state.GetDescriptorsForCleanup());
+
+        async Task OpenAsync(string path, FileOpenMode mode, FileDescriptor descriptor)
+        {
+            var open = Assert.IsType<OpenFileOperation>(await state.GetNextStep(deadline.Token));
+            Assert.Equal(path, open.Path.Path);
+            Assert.Equal(mode, open.Mode);
+            open.SetResult(FileOpenResult.Opened(descriptor, readSize: null));
+        }
+
+        async Task WriteAsync(FileDescriptor descriptor, string expected)
+        {
+            var write = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
+            Assert.Equal(descriptor, write.FileDescriptor);
+            Assert.Equal(Encoding.UTF8.GetBytes(expected), write.Content.ToArray());
+            write.SetResult(DescriptorWriteResult.Open);
+        }
+
+        async Task CloseAsync(FileDescriptor descriptor)
+        {
+            var close = Assert.IsType<CloseDescriptorOperation>(await state.GetNextStep(deadline.Token));
+            Assert.Equal(descriptor, close.Descriptor);
+            close.SetResult(null);
+        }
+    }
+
+    [Theory]
     [BothExecutionModes("8 ", false)]
     [BothExecutionModes("8\t", false)]
     [BothExecutionModes(" 8 ", false)]
@@ -544,7 +675,7 @@ public sealed class EvaluationTraceTests
         await using var host = new TestHost { MemoryBudget = governor };
         host.AddFile("/body", body);
         Assert.Equal(0, await RunAsync(script, host, prepared));
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal("line 3: " + warning + "+ BASH_XTRACEFD=8\n+ f\n+ unset BASH_XTRACEFD\n+ : inside\n+ : after\n+ set +x\n",
             host.StandardError.TextContent);
         Assert.Equal("./body: line 2: " + warning + "./body: line 2: " + warning, host.ReadFile("/diagnostics"));
@@ -929,7 +1060,7 @@ public sealed class EvaluationTraceTests
         Assert.Equal(0, await RunAsync(script, host, prepared));
         var expectedValue = promptVariables ? "expanded" : "$value";
         Assert.Equal($"[/virtual/ab^\\$value^Acd\t\t^?efM-:{expectedValue}]", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, memory.ReservedBytes);
     }
 
@@ -1145,7 +1276,7 @@ public sealed class EvaluationTraceTests
         await using var host = new TestHost();
         Assert.Equal(0, await RunAsync(script, host, prepared));
         Assert.Equal("reached", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -1207,7 +1338,7 @@ public sealed class EvaluationTraceTests
 
         await using var host = new TestHost();
         Assert.Equal(status, await RunAsync(script, host, prepared));
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal($"line 4: {diagnostic}\n", host.StandardError.TextContent);
     }
 
@@ -1244,8 +1375,8 @@ public sealed class EvaluationTraceTests
         var governor = new MemoryGovernor(256 * 1024);
         await using var host = new TestHost { MemoryBudget = governor };
         Assert.Equal(7, await RunAsync(script, host, prepared));
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("exit:1:body\nresumed", host.ReadFile("/out"));
         Assert.Equal("line 3: missing: required\nssafe printf resumed\nssafe exit 7\n", host.ReadFile("/diagnostic"));
         Assert.Equal(0, host.OpenFileCount);

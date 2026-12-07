@@ -70,7 +70,7 @@ public sealed class ScriptCommandUnitTests
             : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
         Assert.Equal(options == "set -vn" ? 0 : 1, status);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal(header + "\nline 2: warning: command substitution: 1 unterminated here-document\nfirst\nONE\n"
             + "line 4: warning: command substitution: 1 unterminated here-document\nsecond\nTWO\n# tail\n",
             host.StandardError.TextContent);
@@ -90,7 +90,7 @@ public sealed class ScriptCommandUnitTests
         Assert.Equal(0, status);
         Assert.Equal("first# comment\n\nprintf second 2>report\nsecondset -\nlast",
             host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("", host.ReadFile("/report"));
     }
 
@@ -192,7 +192,7 @@ public sealed class ScriptCommandUnitTests
 
         Assert.Equal(0, status);
         Assert.Equal("<inner><inner>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("printf inner\n", host.ReadFile("/first"));
         Assert.Equal("printf inner\n", host.ReadFile("/second"));
     }
@@ -256,7 +256,7 @@ public sealed class ScriptCommandUnitTests
 
         Assert.Equal(0, status);
         Assert.Equal("reached", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(" printf reached\n", host.ReadFile("/trace"));
     }
 
@@ -526,7 +526,7 @@ public sealed class ScriptCommandUnitTests
             CancellationToken.None);
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal("printf skipped\nif then; fi # tail\nsyntax error near unexpected token `then'\n`if then; fi # tail'\n",
             host.StandardError.TextContent);
     }
@@ -544,7 +544,7 @@ public sealed class ScriptCommandUnitTests
 
         Assert.Equal(0, status);
         Assert.Equal("dataafter", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal([.. body, (byte)'\n'], host.ReadFileBytes("/report"));
     }
 
@@ -562,6 +562,52 @@ public sealed class ScriptCommandUnitTests
 
         Assert.Equal(exitCode, status);
         Assert.Equal(output, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+    }
+
+    [Theory]
+    [InlineData("set -t", ListOperator.And, "&&")]
+    [InlineData("{ set -t; false; }", ListOperator.Or, "||")]
+    public async Task ReplacingASequenceOperatorKeepsBothLogicalOperandsInOneUnit(
+        string left, ListOperator logicalOperator, string separator)
+    {
+        var sequence = Assert.IsType<ListCommand>(Assert.Single(Parser.Parse(left + "\nprintf reached\n").Commands));
+        // Populate the original traversal before creating the edited copy.
+        Assert.True(sequence.GetTraversal(CancellationToken.None).Steps[^1].StartsCommandUnit);
+        var edited = sequence with { Operator = logicalOperator };
+
+        foreach (var list in new ICommand[]
+        {
+            edited,
+            new ListCommand(sequence.Left, logicalOperator, sequence.Right),
+            Assert.Single(Parser.Parse(left + " " + separator + " printf reached\n").Commands),
+        })
+        {
+            await using var host = new TestHost();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var evaluation = new Evaluation.Evaluation(new ParsedScript([list]));
+            var result = await new Engine().RunAsync(evaluation, host, timeout.Token);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal("reached", host.StandardOutput.TextContent);
+            Assert.Empty(host.StandardError.TextContent);
+        }
+    }
+
+    [Fact]
+    public async Task ReplacingTheRightOperandKeepsTheOriginalSequenceBoundary()
+    {
+        var sequence = Assert.IsType<ListCommand>(Assert.Single(Parser.Parse("set -t\nprintf original\n").Commands));
+        var right = Assert.Single(Parser.Parse("printf replacement").Commands);
+        var edited = sequence with { Operator = ListOperator.Sequence, Right = right };
+        await using var host = new TestHost();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var evaluation = new Evaluation.Evaluation(new ParsedScript([edited]));
+
+        var result = await new Engine().RunAsync(evaluation, host, timeout.Token);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(host.StandardOutput.TextContent);
         Assert.Empty(host.StandardError.TextContent);
     }
 
@@ -1067,7 +1113,7 @@ public sealed class ScriptCommandUnitTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("insideouter:2", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("./fixture: line 3: syntax error: unexpected end of file\n", host.ReadFile("/report"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -1350,7 +1396,7 @@ public sealed class ScriptCommandUnitTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("before<first:4><second:5><reader:2><outer:0>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("./caller.sh: eval: line 6: syntax error near unexpected token `)'\n"
             + "./caller.sh: eval: line 6: `)'\n", host.ReadFile("/report"));
         Assert.Equal(0, host.OpenFileCount);
@@ -1800,7 +1846,7 @@ public sealed class ScriptCommandUnitTests
         var result = await host.RunAsync(script, CancellationToken.None);
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         var prefix = System.Text.Encoding.UTF8.GetBytes($"line 1: unexpected EOF while looking for matching `{quote}'\nline 2: " + reason);
         byte[] expected = suffix.Length == 0 ? prefix : [.. prefix, 0xff, .. System.Text.Encoding.UTF8.GetBytes(suffix)];
         Assert.Equal(expected, host.StandardError.Content.ToArray());
@@ -1872,7 +1918,7 @@ public sealed class ScriptCommandUnitTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("a", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("mark", host.ReadFile("/reached"));
         Assert.Equal(0, host.OpenFileCount);
         Assert.Equal(0, memory.ReservedBytes);

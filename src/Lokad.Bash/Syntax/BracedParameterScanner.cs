@@ -17,20 +17,31 @@ internal static class BracedParameterScanner
     internal enum LexicalQuotes { Preserve, Unquoted, DoubleQuoted, RuntimeDoubleQuoted }
 
     /// <summary>Gets whether a validated position begins <c>${</c>.</summary>
-    public static bool HasPrefix(ShellSource text, int startIndex) =>
-        startIndex >= 0
-        && ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), startIndex, "${", out _);
+    public static bool HasPrefix(ShellSource text, int startIndex) => TryReadOpener(text, startIndex, out _);
+
+    internal static bool TryReadOpener(ShellSource text, int startIndex, out int end)
+    {
+        end = startIndex;
+        return startIndex >= 0 && ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), startIndex, "${", out end);
+    }
 
     /// <summary>Recognizes a short physical expansion whose closing brace needs no nested scan.</summary>
-    internal static bool TryScanPlainExpansion(ShellSource text, int startIndex, out int endIndex, out ShellSource payload)
+    internal static bool TryScanPlainExpansion(ShellSource text, int startIndex, out int endIndex, out ShellSource payload) =>
+        TryScanPlainExpansion(text, startIndex, out endIndex, out payload, out _);
+
+    /// <summary>Also returns the payload-relative position of a checked aggregate selector, when present.</summary>
+    internal static bool TryScanPlainExpansion(ShellSource text, int startIndex, out int endIndex, out ShellSource payload,
+        out int? aggregateOpening)
     {
         endIndex = default;
         payload = default;
+        aggregateOpening = null;
         var spelling = text.AsSpan()[startIndex..];
         if (!spelling.StartsWith("${"u8))
             return false;
         var leading = spelling.Slice(2, Math.Min(64, spelling.Length - 2));
         var boundary = leading.IndexOfAny(PlainExpansionBoundaries);
+        int? selectorOpening = null;
         if (boundary >= 0 && leading[boundary] == (byte)'['
             && VariableNames.IsValidVariableName(leading[..boundary])
             && ArraySubscriptScanner.StartsWithLiteralAggregate(leading[boundary..]))
@@ -40,6 +51,7 @@ internal static class BracedParameterScanner
             if (suffix.IsEmpty || suffix[0] is not ((byte)'}' or (byte)':'))
                 return false;
             var suffixBoundary = suffix.IndexOfAny(PlainExpansionBoundaries);
+            selectorOpening = boundary;
             boundary = suffixBoundary < 0 ? -1 : selectorEnd + suffixBoundary;
         }
         if (boundary < 0 || leading[boundary] != (byte)'}')
@@ -47,6 +59,7 @@ internal static class BracedParameterScanner
         var payloadStart = startIndex + 2;
         endIndex = payloadStart + boundary;
         payload = text.Slice(payloadStart, boundary);
+        aggregateOpening = selectorOpening;
         return true;
     }
 
@@ -81,7 +94,7 @@ internal static class BracedParameterScanner
             out _,
             out _,
             out _,
-            capturePayload: true, trackRenderedLines: false, ScanPhase.Lexical);
+            capturePayload: true);
         return status == BracedParameterScanStatus.Found;
     }
 
@@ -91,6 +104,15 @@ internal static class BracedParameterScanner
         int startIndex,
         out int endIndex,
         out int errorIndex) =>
+        Scan(text, startIndex, out endIndex, out errorIndex, out _);
+
+    /// <summary>Scans delimiter shape and nested substitution without assembling the operand.</summary>
+    internal static BracedParameterScanStatus Scan(
+        ShellSource text,
+        int startIndex,
+        out int endIndex,
+        out int errorIndex,
+        out bool containsCommandSubstitution) =>
         ScanCore(
             new ShellScanContext(),
             text,
@@ -98,12 +120,12 @@ internal static class BracedParameterScanner
             out endIndex,
             out errorIndex,
             out _,
+            out containsCommandSubstitution,
             out _,
             out _,
             out _,
             out _,
-            out _,
-            capturePayload: false, trackRenderedLines: false, ScanPhase.Lexical);
+            capturePayload: false);
 
     internal static BracedParameterScanStatus ScanShape(
         ShellScanContext context,
@@ -120,7 +142,7 @@ internal static class BracedParameterScanner
         bool trackRenderedLines,
         bool resolveLateSubscripts,
         LexicalQuotes quotes,
-        ref ParameterSpellingEdits edits) =>
+        ref ParameterSpellingEdits edits, int? openerEnd = null) =>
         ScanCore(
             context,
             text,
@@ -134,7 +156,7 @@ internal static class BracedParameterScanner
             out error,
             out subscriptFailure,
             out hasLateSubscript,
-            capturePayload: false, trackRenderedLines, resolveLateSubscripts ? ScanPhase.Operand : ScanPhase.Lexical, quotes, ref edits);
+            capturePayload: false, trackRenderedLines, resolveLateSubscripts ? ScanPhase.Operand : ScanPhase.Lexical, quotes, ref edits, openerEnd);
 
     /// <summary>Captures normalized payload bytes while retaining the structural scan's lookahead context.</summary>
     /// <remarks>Without a destination allowance, the payload bytes and capture offsets can borrow the edit workspace.
@@ -157,7 +179,7 @@ internal static class BracedParameterScanner
         bool normalizeLegacyCaptures,
         out bool hasSpellingEdits,
         out bool expandedQuoteSyntax,
-        out PayloadWorkspace payloadWorkspace)
+        out PayloadWorkspace payloadWorkspace, int? openerEnd = null)
     {
         // Shape-only lookahead leaves these edits disabled, including inside arithmetic operands.
         var edits = new ParameterSpellingEdits
@@ -168,15 +190,16 @@ internal static class BracedParameterScanner
         };
         try
         {
-            var status = ScanCore(context, text, startIndex, out endIndex, out errorIndex, out var payload, out _, out _,
+            var status = ScanCore(context, text, startIndex, out endIndex, out errorIndex, out var payload, out var containsCommandSubstitution, out _,
                 out renderedLineAdjustment, out error, out subscriptFailure, out _, capturePayload: true, trackRenderedLines,
-                resolveLateSubscripts ? ScanPhase.Operand : ScanPhase.Lexical, quotes, ref edits);
+                resolveLateSubscripts ? ScanPhase.Operand : ScanPhase.Lexical, quotes, ref edits, openerEnd);
             hasSpellingEdits = edits.HasEdits;
             expandedQuoteSyntax = edits.HasUnprotectedEdits;
             spelling = new SourceSpelling(payload, edits.Captures)
             {
                 EndsAtDecodedNul = edits.EndsAtDecodedNul,
-                HasShellIdentityOpener = edits.HasShellIdentityOpener
+                HasShellIdentityOpener = edits.HasShellIdentityOpener,
+                ContainsCommandSubstitution = containsCommandSubstitution
             };
             payloadWorkspace = status == BracedParameterScanStatus.Found ? edits.TakePayloadWorkspace(payload) : default;
             return status;
@@ -234,14 +257,12 @@ internal static class BracedParameterScanner
         out ParserFailure? error,
         out ParameterSubscriptFailure subscriptFailure,
         out bool hasLateSubscript,
-        bool capturePayload,
-        bool trackRenderedLines,
-        ScanPhase phase)
+        bool capturePayload)
     {
         var edits = new ParameterSpellingEdits();
         return ScanCore(context, text, startIndex, out endIndex, out errorIndex, out payload, out containsCommandSubstitution,
-            out _, out renderedLineAdjustment, out error, out subscriptFailure, out hasLateSubscript, capturePayload, trackRenderedLines,
-            phase, LexicalQuotes.Preserve, ref edits);
+            out _, out renderedLineAdjustment, out error, out subscriptFailure, out hasLateSubscript, capturePayload,
+            trackRenderedLines: false, ScanPhase.Lexical, LexicalQuotes.Preserve, ref edits);
     }
 
     private static BracedParameterScanStatus ScanCore(
@@ -261,7 +282,7 @@ internal static class BracedParameterScanner
         bool trackRenderedLines,
         ScanPhase phase,
         LexicalQuotes quotes,
-        ref ParameterSpellingEdits edits)
+        ref ParameterSpellingEdits edits, int? openerEnd = null)
     {
         endIndex = startIndex;
         errorIndex = startIndex;
@@ -272,7 +293,7 @@ internal static class BracedParameterScanner
         error = null;
         subscriptFailure = ParameterSubscriptFailure.None;
         hasLateSubscript = false;
-        if (!HasPrefix(text, startIndex))
+        if (openerEnd is not { } payloadStart && !TryReadOpener(text, startIndex, out payloadStart))
             return BracedParameterScanStatus.NotBraced;
         var reads = phase != ScanPhase.Lexical && quotes == LexicalQuotes.Preserve && !trackRenderedLines
             && !edits.ProjectNameArithmetic && context.HereDocumentReadAhead == null ? context.HereDocumentParameters : null;
@@ -289,7 +310,6 @@ internal static class BracedParameterScanner
         var selectorDelimiters = default(SubscriptDelimiterSpans);
         try
         {
-            _ = ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), startIndex, "${", out var payloadStart);
             if (phase == ScanPhase.Expansion
                 && context.LegacyOrigin != LegacySubstitutionOrigin.HereDocument && context.HereDocumentReadAhead == null
                 && !context.HasCommandSubstitutionLookahead
@@ -434,7 +454,7 @@ internal static class BracedParameterScanner
                         && (context.SubstitutionFailure is SubstitutionSyntaxFailure.HereDocumentSeparator
                             or SubstitutionSyntaxFailure.NestedHereDocumentSeparator or SubstitutionSyntaxFailure.MissingPipelinePrefixCommand
                             or SubstitutionSyntaxFailure.NestedPipelinePrefixCommand))
-                        FunctionDefinitionFormatter.AddDiagnosticCaptureEdits(text, nestedStart, cursor.Position, context, ref edits);
+                        SyntaxRenderer.AddDiagnosticCaptureEdits(text, nestedStart, cursor.Position, context, ref edits);
                     else if (nested.Kind == ShellNestedExpansionKind.Arithmetic && nested.ContainsCommandSubstitution && edits.NormalizeLegacyCaptures)
                         AddArithmeticLegacyEdits(context, text, nestedStart, cursor.Position, ref edits);
                     continue;
@@ -636,7 +656,7 @@ internal static class BracedParameterScanner
         var delimiterIndex = 0;
         while (true)
         {
-            var position = FunctionDefinitionFormatter.FindNextCapture(source, scan, next, readAheadOnly: false,
+            var position = SyntaxRenderer.FindNextCapture(source, scan, next, readAheadOnly: false,
                 CancellationToken.None, out var capture);
             if (position < 0)
                 return;
@@ -770,7 +790,7 @@ internal static class BracedParameterScanner
                 _scratch = workspace;
                 var edits = PrepareEdit(context);
                 using var output = ByteMemoryBuilder.CreateForPublication(0, _scratch);
-                if (!FunctionDefinitionFormatter.TryAppendNameArithmetic(spelling, output, _scratch?.Budget))
+                if (!SyntaxRenderer.TryAppendNameArithmetic(spelling, output, _scratch?.Budget))
                     throw new ByteMemoryBuilder.LimitExceededException();
                 var value = ShellValue.FromBytes(output.TakeCompactMemory());
                 edits.Add(new Edit(start, end, value, Protect: false, null, spelling.Operand.EndsAtDecodedNul));

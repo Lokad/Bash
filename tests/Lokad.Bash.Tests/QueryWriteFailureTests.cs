@@ -24,7 +24,7 @@ public sealed class QueryWriteFailureTests
         await using var host = new TestHost();
         var result = await host.RunAsync(script, CancellationToken.None);
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal("line 1: " + error, host.StandardError.TextContent);
     }
 
@@ -84,8 +84,8 @@ public sealed class QueryWriteFailureTests
         await using var host = new TestHost();
         var result = await host.RunAsync(script + " 1>&- 2>errors", CancellationToken.None);
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(diagnosticName + ": write error: Bad file descriptor\n", host.ReadFile("/errors"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -102,8 +102,8 @@ public sealed class QueryWriteFailureTests
         await using var host = new TestHost();
         var result = await host.RunAsync(script, CancellationToken.None);
         Assert.Equal(status, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -117,8 +117,8 @@ public sealed class QueryWriteFailureTests
         await using var host = new TestHost();
         var result = await host.RunAsync(script, CancellationToken.None);
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -637,12 +637,14 @@ public sealed class QueryWriteFailureTests
     [InlineData("type", 1)]
     [InlineData("type", 2)]
     [InlineData("type -a", 1)]
+    [InlineData("type -a", 2)]
     [InlineData("command -V", 1)]
+    [InlineData("command -V", 2)]
     public async Task RepeatedDescriptionsReuseTheRenderedDefinitionAndItsBorrow(string command, int definitionCount)
     {
         const int Repetitions = 128;
         var allMatches = command == "type -a";
-        var selectedNames = Enumerable.Range(0, Repetitions).Select(index => index < Repetitions / definitionCount ? "f" : "g").ToArray();
+        var selectedNames = Enumerable.Range(0, Repetitions).Select(index => index % definitionCount == 0 ? "f" : "g").ToArray();
         var operands = string.Join(' ', selectedNames.Select(name => name + " probe"));
         var payload = new string('x', 96);
         var evaluation = new Eval(Parser.Parse($"f(){{ printf '%s' '{payload}'; }}\ng(){{ printf second; }}\n{command} {operands}"));

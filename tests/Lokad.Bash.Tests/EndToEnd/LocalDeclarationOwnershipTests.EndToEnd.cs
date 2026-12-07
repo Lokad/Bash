@@ -97,12 +97,12 @@ public sealed class LocalDeclarationOwnershipTestsEndToEnd
     [Fact]
     public async Task ConvertedLocalNamerefArrayRetainsRawBytes()
     {
-        var run = await EndToEndHarness.RunScriptAsync(
+        var run = await EndToEndHarness.RunScriptBytesAsync(
             "f(){ local -n r; local -a r=(saved); declare +n r; r=$'\\xff'; r+=$'\\xfe'; printf %s \"${r[*]}\"; }; f",
-            EndToEndHarness.BuildTree([]), ReadOnlyMemory<byte>.Empty);
+            EndToEndHarness.BuildTree([]));
 
-        Assert.Equal(new byte[] { 0xff, 0xfe }, run.Host.StandardOutput.Content.ToArray());
-        Assert.Empty(run.Host.StandardError.Content.ToArray());
+        Assert.Equal(new byte[] { 0xff, 0xfe }, run.StdOut);
+        Assert.Empty(run.StdErr);
         Assert.Equal(0, run.ExitCode);
     }
 

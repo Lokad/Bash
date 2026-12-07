@@ -32,11 +32,11 @@ public sealed class ByteParameterReaderTests
     public async Task Evaluation_ParameterValuesRemainBytes(
         string script, string outputHex, string errorHex, int exitCode)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(exitCode, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(errorHex), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
     }
 
     // Raw stdin source: native status/output and diagnostic fragments; whole-word rendering remains separate.
@@ -59,11 +59,11 @@ public sealed class ByteParameterReaderTests
         var source = ByteMemoryBuilder.CreateUnaccounted(0);
         source.Append(Utf8Text.Encode(prefix)).Append(0xff).Append(Utf8Text.Encode(suffix));
         var host = EndToEndHarness.WithMemoryBudget(EndToEndHarness.BuildTree([]), new Lokad.Bash.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
-        var result = await EndToEndHarness.RunSourceAsync(source.ToMemory(), host, TimeSpan.FromSeconds(5));
+        var result = await EndToEndHarness.RunSourceBytesAsync(source.ToMemory(), host, TimeSpan.FromSeconds(5));
 
         Assert.Equal(exitCode, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        var error = result.Host.StandardError.Content.Span;
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        var error = result.StdErr.AsSpan();
         if (errorFragmentHex.Length == 0)
             Assert.True(error.IsEmpty);
         else
@@ -76,13 +76,14 @@ public sealed class ByteParameterReaderTests
     [InlineData("printf '%s' \"$(printf effect >&2)${a[1/0]}$(printf later >&2)\"; printf after\n", "effect")]
     public async Task Evaluation_FatalSelectorStopsLaterSubstitutions(string script, string effectPrefix)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(1, result.ExitCode);
         Assert.Empty(result.StdOut);
-        Assert.StartsWith(effectPrefix + "line 1: 1/0:", result.StdErr);
-        Assert.Contains("division by 0", result.StdErr);
-        Assert.False(result.Host.StandardError.Content.Span.EndsWith("later"u8));
+        var diagnostic = System.Text.Encoding.UTF8.GetString(result.StdErr);
+        Assert.StartsWith(effectPrefix + "line 1: 1/0:", diagnostic);
+        Assert.Contains("division by 0", diagnostic);
+        Assert.False(result.StdErr.AsSpan().EndsWith("later"u8));
     }
 
     // A name-prefix query retains selector text; it does not select an array element.
@@ -92,10 +93,10 @@ public sealed class ByteParameterReaderTests
     [InlineData("a=(zero); zero=VALUE; i=0; printf '<%s>|%s' \"${!a[i++]@}\" \"$i\"; printf after\n", "3C303E7C6166746572")]
     public async Task Evaluation_NamePrefixDoesNotEvaluateSelectorText(string script, string outputHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
         Assert.Empty(result.StdErr);
     }
 
@@ -149,10 +150,10 @@ public sealed class ByteParameterReaderTests
             g() { local -n second=$'map[\377]'; local second; printf '<%s>' "${!map@}"; }
             f
             """;
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString("3C6D61705BFF5D3E"), result.Host.StandardOutput.Content.ToArray());
+        Assert.Equal(Convert.FromHexString("3C6D61705BFF5D3E"), result.StdOut);
         Assert.Empty(result.StdErr);
     }
 }

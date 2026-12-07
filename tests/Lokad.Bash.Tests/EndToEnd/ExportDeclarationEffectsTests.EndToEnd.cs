@@ -325,7 +325,7 @@ public sealed class ExportDeclarationEffectsTestsEndToEnd
         Assert.Equal(0, evaluation.LastExitCode);
         Assert.DoesNotContain("x", evaluation.Variables.Keys);
         Assert.Contains("x", evaluation.ExportedVariables);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -444,8 +444,8 @@ public sealed class ExportDeclarationEffectsTestsEndToEnd
             "child(){ sh -c 'printf \"<%s>\" \"${x-unset}\"'; }; export x=global; f(){ "
             + declaration + "; " + invocation + "; }; x=prefix f", EndToEndHarness.BuildTree([]));
 
-        Assert.Equal("<" + value + ">", result.Host.StandardOutput.TextContent);
-        Assert.Empty(result.Host.StandardError.TextContent);
+        Assert.Equal("<" + value + ">", result.StdOut);
+        Assert.Empty(result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }
 
@@ -488,8 +488,8 @@ public sealed class ExportDeclarationEffectsTestsEndToEnd
             + "; declare -gx x" + initializer + "; sh -c 'printf \"<%s>\" \"${x-unset}\"'; }; f",
             EndToEndHarness.BuildTree([]));
 
-        Assert.Equal("<" + childValue + ">", result.Host.StandardOutput.TextContent);
-        Assert.Empty(result.Host.StandardError.TextContent);
+        Assert.Equal("<" + childValue + ">", result.StdOut);
+        Assert.Empty(result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }
 
@@ -508,20 +508,20 @@ public sealed class ExportDeclarationEffectsTestsEndToEnd
             "child(){ sh -c 'printf \"<%s>\" \"${x-unset}\"'; }; x=global; declare -n r=x; "
             + "f(){ local x=local; declare -gx r; " + invocation + "; }; f", EndToEndHarness.BuildTree([]));
 
-        Assert.Equal("<" + childValue + ">", result.Host.StandardOutput.TextContent);
-        Assert.Empty(result.Host.StandardError.TextContent);
+        Assert.Equal("<" + childValue + ">", result.StdOut);
+        Assert.Empty(result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }
 
     [Fact]
     public async Task ExportedOuterLocalsRetainTheirBytesWhenShadowedByAnUnexportedLocal()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        var result = await EndToEndHarness.RunScriptBytesAsync(
             "f(){ local -x x=$'\\377'; g(){ local +x x=inner; sh -c 'printf %s \"$x\"'; }; g; }; f",
             EndToEndHarness.BuildTree([]));
 
-        Assert.Equal(new byte[] { 0xff }, result.Host.StandardOutput.Content.ToArray());
-        Assert.Empty(result.Host.StandardError.TextContent);
+        Assert.Equal(new byte[] { 0xff }, result.StdOut);
+        Assert.Empty(result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }
 
@@ -537,8 +537,8 @@ public sealed class ExportDeclarationEffectsTestsEndToEnd
             + "; sh -c 'printf \"<%s>/<%s>/<%s>\" \"${r-unset}\" \"${s-unset}\" \"${t-unset}\"'",
             EndToEndHarness.BuildTree([]));
 
-        Assert.Equal("<unset>/<unset>/<" + value + ">", result.Host.StandardOutput.TextContent);
-        Assert.Empty(result.Host.StandardError.TextContent);
+        Assert.Equal("<unset>/<unset>/<" + value + ">", result.StdOut);
+        Assert.Empty(result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }
 
@@ -557,8 +557,8 @@ public sealed class ExportDeclarationEffectsTestsEndToEnd
         if (local) script = "f(){ " + script + "; }; f";
         var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
 
-        Assert.Equal("<" + reference + ">/<" + target + ">", result.Host.StandardOutput.TextContent);
-        Assert.Empty(result.Host.StandardError.TextContent);
+        Assert.Equal("<" + reference + ">/<" + target + ">", result.StdOut);
+        Assert.Empty(result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }
 

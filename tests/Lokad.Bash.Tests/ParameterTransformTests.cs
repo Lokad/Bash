@@ -27,6 +27,21 @@ public sealed class ParameterTransformTests
     }
 
     [Theory]
+    [InlineData("x='éλtail'; printf '<%s><%s>' \"${x#é?}\" \"${x/é?/R}\"", "3C7461696C3E3C527461696C3E")]
+    [InlineData("x='éA'; pattern=$'\\251?'; printf '<%s><%s>' \"${x%$pattern}\" \"${x/$pattern/R}\"", "3CC33E3CC3523E")]
+    [InlineData("x=$'éλ\\377tail'; printf '<%s><%s>' \"${x#é?}\" \"${x/é?/R}\"", "3CBBFF7461696C3E3C52BBFF7461696C3E")]
+    public async Task RemovalAndReplacementSelectCharacterModeFromPatternAndSubject(string script, string expectedHex)
+    {
+        await using var host = new TestHost();
+
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, host);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(Convert.FromHexString(expectedHex), result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
     [InlineData(":", "<a!ba><&!ba><&ba>")]
     [InlineData("shopt -u patsub_replacement", "<&!ba><&!ba><\\&ba>")]
     [InlineData("shopt -u patsub_replacement; shopt -s patsub_replacement", "<a!ba><&!ba><&ba>")]
@@ -42,6 +57,126 @@ public sealed class ParameterTransformTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, result.StdOut);
         Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task UnquotedReplacementScalarPreservesAllStoredBytes()
+    {
+        byte[] replacement = [0xff, 1, (byte)'&', 0x7f, (byte)'\\', (byte)'&', (byte)' '];
+        byte[] expected = [0xff, 1, (byte)'x', 0x7f, (byte)'&', (byte)' ', (byte)'y'];
+        await MeasureFieldsAsync("\"${x/x/$replacement}\"", variables =>
+        {
+            Assert.True(variables.TrySetScalar("x", ShellValue.FromText("xy")));
+            Assert.True(variables.TrySetScalar("replacement", ShellValue.FromBytes(replacement)));
+        }, fields => Assert.Equal(expected, Assert.Single(Assert.Single(fields).Segments).Content.Bytes.ToArray()));
+    }
+
+    [Theory]
+    [InlineData("-s", "<preapost&endba><pre&post\\&endba><preapost&endba><arraba><ba><newaba><b>")]
+    [InlineData("-u", "<pre&post\\&endba><pre&post\\&endba><pre&post\\&endba><arr&ba><ba><new&ba><b>")]
+    public async Task ReplacementUsesTheCurrentScalarAndPreservesQuotedAndAliasedOperands(string option, string expected)
+    {
+        var result = await EvaluationTestHelper.RunAsync($$"""
+            shopt {{option}} patsub_replacement
+            value=aba
+            template='pre&post\&end'
+            declare -n alias=template
+            array=([0]='arr&')
+            empty=''
+            printf '<%s>' "${value/a/$template}" "${value/a/"$template"}" "${value/a/$alias}" "${value/a/$array}" "${value/a/$empty}"
+            template='new&'
+            printf '<%s>' "${value/a/$template}" "${value//a}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task ScalarReplacementKeepsAnEmptyQuotedArgumentAndTheMatchedSpelling()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            shopt -s patsub_replacement nocasematch
+            value=x
+            replacement=''
+            set -- "${value//x/$replacement}" next
+            printf '%s:<%s>:<%s>|' "$#" "$1" "$2"
+            value=x.X
+            replacement='new&'
+            assigned=${value//x/$replacement}
+            printf '<%s><%s>' "$assigned" "${value//x/$replacement}"
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("2:<>:<next>|<newx.newX><newx.newX>", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
+    [Fact]
+    public async Task MissingReplacementStillReportsAnUnboundVariableOnAMiss()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            set -u
+            value=present
+            printf '<%s>' "${value/x/$missing}"
+            printf after
+            """);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Empty(result.StdOut);
+        Assert.Equal("line 3: missing: unbound variable\n", result.StdErr);
+    }
+
+    [Fact]
+    public async Task WideReplacementTemplateReplaysAcrossMatchesAndPositionalFields()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            set -- a .b ab
+            template='pre&|\&|\\|&|&|&|&|&|\q|\'
+            printf '<%s>' "${@//[ab]/$template}"
+            """);
+
+        var a = Apply("a");
+        var b = Apply("b");
+        Assert.Equal($"<{a}><.{b}><{a}{b}>", result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+
+        static string Apply(string capture) => $"pre{capture}|&|\\|{capture}|{capture}|{capture}|{capture}|{capture}|\\q|\\";
+    }
+
+    [Fact]
+    public async Task ReplacementOperandIsReachedWhenEveryPatternMatchMisses()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            set -- ab ba
+            unset reached
+            printf '<%s>' "${@//z/${reached:=&}}"
+            printf ':%s' "$reached"
+            """);
+
+        Assert.Equal("<ab><ba>:&", result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [Theory]
+    [InlineData(":", "<a*x! a*y! A*Z A*X z><a*x! a*y A*Z A*X z>")]
+    [InlineData("shopt -s nocasematch", "<a*x! a*y! A*Z! A*X! z><a*x! a*y A*Z A*X! z>")]
+    public async Task ReplacementDistinguishesEscapedWildcardFromReachedWildcard(string options, string expected)
+    {
+        var result = await EvaluationTestHelper.RunAsync($$"""
+            {{options}}
+            value='a*x a*y A*Z A*X z'
+            glob='a\*?'
+            literal='a\*x'
+            printf '<%s>' "${value//$glob/&!}" "${value//$literal/&!}"
+            """);
+
+        Assert.Equal(expected, result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, result.ExitCode);
     }
 
     [Theory]
@@ -141,11 +276,11 @@ public sealed class ParameterTransformTests
     {
         var middle = new string('x', 4096);
         var script = $"declare -c value; value={first}{middle}B; printf '%s' \"$value\"";
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal<byte>([(byte)firstByte, .. System.Text.Encoding.ASCII.GetBytes(middle), (byte)'b'],
-            result.Host.StandardOutput.Content.ToArray());
+            result.StdOut);
         Assert.Empty(result.StdErr);
     }
 
@@ -578,7 +713,7 @@ public sealed class ParameterTransformTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("[leftright]", result.StdOut);
         Assert.Empty(result.StdErr);
-        Assert.Equal("read", await EndToEndHarness.ReadFileAsync(result.Host, "/pattern"));
+        Assert.Equal("read", result.Host.ReadFile("/pattern"));
         Assert.Equal(0, result.Host.OpenFileCount);
     }
 
@@ -593,7 +728,7 @@ public sealed class ParameterTransformTests
         var result = await host.RunAsync(script, CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal("line 4: !p: unbound variable\n", host.StandardError.TextContent);
     }
 
@@ -736,8 +871,8 @@ public sealed class ParameterTransformTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("[]", result.StdOut);
         Assert.Empty(result.StdErr);
-        Assert.Equal("pattern", await EndToEndHarness.ReadFileAsync(result.Host, "/selected"));
-        Assert.Equal("replacement", await EndToEndHarness.ReadFileAsync(result.Host, "/value"));
+        Assert.Equal("pattern", result.Host.ReadFile("/selected"));
+        Assert.Equal("replacement", result.Host.ReadFile("/value"));
         Assert.Equal(0, result.Host.OpenFileCount);
     }
 
@@ -758,23 +893,28 @@ public sealed class ParameterTransformTests
     public async Task KeyValueTransformsKeepMalformedUtf8AtTheByteBoundary()
     {
         const string Script = """a=([4]=$'x\377y' [9]=''); printf '[%s]' "${a[@]@K}" "${a[@]@k}" """;
-        var result = await EndToEndHarness.RunScriptAsync(Script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(Script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(Convert.FromHexString("5B34202427785C333737792720392022225D5B345D5B78FF795D5B395D5B5D"),
-            result.Host.StandardOutput.Content.ToArray());
-        Assert.Empty(result.Host.StandardError.Content.ToArray());
+            result.StdOut);
+        Assert.Empty(result.StdErr);
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task DeclarationRenderingAdmitsExpandedBytesBeforeOpeningOutput(bool denseEscapes)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task DeclarationRenderingAdmitsExpandedBytesBeforeOpeningOutput(bool denseEscapes, bool array)
     {
         var governor = new MemoryGovernor(512 * 1024);
         using var owner = governor.CreateScope();
         await using var host = new TestHost { MemoryBudget = owner };
-        var state = new Eval(Parser.Parse("""printf before; : "${value@A}" >effect"""));
+        var source = array
+            ? """items=("$value"); printf before; : "${items[*]@A}" >effect"""
+            : """printf before; : "${value@A}" >effect""";
+        var state = new Eval(Parser.Parse(source));
         var bytes = new byte[32 * 1024];
         bytes.AsSpan().Fill(denseEscapes ? (byte)0xff : (byte)'x');
         state.SetExportedVariable("value", ShellValue.FromBytes(bytes));
@@ -923,7 +1063,7 @@ public sealed class ParameterTransformTests
         var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<ABC><abc>", result.StdOut);
-        Assert.Equal("firstsecond", await EndToEndHarness.ReadFileAsync(result.Host, "/seen"));
+        Assert.Equal("firstsecond", result.Host.ReadFile("/seen"));
         Assert.Empty(result.StdErr);
     }
 
@@ -957,9 +1097,9 @@ public sealed class ParameterTransformTests
     [InlineData("x=$'a\\377λ\\377a'; p='[aλ]'; printf '%s' \"${x^^$p}\"", "41FFCE9BFF41")]
     public async Task ValueOperatorsPreserveRawBytes(string script, string expectedHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(expectedHex), result.Host.StandardOutput.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(expectedHex), result.StdOut);
         Assert.Empty(result.StdErr);
     }
 

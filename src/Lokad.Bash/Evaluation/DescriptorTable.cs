@@ -13,6 +13,7 @@ internal sealed partial class DescriptorTable
 {
     private const int FirstAllocatedDescriptorNumber = 10;
     private DescriptorBindings _bindings;
+    private uint _bindingRevision;
     private int _nextAllocationNumber;
     // Slots strictly between the cursor and this exclusive end remain occupied after a lower close.
     // Zero means the cursor has no known occupied range above it.
@@ -61,7 +62,14 @@ internal sealed partial class DescriptorTable
 
     internal void Set(LogicalDescriptor descriptor, DescriptorBinding binding, EvaluationMemory? memory)
     {
-        if (!_bindings.Set(descriptor, binding, memory?.Workspace) || descriptor.Number < FirstAllocatedDescriptorNumber)
+        if (_bindings.Set(descriptor, binding, memory?.Workspace))
+            RecordBindingChange(descriptor, binding);
+    }
+
+    private void RecordBindingChange(LogicalDescriptor descriptor, DescriptorBinding binding)
+    {
+        _bindingRevision = unchecked(_bindingRevision + 1);
+        if (descriptor.Number < FirstAllocatedDescriptorNumber)
             return;
 
         var number = descriptor.Number;
@@ -83,11 +91,18 @@ internal sealed partial class DescriptorTable
         }
     }
 
-    /// <summary>Admits backing before publication and returns the handle currently mapped to the descriptor.</summary>
-    internal FileDescriptor PrepareSet(LogicalDescriptor descriptor, DescriptorBinding binding, MemoryCapacity? memory)
+    internal readonly record struct PreparedWrite(DescriptorBindings.PreparedWrite Binding, uint Revision);
+
+    /// <summary>Admits backing and saves the observed slot for the current persistent publication.</summary>
+    internal PreparedWrite PrepareSet(LogicalDescriptor descriptor, DescriptorBinding binding, MemoryCapacity? memory) =>
+        new(_bindings.PrepareSet(descriptor, binding, memory), _bindingRevision);
+
+    internal void PublishSet(LogicalDescriptor descriptor, DescriptorBinding binding, PreparedWrite prepared)
     {
-        _bindings.PrepareSet(descriptor, binding, memory, out var previous);
-        return previous.Handle;
+        // All receivers in this batch get the same descriptor and binding. A
+        // table shared by two frames can already have received the change.
+        if (prepared.Revision == _bindingRevision && _bindings.PublishSet(descriptor, binding, prepared.Binding))
+            RecordBindingChange(descriptor, binding);
     }
 
     /// <summary>Finds the first free script descriptor from 10; host handle numbers do not participate.</summary>

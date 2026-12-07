@@ -10,6 +10,127 @@ namespace Lokad.Bash.Tests;
 
 public sealed class SourceReadCompletionTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EngineSourceCompletionReportsItsFilledDestination(bool finalBytesHaveEof)
+    {
+        var host = new TestOperationVisitor([]);
+        var descriptor = new FileDescriptor(10);
+        using var owner = host.MemoryBudget.CreateScope();
+        using var output = new ByteMemoryBuilder(0, owner);
+        ReadLineOperation? request = null;
+        var completion = ReadLineOperation.ReadSourceAsync(operation => request = Assert.IsType<ReadLineOperation>(operation),
+            descriptor, limit: 2, new SourceReadDestination(output, MaximumBytes: 64, StagingBudget: owner));
+        Assert.NotNull(request);
+
+        var bytes = "ordinary source bytes\n"u8.ToArray();
+        host.EnqueueByteReadResult(bytes, ByteReadResult.Success(bytes.Length, finalBytesHaveEof));
+        if (!finalBytesHaveEof)
+            host.EnqueueByteReadResult(ReadOnlyMemory<byte>.Empty, ByteReadResult.EndOfFile);
+
+        await ShellOperationDispatcher.DispatchAsync(request, host, CancellationToken.None);
+        var reply = await completion;
+        Assert.Equal(SourceReadKind.FilledDestination, reply.Kind);
+        Assert.True(reply.Outcome.ReachedEoF);
+        Assert.True(reply.PendingLineBytes.IsEmpty);
+        Assert.Equal(bytes, output.ToMemory().ToArray());
+        Assert.Throws<InvalidOperationException>(() => request.SetResult(ReadResult.EndOfFile));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SteppedSourceCompletionSeparatesBareEofFromTheLastBatch(bool hasBatch)
+    {
+        using var owner = new MemoryGovernor(1024).CreateScope();
+        using var output = new ByteMemoryBuilder(0, owner);
+        ReadLineOperation? request = null;
+        var completion = ReadLineOperation.ReadSourceAsync(operation => request = Assert.IsType<ReadLineOperation>(operation),
+            new FileDescriptor(10), limit: 2, new SourceReadDestination(output, MaximumBytes: 64, StagingBudget: owner));
+        Assert.NotNull(request);
+        ReadOnlyMemory<byte> bytes = hasBatch ? "selected=stepped\n"u8.ToArray() : ReadOnlyMemory<byte>.Empty;
+
+        request.SetResult(hasBatch ? ReadResult.Success(bytes, [], reachedEoF: true) : ReadResult.EndOfFile);
+        var reply = await completion;
+        Assert.Equal(hasBatch ? SourceReadKind.SteppedBatch : SourceReadKind.EndOfFile, reply.Kind);
+        Assert.True(reply.Outcome.ReachedEoF);
+        Assert.Equal(bytes, reply.PendingLineBytes);
+        Assert.True(output.ToMemory().IsEmpty);
+    }
+
+    [Fact]
+    public async Task NonterminalStagedFillContinuesAtTheSameDestination()
+    {
+        var state = new Eval(Parser.Parse("source ./item"));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        var descriptor = new FileDescriptor(10);
+        var open = Assert.IsType<OpenFileOperation>(await state.GetNextStep(token));
+        open.SetResult(FileOpenResult.Opened(descriptor, readSize: null));
+
+        var staged = Assert.IsType<ReadLineOperation>(await state.GetNextStep(token));
+        var destination = Assert.IsType<SourceReadDestination>(staged.SourceDestination);
+        destination.Buffer.Append("sel"u8);
+        staged.SetSourceOutcome(ByteReadResult.Success(3, reachedEoF: false));
+
+        var stepped = Assert.IsType<ReadLineOperation>(await state.GetNextStep(token));
+        Assert.Equal(descriptor, stepped.FileDescriptor);
+        Assert.Same(destination.Buffer, Assert.IsType<SourceReadDestination>(stepped.SourceDestination).Buffer);
+        stepped.SetResult(ReadResult.Success("ected=joined"u8.ToArray(), [], reachedEoF: true));
+        var close = Assert.IsType<CloseDescriptorOperation>(await state.GetNextStep(token));
+        Assert.Equal(descriptor, close.Descriptor);
+        Assert.False(state.Variables.ContainsKey("selected"));
+        close.SetResult(null);
+
+        Assert.Null(await state.GetNextStep(token));
+        Assert.Equal(ShellValue.FromText("joined"), state.Variables["selected"]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SteppedSourceReleasesEachBatchAndClosesBeforeEvaluating(bool finalBytesHaveEof)
+    {
+        var state = new Eval(Parser.Parse("source ./item"));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        var descriptor = new FileDescriptor(10);
+        var open = Assert.IsType<OpenFileOperation>(await state.GetNextStep(token));
+        open.SetResult(FileOpenResult.Opened(descriptor, readSize: null));
+
+        var first = Assert.IsType<ReadLineOperation>(await state.GetNextStep(token));
+        Assert.Equal(descriptor, first.FileDescriptor);
+        var firstBudget = Assert.IsAssignableFrom<IMemoryBudget>(first.DestinationBudget);
+        using var firstBacking = firstBudget.Reserve(16);
+        first.SetResult(ReadResult.Success("selected=first\n"u8.ToArray(), [], reachedEoF: false));
+
+        var second = Assert.IsType<ReadLineOperation>(await state.GetNextStep(token));
+        Assert.Equal(descriptor, second.FileDescriptor);
+        Assert.Equal(0, firstBacking.Bytes);
+        var secondBudget = Assert.IsAssignableFrom<IMemoryBudget>(second.DestinationBudget);
+        using var secondBacking = secondBudget.Reserve(16);
+        second.SetResult(ReadResult.Success("selected+=-second"u8.ToArray(), [], reachedEoF: finalBytesHaveEof));
+
+        if (!finalBytesHaveEof)
+        {
+            var eof = Assert.IsType<ReadLineOperation>(await state.GetNextStep(token));
+            Assert.Equal(descriptor, eof.FileDescriptor);
+            Assert.Equal(0, secondBacking.Bytes);
+            eof.SetResult(ReadResult.EndOfFile);
+        }
+
+        var close = Assert.IsType<CloseDescriptorOperation>(await state.GetNextStep(token));
+        Assert.Equal(descriptor, close.Descriptor);
+        Assert.Equal(0, secondBacking.Bytes);
+        Assert.False(state.Variables.ContainsKey("selected"));
+        close.SetResult(null);
+
+        Assert.Null(await state.GetNextStep(token));
+        Assert.Equal(ShellValue.FromText("first-second"), state.Variables["selected"]);
+        Assert.Equal(0, state.LastExitCode);
+    }
+
     [Fact]
     public async Task SourceSearchSkipsUnavailableCandidatesAndClosesTheSelectedFile()
     {
@@ -76,6 +197,56 @@ public sealed class SourceReadCompletionTests
     }
 
     [Fact]
+    public async Task SourceSearchReleasesSpareCandidateCapacityBeforeReadingTheSelectedFile()
+    {
+        var wide = "/" + new string('p', 2048);
+        const string Narrow = "/no";
+        const string Selected = "/hit/item";
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var visitedWide = await ObserveAsync(wide, Narrow);
+        var visitedNarrow = await ObserveAsync(Narrow, wide);
+
+        Assert.True(visitedWide.Open > visitedNarrow.Open, "The pending open must retain the reused candidate capacity.");
+        Assert.Equal(visitedNarrow.Read, visitedWide.Read);
+        Assert.Equal(visitedNarrow.Close, visitedWide.Close);
+
+        async Task<(long Open, long Read, long Close)> ObserveAsync(string missing, string unused)
+        {
+            var state = new Eval(Parser.Parse($"PATH={missing}:/hit:{unused} source item"));
+            var governor = new MemoryGovernor(128 * 1024);
+            using var owner = governor.CreateScope();
+            state.Memory.Budget = owner;
+            var token = deadline.Token;
+            var attempted = Assert.IsType<OpenFileOperation>(await state.GetNextStep(token));
+            Assert.Equal(missing + "/item", attempted.Path.Path);
+            attempted.SetResult(FileOpenResult.Failed(new OperationError("No such file or directory\n")
+                { Kind = OperationErrorKind.NotFound }));
+
+            var selected = Assert.IsType<OpenFileOperation>(await state.GetNextStep(token));
+            Assert.Equal(Selected, selected.Path.Path);
+            var pendingOpen = governor.ReservedBytes;
+            var descriptor = new FileDescriptor(10);
+            selected.SetResult(FileOpenResult.Opened(descriptor, readSize: null));
+
+            var read = Assert.IsType<ReadLineOperation>(await state.GetNextStep(token));
+            Assert.Equal(descriptor, read.FileDescriptor);
+            var pendingRead = governor.ReservedBytes;
+            read.SetResult(ReadResult.Success("selected=${BASH_SOURCE[0]}"u8.ToArray(), [], reachedEoF: true));
+
+            var close = Assert.IsType<CloseDescriptorOperation>(await state.GetNextStep(token));
+            Assert.Equal(descriptor, close.Descriptor);
+            Assert.False(state.Variables.ContainsKey("selected"));
+            var pendingClose = governor.ReservedBytes;
+            close.SetResult(null);
+
+            Assert.Null(await state.GetNextStep(token));
+            Assert.Equal(0, state.LastExitCode);
+            Assert.Equal(ShellValue.FromText(Selected), state.Variables["selected"]);
+            return (pendingOpen, pendingRead, pendingClose);
+        }
+    }
+
+    [Fact]
     public async Task DisabledSourcePathOnlyOpensTheSuppliedFilename()
     {
         var state = new Eval(Parser.Parse("PATH=first::second; shopt -u sourcepath; source item; after=$?"));
@@ -123,29 +294,43 @@ public sealed class SourceReadCompletionTests
         using var owner = governor.CreateScope();
         state.Memory.Budget = owner;
         using var cancellation = new CancellationTokenSource();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var completion = state.EnsureRunning(cancellation.Token);
         var descriptor = new FileDescriptor(10);
-        var open = Assert.IsType<OpenFileOperation>(await state.GetNextStep(CancellationToken.None));
+        var open = Assert.IsType<OpenFileOperation>(await state.GetNextStep(deadline.Token));
         open.SetResult(FileOpenResult.Opened(descriptor, readSize: null));
-        var read = Assert.IsType<ReadLineOperation>(await state.GetNextStep(CancellationToken.None));
+        var read = Assert.IsType<ReadLineOperation>(await state.GetNextStep(deadline.Token));
         Assert.Equal(descriptor, read.FileDescriptor);
         var destination = Assert.IsAssignableFrom<IMemoryBudget>(read.DestinationBudget);
         using var batch = destination.Reserve(4096);
 
-        cancellation.Cancel();
-        var next = state.GetNextStep(CancellationToken.None);
-        var publishedEarly = await Task.WhenAny(next, Task.Delay(TimeSpan.FromMilliseconds(100))) == next;
-        var pending = batch.Bytes;
-        read.SetResult(ReadResult.Success("sourced=changed\n"u8.ToArray(), [], reachedEoF: true));
+        var cancelledWait = state.GetNextStep(cancellation.Token);
+        try
+        {
+            cancellation.Cancel();
+            // Cancelling the step wait must not settle the host's outstanding read.
+            var waitFailure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelledWait.WaitAsync(deadline.Token));
+            Assert.Equal(cancellation.Token, waitFailure.CancellationToken);
+            Assert.False(completion.IsCompleted);
+            Assert.Equal(4096, batch.Bytes);
+        }
+        finally
+        {
+            read.SetResult(ReadResult.Success("sourced=changed\n"u8.ToArray(), [], reachedEoF: true));
+        }
 
-        var close = Assert.IsType<CloseDescriptorOperation>(await next.WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.Equal(descriptor, close.Descriptor);
-        Assert.Equal(0, batch.Bytes);
-        close.SetResult(null);
-        var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion.WaitAsync(TimeSpan.FromSeconds(5)));
+        var close = Assert.IsType<CloseDescriptorOperation>(await state.GetNextStep(deadline.Token));
+        try
+        {
+            Assert.Equal(descriptor, close.Descriptor);
+            Assert.Equal(0, batch.Bytes);
+        }
+        finally
+        {
+            close.SetResult(null);
+        }
+        var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion.WaitAsync(deadline.Token));
         Assert.Equal(cancellation.Token, failure.CancellationToken);
-        Assert.False(publishedEarly, $"Close was published during the read with {pending} bytes still admitted for its batch.");
-        Assert.Equal(4096, pending);
         Assert.False(state.Variables.ContainsKey("sourced"));
         Assert.False(state.Variables.ContainsKey("after"));
     }
@@ -175,14 +360,14 @@ public sealed class SourceReadCompletionTests
         if (extraBytes > 0)
         {
             host.EnqueueAppendResult(DescriptorWriteResult.Open);
-            host.BeforeAppend = (_, _) => Assert.Equal([descriptor], host.ClosedDescriptors);
+            host.BeforeAppend = (_, _) => Assert.Equal([descriptor], host.CloseRequests);
         }
 
         await new Engine().RunAsync(state, host, owner, CancellationToken.None);
 
         Assert.Equal(extraBytes == 0 ? 0 : 2, state.LastExitCode);
         Assert.Equal(extraBytes == 0, state.Variables.ContainsKey("value"));
-        Assert.Equal([descriptor], host.ClosedDescriptors);
+        Assert.Equal([descriptor], host.CloseRequests);
         if (extraBytes == 0)
             Assert.Empty(host.Appends);
         else
@@ -247,7 +432,7 @@ public sealed class SourceReadCompletionTests
         Assert.True(state.LastExitCode == 0, string.Concat(host.Appends.Select(append => Utf8Text.Decode(append.Content))));
         Assert.True(released);
         Assert.Equal([first.Length, last.Length], consumed);
-        Assert.Equal([descriptor], host.ClosedDescriptors);
+        Assert.Equal([descriptor], host.CloseRequests);
         Assert.Empty(host.Appends);
         Assert.Equal<byte>([.. "prefix-tail"u8, 0xff, 13], state.Variables["value"].Bytes.ToArray());
         evaluationMemory.Dispose();
@@ -296,7 +481,7 @@ public sealed class SourceReadCompletionTests
         Assert.Equal(0, state.LastExitCode);
         Assert.Equal(ShellValue.FromBytes(new byte[] { 0xff, 13 }), state.Variables["first"]);
         Assert.Equal(ShellValue.FromText("done"), state.Variables["last"]);
-        Assert.Equal([new FileDescriptor(10)], host.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(10)], host.CloseRequests);
     }
 
     [Fact]
@@ -311,7 +496,7 @@ public sealed class SourceReadCompletionTests
         await new Engine().RunAsync(state, host);
 
         Assert.Equal(0, state.LastExitCode);
-        Assert.Equal([new FileDescriptor(10)], host.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(10)], host.CloseRequests);
     }
 
     [Theory]
@@ -332,7 +517,7 @@ public sealed class SourceReadCompletionTests
         Assert.Equal(ShellValue.FromText("outer"), state.Variables["value"]);
         Assert.Empty(host.CommandNames);
         Assert.Empty(host.Appends);
-        Assert.Equal([new FileDescriptor(10)], host.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(10)], host.CloseRequests);
     }
 
     [Fact]
@@ -351,7 +536,7 @@ public sealed class SourceReadCompletionTests
 
         Assert.Equal(cancellation.Token, error.CancellationToken);
         Assert.False(state.Variables.ContainsKey("value"));
-        Assert.Equal([new FileDescriptor(10)], host.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(10)], host.CloseRequests);
     }
 
     [Theory]
@@ -371,26 +556,50 @@ public sealed class SourceReadCompletionTests
         var error = await Assert.ThrowsAsync<IOException>(() => new Engine().RunAsync(state, host));
 
         Assert.Same(failure, error);
-        Assert.Equal([new FileDescriptor(10)], host.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(10)], host.CloseRequests);
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData(65536)]
-    public async Task SourceReadFailureSurvivesTerminalCloseFailure(int? readSize)
+    [InlineData(null, false)]
+    [InlineData(null, true)]
+    [InlineData(65536, false)]
+    [InlineData(65536, true)]
+    public async Task SourceReadFailureSurvivesTerminalCloseFailure(int? readSize, bool closeThrows)
     {
         var state = new Eval(Parser.Parse("source file"));
         var host = new TestOperationVisitor([]) { MemoryBudget = new MemoryGovernor(16 * 1024), RecordAppends = true };
         host.EnqueueFileOpenResult(FileOpenResult.Opened(new FileDescriptor(10), readSize));
         host.EnqueueReadResult(ReadResult.Failure(new OperationError("read error\n")));
-        host.EnqueueCloseDescriptorException(new IOException("close failed"));
+        if (closeThrows)
+            host.EnqueueCloseDescriptorException(new IOException("close failed"));
+        else
+            host.EnqueueCloseDescriptorResult(new OperationError("close failed\n"));
         host.EnqueueCloseDescriptor();
 
         await new Engine().RunAsync(state, host);
 
         Assert.Equal(1, state.LastExitCode);
         Assert.Empty(host.Appends);
-        Assert.Equal([new FileDescriptor(10)], host.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(10)], host.CloseRequests);
+    }
+
+    [Fact]
+    public async Task SuccessfulSourceReadPropagatesTheOriginalCloseExceptionBeforeExecuting()
+    {
+        var state = new Eval(Parser.Parse("source file"));
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        var descriptor = new FileDescriptor(10);
+        var failure = new IOException("close failed");
+        host.EnqueueFileOpenResult(FileOpenResult.Opened(descriptor, readSize: null));
+        host.EnqueueReadResult(ReadResult.Success("selected=source\n"u8.ToArray(), [], reachedEoF: true));
+        host.EnqueueCloseDescriptorException(failure);
+
+        var thrown = await Assert.ThrowsAsync<IOException>(() => new Engine().RunAsync(state, host));
+
+        Assert.Same(failure, thrown);
+        Assert.False(state.Variables.ContainsKey("selected"));
+        Assert.Empty(host.Appends);
+        Assert.Equal([descriptor], host.CloseRequests);
     }
 
     [Theory]
@@ -409,13 +618,13 @@ public sealed class SourceReadCompletionTests
     [Fact]
     public async Task SourceReloadsPrintedByteValuedFunctionDefinitions()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        var result = await EndToEndHarness.RunScriptBytesAsync(
             "probe_f(){ printf '%s' $'\\377'; }; declare -f probe_f > /script; unset -f probe_f; source /script; probe_f",
             EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(new byte[] { 0xff }, result.Host.StandardOutput.Content.ToArray());
-        Assert.Empty(result.Host.StandardError.Content.ToArray());
+        Assert.Equal(new byte[] { 0xff }, result.StdOut);
+        Assert.Empty(result.StdErr);
     }
 
     [Fact]

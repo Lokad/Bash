@@ -15,14 +15,14 @@ internal sealed class ArithmeticSource
     public ArithmeticEvaluation.LexicalSyntax? Syntax { get; }
     public ArithmeticOperand? DirectOperand { get; }
     internal bool IsPositionalCount { get; }
-    internal ArithmeticEvaluation.NameAssignment? PositionalCountAssignment { get; }
+    internal ArithmeticEvaluation.ParameterAssignment? PositionalCountAssignment { get; }
     internal ParameterLength? LengthExpansion { get; }
     internal Word? ParameterWord { get; }
     // A later operand reader may decode authored spelling that this reader preserved.
     internal bool ExtendedQuotesDisabled { get; init; }
     internal IReadOnlyList<ShellScanContext.CaptureRead>? Captures { get; init; }
 
-    internal sealed record ParameterLength(BindingName Name, int Start, int End, ArithmeticEvaluation.NameAssignment? Assignment);
+    internal sealed record ParameterLength(BindingName Name, int Start, int End, ArithmeticEvaluation.ParameterAssignment? Assignment);
 
     public ArithmeticSource(ShellSource source) : this(source, null)
     {
@@ -115,7 +115,7 @@ internal sealed class ArithmeticSource
         var next = 0;
         while (next < operand.Length)
         {
-            var start = FunctionDefinitionFormatter.FindNextCapture(operand, context, next, readAheadOnly: false,
+            var start = SyntaxRenderer.FindNextCapture(operand, context, next, readAheadOnly: false,
                 CancellationToken.None, out var parsed);
             if (start < 0)
                 break;
@@ -161,8 +161,8 @@ internal sealed class ArithmeticForSyntax
         _secondSeparator = separators.Second ?? -1;
         var (initialization, condition, update) = GetClauseSources();
         Initialization = Prepare(initialization, preserveLineOnly: false);
-        // A parsed condition containing only blanks and LF evaluates as an explicit zero.
-        Condition = Prepare(condition, preserveLineOnly: context != null);
+        // A condition containing only blanks and LF evaluates as an explicit zero.
+        Condition = Prepare(condition, preserveLineOnly: true);
         Update = Prepare(update, preserveLineOnly: false);
 
         ArithmeticSource Prepare(ShellSource clause, bool preserveLineOnly)

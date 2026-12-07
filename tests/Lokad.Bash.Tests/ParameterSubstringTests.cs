@@ -1,11 +1,51 @@
+using Lokad.Bash.Evaluation;
 using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
 using Lokad.Bash.Tests.EndToEnd;
+using Eval = Lokad.Bash.Evaluation.Evaluation;
 
 namespace Lokad.Bash.Tests;
 
 public sealed class ParameterSubstringTests
 {
+    [Theory]
+    [InlineData("$name", false, "abcd")]
+    [InlineData("$name", true, "abcd")]
+    [InlineData("${name:1:2}", false, "bc")]
+    [InlineData("${name[@]:0:1}", true, "abcd")]
+    public async Task StandaloneAssignmentRetainsTheValueWithoutItsLookupName(string template, bool indexed, string expected)
+    {
+        Assert.Equal(await MeasureWorkspaceAsync("n"), await MeasureWorkspaceAsync("longer_binding_identifier"));
+
+        async Task<long> MeasureWorkspaceAsync(string name)
+        {
+            var governor = new MemoryGovernor(64 * 1024);
+            using var owner = governor.CreateScope();
+            var evaluation = new Eval(Parser.Parse(string.Empty));
+            evaluation.Memory.Budget = owner;
+            var variables = Variables.CreateEmpty();
+            var value = ShellValue.FromText("abcd");
+            if (indexed)
+                Assert.True(variables.TryAssignArray(name, [value], ArrayKind.Indexed));
+            else
+                Assert.True(variables.TrySetScalar(name, value));
+            var scope = new ScopedEvaluation(evaluation, variables, default);
+            var tokenizer = new Tokenizer(ShellSource.FromText(template.Replace("name", name, StringComparison.Ordinal)));
+            Assert.True(tokenizer.NextToken().TryGetWordToken(out var token));
+            long retained;
+            using (evaluation.Memory.BeginCommand(scope))
+            {
+                var previous = evaluation.Memory.Workspace.Bytes;
+                var result = await WordExpansion.ExpandAssignmentValueAsync(token.Word, scope);
+                Assert.Equal(ShellValue.FromText(expected), result);
+                retained = evaluation.Memory.Workspace.Bytes - previous;
+            }
+            evaluation.Memory.Finish(retainVariables: false);
+            Assert.Equal(0, governor.ReservedBytes);
+            return retained;
+        }
+    }
+
     [Theory]
     [InlineData("value", "0x2:8#2", "1<cd>")]
     [InlineData("value", " -4:-1", "1<cde>")]
@@ -79,6 +119,21 @@ public sealed class ParameterSubstringTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<left X  right Y><left X::right Y>", result.StdOut);
         Assert.Empty(result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("${items[@]:2:1}", "items[@]:2:1", 5)]
+    [InlineData("${items[*]:2:1}", "items[*]:2:1", 5)]
+    [InlineData("${items[@]}", "items[@]", 5)]
+    [InlineData("${items:2:1}", "items:2:1", null)]
+    public void ShortBracedScanReturnsTheCheckedAggregateOffset(string spelling, string expectedPayload, int? expectedOpening)
+    {
+        var source = ShellSource.FromText(spelling);
+
+        Assert.True(BracedParameterScanner.TryScanPlainExpansion(source, 0, out var end, out var payload, out var opening));
+        Assert.Equal(source.Length - 1, end);
+        Assert.Equal(expectedPayload, payload.ToUtf8String());
+        Assert.Equal(expectedOpening, opening);
     }
 
     [Theory]
@@ -1016,14 +1071,14 @@ public sealed class ParameterSubstringTests
     [Fact]
     public async Task ScalarLengthAndSlicesKeepCharacterBoundariesAcrossAsciiBlocks()
     {
-        var result = await EvaluationTestHelper.RunAsync($$"""
+        var result = await EvaluationTestHelper.RunBytesAsync($$"""
             v='{{new string('x', 4095)}}'$'\u03bb\377\U0001f642''{{new string('z', 4097)}}'
             printf '%s|%s|%s|%s|%s|%s' "${#v}" "${v:4095:3}" "${v:4096:1}" "${v: -4100:3}" "${v: -4098:1}" "${v:4094: -4096}"
             """);
 
         byte[] expected = [.. "8195|λ"u8, 0xff, .. "🙂|"u8, 0xff, .. "|λ"u8, 0xff, .. "🙂|🙂|xλ"u8, 0xff, .. "🙂z"u8];
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(expected, result.Host.StandardOutput.Content.ToArray());
+        Assert.Equal(expected, result.StdOut);
         Assert.Empty(result.StdErr);
     }
 
@@ -1038,7 +1093,7 @@ public sealed class ParameterSubstringTests
             """, CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal("line 2: ${v:}: bad substitution\n", host.StandardError.TextContent);
     }
 
@@ -1068,7 +1123,7 @@ public sealed class ParameterSubstringTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("inner=<1>after=<0>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("./body: line 1: ${v:}\n: bad substitution\n", host.ReadFile("/diagnostic"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -1161,15 +1216,15 @@ public sealed class ParameterSubstringTests
     [InlineData("$((i++,$n))", "692B2B2CFF", 1)]
     public async Task MalformedArithmeticBytesReportRecoverableErrors(string operand, string expressionHex, int writes)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        var result = await EndToEndHarness.RunScriptBytesAsync(
             "x=abc; n=$'\\377'; i=0; eval 'printf bad\"" + operand + "\"'; printf 'after:%s:%s' \"$?\" \"$i\"",
             EndToEndHarness.BuildTree([]));
 
-        Assert.Equal("after:1:" + writes, result.StdOut);
+        Assert.Equal("after:1:" + writes, System.Text.Encoding.UTF8.GetString(result.StdOut));
         Assert.Equal(0, result.ExitCode);
         byte[] expected = [.. "line 1: "u8, .. Convert.FromHexString(expressionHex), .. ": syntax error: operand expected (error token is \""u8,
             0xff, .. "\")\n"u8];
-        Assert.Equal(expected, result.Host.StandardError.Content.ToArray());
+        Assert.Equal(expected, result.StdErr);
     }
 
     [Theory]
@@ -1297,11 +1352,11 @@ public sealed class ParameterSubstringTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("beforeafter:1", result.StdOut);
         Assert.Empty(result.StdErr);
-        Assert.Equal("reached", await EndToEndHarness.ReadFileAsync(host, "/seen"));
+        Assert.Equal("reached", host.ReadFile("/seen"));
         Assert.Equal(writesDiagnostic, await EndToEndHarness.FileExistsAsync(host, "/diagnostic"));
         if (writesDiagnostic)
             Assert.Equal("line 2: 0+$(printf reached >> seen; printf -- -1): substring expression < 0\n",
-                await EndToEndHarness.ReadFileAsync(host, "/diagnostic"));
+                host.ReadFile("/diagnostic"));
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -1338,9 +1393,9 @@ public sealed class ParameterSubstringTests
     [InlineData("x=$'a\\360\\237z\\316\\273b'; printf '%s|%s|%s' \"${x:2:2}\" \"${x:3:-1}\" \"${x: -4:-2}\"", "9F7A7C7ACEBB7C9F7A", "", 0)]
     public async Task SubstringsPreserveValueBytes(string script, string expectedHex, string errorHex, int status)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
-        Assert.Equal(Convert.FromHexString(expectedHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(errorHex), result.Host.StandardError.Content.ToArray());
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
+        Assert.Equal(Convert.FromHexString(expectedHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
         Assert.Equal(status, result.ExitCode);
     }
 }

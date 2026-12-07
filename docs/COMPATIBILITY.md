@@ -16,10 +16,11 @@ records explicit expectations when the references or the managed profile differ.
 | Builtins | Control flow, declarations and inspection, formatting, input, directory navigation, option handling, `source`, `eval`, `exec` and command discovery. |
 
 Source and shell values preserve bytes. LF ends source lines and CR remains
-data. Boundaries that require text validate UTF-8. Locale-quoted words use
-their original text. Valid UTF-8 uses invariant character operations, with
-byte matching for malformed inputs in shell patterns. Host metadata and time
-come from the application.
+data. Shell operations that require valid UTF-8 check it at conversion.
+The host text-file helpers decode UTF-8 with replacement fallback.
+Locale-quoted words use their original text. Valid UTF-8 uses invariant
+character operations, with byte matching for malformed inputs in shell
+patterns. Host metadata and time come from the application.
 
 - Functions use Bash's dynamic scope. Prefix assignments, locals, nameref
   targets and array elements retain their distinct assignment rules.
@@ -60,7 +61,9 @@ and `TERM`. Cancellation and external signals deliver no traps.
 | `set` | `allexport`, `braceexpand`, `errexit`, `keyword`, `noexec`, `noglob`, `nounset`, `onecmd`, `verbose`, `xtrace` |
 | `shopt` | `assoc_expand_once`, `cdable_vars`, `dotglob`, `execfail`, `extquote`, `failglob`, `globskipdots`, `globstar`, `inherit_errexit`, `lastpipe`, `localvar_inherit`, `nocaseglob`, `nocasematch`, `nullglob`, `patsub_replacement`, `promptvars`, `shift_verbose`, `sourcepath`, `varredir_close`, `xpg_echo` |
 
-`shopt -o` inspects the `set` namespace. Readonly `SHELLOPTS` and `BASHOPTS`
+`shopt -o` inspects the `set` namespace, including fixed `pipefail`.
+`shopt -os name` and `shopt -ou name` change a named mutable `set` option.
+Readonly `SHELLOPTS` and `BASHOPTS`
 expose supported settings. `SHELLOPTS` follows live state. `BASHOPTS` is
 published at startup and after named `shopt` changes, and can lag implicit
 `dotglob` changes or `local -` restoration. Explicitly exported lists can

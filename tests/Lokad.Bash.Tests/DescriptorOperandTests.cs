@@ -7,6 +7,58 @@ namespace Lokad.Bash.Tests;
 public sealed class DescriptorOperandTests
 {
     [Theory]
+    [InlineData("0003")]
+    [InlineData("'0003'")]
+    [InlineData("$number")]
+    public async Task DecimalDuplicateUsesTheReachedBindingBeforeLaterRedirections(string operand)
+    {
+        await using var host = new TestHost();
+        var result = await host.RunAsync($"exec 3>old; number=003; printf x 3>new 1>&{operand} 3>&-; printf y >&3",
+            CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
+        Assert.Equal("x", host.ReadFile("/new"));
+        Assert.Equal("y", host.ReadFile("/old"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task ClosedDecimalDuplicateReportsTheNumberThroughReachedStderr()
+    {
+        await using var host = new TestHost();
+        var result = await host.RunAsync(": 2>report >&0007 >unreached; printf '%s' \"$?\"", CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("1", host.StandardOutput.TextContent);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
+        Assert.Equal("line 1: 7: Bad file descriptor\n", host.ReadFile("/report"));
+        Assert.False(await EndToEndHarness.FileExistsAsync(host, "/unreached"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public async Task CanceledOpenSettlesItsDescriptorBeforeTheFollowingDecimalDuplicate()
+    {
+        var state = new Evaluation.Evaluation(Parser.Parse("printf x 3>before 1>&003 4>later"));
+        using var lifetime = new CancellationTokenSource();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var open = Assert.IsType<OpenFileOperation>(await state.GetNextStep(lifetime.Token));
+        Assert.Equal("/before", open.Path.Path);
+        var descriptor = new FileDescriptor(71);
+        lifetime.Cancel();
+        open.SetResult(FileOpenResult.Opened(descriptor, readSize: null));
+
+        var close = Assert.IsType<CloseDescriptorOperation>(await state.GetNextStep(deadline.Token));
+        Assert.Equal(descriptor, close.Descriptor);
+        close.SetResult(null);
+        var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => state.GetNextStep(deadline.Token));
+        Assert.Equal(lifetime.Token, failure.CancellationToken);
+        Assert.Empty(state.GetDescriptorsForCleanup());
+    }
+
+    [Theory]
     [InlineData(":", "1")]
     [InlineData("cat", "0")]
     public async Task ValidFilenameFallbackExpandsItsTargetOnce(string command, string output)
@@ -16,7 +68,7 @@ public sealed class DescriptorOperandTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(output, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Empty(host.ReadFileBytes("/out0"));
         Assert.False(await EndToEndHarness.FileExistsAsync(host, "/out1"));
     }
@@ -72,7 +124,7 @@ public sealed class DescriptorOperandTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal($"<1><{counter}>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(calls, host.ReadFile("/calls"));
         Assert.Equal("line 1: " + reported + ": ambiguous redirect\n", host.ReadFile("/error"));
         Assert.Equal(0, host.OpenFileCount);
@@ -87,7 +139,7 @@ public sealed class DescriptorOperandTests
         var result = await host.RunAsync("x='1 2'; : 2>error 3" + redirectionOperator + "$x", CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("line 1: $x: ambiguous redirect\n", host.ReadFile("/error"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -117,7 +169,7 @@ public sealed class DescriptorOperandTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("1:after", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(error, host.ReadFile("/report"));
         Assert.False(await EndToEndHarness.FileExistsAsync(host, "/unreached"));
         Assert.Equal(0, host.OpenFileCount);
@@ -134,7 +186,7 @@ public sealed class DescriptorOperandTests
         var result = await host.RunAsync($"x=; {command}", CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal(error, host.StandardError.TextContent);
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -150,7 +202,7 @@ public sealed class DescriptorOperandTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("1:kept:after", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("./body: redirection error: cannot duplicate fd: Bad file descriptor\n"
             + "./body: line 2: : Bad file descriptor\n", host.ReadFile("/report"));
         Assert.Equal(0, host.OpenFileCount);
@@ -166,7 +218,7 @@ public sealed class DescriptorOperandTests
         var result = await host.RunAsync("exec 3>initial 4>target; exec 3>&-; source ./body", CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("./body: redirection error: cannot duplicate fd: Bad file descriptor\n"
             + $"./body: line 2: {label}: Bad file descriptor\n", host.ReadFile("/report"));
         Assert.False(await EndToEndHarness.FileExistsAsync(host, "/unreached"));
@@ -185,7 +237,7 @@ public sealed class DescriptorOperandTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("1:1", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("line 2: \"$((i++ + 3))\": Bad file descriptor\n", host.ReadFile("/report"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -200,7 +252,7 @@ public sealed class DescriptorOperandTests
             """, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal("handlerline 1: 3: Bad file descriptor\n", host.StandardError.TextContent);
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -215,7 +267,7 @@ public sealed class DescriptorOperandTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<1>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("line 1: 3: Bad file descriptor\n", host.ReadFile("/error"));
         Assert.Equal("outer", host.ReadFile("/out"));
         Assert.Equal(0, host.OpenFileCount);
@@ -232,7 +284,7 @@ public sealed class DescriptorOperandTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("0", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -246,8 +298,8 @@ public sealed class DescriptorOperandTests
         var result = await host.RunAsync($"exec 3>out; fd=3; printf x 1>&{operand}; exec 3>&-", CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("x", host.ReadFile("/out"));
         Assert.False(await EndToEndHarness.FileExistsAsync(host, "/3-"));
     }
@@ -263,7 +315,7 @@ public sealed class DescriptorOperandTests
         var result = await host.RunAsync($"exec 3>out; fd=3-; printf x 1>&{operand}; exec 3>&-", CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("x", host.ReadFile("/3-"));
         Assert.Empty(host.ReadFileBytes("/out"));
     }
@@ -276,7 +328,7 @@ public sealed class DescriptorOperandTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("seed0", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
@@ -287,7 +339,7 @@ public sealed class DescriptorOperandTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("xz", host.ReadFile("/out"));
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Contains("Bad file descriptor", host.StandardError.TextContent);
     }
 
@@ -353,7 +405,7 @@ public sealed class DescriptorOperandTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<suffix>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
@@ -393,7 +445,7 @@ public sealed class DescriptorOperandTests
             var result = await new Engine().RunAsync(evaluation, host);
 
             Assert.Equal(0, result.ExitCode);
-            Assert.Empty(host.StandardError.Content.ToArray());
+            ByteCaptureAssert.Empty(host.StandardError.Content);
             Assert.Equal(number == "3" ? "x" : "", host.ReadFile("/out3"));
             Assert.Equal(number == "4" ? "x" : "", host.ReadFile("/out4"));
         }

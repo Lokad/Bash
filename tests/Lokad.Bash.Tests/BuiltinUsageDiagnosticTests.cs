@@ -62,7 +62,7 @@ public sealed class BuiltinUsageDiagnosticTests
         Assert.Equal("<2><0><old>", result.StdOut);
         Assert.Empty(result.StdErr);
         Assert.Equal("line 1: printf: -v: option requires an argument\nprintf: usage: printf [-v var] format [arguments]\n",
-            await EndToEndHarness.ReadFileAsync(host, "/diagnostic"));
+            host.ReadFile("/diagnostic"));
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -221,7 +221,7 @@ public sealed class BuiltinUsageDiagnosticTests
             Assert.Collection(host.Appends, append => Assert.Equal(invalid, append.Content),
                 append => Assert.Equal(usage, append.Content));
         Assert.All(host.Appends, append => Assert.Equal(descriptor, append.Descriptor));
-        Assert.Equal(descriptor, Assert.Single(host.ClosedDescriptors));
+        Assert.Equal(descriptor, Assert.Single(host.CloseRequests));
         Assert.Equal(2, state.LastExitCode);
     }
 }

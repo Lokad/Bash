@@ -41,14 +41,29 @@ internal static partial class WordExpansion
         return SearchValues.Create(values);
     }
 
+    private abstract record ParameterRange;
+
+    // A computed slice can keep a borrowed binding until a reached bound needs a private view.
+    private sealed record PendingSubstring(VariableBinding Binding) : ParameterRange
+    {
+        internal ParameterSource? SelectBeforeBound(ShellSource operand, CancellationToken cancellationToken) =>
+            ArithmeticEvaluation.IsReferenceFree(operand.AsSpan(), cancellationToken) ? null : Select(detachBorrowed: true);
+
+        internal ParameterSource Select(bool detachBorrowed)
+        {
+            var (indexed, associative) = Binding.Owner.SelectExpansionArray(Binding.Name, detachBorrowed);
+            return indexed != null ? new ParameterSource.Indexed(indexed) : associative != null
+                ? new ParameterSource.Associative(associative)
+                : throw new InvalidOperationException("The borrowed slice no longer has array backing.");
+        }
+    }
+
     // Array sources keep the selected owner. Some operators consume it after applying operand effects.
-    private abstract record ParameterSource
+    private abstract record ParameterSource : ParameterRange
     {
         internal sealed record Indexed(IndexedArray Array) : ParameterSource;
         internal sealed record Associative(AssociativeArray Array) : ParameterSource;
         internal sealed record LiteralSlice(ParameterSource Source, long Offset, long? Length) : ParameterSource;
-        // A direct computed slice resolves this binding at its reached bounds.
-        internal sealed record DeferredSlice(VariableBinding Binding) : ParameterSource;
         internal sealed record Positional(IReadOnlyList<ShellValue> Arguments, ShellValue ArgumentZero) : ParameterSource
         {
             internal IEnumerable<ShellValue> ValuesFrom(long first, int count)
@@ -204,60 +219,134 @@ internal static partial class WordExpansion
         static bool IsSpecial(byte value) => value is (byte)'@' or (byte)'*' or (byte)'#' or (byte)'?' or (byte)'-' or (byte)'$' or (byte)'!';
     }
 
+    private readonly record struct BracedParameterRead(
+        ShellSource Payload,
+        ShellSource Segment,
+        Word? OriginalWord,
+        ShellScanContext? ScanContext,
+        bool ExtendedQuotesDisabled,
+        ParameterClosure Closure,
+        ShellSource DeferredDocumentEcho,
+        IReadOnlyList<Range>? SelectorDelimiters)
+    {
+        public static BracedParameterRead Plain(
+            ShellSource payload, ShellSource segment, Word? originalWord, bool extendedQuotesDisabled) =>
+            new(payload, segment, originalWord, null, extendedQuotesDisabled, ParameterClosure.Closed, default, null);
+    }
+
     private static Task ExpandBracedParameterAsync(
-        ShellSource content,
-        ShellScanContext? scanContext,
-        bool extendedQuotesDisabledAtRead,
+        in BracedParameterRead read,
         ScopedEvaluation scope,
         ExpandedWordBuilder output,
         bool allowWordSplitting,
         bool globQuoted,
         ExpansionQuoteContext quoteContext,
-        bool assignmentTildes,
-        ShellSource segment,
-        Word? originalWord,
-        ParameterClosure closure,
-        ShellSource deferredDocumentEcho,
-        IReadOnlyList<Range>? selectorDelimiters)
+        bool assignmentTildes)
     {
         var memory = scope.Effects.Memory;
-        var parsed = ParseBracedParameterExpression(content, memory);
+        var parsed = ParseBracedParameterExpression(read.Payload, memory);
         VariableReference? preparedReference = null;
-        if (output.Purpose == ExpansionPurpose.Assignment && quoteContext == ExpansionQuoteContext.Unquoted
-            && closure == ParameterClosure.Closed && deferredDocumentEcho.IsEmpty && selectorDelimiters == null
+        var quotedReplacement = parsed.Kind == BracedParameterOperatorKind.Replace
+            && output.Purpose == ExpansionPurpose.Normal && quoteContext == ExpansionQuoteContext.DoubleQuoted;
+        if ((quotedReplacement || output.Purpose == ExpansionPurpose.Assignment && quoteContext == ExpansionQuoteContext.Unquoted)
+            && read.Closure == ParameterClosure.Closed && read.DeferredDocumentEcho.IsEmpty && read.SelectorDelimiters == null
             && PrepareVerbatimScalarPattern(parsed, scope, standalone: false, out preparedReference) is { } projection)
         {
             using var scratch = new MemoryCapacity(memory.Budget, 0);
-            output.AppendExpansion(projection.Project(scope, scratch), allowWordSplitting, globQuoted);
+            var value = projection.Project(scope, scratch);
+            if (quotedReplacement && value.IsEmpty)
+                output.MarkCurrentWordForEmission();
+            else
+                output.AppendExpansion(value, allowWordSplitting, globQuoted);
             return Task.CompletedTask;
         }
 
-        return ExpandPreparedBracedParameterAsync(content, parsed, preparedReference, scanContext, extendedQuotesDisabledAtRead,
-            scope, output, allowWordSplitting, globQuoted, quoteContext, assignmentTildes, segment, originalWord,
-            closure, deferredDocumentEcho, selectorDelimiters);
+        return ExpandPreparedBracedParameterAsync(read, parsed, preparedReference, scope, output,
+            allowWordSplitting, globQuoted, quoteContext, assignmentTildes);
     }
 
     private static VerbatimScalarPattern? PrepareVerbatimScalarPattern(BracedParameterExpression parsed,
         in ScopedEvaluation scope, bool standalone, out VariableReference? preparedReference)
     {
         preparedReference = null;
+        if (parsed.Modifier != ParameterModifier.None || !scope.CanExpand || !VariableNames.IsValidVariableName(parsed.Name.AsSpan()))
+            return null;
+
         var replacing = parsed.Kind == BracedParameterOperatorKind.Replace;
-        var replacement = ShellValue.Empty;
         var mode = ParameterReplacementMode.First;
-        if (parsed.Modifier == ParameterModifier.None && (replacing || parsed.Kind is
-                BracedParameterOperatorKind.RemovePrefixShortest or BracedParameterOperatorKind.RemovePrefixLongest
-                or BracedParameterOperatorKind.RemoveSuffixShortest or BracedParameterOperatorKind.RemoveSuffixLongest)
-            && scope.CanExpand && VariableNames.IsValidVariableName(parsed.Name.AsSpan())
-            && (replacing ? TryReadVerbatimReplacement(parsed.Word, out var direct, out replacement, out mode)
-                : TryReadVerbatimPatternOperand(parsed.Word, out direct))
-            && VariableReference.TryParse(parsed.Name, scope.Effects.Memory, out var reference))
+        var replacement = ShellValue.Empty;
+        ShellSource replacementName = default;
+        ShellValue pattern;
+        if (replacing)
         {
-            preparedReference = reference;
-            if (scope.Variables.TryReadPlainScalar(reference.Name, out var value) && !value.IsEmpty
-                && (!standalone || CaseQuoting.GetCaseQuoteBytes(value.Bytes.Span) == CaseQuoteBytes.None))
-                return new VerbatimScalarPattern(value, direct, replacing ? replacement : null, mode, parsed.Kind);
+            var operand = parsed.Word;
+            mode = ReadReplacementMode(ref operand);
+            if (!TryReadVerbatimReplacementPattern(operand, out pattern, out var separator))
+                return null;
+
+            var spelling = operand[(separator + 1)..];
+            if (!TryReadVerbatimPatternOperand(spelling, out replacement)
+                && !TryReadReplacementScalarName(spelling, out replacementName))
+                return null;
         }
-        return null;
+        else if (parsed.Kind is not (BracedParameterOperatorKind.RemovePrefixShortest or BracedParameterOperatorKind.RemovePrefixLongest
+                or BracedParameterOperatorKind.RemoveSuffixShortest or BracedParameterOperatorKind.RemoveSuffixLongest)
+            || !TryReadVerbatimPatternOperand(parsed.Word, out pattern))
+            return null;
+
+        var reference = VariableReference.ForValidatedName(parsed.Name, scope.Effects.Memory.Workspace);
+        preparedReference = reference;
+        if (!scope.Variables.TryReadPlainScalar(reference.Name, out var value) || value.IsEmpty
+            || standalone && CaseQuoting.GetCaseQuoteBytes(value.Bytes.Span) != CaseQuoteBytes.None
+            || !replacementName.IsEmpty && !TryReadPlainReplacementScalar(replacementName, scope, out replacement))
+            return null;
+
+        return new VerbatimScalarPattern(value, pattern, replacing ? replacement : null, mode, parsed.Kind);
+    }
+
+    internal static bool TryReadStandaloneQuotedReplacement(Word word, in ScopedEvaluation scope,
+        out ShellValue value, out long valueBytes)
+    {
+        value = default;
+        valueBytes = 0;
+        if (scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument
+            || word.Parts is not [SourceWordPart
+            {
+                Kind: WordPartKind.DoubleQuoted, EndsAtDecodedNul: false, HasExpandedParameterQuoteSyntax: false,
+                ParameterSubscriptFailure: ParameterSubscriptFailure.None, SpellingCaptures: null,
+                Source.Length: >= 5 and <= 64
+            } part]
+            || part.Source.AsSpan() is not [(byte)'$', (byte)'{', .. var payload, (byte)'}'])
+            return false;
+
+        var slash = payload.IndexOf((byte)'/');
+        if (slash < 1)
+            return false;
+
+        // The shared selector checks the complete name, pattern and replacement spellings before any lookup.
+        scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+        var source = part.Source[2..^1];
+        var expression = new BracedParameterExpression(source[..slash], BracedParameterOperatorKind.Replace,
+            source[(slash + 1)..], UsesColon: false, ParameterModifier.None);
+        var memory = scope.Effects.Memory;
+        var workspace = memory.Workspace;
+        var before = workspace.Bytes;
+        VerbatimScalarPattern? selected;
+        try
+        {
+            selected = PrepareVerbatimScalarPattern(expression, scope, standalone: false, out _);
+        }
+        finally
+        {
+            if (workspace.Bytes != before)
+                workspace.Resize(before);
+        }
+        if (selected is not { } projection)
+            return false;
+
+        using var scratch = new MemoryCapacity(memory.Budget, 0);
+        value = scope.Effects.RetainOperandValue(projection.Project(scope, scratch), out valueBytes);
+        return true;
     }
 
     private readonly record struct VerbatimScalarPattern(ShellValue Value, ShellValue Pattern, ShellValue? Replacement,
@@ -266,37 +355,35 @@ internal static partial class WordExpansion
         public ShellValue Project(in ScopedEvaluation scope, MemoryCapacity scratch)
         {
             var cancellationToken = scope.Effects.CancellationToken;
-            var pattern = ShellPattern.FromUnescaped(Pattern, GlobMask.AllActive, scope.Effects.Memory, cancellationToken,
+            var pattern = ShellPattern.FromValidatedUtf8(Pattern, scope.Effects.Memory, cancellationToken,
                 ignoreAsciiCase: Replacement.HasValue && scope.Effects.IgnoreCaseInPatterns);
-            return Replacement is { } replacement
-                ? ProjectPatternReplacement(Value, pattern, Mode, new PatternReplacementText(replacement.Bytes, null, -1),
-                    scratch, cancellationToken)
-                : ProjectPatternRemoval(Value, pattern, Kind, scratch, cancellationToken);
+            if (Replacement is not { } replacement)
+                return ProjectPatternRemoval(Value, pattern, Kind, scratch, cancellationToken);
+
+            using var template = CreateReplacementTemplate(replacement,
+                scope.Effects.PatternReplacementExpandsMatch ? GlobMask.AllActive : null, scope.Effects.Memory.Budget);
+            return ProjectPatternReplacement(Value, pattern, Mode, new PatternReplacementText(replacement.Bytes, template),
+                scratch, cancellationToken);
         }
     }
 
     private static async Task ExpandPreparedBracedParameterAsync(
-        ShellSource content,
+        BracedParameterRead read,
         BracedParameterExpression parsed,
         VariableReference? preparedReference,
-        ShellScanContext? scanContext,
-        bool extendedQuotesDisabledAtRead,
         ScopedEvaluation scope,
         ExpandedWordBuilder output,
         bool allowWordSplitting,
         bool globQuoted,
         ExpansionQuoteContext quoteContext,
-        bool assignmentTildes,
-        ShellSource segment,
-        Word? originalWord,
-        ParameterClosure closure,
-        ShellSource deferredDocumentEcho,
-        IReadOnlyList<Range>? selectorDelimiters)
+        bool assignmentTildes)
     {
+        var scanContext = read.ScanContext;
+        var selectorDelimiters = read.SelectorDelimiters;
         if (parsed.Kind is BracedParameterOperatorKind.Invalid or BracedParameterOperatorKind.IncompleteSubscript)
         {
             if (parsed.Kind == BracedParameterOperatorKind.IncompleteSubscript && quoteContext == ExpansionQuoteContext.Unquoted)
-                await ReportParameterWordSyntaxAsync(originalWord, segment, missingBrace: false, scope).ConfigureAwait(false);
+                await ReportParameterWordSyntaxAsync(read.OriginalWord, read.Segment, missingBrace: false, scope).ConfigureAwait(false);
             else
                 await ReportBadSubstitutionAsync(renderCaptures: false).ConfigureAwait(false);
             return;
@@ -334,16 +421,16 @@ internal static partial class WordExpansion
         // The later reference checks run before the operator word is read.
         if (selectorDelimiters != null && parsed.Modifier == ParameterModifier.None)
             await EchoSelectorDelimitersAsync(2).ConfigureAwait(false);
-        if (!deferredDocumentEcho.IsEmpty && scope.Effects.CanEchoCaptureSource)
-            await EchoScannedCaptureDocumentsAsync(deferredDocumentEcho, GetScanContext(), scope).ConfigureAwait(false);
+        if (!read.DeferredDocumentEcho.IsEmpty && scope.Effects.CanEchoCaptureSource)
+            await EchoScannedCaptureDocumentsAsync(read.DeferredDocumentEcho, GetScanContext(), scope).ConfigureAwait(false);
         // A reached value operator extracts and validates the selected array element again.
         if (selectorDelimiters != null && parsed.Modifier == ParameterModifier.None && parameter.IsSet
             && (removesPattern || projectsWithPattern
                 || parsed.Kind is BracedParameterOperatorKind.Substring or BracedParameterOperatorKind.Transform))
             await EchoSelectorDelimitersAsync(3).ConfigureAwait(false);
-        if (closure != ParameterClosure.Closed)
+        if (read.Closure != ParameterClosure.Closed)
         {
-            await ReportParameterWordSyntaxAsync(originalWord, segment, closure == ParameterClosure.MissingAfterOperator, scope,
+            await ReportParameterWordSyntaxAsync(read.OriginalWord, read.Segment, read.Closure == ParameterClosure.MissingAfterOperator, scope,
                     quoteContext == ExpansionQuoteContext.Unquoted ? scanContext : null)
                 .ConfigureAwait(false);
             return;
@@ -396,8 +483,8 @@ internal static partial class WordExpansion
                 }
                 var nameLength = parsed.Name.Length + (parsed.Modifier == ParameterModifier.Indirect ? 1 : 0);
                 MarkAggregateStarSplit();
-                await ExpandSubstringAsync(parsed.Word, content[..nameLength].ToValue(), parameter, scope, output,
-                        allowWordSplitting, globQuoted, quoteContext, arithmeticPurpose, starSplit, extendedQuotesDisabledAtRead,
+                await ExpandSubstringAsync(parsed.Word, read.Payload[..nameLength].ToValue(), parameter, scope, output,
+                        allowWordSplitting, globQuoted, quoteContext, arithmeticPurpose, starSplit, read.ExtendedQuotesDisabled,
                         parsed.Modifier == ParameterModifier.Indirect)
                     .ConfigureAwait(false);
                 return;
@@ -535,7 +622,7 @@ internal static partial class WordExpansion
                         else if (target != null && parameter.Source is { } source)
                         {
                             target = target.SelectPrefixElementWrite(source, scope);
-                            var destination = target.ReadOwner ?? scope.Variables;
+                            var destination = target.BindingOwner ?? scope.Variables;
                             assigned = await target.AssignValueAsync(scope, destination, source.Name, expanded,
                                 AssignmentOperator.Replace, ShellValue.Empty, DeclarationWrite.Ordinary).ConfigureAwait(false);
                             if (assigned.HasValue)
@@ -611,7 +698,7 @@ internal static partial class WordExpansion
                 ShellPattern? pattern;
                 if (TryReadVerbatimPatternOperand(parsed.Word, out var direct))
                 {
-                    pattern = ShellPattern.FromUnescaped(direct, GlobMask.AllActive, budget, cancellationToken);
+                    pattern = ShellPattern.FromValidatedUtf8(direct, budget, cancellationToken);
                 }
                 else
                 {
@@ -729,7 +816,7 @@ internal static partial class WordExpansion
             if (scanContext != null)
                 return scanContext;
             scanContext = CreateExpansionScanContext(scope);
-            scanContext.ExtendedQuotesDisabled = extendedQuotesDisabledAtRead;
+            scanContext.ExtendedQuotesDisabled = read.ExtendedQuotesDisabled;
             return scanContext;
         }
 
@@ -756,10 +843,10 @@ internal static partial class WordExpansion
             {
                 foreach (var span in selectorDelimiters)
                 {
-                    var source = segment[span];
+                    var source = read.Segment[span];
                     for (var next = 0; next < source.Length;)
                     {
-                        var position = FunctionDefinitionFormatter.FindNextCapture(source, GetScanContext(), next, readAheadOnly: false,
+                        var position = SyntaxRenderer.FindNextCapture(source, GetScanContext(), next, readAheadOnly: false,
                             scope.Effects.CancellationToken, out var capture);
                         if (position < 0)
                             break;
@@ -854,7 +941,7 @@ internal static partial class WordExpansion
                 var referent = ShellValue.Empty;
                 if (found && terminal.IsArrayNameref)
                 {
-                    if (terminal.Owner.IndexedArrays.TryGetValue(terminal.Name, out var array))
+                    if (terminal.Owner.GetStoredArrayMetadata(terminal.Name) is { Kind: ArrayKind.Indexed } array)
                     {
                         referent = GetIndexedArrayNamerefSpelling(array.MaxIndex);
                         found = !referent.IsEmpty;
@@ -901,7 +988,7 @@ internal static partial class WordExpansion
                     return source;
                 // A selected element can be absent while its base variable still exists.
                 if (syntax.Reference is { Kind: VariableReferenceKind.Element } && source.Target is { } location
-                    && (location.ReadOwner ?? scope.Variables).HasBindingOrAttributes(location.Name))
+                    && (location.BindingOwner ?? scope.Variables).HasBindingOrAttributes(location.Name))
                     return source;
                 await ReportParameterTargetFailureAsync([name.ToValue()], "invalid indirect expansion").ConfigureAwait(false);
                 return source;
@@ -1012,11 +1099,12 @@ internal static partial class WordExpansion
                 if (!useSelectedValue && selected.Reference is { Kind: not VariableReferenceKind.Element } reference)
                 {
                     if (scope.Variables.TryResolveBinding(reference.Name, selectOwner: null, out var binding)
-                        && binding.Reference.Kind == VariableReferenceKind.Name && binding.Owner.HasBinding(binding.Name))
+                        && binding.Reference.Kind == VariableReferenceKind.Name)
                     {
-                        selectedBinding = binding;
-                        useSelectedValue = binding.Owner.IndexedArrays.ContainsKey(binding.Name)
-                            || binding.Owner.AssociativeArrays.ContainsKey(binding.Name);
+                        var selection = binding.Owner.ClassifyExpansionBinding(binding.Name);
+                        if (selection.Exists)
+                            selectedBinding = binding;
+                        useSelectedValue = selection.IsArray;
                     }
                 }
                 if (!useSelectedValue)
@@ -1169,7 +1257,7 @@ internal static partial class WordExpansion
                         detachBorrowed = parsed.Word.AsSpan().IndexOfAny("$`~"u8) >= 0;
                     }
                     var (array, map) = variables.SelectExpansionArray(resolved, detachBorrowed);
-                    ParameterSource.DeferredSlice? deferredSlice = null;
+                    PendingSubstring? pendingSubstring = null;
                     (long Offset, long? Length)? literalSliceBounds = null;
                     if (parsed.Kind == BracedParameterOperatorKind.Substring && (array?.Count ?? map?.Count) is > 0)
                     {
@@ -1182,7 +1270,7 @@ internal static partial class WordExpansion
                             if (parsed.Modifier == ParameterModifier.Indirect)
                                 (array, map) = variables.SelectExpansionArray(resolved, detachBorrowed: true);
                             else if (selected is { } sliceBinding && variables.IsBorrowedBinding(resolved))
-                                deferredSlice = new ParameterSource.DeferredSlice(sliceBinding);
+                                pendingSubstring = new PendingSubstring(sliceBinding);
                         }
                     }
                     var scalar = ShellValue.Empty;
@@ -1190,13 +1278,13 @@ internal static partial class WordExpansion
 
                     if (modifier == ParameterModifier.None)
                     {
-                        ParameterSource? source = deferredSlice != null ? deferredSlice
+                        ParameterRange? range = pendingSubstring != null ? pendingSubstring
                             : array != null ? new ParameterSource.Indexed(array)
                             : map != null ? new ParameterSource.Associative(map) : null;
-                        if (source != null && literalSliceBounds is { } bounds)
-                            source = new ParameterSource.LiteralSlice(source, bounds.Offset, bounds.Length);
-                        return new ParameterValue(reference.Kind, source == null && count != 0 ? [scalar] : [], count != 0, reference, null)
-                            { RangeSource = source, InspectionBinding = inspection ? selected : null };
+                        if (range is ParameterSource fields && literalSliceBounds is { } bounds)
+                            range = new ParameterSource.LiteralSlice(fields, bounds.Offset, bounds.Length);
+                        return new ParameterValue(reference.Kind, range == null && count != 0 ? [scalar] : [], count != 0, reference, null)
+                            { RangeSelection = range, InspectionBinding = inspection ? selected : null };
                     }
 
                     if (count == 0)
@@ -1208,7 +1296,7 @@ internal static partial class WordExpansion
                     // Indirect aggregate keys are consumed synchronously. The word builder
                     // owns the emitted fields and admits any retained or copied backing.
                     return new ParameterValue(reference.Kind, [], true, reference, null)
-                        { RangeSource = new ParameterSource.Keys(keys, count) };
+                        { RangeSelection = new ParameterSource.Keys(keys, count) };
                 }
 
                 var target = await ResolveReferenceAsync(reference,
@@ -1243,7 +1331,7 @@ internal static partial class WordExpansion
                     if (kind is SpecialParameterKind.At or SpecialParameterKind.Star)
                         return new ParameterValue(kind == SpecialParameterKind.At ? VariableReferenceKind.At : VariableReferenceKind.Star,
                             scope.Variables.PositionalParameters, scope.Variables.PositionalParameters.Count != 0, null, null)
-                            { RangeSource = new ParameterSource.Positional(scope.Variables.PositionalParameters, scope.Variables.ArgumentZero) };
+                            { RangeSelection = new ParameterSource.Positional(scope.Variables.PositionalParameters, scope.Variables.ArgumentZero) };
 
                     var value = ShellValue.Empty;
                     var isSet = true;
@@ -1450,14 +1538,14 @@ internal static partial class WordExpansion
 
         Task ReportSubstitutionFailureAsync(string message, ExpansionFailureKind kind) =>
             scope.Effects.ReportFatalExpansionAsync(
-                [ShellValue.FromText("${"), ShellValue.FromBytes(content.Bytes), ShellValue.FromText("}")],
+                [ShellValue.FromText("${"), read.Payload.ToValue(), ShellValue.FromText("}")],
                 [ShellValue.FromText(message)], kind, scope);
 
         async Task ReportBadSubstitutionAsync(bool renderCaptures)
         {
             if (quoteContext == ExpansionQuoteContext.HereDocument)
             {
-                await ReportParameterSyntaxAsync(segment.ToValue(), missingBrace: false, scope, hereDocument: true)
+                await ReportParameterSyntaxAsync(read.Segment.ToValue(), missingBrace: false, scope, hereDocument: true)
                     .ConfigureAwait(false);
                 return;
             }
@@ -1465,10 +1553,10 @@ internal static partial class WordExpansion
             var budget = scope.Effects.Memory.Budget;
             using var rendered = renderCaptures && scanContext?.HasCommandSubstitutionLookahead == true
                 ? new ByteMemoryBuilder(0, budget) : null;
-            var spelling = content.ToValue();
+            var spelling = read.Payload.ToValue();
             if (rendered != null)
             {
-                if (!FunctionDefinitionFormatter.TryAppendSourceWithCaptures(content, GetScanContext(), rendered,
+                if (!SyntaxRenderer.TryAppendSourceWithCaptures(read.Payload, GetScanContext(), rendered,
                         budget, scope.Effects.CancellationToken))
                     throw new ByteMemoryBuilder.LimitExceededException();
                 spelling = ShellValue.FromBytes(rendered.ToMemory());
@@ -1599,24 +1687,24 @@ internal static partial class WordExpansion
         {
             var selected = parameter.Kind is VariableReferenceKind.At or VariableReferenceKind.Star
                 ? parameter.SelectedFields : null;
-            var firstNonLiteral = 0;
+            var firstNonLiteral = default(Evaluation.PromptFieldStart);
             if (selected != null)
             {
-                var first = scope.Effects.FindFirstNonLiteralPromptField(selected, scope, out var decodeOnly);
-                if (!first.HasValue)
+                if (scope.Effects.FindFirstNonLiteralPromptField(selected, scope) is not { } start)
                 {
                     if (scope.CanExpand)
                         EmitFields(selected, projected: true);
                     return;
                 }
-                if (decodeOnly)
+                if (start.Marker is { ExpandVariables: false })
                 {
                     if (scope.CanExpand)
                         EmitFields(ProjectParameterFields(selected,
-                            (field, scratch) => scope.Effects.DecodePromptParameter(field, scope, scratch), scope), projected: true);
+                            (field, scratch) => scope.Effects.DecodePromptParameter(field, scope, scratch, start.MarkerFor(field)),
+                            scope), projected: true);
                     return;
                 }
-                firstNonLiteral = first.Value;
+                firstNonLiteral = start;
             }
 
             var memory = scope.Effects.Memory;
@@ -1638,9 +1726,11 @@ internal static partial class WordExpansion
                 memory.Charge(storage, Variables.EstimateValueBytes(field));
                 fields.Add(field);
             }
-            for (var index = firstNonLiteral; index < fields.Count; index++)
+            for (var index = firstNonLiteral.Index; index < fields.Count; index++)
             {
-                fields[index] = await scope.Effects.ExpandPromptParameterAsync(fields[index], scope, storage).ConfigureAwait(false);
+                var field = fields[index];
+                var marker = index == firstNonLiteral.Index ? firstNonLiteral.MarkerFor(field) : null;
+                fields[index] = await scope.Effects.ExpandPromptParameterAsync(field, scope, storage, marker).ConfigureAwait(false);
                 if (!scope.CanExpand)
                     return;
             }
@@ -1686,10 +1776,19 @@ internal static partial class WordExpansion
             {
                 var operand = parsed.Word;
                 var mode = ReadReplacementMode(ref operand);
-                var separator = FindReplacementSeparator(operand, mode);
-                var pattern = await ExpandOperandAsync(separator < 0 ? operand : operand[..separator],
-                    ExpansionPurpose.Scalar, needsMask: true)
-                    .ConfigureAwait(false);
+                ParameterOperand pattern;
+                var patternState = ReplacementPatternState.CheckEncoding;
+                if (TryReadVerbatimReplacementPattern(operand, out var verbatimPattern, out var separator))
+                {
+                    pattern = new ParameterOperand(verbatimPattern, GlobMask.AllActive);
+                    patternState = ReplacementPatternState.ValidUtf8;
+                }
+                else
+                {
+                    separator = FindReplacementSeparator(operand, mode);
+                    pattern = await ExpandOperandAsync(separator < 0 ? operand : operand[..separator],
+                        ExpansionPurpose.Scalar, needsMask: true).ConfigureAwait(false);
+                }
                 if (!scope.CanExpand)
                     return;
                 // Anchors can come from an expansion, but quoted prefixes and global replacements stay literal.
@@ -1700,26 +1799,41 @@ internal static partial class WordExpansion
                     mode = pattern.Value.Bytes.Span[0] == (byte)'#' ? ParameterReplacementMode.Prefix : ParameterReplacementMode.Suffix;
                     pattern = new ParameterOperand(ShellValue.FromBytes(pattern.Value.Bytes[1..]),
                         patternMask.Memory.IsEmpty ? patternMask : new GlobMask(patternMask.Memory[1..]));
+                    patternState = ReplacementPatternState.CheckEncoding;
                 }
-                var canMatch = TryUnescapePattern(pattern, out pattern);
+                var matchValue = pattern.Value;
+                var matchMask = pattern.Mask;
+                var literal = true;
+                cancellationToken.ThrowIfCancellationRequested();
+                if (matchMask is { } expandedMask)
+                {
+                    if (!expandedMask.TryUnescapeAndClassify(matchValue, budget, cancellationToken,
+                            out matchValue, out matchMask, out literal))
+                        patternState = ReplacementPatternState.CannotMatch;
+                    else if (patternState == ReplacementPatternState.ValidUtf8 && !matchValue.Bytes.Equals(pattern.Value.Bytes))
+                        patternState = ReplacementPatternState.CheckEncoding;
+                }
                 var matchReplacement = scope.Effects.PatternReplacementExpandsMatch;
-                var replacement = await ExpandOperandAsync(separator < 0 ? ShellSource.Empty : operand[(separator + 1)..],
-                    matchReplacement ? ExpansionPurpose.ParameterReplacement : ExpansionPurpose.Scalar,
-                    needsMask: matchReplacement).ConfigureAwait(false);
+                var replacementSource = separator < 0 ? ShellSource.Empty : operand[(separator + 1)..];
+                // A sole unquoted scalar has one segment. Its binding remains live through
+                // the synchronous projection, after all effectful operands have settled.
+                var replacement = TryReadReplacementScalarName(replacementSource, out var name)
+                    && TryReadPlainReplacementScalar(name, scope, out var scalar)
+                    ? new ParameterOperand(scalar, matchReplacement && !scalar.IsEmpty ? GlobMask.AllActive : null)
+                    : await ExpandOperandAsync(replacementSource,
+                        matchReplacement ? ExpansionPurpose.ParameterReplacement : ExpansionPurpose.Scalar,
+                        needsMask: matchReplacement).ConfigureAwait(false);
                 if (!scope.CanExpand)
                     return;
-                var matcher = canMatch ? ShellPattern.FromUnescaped(pattern.Value, pattern.Mask, budget, cancellationToken,
-                    scope.Effects.IgnoreCaseInPatterns) : null;
-                var replacementMask = replacement.Mask;
-                var syntaxStart = replacementMask == null ? -1
-                    : replacement.Value.Bytes.Span.IndexOfAny((byte)'&', (byte)'\\');
-                var activity = replacementMask?.Memory ?? default;
-                using var encoded = matcher != null && syntaxStart >= 0 && !activity.IsEmpty
-                    ? new ByteMemoryBuilder(0, budget.Budget)
+                var matcher = patternState != ReplacementPatternState.CannotMatch
+                    ? ShellPattern.RetainClassified(matchValue, matchMask, literal, scope.Effects.IgnoreCaseInPatterns,
+                        budget, cancellationToken, patternIsValidUtf8: patternState == ReplacementPatternState.ValidUtf8)
                     : null;
-                ReadOnlyMemory<byte>? template = null;
-                var replacementText = new PatternReplacementText(replacement.Value.Bytes,
-                    syntaxStart < 0 ? null : ResolveTemplate, syntaxStart);
+                // Operand effects have settled. The first match prepares the template for all selected fields.
+                using var template = matcher != null
+                    ? CreateReplacementTemplate(replacement.Value, replacement.Mask, budget.Budget)
+                    : null;
+                var replacementText = new PatternReplacementText(replacement.Value.Bytes, template);
                 EmitTransformedFields((value, scratch) => matcher == null ? value
                     : ProjectPatternReplacement(value, matcher, mode, replacementText, scratch, cancellationToken));
                 return;
@@ -1741,29 +1855,6 @@ internal static partial class WordExpansion
                     }
                     return -1;
                 }
-
-                ReadOnlyMemory<byte> EncodeReplacement()
-                {
-                    if (encoded == null)
-                        return replacement.Value.Bytes;
-                    var bytes = replacement.Value.Bytes.Span;
-                    var mask = new GlobMaskSpan(activity.Span);
-                    var copiedThrough = 0;
-                    for (var index = NextReplacementMarker(bytes, syntaxStart, cancellationToken); index >= 0;
-                        index = NextReplacementMarker(bytes, index + 1, cancellationToken))
-                    {
-                        // Preserve quoted escapes in one stream: an earlier unquoted backslash can consume them.
-                        if (mask[index] == GlobMask.Active)
-                            continue;
-                        encoded.Append(bytes[copiedThrough..index]).Append((byte)'\\');
-                        copiedThrough = index;
-                    }
-                    return encoded.Length == 0
-                        ? replacement.Value.Bytes
-                        : encoded.Append(bytes[copiedThrough..]).ToMemory();
-                }
-
-                ReadOnlyMemory<byte> ResolveTemplate() => template ??= EncodeReplacement();
 
             }
 
@@ -1831,18 +1922,19 @@ internal static partial class WordExpansion
         async Task ReportInvalidTransformAsync()
         {
             var hereDocument = quoteContext == ExpansionQuoteContext.HereDocument;
-            var wholeWord = quoteContext == ExpansionQuoteContext.Unquoted && originalWord?.Parts.Count > 1 ? originalWord : null;
-            if (hereDocument || wholeWord == null && segment.AsSpan().IndexOf("$("u8) < 0)
+            var wholeWord = quoteContext == ExpansionQuoteContext.Unquoted && read.OriginalWord is { Parts.Count: > 1 } authored
+                ? authored : null;
+            if (hereDocument || wholeWord == null && read.Segment.AsSpan().IndexOf("$("u8) < 0)
             {
-                await scope.Effects.ReportInvalidParameterTransformAsync(segment.ToValue(), scope, hereDocument).ConfigureAwait(false);
+                await scope.Effects.ReportInvalidParameterTransformAsync(read.Segment.ToValue(), scope, hereDocument).ConfigureAwait(false);
                 return;
             }
             var budget = scope.Effects.Memory.Budget;
             using var spelling = new ByteMemoryBuilder(0, budget);
             var cancellationToken = scope.Effects.CancellationToken;
             var written = wholeWord == null
-                ? FunctionDefinitionFormatter.TryAppendSourceWithCaptures(segment, GetScanContext(), spelling, budget, cancellationToken)
-                : FunctionDefinitionFormatter.TryAppendWordSource(wholeWord, spelling, budget, cancellationToken, scanContext);
+                ? SyntaxRenderer.TryAppendSourceWithCaptures(read.Segment, GetScanContext(), spelling, budget, cancellationToken)
+                : SyntaxRenderer.TryAppendWordSource(wholeWord, spelling, budget, cancellationToken, scanContext);
             if (!written)
                 throw new ByteMemoryBuilder.LimitExceededException();
             await scope.Effects.ReportInvalidParameterTransformAsync(ShellValue.FromBytes(spelling.ToMemory()), scope, hereDocument: false)
@@ -1855,6 +1947,7 @@ internal static partial class WordExpansion
             ExpansionPurpose arithmeticPurpose, PositionalStarSplit starSplit, bool extendedQuotesDisabledAtRead, bool indirect)
         {
             var cancellationToken = scope.Effects.CancellationToken;
+            var range = parameter.RangeSelection;
             var source = parameter.RangeSource;
             var commandSlice = output.Purpose == ExpansionPurpose.Normal && (allowWordSplitting || output.IsParameterOperand);
             if (!parameter.IsSet && (indirect || source is not ParameterSource.Positional))
@@ -1868,12 +1961,12 @@ internal static partial class WordExpansion
             }
 
             var associativeSlice = output.AssociativeInitializer.HasValue;
-            var scalarSlice = source == null && !indirect && (commandSlice || !parameter.AggregateNamerefProjection)
+            var scalarSlice = range == null && !indirect && (commandSlice || !parameter.AggregateNamerefProjection)
                 && parameter.Kind is VariableReferenceKind.Name or VariableReferenceKind.Element
                 && quoteContext == ExpansionQuoteContext.Unquoted
                 && (commandSlice || associativeSlice || output.Purpose is ExpansionPurpose.Assignment or ExpansionPurpose.IndexedCompound
                     or ExpansionPurpose.IndexedCompoundOperand);
-            var value = source == null ? parameter.Value.Bytes : default;
+            var value = range == null ? parameter.Value.Bytes : default;
             var initialControls = (commandSlice || associativeSlice) && scalarSlice
                 ? FieldSeparators.FromVariables(scope.Variables).CaseQuoteDelimiters : CaseQuoteBytes.None;
             var partialQuotes = scalarSlice && !parameter.AggregateNamerefProjection ? ScalarSliceInputQuoteRemoval() : QuoteEscapeRemoval.None;
@@ -1886,23 +1979,17 @@ internal static partial class WordExpansion
                 value = scalarInput.ToMemory();
             }
 
-            VariableBinding? borrowedBinding = null;
-            if (source is ParameterSource.DeferredSlice deferred)
-            {
-                borrowedBinding = deferred.Binding;
-                source = null;
-            }
             var separator = -1;
             ShellScanContext? lengthScan = null;
             long start;
             long? length = null;
-            if (source is ParameterSource.LiteralSlice bounds)
+            if (range is ParameterSource.LiteralSlice bounds)
             {
                 start = bounds.Offset;
                 length = bounds.Length;
-                source = bounds.Source;
+                range = bounds.Source;
             }
-            else if ((source is null or ParameterSource.Positional) && borrowedBinding == null
+            else if ((range is null or ParameterSource.Positional)
                 && ReadLiteralSliceBounds(expression, cancellationToken) is { } literalBounds)
             {
                 start = literalBounds.Offset;
@@ -1920,7 +2007,7 @@ internal static partial class WordExpansion
                     if (boundsScan.HasCommandSubstitutionLookahead)
                     {
                         using var spelling = new ByteMemoryBuilder(0, scope.Effects.Memory.Budget);
-                        if (!FunctionDefinitionFormatter.TryAppendSourceWithCaptures(expression, boundsScan, spelling,
+                        if (!SyntaxRenderer.TryAppendSourceWithCaptures(expression, boundsScan, spelling,
                                 scope.Effects.Memory.Budget, scope.Effects.CancellationToken))
                             throw new ByteMemoryBuilder.LimitExceededException();
                         await ReportUnclosedOffsetAsync(ShellValue.FromBytes(spelling.ToMemory()), scope).ConfigureAwait(false);
@@ -1931,7 +2018,8 @@ internal static partial class WordExpansion
                 }
 
                 var offsetSource = separator < 0 ? expression : expression[..separator];
-                DetachForBound(offsetSource, cancellationToken, ref borrowedBinding, ref source);
+                if (range is PendingSubstring pending && pending.SelectBeforeBound(offsetSource, cancellationToken) is { } detached)
+                    range = detached;
                 var offsetScan = CreateExpansionScanContext(scope, extendedQuotesDisabledAtRead);
                 offsetScan.TakeCommandSubstitutionLookahead(boundsScan);
                 var offset = await ExpandArithmeticOperandAsync(offsetSource, scope, arithmeticPurpose, name, offsetScan)
@@ -1941,8 +2029,7 @@ internal static partial class WordExpansion
                 start = selectedOffset;
             }
 
-            if (source == null && borrowedBinding is { } selectedBinding)
-                source = ReadSliceSource(selectedBinding, detachBorrowed: false);
+            source = range is PendingSubstring borrowed ? borrowed.Select(detachBorrowed: false) : range as ParameterSource;
             var scalarStart = 0;
             if (source == null)
             {
@@ -1983,7 +2070,8 @@ internal static partial class WordExpansion
             if (separator >= 0)
             {
                 var lengthSource = expression[(separator + 1)..];
-                DetachForBound(lengthSource, cancellationToken, ref borrowedBinding, ref source);
+                if (range is PendingSubstring pending && pending.SelectBeforeBound(lengthSource, cancellationToken) is { } detached)
+                    source = detached;
                 lengthScan = CreateExpansionScanContext(scope, extendedQuotesDisabledAtRead);
                 // A rejected bound renders the same parsed captures used during expansion.
                 lengthScan.PreserveDelimiterLookahead = true;
@@ -2085,23 +2173,6 @@ internal static partial class WordExpansion
                 if (value.Span.IndexOf("\x01\x01"u8) < 0 && (!removeNullQuotes || value.Span.IndexOf("\x01\x7f"u8) < 0))
                     return QuoteEscapeRemoval.None;
                 return removeNullQuotes ? QuoteEscapeRemoval.ControlBytes : QuoteEscapeRemoval.EscapePairs;
-            }
-
-            static void DetachForBound(ShellSource operand, CancellationToken cancellationToken,
-                ref VariableBinding? borrowed, ref ParameterSource? source)
-            {
-                if (borrowed is not { } binding || ArithmeticEvaluation.IsReferenceFree(operand.AsSpan(), cancellationToken))
-                    return;
-                source = ReadSliceSource(binding, detachBorrowed: true);
-                borrowed = null;
-            }
-
-            static ParameterSource ReadSliceSource(VariableBinding binding, bool detachBorrowed)
-            {
-                var (indexed, associative) = binding.Owner.SelectExpansionArray(binding.Name, detachBorrowed);
-                return indexed != null ? new ParameterSource.Indexed(indexed) : associative != null
-                    ? new ParameterSource.Associative(associative)
-                    : throw new InvalidOperationException("The borrowed slice no longer has array backing.");
             }
 
             int? FindScalarBoundary(ReadOnlySpan<byte> bytes, long offset)
@@ -2392,7 +2463,7 @@ internal static partial class WordExpansion
                 if (lengthScan is { HasCommandSubstitutionLookahead: true })
                 {
                     using var rendered = new ByteMemoryBuilder(0, scope.Effects.Memory.Budget);
-                    if (!FunctionDefinitionFormatter.TryAppendSourceWithCaptures(spelling, lengthScan, rendered,
+                    if (!SyntaxRenderer.TryAppendSourceWithCaptures(spelling, lengthScan, rendered,
                             scope.Effects.Memory.Budget, scope.Effects.CancellationToken))
                         throw new ByteMemoryBuilder.LimitExceededException();
                     await scope.Effects.ReportParameterFatalExpansionAsync(ShellValue.FromBytes(rendered.ToMemory()), detail, scope,
@@ -2467,11 +2538,14 @@ internal static partial class WordExpansion
         value = ShellValue.Empty;
         if (word.Parts is not [SourceWordPart { Kind: WordPartKind.Unquoted, EndsAtDecodedNul: false,
                 ParameterSubscriptFailure: ParameterSubscriptFailure.None, SpellingCaptures: null } part]
-            || !BracedParameterScanner.TryScanPlainExpansion(part.Source, 0, out var end, out var payload)
+            || !BracedParameterScanner.TryScanPlainExpansion(part.Source, 0, out var end, out var payload, out var aggregateOpening)
             || end != part.Source.Length - 1)
             return false;
 
-        if (TryReadScalarSlice(payload, scope, out var slice) || TryReadOneIndexedSlice(payload, scope, out slice))
+        var readSlice = aggregateOpening is { } bracket
+            ? TryReadOneIndexedSlice(payload, bracket, scope, out var slice)
+            : TryReadScalarSlice(payload, scope, out slice);
+        if (readSlice)
         {
             value = scope.Effects.RetainOperandValue(slice, out _);
             return true;
@@ -2508,9 +2582,7 @@ internal static partial class WordExpansion
                 is not { Offset: >= 0, Length: null or >= 0 } bounds)
             return false;
 
-        var name = payload[..colon];
-        scope.Effects.Memory.Charge(24L + 2L * name.Length);
-        if (!scope.Variables.TryReadPlainScalar(name.ToUtf8String(), out var scalar))
+        if (!BindingNameExpansion.TryReadPlainScalar(payload[..colon], scope, out var scalar))
             return false;
         var bytes = scalar.Bytes;
         if (bounds.Offset > bytes.Length)
@@ -2528,16 +2600,15 @@ internal static partial class WordExpansion
         return true;
     }
 
-    private static bool TryReadOneIndexedSlice(ShellSource payload, in ScopedEvaluation scope, out ShellValue value)
+    private static bool TryReadOneIndexedSlice(ShellSource payload, int bracket, in ScopedEvaluation scope, out ShellValue value)
     {
         value = ShellValue.Empty;
         if (scope.InDeclarationAssignment || scope.ExpansionOrigin == LegacySubstitutionOrigin.HereDocument)
             return false;
 
-        var bracket = payload.AsSpan().IndexOf((byte)'[');
-        if (bracket < 1 || !payload.AsSpan()[bracket..].StartsWith("[@]:"u8)
-            || bracket + 4 == payload.Length || payload[bracket + 4] is (byte)'-' or (byte)'+' or (byte)'=' or (byte)'?'
-            || !VariableNames.IsValidVariableName(payload.AsSpan(0, bracket))
+        // The short braced scan already checked the name and the aggregate selector.
+        if (bracket + 4 >= payload.Length || payload[bracket + 1] != (byte)'@'
+            || payload[bracket + 4] is (byte)'-' or (byte)'+' or (byte)'=' or (byte)'?'
             || ReadLiteralSliceBounds(payload[(bracket + 4)..], scope.Effects.CancellationToken)
                 is not { Offset: >= 0, Length: 1 } bounds
             || !IndexedArrayIndex.TryCreate(bounds.Offset, out var first)
@@ -2547,15 +2618,17 @@ internal static partial class WordExpansion
         var memory = scope.Effects.Memory;
         var before = memory.Workspace.Bytes;
         memory.Charge(24L + 2L * bracket);
-        var name = payload[..bracket].ToUtf8String();
-        if (scope.Variables.TryReadPlainIndexedArray(name, out var array))
+        try
         {
-            array.TryReadFirstFrom(first, out value);
-            if (CaseQuoting.GetCaseQuoteBytes(value.Bytes.Span) == CaseQuoteBytes.None && !value.Bytes.Span.Contains((byte)0))
-                return true;
+            if (scope.Variables.TryReadPlainIndexedArray(payload[..bracket].ToUtf8String(), out var array))
+            {
+                array.TryReadFirstFrom(first, out value);
+                if (CaseQuoting.GetCaseQuoteBytes(value.Bytes.Span) == CaseQuoteBytes.None && !value.Bytes.Span.Contains((byte)0))
+                    return true;
+            }
         }
+        finally { memory.Workspace.Resize(before); }
 
-        memory.Workspace.Resize(before);
         value = ShellValue.Empty;
         return false;
     }
@@ -2635,6 +2708,7 @@ internal static partial class WordExpansion
     private enum ParameterClosure { Closed, Missing, MissingAfterOperator }
 
     private enum ParameterReplacementMode { First, All, Prefix, Suffix }
+    private enum ReplacementPatternState : byte { CheckEncoding, ValidUtf8, CannotMatch }
 
     internal static ShellValue ChangeAssignmentCase(ShellValue value, CaseTransformation conversion, EvaluationMemory? memory) =>
         TransformCase(value, conversion, firstOnly: false, matcher: null, memory?.Workspace,
@@ -2715,11 +2789,12 @@ internal static partial class WordExpansion
     {
         var shortest = kind is BracedParameterOperatorKind.RemovePrefixShortest or BracedParameterOperatorKind.RemoveSuffixShortest;
         var bytes = value.Bytes;
+        // Removal uses case-sensitive patterns, so the original bytes are the prepared subject.
         ReadOnlyMemory<byte> slice;
         if (kind is BracedParameterOperatorKind.RemovePrefixShortest or BracedParameterOperatorKind.RemovePrefixLongest)
-            slice = pattern.TryMatchPrefix(bytes.Span, shortest, cancellationToken, out var length) ? bytes[length..] : bytes;
+            slice = pattern.TryMatchPreparedPrefix(bytes.Span, shortest, cancellationToken, out var length) ? bytes[length..] : bytes;
         else
-            slice = pattern.TryMatchSuffix(bytes.Span, shortest, cancellationToken, out var start) ? bytes[..start] : bytes;
+            slice = pattern.TryMatchPreparedSuffix(bytes.Span, shortest, cancellationToken, out var start) ? bytes[..start] : bytes;
         if (slice.Length == bytes.Length)
             return value;
         if (slice.IsEmpty)

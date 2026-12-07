@@ -29,7 +29,7 @@ public sealed class ErrexitTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("eB:continued:B", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
@@ -42,7 +42,7 @@ public sealed class ErrexitTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(DefaultSetInspection + "set +o allexport\nset -o braceexpand\nset -o errexit\nset +o keyword\nset +o noexec\nset +o noglob\nset +o nounset\nset +o onecmd\nset +o verbose\nset +o xtrace\n" + DefaultSetInspection + "keep",
             host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
@@ -233,7 +233,7 @@ public sealed class ErrexitTests
 
         Assert.Equal(status, result.ExitCode);
         Assert.Equal(output, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -257,7 +257,7 @@ public sealed class ErrexitTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("shopt -u inherit_errexit\nshopt -s inherit_errexit\nshopt -s localvar_inherit\n",
             host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
@@ -278,7 +278,7 @@ public sealed class ErrexitTests
             + "capture:extquote:globskipdots:inherit_errexit:patsub_replacement:promptvars:sourcepath/braceexpand:errexit:pipefail\n"
             + "parent:extquote:globskipdots:inherit_errexit:localvar_inherit:patsub_replacement:promptvars:sourcepath/braceexpand:errexit:pipefail\n",
             host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -701,7 +701,7 @@ public sealed class ErrexitTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -714,7 +714,7 @@ public sealed class ErrexitTests
         var result = await host.RunAsync("set " + option, CancellationToken.None);
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.StartsWith("line 1: set: ", host.StandardError.TextContent);
         Assert.Contains("option", host.StandardError.TextContent);
     }
@@ -741,7 +741,7 @@ public sealed class ErrexitTests
 
         Assert.Equal(status, result.ExitCode);
         Assert.Equal(output, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -755,7 +755,7 @@ public sealed class ErrexitTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("onoff", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -773,7 +773,7 @@ public sealed class ErrexitTests
 
         Assert.Equal(status, result.ExitCode);
         Assert.Equal(output, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         Assert.Equal(0, memory.ReservedBytes);
     }
@@ -813,7 +813,7 @@ public sealed class ErrexitTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("declare -- -\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -835,7 +835,7 @@ public sealed class ErrexitTests
 
         Assert.Equal(exitCode, result.ExitCode);
         Assert.Equal(output, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -854,8 +854,8 @@ public sealed class ErrexitTests
             """, CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Empty(host.ReadFileBytes("/direct"));
         Assert.Empty(host.ReadFileBytes("/inner"));
         Assert.Equal("1:callee:outer", host.ReadFile("/outer"));
@@ -874,8 +874,8 @@ public sealed class ErrexitTests
             + "f(){ local x=inner; " + failure + "; }; f callee >out", CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("1:callee:outer", host.ReadFile("/out"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -894,8 +894,8 @@ public sealed class ErrexitTests
             """, CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("timed\ntrap:1:callee", host.ReadFile("/err"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -990,7 +990,7 @@ public sealed class ErrexitTests
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(output, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -1007,7 +1007,7 @@ public sealed class ErrexitTests
 
         Assert.Equal(9, result.ExitCode);
         Assert.Equal("1:callee", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
@@ -1043,7 +1043,7 @@ public sealed class ErrexitTests
         }
 
         Assert.Equal(1, (await running.WaitAsync(TimeSpan.FromSeconds(5))).ExitCode);
-        Assert.Equal(new FileDescriptor(9), Assert.Single(host.ClosedDescriptors));
+        Assert.Equal(new FileDescriptor(9), Assert.Single(host.CloseRequests));
         Assert.Single(host.Appends);
         Assert.Equal(0, memory.ReservedBytes);
     }
@@ -1081,7 +1081,7 @@ public sealed class ErrexitTests
         }
 
         Assert.Equal(1, (await running.WaitAsync(TimeSpan.FromSeconds(5))).ExitCode);
-        Assert.Equal(new FileDescriptor(9), Assert.Single(host.ClosedDescriptors));
+        Assert.Equal(new FileDescriptor(9), Assert.Single(host.CloseRequests));
         Assert.Single(host.Appends);
         Assert.Equal(0, memory.ReservedBytes);
     }

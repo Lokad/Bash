@@ -44,11 +44,7 @@ public readonly record struct ReadResult
     /// <summary>Normal EOF without data.</summary>
     public static ReadResult EndOfFile => default;
 
-    internal static ReadResult TooLarge => new(ReadOnlyMemory<byte>.Empty, Array.Empty<int>(), ByteReadResult.TooLarge);
-
-    internal bool IsTooLarge => _read.IsTooLarge;
-
-    internal bool HasFailure => IsError || IsTooLarge;
+    internal ByteReadResult Outcome => _read;
 
     /// <summary>A closed, missing or unreadable descriptor.</summary>
     public static ReadResult ReadFailure => Failure(OperationError.BadFileDescriptor);
@@ -81,10 +77,17 @@ public readonly record struct ReadResult
         }
     }
 
-    /// <summary>Retains offsets already established by a descriptor's line scan, without rescanning its bytes.</summary>
-    /// <remarks>Only line scanners may use this path; other producers must call Success.</remarks>
+    /// <summary>Retains a nonempty line batch whose producer has already established every interior LF boundary.</summary>
+    /// <remarks>
+    /// The producer supplies the same offsets required by <see cref="Success"/>. This method checks the byte
+    /// count and trusts those offsets. Keep both the content and the offset storage unchanged through the last consumer.
+    /// </remarks>
     public static ReadResult FromValidatedLines(ReadOnlyMemory<byte> content, IReadOnlyList<int> lineStartOffsets, bool reachedEoF) =>
-        new(content, lineStartOffsets, ByteReadResult.Success(content.Length, reachedEoF));
+        FromTrustedLineScan(content, lineStartOffsets, ByteReadResult.Success(content.Length, reachedEoF));
+
+    // The descriptor reader has already framed these bytes and classified the outcome.
+    internal static ReadResult FromTrustedLineScan(ReadOnlyMemory<byte> content, IReadOnlyList<int> lineStartOffsets, ByteReadResult read) =>
+        content.IsEmpty && !read.IsError ? EndOfFile : new(content, lineStartOffsets, read);
 
     /// <summary>A terminal descriptor failure; bytes from an incomplete failed batch are discarded.</summary>
     public static ReadResult Failure(OperationError error) =>

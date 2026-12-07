@@ -166,9 +166,18 @@ internal sealed class GlobEvaluation
                 {
                     var previous = candidates[index];
                     candidates[index] = default;
-                    var replacement = new Candidate(
-                        hasNext ? AppendPath(previous.ListPath, literal, markDirectory: false) : string.Empty,
-                        AppendPath(previous.OutputPath, literal, markDirectory));
+                    var lookupPath = hasNext ? AppendPath(previous.ListPath, literal, markDirectory: false) : string.Empty;
+                    string outputPath;
+                    if (hasNext && previous.HasSameAppendedPrefix())
+                    {
+                        _cancellationToken.ThrowIfCancellationRequested();
+                        // Charge both path owners even when their spellings share storage.
+                        _memory.Grow(TextBytes(lookupPath.Length));
+                        outputPath = lookupPath;
+                    }
+                    else
+                        outputPath = AppendPath(previous.OutputPath, literal, markDirectory);
+                    var replacement = new Candidate(lookupPath, outputPath);
                     var released = previous.PathBytes;
                     candidatePathBytes -= released;
                     if (finalFilter?.Excludes(replacement.OutputPath, _cancellationToken) == true)

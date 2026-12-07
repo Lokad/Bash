@@ -60,10 +60,10 @@ public sealed class ByteArrayReferenceTests
     public async Task Evaluation_ReferencesRetainBytesAndSelectorEffects(
         string script, string outputHex, int exitCode, string errorHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(exitCode, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(errorHex), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
     }
 }

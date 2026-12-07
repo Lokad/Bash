@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Text.Unicode;
 using System.Threading.Tasks;
@@ -32,7 +33,7 @@ public sealed partial class Evaluation
         var bashOutput = variables.UsesBashCallerOutput;
         var count = variables.CallerCount;
         if (bashOutput && count == 0)
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
         if (first < words.Count)
         {
             if (field == ShortOptionField.Terminator)
@@ -43,7 +44,7 @@ public sealed partial class Evaluation
 
         var names = bashOutput && first < words.Count ? variables.FunctionNamesForCaller : null;
         if (bashOutput && first < words.Count && names is not { CallerNameCount: > 0 })
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
 
         var index = -1L;
         if (first < words.Count)
@@ -52,11 +53,11 @@ public sealed partial class Evaluation
             if (!TryParseControlNumber(operand, out index))
                 return await ReportUsageAsync(operand, InvalidDecimalOperandSuffix(operand)).ConfigureAwait(false);
             if (index < 0)
-                return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+                return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
         }
         CheckCancellation();
         if (index >= count - 1)
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
 
         var lineIndex = (int)Math.Max(0, index);
         var callerIndex = lineIndex + 1;
@@ -64,7 +65,7 @@ public sealed partial class Evaluation
         if (bashOutput && index >= 0)
         {
             if (names == null || !names.TryReadCallerName(IndexedArrayIndex.FromUnsigned((uint)callerIndex), out var function))
-                return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+                return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
             name = function;
         }
 
@@ -73,7 +74,7 @@ public sealed partial class Evaluation
         {
             // The selected frame determines the status independently of its output.
             await CompleteClosedWriteAsync().ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(0), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(0), negated);
         }
 
         var line = bashOutput ? variables.GetCallerEntry(lineIndex, CallerArrayKind.Line) : ShellValue.FromByte((byte)'0');
@@ -98,7 +99,7 @@ public sealed partial class Evaluation
             output.Append((byte)' ').Append(sourceName.Bytes);
         output.Append((byte)'\n');
         await ExecuteWriteAsync(stdout, output.ToMemory()).ConfigureAwait(false);
-        return await FinalizeResultAsync(EvaluationResult.FromExitCode(0), negated).ConfigureAwait(false);
+        return FinalizeResult(EvaluationResult.FromExitCode(0), negated);
 
         async Task<EvaluationResult> ReportUsageAsync(ShellValue operand, string reason)
         {
@@ -107,7 +108,7 @@ public sealed partial class Evaluation
             var synopsis = BuiltinDocumentation.For(BuiltinKind.Caller).Synopsis("caller");
             await ReportExpansionDiagnosticAsync([command], [ShellValue.FromText("usage: "), ShellValue.FromText(synopsis)])
                 .ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(2), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(2), negated);
         }
 
     }
@@ -158,12 +159,12 @@ public sealed partial class Evaluation
             await ReportSourceOpenFailureAsync(commandName, string.Empty, new OperationError("No such file or directory\n"),
                 scope.Context)
                 .ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
         }
 
         var path = await DecodeExpandedValueAsync(words[first]).ConfigureAwait(false);
         if (HasPendingExpansionError)
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
 
         var argumentStart = first + 1;
         var argumentCount = words.Count - argumentStart;
@@ -184,7 +185,7 @@ public sealed partial class Evaluation
                 GetBuiltinDiagnosticPrefix(scope.Context)).ConfigureAwait(false);
             await WriteDiagnosticUnlessStderrClosedAsync([command], [ShellValue.FromText("usage: "
                 + BuiltinDocumentation.For(kind).Synopsis(commandName))], _builtinDiagnostics).ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(2), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(2), negated);
         }
     }
 
@@ -255,25 +256,31 @@ public sealed partial class Evaluation
     {
         if (prefix.IsEmpty && suffix.IsEmpty)
             return operand;
-        if (!Utf8.IsValid(prefix.Span) || !Utf8.IsValid(suffix.Span))
-            return null;
 
         var last = suffix.IsEmpty ? prefix.Span[^1] : suffix.Span[^1];
         var addSlash = last != (byte)'/';
-        var encoding = Utf8Text.StrictUtf8;
-        var length = (long)encoding.GetCharCount(prefix.Span) + encoding.GetCharCount(suffix.Span)
-            + (addSlash ? 1 : 0) + operand.Length;
-        if (length > PathResolution.MaximumPathCharacters)
+        var tailLength = operand.Length + (addSlash ? 1 : 0);
+        var available = PathResolution.MaximumPathCharacters - tailLength;
+        if (available < 0)
             return null;
+
+        // Every input byte can contribute at most one UTF-16 code unit. Decode
+        // each fragment on its own and bound the whole scratch by the path limit.
+        var capacity = (int)Math.Min(available, (long)prefix.Length + suffix.Length);
+        Span<char> scratch = stackalloc char[capacity + tailLength];
+        var component = scratch[..capacity];
+        if (Utf8.ToUtf16(prefix.Span, component, out _, out var prefixLength, replaceInvalidSequences: false) != OperationStatus.Done
+            || Utf8.ToUtf16(suffix.Span, component[prefixLength..], out _, out var suffixLength, replaceInvalidSequences: false)
+                != OperationStatus.Done)
+            return null;
+
+        var position = prefixLength + suffixLength;
+        var length = position + tailLength;
         Memory.Charge(lookupMemory, checked(96L + 2L * length));
-        return string.Create((int)length, (prefix, suffix, addSlash, operand), static (target, parts) =>
-        {
-            var position = Utf8Text.StrictUtf8.GetChars(parts.prefix.Span, target);
-            position += Utf8Text.StrictUtf8.GetChars(parts.suffix.Span, target[position..]);
-            if (parts.addSlash)
-                target[position++] = '/';
-            parts.operand.AsSpan().CopyTo(target[position..]);
-        });
+        if (addSlash)
+            scratch[position++] = '/';
+        operand.AsSpan().CopyTo(scratch[position..]);
+        return new string(scratch[..length]);
     }
 
     private enum ScriptExecutionKind { Root, LegacyCapture, RecoveredCapture, Source, Eval, ArrayReaderCallback, Trap }
@@ -591,7 +598,7 @@ public sealed partial class Evaluation
                     var unit = (CommandUnitParseResult.Parsed)commands.Current;
                     command = unit.Command;
                     if ((kind == ScriptExecutionKind.RecoveredCapture || renderedCapture) && unit.ReachesInputEnd)
-                        _finalCaptureInput = CommandSubstitutionEvaluation.SelectInputCommand(command);
+                        _finalCaptureInput = CommandSubstitutionSyntax.SelectInputCommand(command);
                 }
 
                 // Loop flow skips execution but still checks the remaining source/eval syntax.
@@ -664,7 +671,7 @@ public sealed partial class Evaluation
                     // Recover only the expansion failures that end the current command unit.
                     // Explicit exit, errexit and unrecoverable expansion failures still terminate.
                     result = await RecoverScriptExpansionFailureAsync(result, kind, scope).ConfigureAwait(false);
-                    result = await FinalizeResultAsync(result, negated: false).ConfigureAwait(false);
+                    result = FinalizeResult(result, negated: false);
                     if (result.Flow == FlowControlKind.Exit)
                         return result;
                 }
@@ -715,11 +722,15 @@ public sealed partial class Evaluation
                 if (!bytes.IsEmpty && !(await ExecuteWriteAsync(descriptor, bytes).ConfigureAwait(false)).CanAcceptMore)
                     return;
             }
-            var delimiter = document.DelimiterSyntax?.Value ?? HereDocumentReader.GetHereDocumentDelimiter(
-                document.HereDocumentDelimiter ?? throw new InvalidOperationException("A here-document requires a delimiter."),
-                Memory.Workspace, out _);
-            if (!delimiter.IsEmpty && !(await ExecuteWriteAsync(descriptor, delimiter.Bytes).ConfigureAwait(false)).CanAcceptMore)
-                return;
+            {
+                ByteMemoryBuilder? scratch = null;
+                var delimiter = document.DelimiterSyntax?.Value ?? HereDocumentReader.GetHereDocumentDelimiter(
+                    document.HereDocumentDelimiter ?? throw new InvalidOperationException("A here-document requires a delimiter."),
+                    Memory.Workspace, out _, out scratch);
+                using (scratch)
+                    if (!delimiter.IsEmpty && !(await ExecuteWriteAsync(descriptor, delimiter.Bytes).ConfigureAwait(false)).CanAcceptMore)
+                        return;
+            }
             if (!(await ExecuteWriteAsync(descriptor, ShellValue.FromByte((byte)'\n').Bytes).ConfigureAwait(false)).CanAcceptMore)
                 return;
         }

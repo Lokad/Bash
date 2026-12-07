@@ -61,6 +61,17 @@ waiting, eviction, spilling or a change of storage strategy to recover
 from a declined reservation. Keep refusal distinct from cancellation and
 `OutOfMemoryException`.
 
+An optional output batch can decline admission before it takes ownership.
+The existing row-by-row path then admits and settles each reached row.
+
+For borrowed input, `AsyncLineReader.TryReadToEndAsync` can try to copy the
+remaining bytes into one exactly sized buffer. If the input exceeds the byte
+limit or the optional reservation is refused, the reader uses its ordinary
+batch path. Each reached batch still needs admission for any required storage.
+If the next buffered batch would exceed the limit or appending it requires
+storage that is refused, its unread bytes remain available to the reader.
+Earlier consumed batches stay consumed.
+
 ## Bash integration
 
 - The evaluator retains bindings and coarse command workspace. Pending

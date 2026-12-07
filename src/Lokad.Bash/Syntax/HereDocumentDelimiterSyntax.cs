@@ -11,7 +11,7 @@ internal sealed record HereDocumentDelimiterSyntax(ShellSource Spelling, ShellSo
         // Ordinary delimiters already have all their spelling and quoting in the word parts.
         if (!ContainsStructuredSpelling(source.AsSpan()))
             return null;
-        var visible = FunctionDefinitionFormatter.RenderReadAheadCaptures(source, context);
+        var visible = SyntaxRenderer.RenderReadAheadCaptures(source, context);
 
         var allowsExpansion = true;
         foreach (var part in word.Parts)

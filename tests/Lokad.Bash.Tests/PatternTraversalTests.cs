@@ -55,10 +55,12 @@ public sealed class PatternTraversalTests
             shopt -s nocasematch
             v=AbCaBcAbC
             printf '<%s>\n' "${v/abc/X}" "${v//abc/<&>}" "${v/#[a]bc/<&>}" "${v/%[a]bc/<&>}"
+            printf '<%s>\n' "${v/#abc/<&>}" "${v/%abc/<&>}"
             printf '<%s>\n' "${v#abc}" "${v%abc}"
             """);
 
-        Assert.Equal("<XaBcAbC>\n<<AbC><aBc><AbC>>\n<<AbC>aBcAbC>\n<AbCaBc<AbC>>\n<AbCaBcAbC>\n<AbCaBcAbC>\n",
+        Assert.Equal("<XaBcAbC>\n<<AbC><aBc><AbC>>\n<<AbC>aBcAbC>\n<AbCaBc<AbC>>\n"
+            + "<<AbC>aBcAbC>\n<AbCaBc<AbC>>\n<AbCaBcAbC>\n<AbCaBcAbC>\n",
             result.StdOut);
         Assert.Empty(result.StdErr);
         Assert.Equal(0, result.ExitCode);
@@ -105,15 +107,31 @@ public sealed class PatternTraversalTests
             var pattern = ShellPattern.FromUnescaped(needle, null, memory, CancellationToken.None, ignoreAsciiCase: true);
             using var scratch = new MemoryCapacity(scope, 0);
             byte[] withPrefix = [(byte)'.', .. bytes];
-            var subject = pattern.GetMatchBytes(ShellValue.FromBytes(withPrefix), scratch, CancellationToken.None);
+            var subject = pattern.PrepareSubjectBytes(ShellValue.FromBytes(withPrefix), scratch, CancellationToken.None);
             Assert.Equal((byte)'a', subject[1]);
             Assert.Equal((byte)0xff, subject[highByteOffset + 1]);
             Assert.Equal((byte)'z', subject[^1]);
             Assert.Equal((byte)'A', withPrefix[1]);
             Assert.Equal((byte)'Z', bytes[^1]);
-            Assert.True(pattern.TryFind(subject, byteCharacters: false, CancellationToken.None, out var offset, out var length));
+            Assert.True(pattern.TryFindInPreparedSubject(subject, byteCharacters: false, CancellationToken.None, out var offset, out var length));
             Assert.Equal(1, offset);
             Assert.Equal(bytes.Length, length);
+            Assert.True(pattern.TryMatchPreparedPrefix(subject[1..], shortest: false, CancellationToken.None, out length));
+            Assert.Equal(bytes.Length, length);
+            Assert.True(pattern.TryMatchPreparedSuffix(subject, shortest: false, CancellationToken.None, out offset));
+            Assert.Equal(1, offset);
+            using (var search = pattern.CreateSearch(scratch))
+            {
+                Assert.True(search.TryFindInPreparedSubject(subject, byteCharacters: false, CancellationToken.None, out offset, out length));
+                Assert.Equal(1, offset);
+                Assert.Equal(bytes.Length, length);
+            }
+
+            var lowercase = ShellValue.FromBytes(subject.ToArray());
+            var borrowed = pattern.PrepareSubjectBytes(lowercase, scratch, CancellationToken.None);
+            Assert.True(borrowed.Overlaps(lowercase.Bytes.Span, out offset));
+            Assert.Equal(0, offset);
+            Assert.Equal(MemoryCapacity.ArrayBackingBytes<byte>(withPrefix.Length), scratch.Bytes);
         }
         finally { memory.Finish(retainVariables: false); }
         Assert.Equal(0, governor.ReservedBytes);
@@ -163,7 +181,7 @@ public sealed class PatternTraversalTests
             if (closeSecond)
             {
                 var accepted = Assert.IsType<ShellPattern>(prepared);
-                Assert.True(accepted.TryMatchPrefix(subject, shortest: false, CancellationToken.None, out var length));
+                Assert.True(accepted.TryMatchPreparedPrefix(subject, shortest: false, CancellationToken.None, out var length));
                 Assert.Equal(subject.Length, length);
             }
             else
@@ -201,10 +219,10 @@ public sealed class PatternTraversalTests
 
             var pattern = ShellPattern.FromUnescaped(value, unescapedMask, memory, CancellationToken.None);
             expected[^1] = (byte)'z';
-            Assert.True(pattern.TryMatchPrefix(expected, shortest: false, CancellationToken.None, out var length));
+            Assert.True(pattern.TryMatchPreparedPrefix(expected, shortest: false, CancellationToken.None, out var length));
             Assert.Equal(expected.Length, length);
             expected[^2] = (byte)'y';
-            Assert.False(pattern.TryMatchPrefix(expected, shortest: false, CancellationToken.None, out _));
+            Assert.False(pattern.TryMatchPreparedPrefix(expected, shortest: false, CancellationToken.None, out _));
         }
         finally { memory.Finish(retainVariables: false); }
         Assert.Equal(0, governor.ReservedBytes);
@@ -283,9 +301,9 @@ public sealed class PatternTraversalTests
             {
                 var pattern = ShellPattern.FromWords(words, memory, CancellationToken.None);
                 Assert.NotNull(pattern);
-                Assert.True(pattern.TryMatchPrefix(matched.Span, shortest: false, CancellationToken.None, out var length));
+                Assert.True(pattern.TryMatchPreparedPrefix(matched.Span, shortest: false, CancellationToken.None, out var length));
                 Assert.Equal(matched.Length, length);
-                Assert.False(pattern.TryMatchPrefix(missed.Span, shortest: false, CancellationToken.None, out _));
+                Assert.False(pattern.TryMatchPreparedPrefix(missed.Span, shortest: false, CancellationToken.None, out _));
             }
             else
             {
@@ -465,19 +483,19 @@ public sealed class PatternTraversalTests
         {
             var mask = default(GlobMaskSpan);
             var pattern = ShellPattern.FromUnescaped(ShellValue.FromText("[[:digit:]]*"), new GlobMask(ReadOnlyMemory<byte>.Empty), memory, CancellationToken.None);
-            Assert.True(pattern.TryMatchPrefix("55é"u8, true, CancellationToken.None, out var length));
+            Assert.True(pattern.TryMatchPreparedPrefix("55é"u8, true, CancellationToken.None, out var length));
             Assert.Equal(1, length);
-            Assert.True(pattern.TryMatchPrefix("55é"u8, false, CancellationToken.None, out length));
+            Assert.True(pattern.TryMatchPreparedPrefix("55é"u8, false, CancellationToken.None, out length));
             Assert.Equal(4, length);
             Assert.Equal(GlobMatchResult.Match,
                 TextGlobMatcher.FindUtf8("[[:digit:]]*"u8, in mask, "é5x5z"u8, byteCharacters: false, ignoreAsciiCase: false, memory.Workspace,
                     CancellationToken.None, out var start, out length));
             Assert.Equal(2, start);
             Assert.Equal(4, length);
-            Assert.True(pattern.TryMatchSuffix("é5x5z"u8, false, CancellationToken.None, out start));
+            Assert.True(pattern.TryMatchPreparedSuffix("é5x5z"u8, false, CancellationToken.None, out start));
             Assert.Equal(2, start);
             var retained = governor.ReservedBytes;
-            Assert.True(pattern.TryMatchSuffix("é5x5z"u8, true, CancellationToken.None, out start));
+            Assert.True(pattern.TryMatchPreparedSuffix("é5x5z"u8, true, CancellationToken.None, out start));
             Assert.Equal(4, start);
             Assert.Equal(retained, governor.ReservedBytes);
         }
@@ -580,14 +598,14 @@ public sealed class PatternTraversalTests
 
             var pattern = ShellPattern.FromUnescaped(ShellValue.FromBytes(bytes), new GlobMask(activity),
                 memory, CancellationToken.None, ignoreAsciiCase: true);
-            Assert.True(pattern.TryFind(prefixed, malformed, CancellationToken.None, out var start, out length));
+            Assert.True(pattern.TryFindInPreparedSubject(prefixed, malformed, CancellationToken.None, out var start, out length));
             Assert.Equal(1, start);
             Assert.Equal(text.Length, length);
-            Assert.True(pattern.TryMatchSuffix(prefixed, shortest: true, malformed, CancellationToken.None, out start));
+            Assert.True(pattern.TryMatchPreparedSuffix(prefixed, shortest: true, malformed, CancellationToken.None, out start));
             Assert.Equal(1, start);
 
             text[atom.Length + 2] = (byte)'x';
-            Assert.False(pattern.TryMatchPrefix(text, shortest: false, malformed, CancellationToken.None, out _));
+            Assert.False(pattern.TryMatchPreparedPrefix(text, shortest: false, malformed, CancellationToken.None, out _));
         }
         finally { memory.Finish(retainVariables: false); }
         Assert.Equal(0, governor.ReservedBytes);
@@ -691,16 +709,16 @@ public sealed class PatternTraversalTests
             Assert.True(ShellPattern.MatchesWords(words, forward, memory, CancellationToken.None));
             Assert.False(ShellPattern.MatchesWords(words, Encoding.UTF8.GetBytes(before), memory, CancellationToken.None));
             var head = ShellPattern.FromUnescaped(headValue, mask, memory, CancellationToken.None);
-            Assert.True(head.TryMatchPrefix(forward, shortest: true, CancellationToken.None, out var length));
+            Assert.True(head.TryMatchPreparedPrefix(forward, shortest: true, CancellationToken.None, out var length));
             Assert.Equal(forward.Length, length);
 
             var tail = Prepare(bracket + "*");
-            Assert.True(tail.TryMatchSuffix(reverse, shortest: true, CancellationToken.None, out var start));
+            Assert.True(tail.TryMatchPreparedSuffix(reverse, shortest: true, CancellationToken.None, out var start));
             Assert.Equal(0, start);
 
             var search = Prepare(bracket);
             var reservation = memory.Workspace.Bytes;
-            Assert.True(search.TryFind(forward, byteCharacters: false, CancellationToken.None, out start, out length));
+            Assert.True(search.TryFindInPreparedSubject(forward, byteCharacters: false, CancellationToken.None, out start, out length));
             Assert.Equal(Encoding.UTF8.GetByteCount(before), start);
             Assert.Equal(Encoding.UTF8.GetByteCount(member), length);
             Assert.Equal(reservation, memory.Workspace.Bytes);
@@ -725,22 +743,22 @@ public sealed class PatternTraversalTests
             var initial = memory.Workspace.Bytes;
             using (var search = pattern.CreateSearch(memory.Workspace))
             {
-                Assert.True(search.TryFind("a"u8, false, CancellationToken.None, out _, out _));
+                Assert.True(search.TryFindInPreparedSubject("a"u8, false, CancellationToken.None, out _, out _));
                 Assert.Equal(initial, memory.Workspace.Bytes);
 
-                Assert.True(search.TryFind("é"u8, false, CancellationToken.None, out var start, out var length));
+                Assert.True(search.TryFindInPreparedSubject("é"u8, false, CancellationToken.None, out var start, out var length));
                 Assert.Equal(0, start);
                 Assert.Equal(2, length);
                 var scalar = memory.Workspace.Bytes;
                 Assert.True(scalar > initial);
-                Assert.True(search.TryFind("é"u8, false, CancellationToken.None, out _, out _));
+                Assert.True(search.TryFindInPreparedSubject("é"u8, false, CancellationToken.None, out _, out _));
                 Assert.Equal(scalar, memory.Workspace.Bytes);
 
-                Assert.True(search.TryFind([0xC3], true, CancellationToken.None, out start, out length));
+                Assert.True(search.TryFindInPreparedSubject([0xC3], true, CancellationToken.None, out start, out length));
                 Assert.Equal(0, start);
                 Assert.Equal(1, length);
                 Assert.Equal(initial, memory.Workspace.Bytes);
-                Assert.True(search.TryFind([0xA9], true, CancellationToken.None, out _, out _));
+                Assert.True(search.TryFindInPreparedSubject([0xA9], true, CancellationToken.None, out _, out _));
                 Assert.True(memory.Workspace.Bytes > initial);
             }
             Assert.Equal(initial, memory.Workspace.Bytes);
@@ -814,9 +832,9 @@ public sealed class PatternTraversalTests
             {
                 var pattern = ShellPattern.FromWords(words, memory, CancellationToken.None);
                 Assert.NotNull(pattern);
-                Assert.True(pattern.TryMatchPrefix(bytes, shortest: true, CancellationToken.None, out var length));
+                Assert.True(pattern.TryMatchPreparedPrefix(bytes, shortest: true, CancellationToken.None, out var length));
                 Assert.Equal(bytes.Length, length);
-                Assert.False(pattern.TryMatchSuffix(different, shortest: false, CancellationToken.None, out _));
+                Assert.False(pattern.TryMatchPreparedSuffix(different, shortest: false, CancellationToken.None, out _));
                 Assert.Throws<OperationCanceledException>(() =>
                     ShellPattern.FromWords(words, memory, cancelled.Token));
             }
@@ -891,9 +909,9 @@ public sealed class PatternTraversalTests
 
             Assert.Equal(activeWildcard, pattern.RequiresByteCharacters);
             Assert.Equal(activeWildcard, pattern.UsesByteCharacters(subject));
-            Assert.True(pattern.TryMatchPrefix(subject, shortest: true, CancellationToken.None, out var length));
+            Assert.True(pattern.TryMatchPreparedPrefix(subject, shortest: true, CancellationToken.None, out var length));
             Assert.Equal(2, length);
-            Assert.True(pattern.TryMatchSuffix(subject, shortest: false, CancellationToken.None, out var start));
+            Assert.True(pattern.TryMatchPreparedSuffix(subject, shortest: false, CancellationToken.None, out var start));
             Assert.Equal(3, start);
         }
         finally { memory.Finish(retainVariables: false); }
@@ -918,7 +936,7 @@ public sealed class PatternTraversalTests
             Assert.Equal(baseline, memory.Workspace.Bytes);
             if (cancel)
             {
-                admission.AdmissionSucceeded += cancellation.Cancel;
+                admission.ReservationUpdated += cancellation.Cancel;
                 var failure = Assert.ThrowsAny<OperationCanceledException>(() =>
                     ShellPattern.MatchesWords(words, "!!!z"u8, memory, cancellation.Token));
                 Assert.Equal(cancellation.Token, failure.CancellationToken);
@@ -947,7 +965,7 @@ public sealed class PatternTraversalTests
         var result = await host.RunAsync(script, CancellationToken.None);
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("65536:65536:65536:65536:65536", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, governor.ReservedBytes);
     }
 
@@ -961,11 +979,11 @@ public sealed class PatternTraversalTests
         {
             var pattern = ShellPattern.FromUnescaped(ShellValue.FromText("[a]*b"), new GlobMask(ReadOnlyMemory<byte>.Empty), memory, CancellationToken.None);
             var before = memory.Workspace.Bytes;
-            Assert.True(pattern.TryMatchSuffix(bytes, shortest: false, CancellationToken.None, out var start));
+            Assert.True(pattern.TryMatchPreparedSuffix(bytes, shortest: false, CancellationToken.None, out var start));
             Assert.Equal(0, start);
             Assert.True(memory.Workspace.Bytes > before);
             var reserved = governor.ReservedBytes;
-            Assert.True(pattern.TryMatchSuffix(bytes, shortest: true, CancellationToken.None, out start));
+            Assert.True(pattern.TryMatchPreparedSuffix(bytes, shortest: true, CancellationToken.None, out start));
             Assert.Equal(bytes.Length - 2, start);
             Assert.Equal(reserved, governor.ReservedBytes);
         }
@@ -993,7 +1011,7 @@ public sealed class PatternTraversalTests
         {
             var pattern = ShellPattern.FromUnescaped(ShellValue.FromBytes(bytes), new GlobMask(activity), memory, CancellationToken.None);
             var before = memory.Workspace.Bytes;
-            Assert.True(pattern.TryMatchSuffix(bytes.AsSpan(1), shortest: true, CancellationToken.None, out var start));
+            Assert.True(pattern.TryMatchPreparedSuffix(bytes.AsSpan(1), shortest: true, CancellationToken.None, out var start));
             Assert.Equal(0, start);
             Assert.Equal(before, memory.Workspace.Bytes);
         }
@@ -1014,12 +1032,12 @@ public sealed class PatternTraversalTests
         var matching = Encoding.UTF8.GetBytes("prefix5" + suffix);
         var nonmatching = Encoding.UTF8.GetBytes("prefixx" + suffix);
 
-        Assert.True(pattern.TryMatchSuffix(matching, shortest: true, byteCharacters, CancellationToken.None, out var start));
+        Assert.True(pattern.TryMatchPreparedSuffix(matching, shortest: true, byteCharacters, CancellationToken.None, out var start));
         Assert.Equal("prefix".Length, start);
         var retained = governor.ReservedBytes;
-        Assert.True(pattern.TryMatchSuffix(matching, shortest: false, byteCharacters, CancellationToken.None, out start));
+        Assert.True(pattern.TryMatchPreparedSuffix(matching, shortest: false, byteCharacters, CancellationToken.None, out start));
         Assert.Equal(0, start);
-        Assert.False(pattern.TryMatchSuffix(nonmatching, shortest: true, byteCharacters, CancellationToken.None, out start));
+        Assert.False(pattern.TryMatchPreparedSuffix(nonmatching, shortest: true, byteCharacters, CancellationToken.None, out start));
         Assert.Equal(-1, start);
         Assert.Equal(retained, governor.ReservedBytes);
 
@@ -1042,12 +1060,12 @@ public sealed class PatternTraversalTests
                 new GlobMask(ReadOnlyMemory<byte>.Empty), memory, cancellation.Token);
             if (cancel)
             {
-                admission.AdmissionSucceeded += cancellation.Cancel;
-                var failure = Assert.ThrowsAny<OperationCanceledException>(() => pattern.TryMatchSuffix("ab"u8, false, cancellation.Token, out _));
+                admission.ReservationUpdated += cancellation.Cancel;
+                var failure = Assert.ThrowsAny<OperationCanceledException>(() => pattern.TryMatchPreparedSuffix("ab"u8, false, cancellation.Token, out _));
                 Assert.Equal(cancellation.Token, failure.CancellationToken);
             }
             else
-                Assert.Throws<MemoryBudgetExceededException>(() => pattern.TryMatchSuffix("ab"u8, false, cancellation.Token, out _));
+                Assert.Throws<MemoryBudgetExceededException>(() => pattern.TryMatchPreparedSuffix("ab"u8, false, cancellation.Token, out _));
         }
         finally { memory.Finish(retainVariables: false); }
         Assert.Equal(0, governor.ReservedBytes);

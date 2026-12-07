@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using Lokad.Bash.Commands;
 
@@ -51,24 +52,28 @@ public sealed class ShellExecutionContext(
         {
             // Registration did not transfer a scope to the caller. Unwind acquired ownership
             // without replacing the registration failure with a cleanup exception.
-            try { output?.Dispose(); }
-            catch { }
-            try { execution.Dispose(); }
-            catch { }
+            DisposeScope(output);
+            DisposeScope(execution);
             throw;
         }
+    }
+
+    private static Exception? DisposeScope(IDisposable? scope)
+    {
+        try { scope?.Dispose(); }
+        catch (Exception failure) { return failure; }
+        return null;
     }
 
     private sealed class ExecutionScope(IDisposable execution, IDisposable? output, IDisposable? error) : IDisposable
     {
         public void Dispose()
         {
-            try
-            {
-                try { error?.Dispose(); }
-                finally { output?.Dispose(); }
-            }
-            finally { execution.Dispose(); }
+            var errorFailure = DisposeScope(error);
+            var outputFailure = DisposeScope(output);
+            var executionFailure = DisposeScope(execution);
+            if ((errorFailure ?? outputFailure ?? executionFailure) is { } firstFailure)
+                ExceptionDispatchInfo.Capture(firstFailure).Throw();
         }
     }
 }

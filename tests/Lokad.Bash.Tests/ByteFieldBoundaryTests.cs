@@ -241,10 +241,10 @@ public sealed class ByteFieldBoundaryTests
     [InlineData("printf '[%s]' $'\\377'$((320))$'\\376'\n", "5BFF333230FE5D")]
     public async Task Evaluation_PreservesByteFieldBoundaries(string script, string outputHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Empty(result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Empty(result.StdErr);
     }
 }

@@ -265,7 +265,7 @@ public sealed class PrintfTimeFormatTests
             : await BashScript.RunAsync(host, source, options, cancellation.Token);
         Assert.True(result.ExitCode == 0, name);
         Assert.Equal(Convert.FromHexString(outputHex), host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         var files = host.CaptureEntries();
         Assert.Equal(redirected ? new[] { "out" } : [], files.Keys);
         Assert.All(files, entry =>
@@ -544,7 +544,7 @@ public sealed class PrintfTimeFormatTests
         var governor = new MemoryGovernor(1024 * 1024);
         var budget = new CountingMemoryBudget(governor);
         using var owner = budget.CreateScope();
-        budget.AdmissionSucceeded += () =>
+        budget.ReservationUpdated += () =>
         {
             if (governor.ReservedBytes >= 64 * 1024) cancellation.Cancel();
         };

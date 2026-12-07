@@ -21,7 +21,7 @@ internal sealed class PipeInputWriter
     private readonly ByteMemoryBuilder _content;
     private CancellationTokenSource? _lifetime;
     private CancellationToken _callerCancellation;
-    private Task<DescriptorCloseResult>? _completion;
+    private Task<PipeInputFailure>? _completion;
     private TaskCompletionSource<DescriptorCloseResult>? _readerClose;
     private bool _stopping;
 
@@ -55,13 +55,13 @@ internal sealed class PipeInputWriter
         result.Exception?.Throw();
         return result.Error;
 
-        async Task<DescriptorCloseResult> WriteAndCloseAsync(IBashHost writerHost, CancellationToken token)
+        async Task<PipeInputFailure> WriteAndCloseAsync(IBashHost writerHost, CancellationToken token)
         {
-            var failure = new DescriptorCloseResult(true, null, null);
+            var failure = default(PipeInputFailure);
             try
             {
                 var write = await writerHost.WriteAsync(_pipe.Write, _content.ToMemory(), token).ConfigureAwait(false);
-                if (write.IsError) failure = new DescriptorCloseResult(false, write.Error, null);
+                if (write.IsError) failure = new PipeInputFailure(write.Error, null);
             }
             catch (OperationCanceledException) when (Volatile.Read(ref _stopping) && !_callerCancellation.IsCancellationRequested)
             {
@@ -69,7 +69,7 @@ internal sealed class PipeInputWriter
             }
             catch (Exception exception)
             {
-                failure = new DescriptorCloseResult(false, null, ExceptionDispatchInfo.Capture(exception));
+                failure = new PipeInputFailure(null, ExceptionDispatchInfo.Capture(exception));
             }
             finally
             {
@@ -77,11 +77,11 @@ internal sealed class PipeInputWriter
                 _content.Dispose();
             }
             var close = await ShellDescriptorCleanup.TryCloseOwnedAsync(writerHost, _pipe.Write).ConfigureAwait(false);
-            failure = DescriptorCloseResult.FirstFailure(failure, close);
-            if (failure.Error != null || failure.Exception != null)
+            failure = failure.WithClose(close);
+            if (failure.HasFailure)
             {
                 // A writer-close failure must not strand a consumer still waiting for EOF.
-                failure = DescriptorCloseResult.FirstFailure(failure, await CloseReaderAsync(writerHost).ConfigureAwait(false));
+                await CloseReaderAsync(writerHost).ConfigureAwait(false);
             }
             return failure;
         }
@@ -99,10 +99,11 @@ internal sealed class PipeInputWriter
         {
             var writer = _completion is { } completion
                 ? await completion.ConfigureAwait(false)
-                : await ShellDescriptorCleanup.TryCloseOwnedAsync(host, _pipe.Write).ConfigureAwait(false);
-            var failure = DescriptorCloseResult.FirstFailure(writer, await reader.ConfigureAwait(false));
-            if (cancellationFailure != null)
-                failure = DescriptorCloseResult.FirstFailure(failure, new DescriptorCloseResult(false, null, cancellationFailure));
+                : default(PipeInputFailure).WithClose(
+                    await ShellDescriptorCleanup.TryCloseOwnedAsync(host, _pipe.Write).ConfigureAwait(false));
+            var failure = writer.WithClose(await reader.ConfigureAwait(false));
+            if (!failure.HasFailure && cancellationFailure != null)
+                failure = new PipeInputFailure(null, cancellationFailure);
             failure.Exception?.Throw();
             return failure.Error;
         }
@@ -114,6 +115,14 @@ internal sealed class PipeInputWriter
             _memory.Dispose();
             _lifetime?.Dispose();
         }
+    }
+
+    private readonly record struct PipeInputFailure(OperationError? Error, ExceptionDispatchInfo? Exception)
+    {
+        public bool HasFailure => Error != null || Exception != null;
+
+        public PipeInputFailure WithClose(DescriptorCloseResult close) =>
+            HasFailure ? this : new PipeInputFailure(close.Error, close.Exception);
     }
 
     private Task<DescriptorCloseResult> CloseReaderAsync(IBashHost host)

@@ -35,10 +35,10 @@ public sealed class ByteCommandControlTests
     public async Task PreservesByteOperandsAndDeferredMessages(
         string script, string outputHex, string errorHex, int expectedExitCode)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(expectedExitCode, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(errorHex), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
     }
 }

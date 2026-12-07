@@ -48,23 +48,44 @@ public sealed class DescriptorHandleOwnerTests
         for (var index = count - 1; index >= 0; index--)
         {
             handles.PreparePublication(memory);
-            handles.PublishPrepared(new FileDescriptor(100 + index));
+            handles.PublishNewPrepared(new FileDescriptor(100 + index));
         }
         var retained = handles.OwnedMemoryBytes;
         var calls = counted.AdmissionCalls;
         using var blocking = governor.Reserve(governor.LimitBytes - governor.ReservedBytes);
-        handles.SettlePrepared(new FileDescriptor(40)); // Previously settled ownership keeps its position.
+        Assert.Equal(0, handles.SettlePublication(new FileDescriptor(40), discard: false));
+        long retired = 0;
         var before = GC.GetAllocatedBytesForCurrentThread();
         for (var index = 0; index < count; index++)
-            handles.SettlePrepared(new FileDescriptor(100 + index));
+            retired += handles.SettlePublication(new FileDescriptor(100 + index), discard: false);
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         Assert.Equal(calls, counted.AdmissionCalls);
         Assert.True(allocated <= 1024, $"Settlement allocated {allocated} bytes.");
         Assert.Equal(new[] { new FileDescriptor(40) }.Concat(Enumerable.Range(100, count).Select(i => new FileDescriptor(i))), handles.Handles);
-        Assert.True(handles.OwnedMemoryBytes <= retained);
-        if (count == 128) Assert.True(handles.OwnedMemoryBytes < retained);
+        Assert.Equal(retained - handles.OwnedMemoryBytes, retired);
+        if (count == 128) Assert.True(retired > 0);
+        else Assert.Equal(0, retired);
         Assert.Same(handles.Handles, handles.Capture().Handles);
+    }
+
+    [Fact]
+    public void PublicationRequiresBothOrderAndPendingAdmission()
+    {
+        var handles = new DescriptorHandleOwner();
+        var existing = new FileDescriptor(40);
+        var added = new FileDescriptor(41);
+        handles.PrepareAdditional(2, memory: null);
+        handles.AddPrepared(existing);
+
+        Assert.Throws<InvalidOperationException>(() => handles.PublishNewPrepared(added));
+        Assert.Equal(existing, Assert.Single(handles.Handles));
+
+        handles.PreparePublication(memory: null);
+        handles.PublishNewPrepared(added);
+        Assert.Throws<InvalidOperationException>(() => handles.Capture());
+        Assert.Equal(0, handles.SettlePublication(added, discard: false));
+        Assert.Equal([existing, added], handles.Capture().Handles);
     }
 
     [Fact]

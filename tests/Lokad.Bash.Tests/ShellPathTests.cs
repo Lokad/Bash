@@ -60,6 +60,7 @@ public sealed class ShellPathTests
     [InlineData("/", "", "/")]
     [InlineData("/", "leaf", "/leaf")]
     [InlineData("/a/b", "nested/.name/β", "/a/b/nested/.name/β")]
+    [InlineData("/🚀", "🙂/\ufffd", "/🚀/🙂/\ufffd")]
     [InlineData("/dir", ".hidden", "/dir/.hidden")]
     public void Child_PreservesCanonicalSuffixes(string parent, string name, string expected)
     {
@@ -93,6 +94,20 @@ public sealed class ShellPathTests
         Assert.Null(path.TryChild(invalidChild));
 
         AllocationAssert.SustainedReuse(() => path.TryChild(invalidChild), iterations: 32, maximumBytes: 2048);
+    }
+
+    [Fact]
+    public void ConstructorsAndChildrenRejectUnpairedSurrogates()
+    {
+        var parent = new ShellPath("/🙂");
+        foreach (var name in new[] { "\ud800", "\udfff", "\ud800/\udc00", "\udc00\ud800", "🚀\ud800", "a\ud800b" })
+        {
+            var absolute = "/" + name;
+            Assert.False(ShellPath.IsValid(absolute));
+            Assert.Throws<ArgumentException>("path", () => new ShellPath(absolute));
+            Assert.Null(parent.TryChild(name));
+            Assert.Throws<ArgumentException>("name", () => parent.Child(name));
+        }
     }
 
     #endregion

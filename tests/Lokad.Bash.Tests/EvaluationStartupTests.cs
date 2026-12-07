@@ -12,6 +12,35 @@ public sealed class EvaluationStartupTests
     private const string VersionInfoDeclaration = "declare -ar BASH_VERSINFO=([0]=\"5\" [1]=\"2\" [2]=\"21\" [3]=\"1\" [4]=\"release\" [5]=\"x86_64-pc-linux-gnu\")\n";
 
     [Theory]
+    [InlineData("-e", nameof(ShellLaunchReaderKind.Absent), 1)]
+    [InlineData("-e script.bash", nameof(ShellLaunchReaderKind.ScriptFile), 1)]
+    [InlineData("-ec :", nameof(ShellLaunchReaderKind.CommandString), 1)]
+    public void LaunchParserSelectsTheReaderAfterOptions(string arguments, string kind, int index)
+    {
+        var launch = ShellLaunchArguments.Parse(arguments.Split(' ').Select(ShellValue.FromText).ToArray());
+        var reader = Assert.IsType<ShellLaunchReader>(launch.Reader);
+        Assert.Null(launch.Rejection);
+        Assert.Equal(kind, reader.Kind.ToString());
+        Assert.Equal(index, reader.ArgumentIndex);
+        Assert.True(reader.EnabledOptions.HasFlag(ShellOption.Errexit));
+    }
+
+    [Theory]
+    [InlineData("-eiZ", nameof(ShellLaunchError.InvalidFlag), "-eiZ", 1, "Z")]
+    [InlineData("-iO unknown", nameof(ShellLaunchError.InvalidOptionName), "unknown", 2, null)]
+    [InlineData("-ic", nameof(ShellLaunchError.MissingCommandString), "", 2, null)]
+    public void LaunchParserKeepsTheReachedArgumentFailure(string arguments, string kind, string operand, int status, string? flag)
+    {
+        var launch = ShellLaunchArguments.Parse(arguments.Split(' ').Select(ShellValue.FromText).ToArray());
+        var rejection = Assert.IsType<ShellLaunchRejection>(launch.Rejection);
+        Assert.Null(launch.Reader);
+        Assert.Equal(kind, rejection.Kind.ToString());
+        Assert.Equal(ShellValue.FromText(operand), rejection.Operand);
+        Assert.Equal(status, rejection.ExitCode);
+        Assert.Equal(flag == null ? null : (byte?)flag[0], rejection.Flag);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task PublicInheritedStartupSelectsTheCommandAfterLeadingOptions(bool prepared)
@@ -31,7 +60,7 @@ public sealed class EvaluationStartupTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("set:chosen:first:extquote:globskipdots:localvar_inherit:patsub_replacement:promptvars:sourcepath\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Contains("BASHOPTS", evaluation.ExportedVariables);
         Assert.Contains("BASHOPTS", evaluation.ReadonlyVariables);
     }
@@ -84,7 +113,7 @@ public sealed class EvaluationStartupTests
         Assert.Equal($"declare {(inherited == null ? "--" : "-x")} BASH_VERSION=\"5.2.21(1)-release\"\n",
             host.StandardOutput.TextContent);
         Assert.Equal(inherited != null, evaluation.ExportedVariables.Contains("BASH_VERSION"));
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -111,7 +140,7 @@ public sealed class EvaluationStartupTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(VersionInfoDeclaration + "<0><1><2><3><4><5>\n6:x86_64-pc-linux-gnu\ncustom:21\npipeline:release\n",
             host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Contains("BASH_VERSINFO", evaluation.ReadonlyVariables);
     }
 
@@ -151,7 +180,7 @@ public sealed class EvaluationStartupTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(VersionInfoDeclaration, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.DoesNotContain("BASH_VERSINFO", evaluation.ExportedVariables);
     }
 
@@ -175,14 +204,17 @@ public sealed class EvaluationStartupTests
         var script = prepared ? Parser.Parse(source) : new ParsedScript([new ScriptCommand(ShellSource.FromText(source))]);
         var evaluation = ShellEvaluationStartup.CreateInherited(invocation, script, label, []);
         await using var host = new MockFileSystem();
+        host.ObserveCommand = (command, _) =>
+        {
+            var level = ShellValue.FromText(expectedLevel);
+            Assert.Equal(level, Assert.Single(command.Arguments));
+            Assert.Equal(level, Assert.Single(command.Environment, entry => entry.Name == "SHLVL").Value);
+        };
 
         var result = await new Engine().RunAsync(evaluation, host, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        var command = Assert.Single(host.CommandInvocations);
-        var level = ShellValue.FromText(expectedLevel);
-        Assert.Equal(level, Assert.Single(command.Arguments));
-        Assert.Equal(level, Assert.Single(command.Environment, entry => entry.Name == "SHLVL").Value);
+        Assert.Equal(1, host.CommandCount);
         Assert.Equal(ShellValue.FromText(expectedDiagnostic).Bytes.ToArray(), host.GetOutputBytes(FileDescriptor.StdErr));
     }
 
@@ -209,7 +241,7 @@ public sealed class EvaluationStartupTests
 
             Assert.Equal(0, result.ExitCode);
             Assert.Equal($"7:{expectedChild}\n", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
+            ByteCaptureAssert.Empty(host.StandardError.Content);
             Assert.Equal(0, host.OpenFileCount);
         }
     }
@@ -230,7 +262,7 @@ public sealed class EvaluationStartupTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("declare -x SHLVL=\"1\"\n0031:1\n003:0\n4:0\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
@@ -244,7 +276,7 @@ public sealed class EvaluationStartupTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("1\n", host.StandardOutput.TextContent);
         Assert.Equal("bash: warning: shell level (1000) too high, resetting to 1\n", host.ReadFile("/diagnostic"));
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -297,18 +329,21 @@ public sealed class EvaluationStartupTests
         var governor = new MemoryGovernor(1024 * 1024);
         using var owner = governor.CreateScope();
         await using var host = new MockFileSystem { MemoryBudget = owner };
-
-        try
+        host.ObserveCommand = (command, _) =>
         {
-            var result = await new Engine().RunAsync(evaluation, host, owner, CancellationToken.None);
-            Assert.Equal(0, result.ExitCode);
-            var command = Assert.Single(host.CommandInvocations);
             Assert.Equal(commandString, Assert.Single(command.Arguments));
             var forwarded = command.Environment.Where(entry => entry.Name == "BASH_EXECUTION_STRING");
             if (exported)
                 Assert.Equal(commandString, Assert.Single(forwarded).Value);
             else
                 Assert.Empty(forwarded);
+        };
+
+        try
+        {
+            var result = await new Engine().RunAsync(evaluation, host, owner, CancellationToken.None);
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(1, host.CommandCount);
             Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
             Assert.Equal(0, host.OpenFileCount);
         }
@@ -341,7 +376,7 @@ public sealed class EvaluationStartupTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("initial\nlocal\nrestored\nchild\nchanged-value\nunset\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -356,7 +391,7 @@ public sealed class EvaluationStartupTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected + "\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -394,6 +429,15 @@ public sealed class EvaluationStartupTests
         const string script = "declare -p IFS\ninspect \"$IFS\"\n"
             + "unset IFS\nwords='left right'; inspect \"${IFS-unset}\" $words\n";
         await using var host = new MockFileSystem();
+        host.ObserveCommand = (command, index) =>
+        {
+            Assert.InRange(index, 0, 1);
+            if (index == 0)
+                Assert.Equal(ShellValue.FromText(" \t\n"), Assert.Single(command.Arguments));
+            else
+                Assert.Equal(new[] { "unset", "left", "right" }.Select(ShellValue.FromText), command.Arguments);
+            Assert.DoesNotContain(command.Environment, entry => entry.Name == "IFS");
+        };
         var result = prepared
             ? await new Engine().RunAsync(ShellEvaluationStartup.CreateForNewHost(Parser.Parse(script),
                 EvaluationOptions.Default), host, CancellationToken.None)
@@ -402,10 +446,7 @@ public sealed class EvaluationStartupTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("declare -- IFS=$' \\t\\n'\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
-        Assert.Collection(host.CommandInvocations,
-            command => Assert.Equal(ShellValue.FromText(" \t\n"), Assert.Single(command.Arguments)),
-            command => Assert.Equal(new[] { "unset", "left", "right" }.Select(ShellValue.FromText), command.Arguments));
-        Assert.All(host.CommandInvocations, command => Assert.DoesNotContain(command.Environment, entry => entry.Name == "IFS"));
+        Assert.Equal(2, host.CommandCount);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -427,13 +468,16 @@ public sealed class EvaluationStartupTests
         var evaluation = ShellEvaluationStartup.CreateInherited(invocation, Parser.Parse("inspect \"$IFS\""),
             ShellValue.FromText("bash"), []);
         await using var host = new MockFileSystem();
+        host.ObserveCommand = (command, _) =>
+        {
+            Assert.Equal(value ?? ShellValue.FromText(" \t\n"), Assert.Single(command.Arguments));
+            Assert.Equal(environment, command.Environment.Where(entry => entry.Name == "IFS").ToArray());
+        };
 
         var result = await new Engine().RunAsync(evaluation, host, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        var command = Assert.Single(host.CommandInvocations);
-        Assert.Equal(value ?? ShellValue.FromText(" \t\n"), Assert.Single(command.Arguments));
-        Assert.Equal(environment, command.Environment.Where(entry => entry.Name == "IFS").ToArray());
+        Assert.Equal(1, host.CommandCount);
         Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -458,6 +502,14 @@ public sealed class EvaluationStartupTests
             (declare -p OLDPWD 2>/dev/null; printf 'fork=<%s>\n' "$?")
             """;
         await using var host = new MockFileSystem();
+        (string Argument, string? Exported)[] expected =
+            [("unset", null), ("unset", "temporary"), ("", ""), ("previous", "previous"), ("previous", null)];
+        host.ObserveCommand = (command, index) =>
+        {
+            Assert.InRange(index, 0, expected.Length - 1);
+            var (argument, exported) = expected[index];
+            Verify(command, argument, exported);
+        };
         var result = prepared
             ? await new Engine().RunAsync(ShellEvaluationStartup.CreateForNewHost(Parser.Parse(script),
                 EvaluationOptions.Default), host, CancellationToken.None)
@@ -466,12 +518,7 @@ public sealed class EvaluationStartupTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("declare -x OLDPWD\ndeclare -x OLDPWD\nfork=<1>\n", host.GetOutput(FileDescriptor.StdOut));
         Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
-        Assert.Collection(host.CommandInvocations,
-            command => Verify(command, "unset", null),
-            command => Verify(command, "unset", "temporary"),
-            command => Verify(command, "", ""),
-            command => Verify(command, "previous", "previous"),
-            command => Verify(command, "previous", null));
+        Assert.Equal(expected.Length, host.CommandCount);
         Assert.Equal(0, host.OpenFileCount);
 
         static void Verify(CommandInvocation command, string argument, string? exported)
@@ -494,15 +541,18 @@ public sealed class EvaluationStartupTests
             Parser.Parse("cd /leaf; inspect \"$OLDPWD\""), new EvaluationOptions(0, work));
         var lookups = new List<ShellPath>();
         await using var host = new MockFileSystem { BeforeGetPathInfo = lookups.Add };
+        host.ObserveCommand = (command, _) =>
+        {
+            Assert.Equal(ShellValue.FromText(work.Path), Assert.Single(command.Arguments));
+            Assert.Equal(ShellValue.FromText(work.Path), Assert.Single(command.Environment, variable => variable.Name == "OLDPWD").Value);
+        };
         host.AddDirectory(destination.Path);
 
         var result = await new Engine().RunAsync(evaluation, host, CancellationToken.None);
 
         Assert.Equal(new RunResult(0, destination), result);
         Assert.Equal(destination, Assert.Single(lookups));
-        var command = Assert.Single(host.CommandInvocations);
-        Assert.Equal(ShellValue.FromText(work.Path), Assert.Single(command.Arguments));
-        Assert.Equal(ShellValue.FromText(work.Path), Assert.Single(command.Environment, variable => variable.Name == "OLDPWD").Value);
+        Assert.Equal(1, host.CommandCount);
         Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
     }
 
@@ -525,14 +575,17 @@ public sealed class EvaluationStartupTests
             ShellValue.FromText("bash"), []);
         var lookups = new List<ShellPath>();
         await using var host = new MockFileSystem { BeforeGetPathInfo = lookups.Add };
+        host.ObserveCommand = (command, _) =>
+        {
+            Assert.Equal(value ?? ShellValue.FromText("unset"), Assert.Single(command.Arguments));
+            Assert.Equal(environment, command.Environment.Where(variable => variable.Name == "OLDPWD").ToArray());
+        };
 
         var result = await new Engine().RunAsync(evaluation, host, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(lookups);
-        var command = Assert.Single(host.CommandInvocations);
-        Assert.Equal(value ?? ShellValue.FromText("unset"), Assert.Single(command.Arguments));
-        Assert.Equal(environment, command.Environment.Where(variable => variable.Name == "OLDPWD").ToArray());
+        Assert.Equal(1, host.CommandCount);
         Assert.Empty(host.GetOutputBytes(FileDescriptor.StdErr));
     }
 
@@ -625,25 +678,51 @@ public sealed class EvaluationStartupTests
         }
     }
 
-    [Fact]
-    public async Task DirectStartupUsesItsOwnStateAndStandardDescriptors()
+    [Theory]
+    [InlineData("/work")]
+    [InlineData("/work/🙂/\ufffd")]
+    public async Task DirectStartupUsesItsOwnStateAndStandardDescriptors(string directoryText)
     {
-        var directory = new ShellPath("/work");
+        var directory = new ShellPath(directoryText);
         var evaluation = ShellEvaluationStartup.CreateForNewHost(
             Parser.Parse("inspect \"$#\" \"$PWD\" \"${PARENT_VALUE-unset}\""), new EvaluationOptions(0, directory));
         var host = new MockFileSystem();
+        host.ObserveCommand = (command, _) =>
+        {
+            Assert.Equal(new[] { ShellValue.FromText("0"), ShellValue.FromText(directoryText), ShellValue.FromText("unset") },
+                command.Arguments);
+            Assert.Equal(directory, command.CurrentDirectory);
+            Assert.Equal(FileDescriptor.StdIn, command.StdIn);
+            Assert.Equal(FileDescriptor.StdOut, command.StdOut);
+            Assert.Equal(FileDescriptor.StdErr, command.StdErr);
+        };
 
         var result = await new Engine().RunAsync(evaluation, host, CancellationToken.None);
 
         Assert.Equal(new RunResult(0, directory), result);
-        var command = Assert.Single(host.CommandInvocations);
-        Assert.Equal(new[] { ShellValue.FromText("0"), ShellValue.FromText("/work"), ShellValue.FromText("unset") },
-            command.Arguments);
-        Assert.Equal(directory, command.CurrentDirectory);
-        Assert.Equal(FileDescriptor.StdIn, command.StdIn);
-        Assert.Equal(FileDescriptor.StdOut, command.StdOut);
-        Assert.Equal(FileDescriptor.StdErr, command.StdErr);
+        Assert.Equal(1, host.CommandCount);
         Assert.Empty(evaluation.GetDescriptorsForCleanup());
+    }
+
+    [Fact]
+    public async Task FreshStartupKeepsItsWorkspaceUnderTheSuppliedOwner()
+    {
+        var governor = new MemoryGovernor(TestMemoryBudget.DefaultBytes);
+        using var owner = governor.CreateScope();
+        await using var host = new MockFileSystem { MemoryBudget = governor };
+        var evaluation = ShellEvaluationStartup.CreateForNewHost(
+            Parser.Parse("saved=value"), EvaluationOptions.Default, owner, sourceMemory: null);
+        var workspace = evaluation.Memory.Workspace;
+
+        var result = await Engine.RunCoreAsync(evaluation, host, evaluationMemory: null, CancellationToken.None, reportFailure: null);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Same(owner, evaluation.Memory.Budget);
+        Assert.Same(workspace, evaluation.Memory.Workspace);
+        Assert.Equal(ShellValue.FromText("value"), evaluation.Variables["saved"]);
+        Assert.True(governor.ReservedBytes > 0);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Fact]
@@ -670,15 +749,18 @@ public sealed class EvaluationStartupTests
         arguments.Clear();
         environment.Clear();
         var host = new MockFileSystem();
+        host.ObserveCommand = (command, _) =>
+        {
+            Assert.Equal(new[] { argumentZero, positional, ShellValue.FromText("1"), ShellValue.FromText("/different"), value },
+                command.Arguments);
+            Assert.Equal(directory, command.CurrentDirectory);
+            Assert.Equal(output, command.StdOut);
+            Assert.Empty(command.DescriptorsToClose);
+        };
         await new Engine().RunAsync(evaluation, host, CancellationToken.None);
 
         Assert.Equal(0, evaluation.LastExitCode);
-        var command = Assert.Single(host.CommandInvocations);
-        Assert.Equal(new[] { argumentZero, positional, ShellValue.FromText("1"), ShellValue.FromText("/different"), value },
-            command.Arguments);
-        Assert.Equal(directory, command.CurrentDirectory);
-        Assert.Equal(output, command.StdOut);
-        Assert.Empty(command.DescriptorsToClose);
+        Assert.Equal(1, host.CommandCount);
         Assert.Empty(evaluation.GetDescriptorsForCleanup());
     }
 }

@@ -74,8 +74,7 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [BothExecutionModes]
     public async Task ShellIdentityLeavesBracketsToTheSurroundingWord(bool prepared)
     {
         const string script = """
@@ -94,9 +93,7 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
 
         await using var host = new TestHost();
         using var owner = host.MemoryBudget.CreateScope();
-        var result = prepared
-            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
-            : await host.RunAsync(script, CancellationToken.None);
+        var result = await ManagedReplay.RunAsync(script, prepared, host, owner, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
         Assert.True(host.StandardOutput.Content.IsEmpty);
@@ -105,8 +102,7 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [BothExecutionModes]
     public async Task UnquotedShellIdentityLeavesFollowingBytesToTheWordReader(bool prepared)
     {
         const string script = """
@@ -125,9 +121,7 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
 
         await using var host = new TestHost();
         using var owner = host.MemoryBudget.CreateScope();
-        var result = prepared
-            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
-            : await host.RunAsync(script, CancellationToken.None);
+        var result = await ManagedReplay.RunAsync(script, prepared, host, owner, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
         Assert.True(host.StandardOutput.Content.IsEmpty);
@@ -136,8 +130,7 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [BothExecutionModes]
     public async Task ShellIdentityExpandsInForksAndGeneratedDocumentOperands(bool prepared)
     {
         const string script = """
@@ -158,9 +151,7 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
 
         await using var host = new TestHost();
         using var owner = host.MemoryBudget.CreateScope();
-        var result = prepared
-            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
-            : await host.RunAsync(script, CancellationToken.None);
+        var result = await ManagedReplay.RunAsync(script, prepared, host, owner, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
         Assert.True(host.StandardOutput.Content.IsEmpty);
@@ -169,8 +160,7 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [BothExecutionModes]
     public async Task HostedShellIdentityFollowsTheReplacedShell(bool prepared)
     {
         const string script = """
@@ -183,9 +173,7 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
 
         await using var host = new TestHost();
         using var owner = host.MemoryBudget.CreateScope();
-        var result = prepared
-            ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(script)), host, owner, CancellationToken.None)
-            : await host.RunAsync(script, CancellationToken.None);
+        var result = await ManagedReplay.RunAsync(script, prepared, host, owner, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
         Assert.True(host.StandardOutput.Content.IsEmpty);
@@ -306,7 +294,7 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
         await using var host = new TestHost();
         Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
         Assert.Equal(expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -338,7 +326,7 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
         await using var host = new TestHost();
         Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
         Assert.Equal("<1|unset>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         if (writesFile)
             Assert.Equal("command substitution: line 2: syntax error near unexpected token `)'\n"
                 + "command substitution: line 2: `time)€\r'\n", host.ReadFile("/diagnostic"));
@@ -386,8 +374,8 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
         var script = options + "trap " + action + " EXIT\n" + command + "\n" + body + "\nEOF\nprintf skipped\n";
         await using var host = new TestHost();
         Assert.Equal(2, await RunSubstitutionFixtureAsync(script, host, prepared));
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         var diagnostics = host.ReadFile("/errors");
         Assert.StartsWith($"command substitution: line {line}: syntax error near unexpected token `)'\n", diagnostics);
         Assert.EndsWith(exitState, diagnostics);
@@ -436,7 +424,7 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
         var script = ": seed\n" + command + " 2>errors <<EOF 3>late\nX$(!)Y\nEOF\nprintf after >&2\n";
         await using var host = new TestHost();
         Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.EndsWith("after", host.ReadFile("/errors"));
         Assert.False(await EndToEndHarness.FileExistsAsync(host, "/late"));
         Assert.Equal(0, host.OpenFileCount);
@@ -574,7 +562,7 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
         await using var host = new TestHost();
         Assert.Equal(0, await RunSubstitutionFixtureAsync(script, host, prepared));
         Assert.Equal("<unset>< \t\n>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -965,7 +953,7 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
                 + "command substitution: line 4: `printf child > effect; true || inner=$(time ); :)'\n",
                 host.StandardError.TextContent);
         else
-            Assert.Empty(host.StandardError.Content.ToArray());
+            ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.False(await EndToEndHarness.FileExistsAsync(host, "/effect"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -996,7 +984,7 @@ public sealed class EvaluationSubstitutionAndSplittingTestsEndToEnd
             : (await host.RunAsync(source, CancellationToken.None)).ExitCode;
 
         Assert.Equal(2, status);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal("command substitution: line 4: syntax error near unexpected token `)'\n", host.StandardError.TextContent);
     }
 

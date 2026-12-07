@@ -62,6 +62,44 @@ public sealed class DirectoryNavigationHostTests
     }
 
     [Fact]
+    public async Task CdPathSkipsMalformedUtf8AndAnnouncesTheReachedUnicodePath()
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Directory));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        const string script = "HOME=/家🙂; CDPATH=$'/bad\\303':$'~/bad\\377':'~/漢' cd 子";
+
+        var result = await BashScript.RunAsync(host, script, EvaluationOptions.Default, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("/家🙂/漢/子", result.CurrentDirectory.Path);
+        Assert.Equal("/家🙂/漢/子", Assert.Single(host.PathInfoRequests).Path);
+        var output = Assert.Single(host.Appends);
+        Assert.Equal(FileDescriptor.StdOut, output.Descriptor);
+        Assert.Equal("/家🙂/漢/子\n"u8.ToArray(), output.Content);
+    }
+
+    [Theory]
+    [InlineData(4096, true)]
+    [InlineData(4097, false)]
+    public async Task CdPathAppliesTheUtf16LimitBeforeLookingUpACandidate(int length, bool fits)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.Directory));
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var prefix = "/" + new string('界', length - 8) + "🙂";
+        var expected = (fits ? prefix : "/safe") + "/leaf";
+
+        var result = await BashScript.RunAsync(host, $"CDPATH={prefix}:/safe cd leaf",
+            EvaluationOptions.Default, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, result.CurrentDirectory.Path);
+        Assert.Equal(expected, Assert.Single(host.PathInfoRequests).Path);
+        Assert.Equal(Encoding.UTF8.GetBytes(expected + "\n"), Assert.Single(host.Appends).Content);
+    }
+
+    [Fact]
     public async Task CdPathReusesCapacityAfterEachCandidateLookup()
     {
         const int misses = 96;
@@ -181,7 +219,7 @@ public sealed class DirectoryNavigationHostTests
             () => Assert.True(clearedPathDelta >= clearedPathLowerBound,
                 $"Clearing the stack retired {clearedPathDelta} B for {clearedPathLowerBound} B of path text."));
         Assert.Equal("@full" + expectedOutput + "@idle", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, budget.ReservedBytes);
@@ -281,7 +319,7 @@ public sealed class DirectoryNavigationHostTests
             cancellation.Cancel();
             Assert.False(running.IsCompleted);
             Assert.True(memory.ReservedBytes > 0);
-            Assert.Empty(host.ClosedDescriptors);
+            Assert.Empty(host.CloseRequests);
             write.SetResult(DescriptorWriteResult.Open);
             await closeEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(running.IsCompleted);
@@ -294,7 +332,7 @@ public sealed class DirectoryNavigationHostTests
         }
         var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(cancellation.Token, failure.CancellationToken);
-        Assert.Equal(new FileDescriptor(9), Assert.Single(host.ClosedDescriptors));
+        Assert.Equal(new FileDescriptor(9), Assert.Single(host.CloseRequests));
         Assert.Equal("/a", Assert.Single(host.PathInfoRequests).Path);
         owner.Dispose();
         Assert.Equal(0, memory.ReservedBytes);
@@ -506,6 +544,6 @@ public sealed class DirectoryNavigationHostTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(Convert.FromHexString("2F20FF0A3CFF3E2F0A"), host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 }

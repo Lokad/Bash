@@ -391,7 +391,7 @@ public sealed class ExecutionLifetimeTests
         var write = Assert.Single(host.Appends);
         Assert.Equal(new FileDescriptor(9), write.Descriptor);
         Assert.Equal(expected, write.Content);
-        Assert.Equal(new FileDescriptor(9), Assert.Single(host.ClosedDescriptors));
+        Assert.Equal(new FileDescriptor(9), Assert.Single(host.CloseRequests));
         Assert.Equal(status, state.LastExitCode);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
@@ -491,11 +491,11 @@ public sealed class ExecutionLifetimeTests
         var diagnostic = redirected ? host.ReadFile("/errors") : host.StandardError.TextContent;
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Contains("CLR array length limit", diagnostic);
         Assert.Single(diagnostic.Split('\n', StringSplitOptions.RemoveEmptyEntries));
         if (redirected)
-            Assert.Empty(host.StandardError.Content.ToArray());
+            ByteCaptureAssert.Empty(host.StandardError.Content);
         else
             Assert.False(await EndToEndHarness.FileExistsAsync(host, "/out"));
         Assert.Equal(0, host.OpenFileCount);
@@ -514,7 +514,7 @@ public sealed class ExecutionLifetimeTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal($"done:{iterations}", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, governor.ReservedBytes);
         Assert.InRange(governor.PeakBytes, 1, governor.LimitBytes);
     }
@@ -526,7 +526,7 @@ public sealed class ExecutionLifetimeTests
         var governor = new MemoryGovernor(64 * 1024 * 1024);
         var memory = new CountingMemoryBudget(governor);
         var admissions = 0;
-        memory.AdmissionSucceeded += () =>
+        memory.ReservationUpdated += () =>
         {
             if (++admissions == 16)
                 cancellation.Cancel();
@@ -538,8 +538,8 @@ public sealed class ExecutionLifetimeTests
 
         Assert.Equal(cancellation.Token, failure.CancellationToken);
         Assert.True(admissions >= 16);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, governor.ReservedBytes);
     }
 
@@ -576,6 +576,7 @@ public sealed class ExecutionLifetimeTests
     [InlineData("a=borrowed; f(){ local -n a=a; echo \"$a\" >/out; }; f 2>/dev/null", "borrowed\n")]
     [InlineData("declare -n a=a 2>/out", "line 1: declare: a: nameref variable self references not allowed\n")]
     [InlineData("printf '%d' $'\\377' 2>/out", "line 1: printf: ÿ: invalid number\n")]
+    [InlineData("if false; then printf wrong; elif false; then printf wrong; elif printf borrowed >/out; then printf wrong; fi", "borrowed")]
     public async Task CancellationRetainsBorrowedOutputUntilWriteAndCloseSettle(string source, string expected)
     {
         using var cancellation = new CancellationTokenSource();
@@ -616,7 +617,7 @@ public sealed class ExecutionLifetimeTests
 
         var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(cancellation.Token, failure.CancellationToken);
-        Assert.Equal(new FileDescriptor(9), Assert.Single(host.ClosedDescriptors));
+        Assert.Equal(new FileDescriptor(9), Assert.Single(host.CloseRequests));
         Assert.Equal(0, governor.ReservedBytes);
     }
 }

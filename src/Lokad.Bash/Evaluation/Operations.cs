@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Lokad.Bash.Commands;
 using Lokad.Bash.Files;
@@ -67,6 +68,10 @@ public sealed class TerminalStatusesOperation(
 {
     public IReadOnlyList<FileDescriptor> Descriptors { get; } = descriptors;
 
+    /// <inheritdoc />
+    public override void SetResult(IReadOnlyList<bool> result) =>
+        base.SetResult(HostResults.RequireCount(result, Descriptors.Count, "terminal status"));
+
     public static Task<IReadOnlyList<bool>> AsTask(
         Action<EvaluationOperation> use,
         IReadOnlyList<FileDescriptor> descriptors)
@@ -87,6 +92,10 @@ public sealed class PathInfosOperation(
     public IReadOnlyList<FilePathLookup> Paths { get; } = paths;
     public FilePathInfoRequest Request { get; } = request;
     internal CommandFileLookupFrame? FileLookups { get; private init; }
+
+    /// <inheritdoc />
+    public override void SetResult(IReadOnlyList<FilePathResolutionResult> result) =>
+        base.SetResult(HostResults.RequireCount(result, Paths.Count, "path lookup"));
 
     public static Task<IReadOnlyList<FilePathResolutionResult>> AsTask(
         Action<EvaluationOperation> use,
@@ -163,6 +172,8 @@ public sealed class ReadLineOperation(
     int limit,
     IMemoryBudget? destinationBudget) : EvaluationOperation<ReadResult>(tcs)
 {
+    private readonly SourceCompletion? _sourceCompletion = tcs as SourceCompletion;
+
     public FileDescriptor FileDescriptor { get; } = fileDescriptor;
 
     /// <summary>The positive maximum number of records requested from the host.</summary>
@@ -175,7 +186,7 @@ public sealed class ReadLineOperation(
     internal ByteMemoryBuilder? ReusableLine { get; private init; }
 
     /// <summary>Optional source buffer, owned by the evaluator through completion of the read.</summary>
-    internal SourceReadDestination? SourceDestination { get; private init; }
+    internal SourceReadDestination? SourceDestination => _sourceCompletion?.Destination;
 
     /// <summary>Allows a short-lived batch to reuse immutable host storage.</summary>
     internal bool RetainImmutable { get; private init; }
@@ -185,19 +196,42 @@ public sealed class ReadLineOperation(
         FileDescriptor fileDescriptor,
         int limit,
         IMemoryBudget? destinationBudget,
-        ByteMemoryBuilder? reusableLine) =>
-        AsTask(use, fileDescriptor, limit, destinationBudget, reusableLine, sourceDestination: null, retainImmutable: false);
-
-    internal static Task<ReadResult> AsTask(Action<EvaluationOperation> use, FileDescriptor fileDescriptor, int limit,
-        IMemoryBudget? destinationBudget, ByteMemoryBuilder? reusableLine, SourceReadDestination? sourceDestination, bool retainImmutable)
+        ByteMemoryBuilder? reusableLine)
     {
-        if (reusableLine != null && (limit != 1 || destinationBudget != null))
+        if (reusableLine == null)
+            return ReadBatchAsync(use, fileDescriptor, limit, destinationBudget, retainImmutable: false);
+        if (limit != 1 || destinationBudget != null)
             throw new ArgumentException("Reusable line storage requires one record and no copied-batch owner.");
+        return ReadReusableLineAsync(use, fileDescriptor, reusableLine);
+    }
+
+    internal static Task<ReadResult> ReadBatchAsync(Action<EvaluationOperation> use, FileDescriptor descriptor, int limit,
+        IMemoryBudget? destinationBudget, bool retainImmutable) =>
+        Publish(use, descriptor, limit, destinationBudget, reusableLine: null, retainImmutable);
+
+    internal static Task<ReadResult> ReadReusableLineAsync(Action<EvaluationOperation> use, FileDescriptor descriptor,
+        ByteMemoryBuilder destination) =>
+        Publish(use, descriptor, 1, destinationBudget: null, reusableLine: destination, retainImmutable: false);
+
+    internal static async ValueTask<SourceReadCompletion> ReadSourceAsync(Action<EvaluationOperation> use, FileDescriptor descriptor, int limit,
+        SourceReadDestination destination)
+    {
+        ArgumentNullException.ThrowIfNull(destination.Buffer);
+        ArgumentNullException.ThrowIfNull(destination.StagingBudget);
+        ArgumentOutOfRangeException.ThrowIfNegative(destination.MaximumBytes);
+        var completion = new SourceCompletion(destination);
+        use(new ReadLineOperation(completion, descriptor, limit, destination.StagingBudget));
+        await completion.Task.ConfigureAwait(false);
+        return completion.Reply;
+    }
+
+    private static Task<ReadResult> Publish(Action<EvaluationOperation> use, FileDescriptor fileDescriptor, int limit,
+        IMemoryBudget? destinationBudget, ByteMemoryBuilder? reusableLine, bool retainImmutable)
+    {
         var tcs = new TaskCompletionSource<ReadResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         use(new ReadLineOperation(tcs, fileDescriptor, limit, destinationBudget)
         {
             ReusableLine = reusableLine,
-            SourceDestination = sourceDestination,
             RetainImmutable = retainImmutable
         });
         return tcs.Task;
@@ -210,8 +244,63 @@ public sealed class ReadLineOperation(
         if (lineCount > Limit)
             throw new InvalidOperationException($"The read result contains {lineCount} logical lines for a limit of {Limit}.");
 
-        base.SetResult(result);
+        if (_sourceCompletion is { } source)
+            source.Publish(SourceReadCompletion.FromSteppedReply(result));
+        else
+            base.SetResult(result);
     }
+
+    internal void SetSourceOutcome(ByteReadResult outcome)
+    {
+        var source = _sourceCompletion ?? throw new InvalidOperationException("The read has no staged source destination.");
+        source.Publish(SourceReadCompletion.FromStagedOutcome(outcome));
+    }
+
+    // Keep the public line operation and its single cancellation/fault channel for stepped readers.
+    // Source code awaits the same signal, then reads the typed reply instead of a line batch.
+    private sealed class SourceCompletion(SourceReadDestination destination)
+        : TaskCompletionSource<ReadResult>(TaskCreationOptions.RunContinuationsAsynchronously)
+    {
+        private int _publishing;
+
+        internal SourceReadDestination Destination { get; } = destination;
+        internal SourceReadCompletion Reply { get; private set; }
+
+        internal void Publish(SourceReadCompletion reply)
+        {
+            if (Interlocked.Exchange(ref _publishing, 1) != 0)
+                throw new InvalidOperationException("The source read has already been completed.");
+            Reply = reply;
+            SetResult(default);
+        }
+    }
+}
+
+internal enum SourceReadKind { EndOfFile, FilledDestination, SteppedBatch, Failed, TooLarge }
+
+/// <summary>Completion of a source read, including a stepped batch that remains to be appended.</summary>
+internal readonly record struct SourceReadCompletion
+{
+    private SourceReadCompletion(SourceReadKind kind, ByteReadResult outcome, ReadOnlyMemory<byte> pendingLineBytes)
+    {
+        Kind = kind;
+        Outcome = outcome;
+        PendingLineBytes = pendingLineBytes;
+    }
+
+    internal SourceReadKind Kind { get; }
+    internal ByteReadResult Outcome { get; }
+    internal ReadOnlyMemory<byte> PendingLineBytes { get; }
+
+    internal static SourceReadCompletion FromStagedOutcome(ByteReadResult outcome) =>
+        new(SelectKind(outcome, SourceReadKind.FilledDestination), outcome, default);
+
+    internal static SourceReadCompletion FromSteppedReply(ReadResult reply) =>
+        new(SelectKind(reply.Outcome, reply.Content.IsEmpty ? SourceReadKind.EndOfFile : SourceReadKind.SteppedBatch),
+            reply.Outcome, reply.Content);
+
+    private static SourceReadKind SelectKind(ByteReadResult outcome, SourceReadKind success) =>
+        outcome.IsError ? SourceReadKind.Failed : outcome.IsTooLarge ? SourceReadKind.TooLarge : success;
 }
 
 /// <summary> A request to resolve command names through the shell host. </summary>
@@ -229,6 +318,10 @@ public sealed class ResolveCommandsOperation(
 
     /// <summary> Gets the environment to use for command lookup. </summary>
     public IReadOnlyList<EnvironmentVariable> Environment { get; } = environment;
+
+    /// <inheritdoc />
+    public override void SetResult(IReadOnlyList<CommandLookupResult> result) =>
+        base.SetResult(HostResults.RequireCount(result, CommandNames.Count, "command lookup"));
 
     /// <summary>
     /// Creates a command-resolution operation and returns a task that completes with its results.
@@ -333,12 +426,32 @@ internal sealed class ReadSubstitutionInputOperation(
 
 /// <summary>Streams a reached file substitution through the child shell's output descriptor.</summary>
 internal sealed class CopySubstitutionInputOperation(
-    TaskCompletionSource<DescriptorWriteResult> completion,
+    TaskCompletionSource<SubstitutionInputCopyResult> completion,
     FileDescriptor input,
-    FileDescriptor output) : EvaluationOperation<DescriptorWriteResult>(completion)
+    FileDescriptor output) : EvaluationOperation<SubstitutionInputCopyResult>(completion)
 {
     public FileDescriptor Input { get; } = input;
     public FileDescriptor Output { get; } = output;
+}
+
+internal enum SubstitutionInputCopyOutcome { DownstreamClosed, ReachedEof, ReadFailed, WriteFailed }
+
+/// <summary>Reports why a substitution input transfer stopped.</summary>
+internal readonly record struct SubstitutionInputCopyResult
+{
+    private SubstitutionInputCopyResult(SubstitutionInputCopyOutcome outcome, OperationError? error)
+    {
+        Outcome = outcome;
+        Error = error;
+    }
+
+    internal SubstitutionInputCopyOutcome Outcome { get; }
+    internal OperationError? Error { get; }
+
+    internal static SubstitutionInputCopyResult DownstreamClosed => default;
+    internal static SubstitutionInputCopyResult ReachedEof => new(SubstitutionInputCopyOutcome.ReachedEof, null);
+    internal static SubstitutionInputCopyResult ReadFailed(OperationError error) => new(SubstitutionInputCopyOutcome.ReadFailed, error);
+    internal static SubstitutionInputCopyResult WriteFailed(OperationError error) => new(SubstitutionInputCopyOutcome.WriteFailed, error);
 }
 
 /// <summary>Captured output and the producer's command status.</summary>

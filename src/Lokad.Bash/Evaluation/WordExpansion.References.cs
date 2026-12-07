@@ -20,7 +20,7 @@ internal static partial class WordExpansion
     internal abstract record ResolvedVariableReference(BindingName Name)
     {
         // The selected store can differ from the active scope through a fallback or a prepared prefix.
-        internal Variables? ReadOwner { get; init; }
+        internal Variables? BindingOwner { get; init; }
         internal bool IsWholeBindingRead { get; init; }
         internal bool AppendToEmpty { get; init; }
         internal bool InitializesArrayNameref { get; init; }
@@ -56,14 +56,14 @@ internal static partial class WordExpansion
         {
             if (this is Indexed { RecreatesBinding: false } indexed && owner.AssociativeArrays.ContainsKey(Name)
                 && AssociativeArrayKey.TryCreate(ShellValue.FromInteger(indexed.Index.Value), out var key))
-                return new Associative(Name, key) { ReadOwner = owner };
+                return new Associative(Name, key) { BindingOwner = owner };
 
-            return this with { ReadOwner = owner };
+            return this with { BindingOwner = owner };
         }
 
         public bool TryRead(Variables variables, out ShellValue value)
         {
-            variables = ReadOwner ?? variables;
+            variables = BindingOwner ?? variables;
             value = ShellValue.Empty;
             switch (this)
             {
@@ -145,7 +145,7 @@ internal static partial class WordExpansion
             if (operation == AssignmentOperator.Append && !recreatesBinding && !target.AppendToEmpty)
             {
                 if (target is Scalar && (attributes & Variables.BindingAttributes.Integer) != 0
-                    && (target.ReadOwner ?? destination).TryReadStoredBashCommand(Name, out var stored))
+                    && (target.BindingOwner ?? destination).TryReadStoredBashCommand(Name, out var stored))
                     previous = stored;
                 else if (target.TryRead(destination, out stored))
                     previous = stored;
@@ -163,7 +163,7 @@ internal static partial class WordExpansion
             if ((attributes & Variables.BindingAttributes.Case) == 0)
                 return value;
             if (target is Indexed indexed
-                && (target.ReadOwner ?? destination).TryReadDirectoryStackValue(Name, indexed.Index, out var directory))
+                && (target.BindingOwner ?? destination).TryReadDirectoryStackValue(Name, indexed.Index, out var directory))
                 return directory;
             return target.TryRead(destination, out var assigned)
                 ? assigned : value;
@@ -182,7 +182,7 @@ internal static partial class WordExpansion
             ScopedEvaluation scope, BindingName sourceName, ShellValue value, DeclarationWrite declarationWrite)
         {
             if (this is Indexed { RecreatesBinding: true } replacement)
-                return (ReadOwner ?? scope.Variables).TryRecreateResolvedIndexedElement(Name, replacement.Index, value, scope.Effects.Memory);
+                return (BindingOwner ?? scope.Variables).TryRecreateResolvedIndexedElement(Name, replacement.Index, value, scope.Effects.Memory);
             if (IsWholeBindingRead && this is Indexed or Associative
                 && scope.Variables.IsArrayNameref(Name))
                 return !scope.Variables.IsReadonly(Name);
@@ -316,8 +316,8 @@ internal static partial class WordExpansion
 
         var selector = projected.HasValue ? VariableReference.ForElement(resolvedName, reference.Subscript) : reference;
         var target = await ResolveReferenceAsync(selector, ReferenceUse.Unset, scope, ExpansionPurpose.ArithmeticSource,
-            null, variables, variables, null, ShellValue.Empty, authoredName: default, savedProjection: null,
-            literalAssociativeSubscript: scope.Effects.AssocExpandOnceEnabled).ConfigureAwait(false);
+            targetVariables: variables, indexVariables: variables, literalAssociativeSubscript: scope.Effects.AssocExpandOnceEnabled)
+            .ConfigureAwait(false);
         // A nameref unset ignores an element-removal failure, while expansion failures still reach the reader.
         if (!scope.CanExpand || target == null)
             return new(kind == UnsetReferenceKind.Nameref && !scope.Effects.HasPendingExpansionError, BindingName.Empty);
@@ -406,11 +406,11 @@ internal static partial class WordExpansion
                 return action.Action == NamerefAssignmentAction.Handled;
         }
         var target = await ResolveReferenceAsync(reference, ReferenceUse.DirectAssign, scope, ExpansionPurpose.ArithmeticSource,
-                prepared?.Index)
+                preparedBareIndex: prepared?.Index)
             .ConfigureAwait(false);
         if (!scope.CanExpand || target == null)
             return false;
-        var destination = target.ReadOwner ?? scope.Variables;
+        var destination = target.BindingOwner ?? scope.Variables;
         var writeScope = ReferenceEquals(destination, scope.Variables)
             ? scope : scope with { ExpansionWriteTarget = null, SelectorBindings = null };
         if (await target.AssignValueAsync(writeScope, destination, reference.Name, value, operation, ShellValue.Empty,
@@ -439,14 +439,14 @@ internal static partial class WordExpansion
 
         var cancellation = scope.Effects.CancellationToken;
         cancellation.ThrowIfCancellationRequested();
-        var syntax = prepared.Index.Syntax;
+        var indexShape = prepared.Index.Syntax?.Prepared ?? default;
         long number;
-        if (syntax?.Binary != null)
+        if (indexShape.BindingOperation is ArithmeticEvaluation.NameBinary binary)
         {
-            if (!TryEvaluatePreparedOperation(prepared.Index, scope, out number))
+            if (!TryEvaluatePreparedBinary(binary, scope, out number))
                 return false;
         }
-        else if (syntax?.SingleName is not { } selector
+        else if (indexShape.SingleName is not { } selector
             || !TryReadPreparedInteger(scope.Variables, selector.Name, cancellation, out number))
             return false;
         cancellation.ThrowIfCancellationRequested();
@@ -562,7 +562,7 @@ internal static partial class WordExpansion
                 return await RejectAssignmentAsync(spelling.IsEmpty ? null : spelling).ConfigureAwait(false);
             // The assignment diagnostic names the failing command. Rendering it leaves the stored reference intact.
             using var output = new ByteMemoryBuilder(0, scope.Effects.Memory.Budget);
-            if (!FunctionDefinitionFormatter.TryAppendBashCommand(assignmentCommand, output, scope.Effects.CancellationToken))
+            if (!SyntaxRenderer.TryAppendBashCommand(assignmentCommand, output, scope.Effects.CancellationToken))
                 throw new ByteMemoryBuilder.LimitExceededException();
             return await RejectAssignmentAsync(ShellValue.FromBytes(output.ToMemory())).ConfigureAwait(false);
         }
@@ -595,7 +595,8 @@ internal static partial class WordExpansion
         VariableReference reference, ShellValue expandedSubscript, ShellValue value, AssignmentOperator operation,
         ScopedEvaluation scope, Variables targetVariables, bool initializesArrayNameref) =>
         ResolveReferenceAsync(reference, ReferenceUse.CompoundAssign, scope, ExpansionPurpose.ArithmeticSource,
-            new CompoundElement(expandedSubscript, value, operation, initializesArrayNameref), targetVariables, targetVariables);
+            targetVariables: targetVariables, indexVariables: targetVariables,
+            compound: new CompoundElement(expandedSubscript, value, operation, initializesArrayNameref));
 
     private readonly record struct CompoundElement(ShellValue Subscript, ShellValue Value, AssignmentOperator Operator,
         bool InitializesArrayNameref);
@@ -667,8 +668,8 @@ internal static partial class WordExpansion
                     : selected.Owner.Scalars.ContainsKey(selected.Name);
         }
         var element = await ResolveReferenceAsync(reference, ReferenceUse.Presence, scope, ExpansionPurpose.ArithmeticSource,
-                null, variables, variables, preparedSubscript, ShellValue.Empty, authoredName: default, savedProjection: null,
-                literalAssociativeSubscript)
+                targetVariables: variables, indexVariables: variables, preparedSubscript: preparedSubscript,
+                literalAssociativeSubscript: literalAssociativeSubscript)
             .ConfigureAwait(false);
         return element != null && element.TryRead(variables, out _);
     }
@@ -682,9 +683,9 @@ internal static partial class WordExpansion
     internal static ValueTask<ResolvedVariableReference?> ResolveBuiltinReferenceAsync(
         VariableReference reference, ScopedEvaluation scope, Variables destination, Variables indexVariables, ShellValue command,
         BindingName authoredName, bool literalAssociativeSubscript) =>
-        ResolveReferenceAsync(reference, ReferenceUse.BuiltinAssign, scope,
-            ExpansionPurpose.ArithmeticSource, null, destination, indexVariables, null, command, authoredName, savedProjection: null,
-            literalAssociativeSubscript);
+        ResolveReferenceAsync(reference, ReferenceUse.BuiltinAssign, scope, ExpansionPurpose.ArithmeticSource,
+            targetVariables: destination, indexVariables: indexVariables, command: command, authoredName: authoredName,
+            literalAssociativeSubscript: literalAssociativeSubscript);
 
     /// <summary>Separates array storage selection from the binding supplying negative-index bounds.</summary>
     internal static ValueTask<ResolvedVariableReference?> ResolveDeclarationReferenceAsync(
@@ -693,8 +694,8 @@ internal static partial class WordExpansion
 
     internal static ValueTask<ResolvedVariableReference?> ResolveDeclarationReferenceAsync(
         VariableReference reference, ScopedEvaluation scope, Variables targetVariables, Variables indexVariables, BindingName diagnosticName) =>
-        ResolveReferenceAsync(reference, ReferenceUse.DeclarationAssign, scope,
-            ExpansionPurpose.ArithmeticSource, null, targetVariables, indexVariables, null, ShellValue.Empty, diagnosticName);
+        ResolveReferenceAsync(reference, ReferenceUse.DeclarationAssign, scope, ExpansionPurpose.ArithmeticSource,
+            targetVariables: targetVariables, indexVariables: indexVariables, authoredName: diagnosticName);
 
     /// <summary>Checks the arithmetic selector reached by a rejected local nameref declaration.</summary>
     internal static ValueTask<ResolvedVariableReference?> ResolveRejectedNamerefSelectorAsync(
@@ -707,62 +708,23 @@ internal static partial class WordExpansion
         ScopedEvaluation scope,
         ExpansionPurpose arithmeticPurpose,
         ArithmeticOperand? preparedBareIndex = null) =>
-        ResolveReferenceAsync(reference, use, scope, arithmeticPurpose, null, scope.Variables, scope.Variables,
-            preparedSubscript: null, command: ShellValue.Empty, authoredName: default, savedProjection: null,
-            literalAssociativeSubscript: false, preparedBareIndex: preparedBareIndex);
+        ResolveReferenceAsync(reference, use, scope, arithmeticPurpose,
+            targetVariables: scope.Variables, indexVariables: scope.Variables, preparedBareIndex: preparedBareIndex);
 
-    /// <summary>Resolves a typed location, retaining staged keys and applying the arithmetic selector pass.</summary>
-    private static ValueTask<ResolvedVariableReference?> ResolveReferenceAsync(
-        VariableReference reference,
-        ReferenceUse use,
-        ScopedEvaluation scope,
-        ExpansionPurpose arithmeticPurpose,
-        CompoundElement? compound,
-        Variables targetVariables,
-        Variables indexVariables) =>
-        ResolveReferenceAsync(reference, use, scope, arithmeticPurpose, compound, targetVariables, indexVariables,
-            null, ShellValue.Empty);
-
-    private static ValueTask<ResolvedVariableReference?> ResolveReferenceAsync(
-        VariableReference reference,
-        ReferenceUse use,
-        ScopedEvaluation scope,
-        ExpansionPurpose arithmeticPurpose,
-        CompoundElement? compound,
-        Variables targetVariables,
-        Variables indexVariables,
-        ExpandedArraySubscript? preparedSubscript,
-        ShellValue command) =>
-        ResolveReferenceAsync(reference, use, scope, arithmeticPurpose, compound, targetVariables, indexVariables,
-            preparedSubscript, command, authoredName: default);
-
-    private static ValueTask<ResolvedVariableReference?> ResolveReferenceAsync(
-        VariableReference reference,
-        ReferenceUse use,
-        ScopedEvaluation scope,
-        ExpansionPurpose arithmeticPurpose,
-        CompoundElement? compound,
-        Variables targetVariables,
-        Variables indexVariables,
-        ExpandedArraySubscript? preparedSubscript,
-        ShellValue command,
-        BindingName authoredName) =>
-        ResolveReferenceAsync(reference, use, scope, arithmeticPurpose, compound, targetVariables, indexVariables,
-            preparedSubscript, command, authoredName, savedProjection: null, literalAssociativeSubscript: false);
-
+    /// <summary>Resolves a location while keeping its destination and the source of index bounds distinct.</summary>
     private static async ValueTask<ResolvedVariableReference?> ResolveReferenceAsync(
         VariableReference reference,
         ReferenceUse use,
         ScopedEvaluation scope,
         ExpansionPurpose arithmeticPurpose,
-        CompoundElement? compound,
         Variables targetVariables,
         Variables indexVariables,
-        ExpandedArraySubscript? preparedSubscript,
-        ShellValue command,
-        BindingName authoredName,
-        VariableBinding? savedProjection,
-        bool literalAssociativeSubscript,
+        CompoundElement? compound = null,
+        ExpandedArraySubscript? preparedSubscript = null,
+        ShellValue command = default,
+        BindingName authoredName = default,
+        VariableBinding? savedProjection = null,
+        bool literalAssociativeSubscript = false,
         ResolvedVariableReference.Scalar? preparedScalar = null,
         ArithmeticOperand? preparedBareIndex = null)
     {
@@ -770,16 +732,21 @@ internal static partial class WordExpansion
             return null;
         var convertedNameref = false;
         var appendToEmpty = false;
+        VariableBinding? initialRead = null;
         if (use is ReferenceUse.Read or ReferenceUse.BindingRead or ReferenceUse.DefaultRead or ReferenceUse.Length or ReferenceUse.Presence
-            && reference.Kind != VariableReferenceKind.Name
-            && !targetVariables.TryResolveReadBinding(reference.Name, out _))
+            && reference.Kind != VariableReferenceKind.Name)
         {
-            var selected = await ResolveReadBindingAsync(reference, use, scope, targetVariables).ConfigureAwait(false);
-            if (selected is { } fallback)
+            if (targetVariables.TryResolveReadBinding(reference.Name, out var reached))
+                initialRead = reached;
+            else
             {
-                targetVariables = fallback.Owner;
-                indexVariables = fallback.Owner;
-                reference = VariableReference.ForElement(fallback.Name, reference.Subscript);
+                var selected = await ResolveReadBindingAsync(reference, use, scope, targetVariables).ConfigureAwait(false);
+                if (selected is { } fallback)
+                {
+                    targetVariables = fallback.Owner;
+                    indexVariables = fallback.Owner;
+                    reference = VariableReference.ForElement(fallback.Name, reference.Subscript);
+                }
             }
         }
         if (reference.Kind == VariableReferenceKind.Name)
@@ -871,7 +838,7 @@ internal static partial class WordExpansion
             if (use == ReferenceUse.Length)
                 return null;
             reference = binding.Reference;
-            if (use is ReferenceUse.DirectAssign or ReferenceUse.Assign or ReferenceUse.DeclarationAssign or ReferenceUse.BuiltinAssign or ReferenceUse.ArithmeticAssign
+            if (IsNonCompoundAssignment(use)
                 && !(use == ReferenceUse.ArithmeticAssign && scope.Context.FunctionContext?.IsLocal(sourceName) == true)
                 && targetVariables.TryGetNameref(reference.Name, out _))
             {
@@ -881,9 +848,7 @@ internal static partial class WordExpansion
                     return null;
                 // Prefix-RHS writes also convert the caller's binding before selector effects.
                 var forwardedVariables = scope.GetExpansionWriteTarget(sourceName);
-                if (!targetVariables.TryDeclareResolvedArray(reference.Name, ArrayKind.Indexed, ScalarArrayPromotion.DiscardValue)
-                    || forwardedVariables != null && !ReferenceEquals(forwardedVariables, targetVariables)
-                        && !forwardedVariables.TryDeclareResolvedArray(reference.Name, ArrayKind.Indexed, ScalarArrayPromotion.DiscardValue))
+                if (!TryDeclareIndexedArrayForReferenceWrite(targetVariables, forwardedVariables, reference.Name))
                 {
                     // Arithmetic publication owns readonly rejection and its command/expansion status.
                     if (use == ReferenceUse.ArithmeticAssign && targetVariables.IsReadonly(reference.Name))
@@ -916,9 +881,11 @@ internal static partial class WordExpansion
         {
             var readsElement = use is ReferenceUse.Read or ReferenceUse.BindingRead or ReferenceUse.DefaultRead
                 or ReferenceUse.Presence or ReferenceUse.ArithmeticRead;
-            var reached = readsElement || use is ReferenceUse.Length or ReferenceUse.Unset or ReferenceUse.ArithmeticAssign
-                ? targetVariables.TryResolveReadBinding(name, out var initial)
-                : targetVariables.TryResolveBinding(name, selectOwner: null, out initial);
+            var initial = initialRead.GetValueOrDefault();
+            var reached = initialRead.HasValue
+                || (readsElement || use is ReferenceUse.Length or ReferenceUse.Unset or ReferenceUse.ArithmeticAssign
+                    ? targetVariables.TryResolveReadBinding(name, out initial)
+                    : targetVariables.TryResolveBinding(name, selectOwner: null, out initial));
             var fromArrayNameref = reached && initial.IsArrayNameref;
             reachedArrayNameref = fromArrayNameref;
             if (fromArrayNameref && (readsElement || use == ReferenceUse.Length || assignsProjectedElement))
@@ -1020,7 +987,7 @@ internal static partial class WordExpansion
         if (associative)
         {
             if (AssociativeArrayKey.TryCreate(expanded, out var key))
-                return new ResolvedVariableReference.Associative(name, key) { ReadOwner = targetVariables, AppendToEmpty = appendToEmpty };
+                return new ResolvedVariableReference.Associative(name, key) { BindingOwner = targetVariables, AppendToEmpty = appendToEmpty };
             if (use == ReferenceUse.Presence)
                 return null;
         }
@@ -1040,8 +1007,7 @@ internal static partial class WordExpansion
             if (index < 0)
             {
                 var metadata = indexVariables.GetArrayMetadata(name);
-                var permitsScalarBound = use is ReferenceUse.Assign or ReferenceUse.DirectAssign or ReferenceUse.DeclarationAssign
-                    or ReferenceUse.BuiltinAssign or ReferenceUse.ArithmeticAssign;
+                var permitsScalarBound = IsNonCompoundAssignment(use);
                 var maximum = use == ReferenceUse.RejectedNamerefDeclaration ? null
                     : metadata is { Kind: ArrayKind.Indexed } array ? array.MaxIndex
                     : selectedProjectedElement && (use == ReferenceUse.DirectAssign || assignsArithmetic)
@@ -1068,7 +1034,7 @@ internal static partial class WordExpansion
                             return null;
                         }
                         targetVariables.RecreateDeclarationArray(reference.Name, ArrayKind.Indexed);
-                        return new ResolvedVariableReference.Indexed(reference.Name, position) { ReadOwner = targetVariables };
+                        return new ResolvedVariableReference.Indexed(reference.Name, position) { BindingOwner = targetVariables };
                     }
                     var followsProjection = (assignsProjectedElement || use == ReferenceUse.ArithmeticRead) && binding.IsArrayNameref;
                     if (followsProjection
@@ -1080,7 +1046,7 @@ internal static partial class WordExpansion
                         var sourceName = authoredName.IsEmpty ? reference.Name : authoredName;
                         return new ResolvedVariableReference.Indexed(sourceName, position)
                         {
-                            ReadOwner = scope.Context.GetGlobalBindingOwner(sourceName, scope.Variables),
+                            BindingOwner = scope.Context.GetGlobalBindingOwner(sourceName, scope.Variables),
                             ReadAsUnset = true,
                             RecreatesBinding = true
                         };
@@ -1092,7 +1058,7 @@ internal static partial class WordExpansion
                     {
                         return new ResolvedVariableReference.Indexed(binding.Name, position)
                         {
-                            ReadOwner = binding.Owner,
+                            BindingOwner = binding.Owner,
                             ReadAsUnset = use == ReferenceUse.ArithmeticRead
                         };
                     }
@@ -1121,7 +1087,7 @@ internal static partial class WordExpansion
                     }
                 }
                 return new ResolvedVariableReference.Indexed(name, position)
-                    { ReadOwner = targetVariables, AppendToEmpty = appendToEmpty, InitializesArrayNameref = compound is { InitializesArrayNameref: true } };
+                    { BindingOwner = targetVariables, AppendToEmpty = appendToEmpty, InitializesArrayNameref = compound is { InitializesArrayNameref: true } };
             }
             if (compound is { } item)
             {
@@ -1190,15 +1156,15 @@ internal static partial class WordExpansion
         {
             if (variables.IndexedArrays.ContainsKey(name))
                 return new ResolvedVariableReference.Indexed(name, default)
-                    { ReadOwner = variables, IsWholeBindingRead = true, AppendToEmpty = appendToEmpty };
+                    { BindingOwner = variables, IsWholeBindingRead = true, AppendToEmpty = appendToEmpty };
             if (variables.AssociativeArrays.ContainsKey(name))
                 return new ResolvedVariableReference.Associative(name, AssociativeArrayKey.Zero)
-                    { ReadOwner = variables, IsWholeBindingRead = true, AppendToEmpty = appendToEmpty };
+                    { BindingOwner = variables, IsWholeBindingRead = true, AppendToEmpty = appendToEmpty };
             // The prepared shape has no owner. It can borrow the active variables only for this exact name.
             if (!appendToEmpty && preparedScalar is { } scalar && scalar.Name == name)
                 return scalar;
             return new ResolvedVariableReference.Scalar(name)
-                { ReadOwner = variables, IsWholeBindingRead = true, AppendToEmpty = appendToEmpty };
+                { BindingOwner = variables, IsWholeBindingRead = true, AppendToEmpty = appendToEmpty };
         }
     }
 
@@ -1212,7 +1178,7 @@ internal static partial class WordExpansion
         ParameterSource? array = indexed != null ? new ParameterSource.Indexed(indexed)
             : associative != null ? new ParameterSource.Associative(associative) : null;
         if (array != null)
-            return new ParameterValue(selector.Kind, [], array.Count != 0, selector, null) { RangeSource = array };
+            return new ParameterValue(selector.Kind, [], array.Count != 0, selector, null) { RangeSelection = array };
         var found = binding.Owner.TryReadResolvedExpansionValue(binding.Name, out var scalar);
         return new ParameterValue(selector.Kind, found ? [scalar] : [], found, selector, null);
     }
@@ -1222,7 +1188,7 @@ internal static partial class WordExpansion
         && GetIndexedArrayNamerefSpelling(maximum).IsEmpty;
 
     internal static ShellValue GetArrayNamerefDiagnosticSubject(VariableBinding binding) =>
-        binding.Owner.IndexedArrays.TryGetValue(binding.Name, out var array)
+        binding.Owner.GetStoredArrayMetadata(binding.Name) is { Kind: ArrayKind.Indexed } array
             ? GetIndexedArrayNamerefSpelling(array.MaxIndex) : binding.Name.ToValue();
 
     internal static ShellValue GetIndexedArrayNamerefSpelling(long? maximum) =>
@@ -1325,6 +1291,16 @@ internal static partial class WordExpansion
         return reference.IsAggregate && binding.IsArrayNameref ? null : binding;
     }
 
+    private static bool IsNonCompoundAssignment(ReferenceUse use) =>
+        use is ReferenceUse.Assign or ReferenceUse.DirectAssign or ReferenceUse.DeclarationAssign
+            or ReferenceUse.BuiltinAssign or ReferenceUse.ArithmeticAssign;
+
+    // The primary declaration publishes before a distinct caller's binding is attempted.
+    private static bool TryDeclareIndexedArrayForReferenceWrite(Variables owner, Variables? forwarded, BindingName name) =>
+        owner.TryDeclareResolvedArray(name, ArrayKind.Indexed, ScalarArrayPromotion.DiscardValue)
+        && (forwarded == null || ReferenceEquals(forwarded, owner)
+            || forwarded.TryDeclareResolvedArray(name, ArrayKind.Indexed, ScalarArrayPromotion.DiscardValue));
+
     private enum ReferenceUse
     {
         Read,
@@ -1348,7 +1324,7 @@ internal static partial class WordExpansion
 
     private static bool HasAssignedBase(ResolvedVariableReference target, Variables variables)
     {
-        var owner = target.ReadOwner ?? variables;
+        var owner = target.BindingOwner ?? variables;
         return owner.GetArrayMetadata(target.Name) is { IsInitialized: true }
             || owner.TryGetScalar(target.Name, out _);
     }
@@ -1377,7 +1353,8 @@ internal static partial class WordExpansion
         VariableReference? Source,
         ResolvedVariableReference? Target)
     {
-        public ParameterSource? RangeSource { get; init; }
+        public ParameterRange? RangeSelection { get; init; }
+        public ParameterSource? RangeSource => RangeSelection as ParameterSource;
         public ParameterFieldJoin FieldJoin { get; init; }
         internal VariableBinding? InspectionBinding { get; init; }
         internal bool InspectionDeclarationOnly { get; init; }

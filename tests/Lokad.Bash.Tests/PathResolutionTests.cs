@@ -1,10 +1,62 @@
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Files;
+using System.Text;
 
 namespace Lokad.Bash.Tests;
 
 public sealed class PathResolutionTests
 {
+    [Theory]
+    [InlineData("", "新/🙂")]
+    [InlineData("章🙂", "章🙂/新/🙂")]
+    [InlineData("章🙂//", "章🙂//新/🙂")]
+    [InlineData("/", "/新/🙂")]
+    public void ChildSeparatesDisplayBytesFromCanonicalAndLookupPaths(string prefix, string expected)
+    {
+        var lookup = new FilePathLookup(RawShellPath.Parse("/base/link/../"), ShellPath.Root, FileLinkFollowing.Follow);
+        var parent = new ResolvedPath(Utf8Text.Encode(prefix), new ShellPath("/base"), lookup);
+        var child = parent.Child("新/🙂", FileLinkFollowing.NoFollow);
+
+        Assert.Equal(Utf8Text.Encode(expected).ToArray(), child.Display.ToArray());
+        Assert.Equal("/base/新/🙂", child.Absolute.Path);
+        Assert.Equal("/base/link/../新/🙂", child.Lookup.Path);
+        Assert.Equal(FileLinkFollowing.NoFollow, child.Lookup.LinkFollowing);
+        Assert.Equal(8 * (Math.Max(Utf8Text.Encode(prefix).Length, lookup.Path.Length) + 32), parent.EstimateMemoryBytes(32));
+    }
+
+    [Fact]
+    public void ChildRejectsInvalidSuffixBeforeValidatingAuthoredDisplay()
+    {
+        var bytes = new byte[] { (byte)'a', 0xff };
+        var parent = new ResolvedPath(bytes, ShellPath.Root);
+        Assert.False(parent.TryChild("../name", out _));
+        var expected = Assert.Throws<DecoderFallbackException>(() => Utf8Text.Decode(bytes));
+        var actual = Assert.Throws<DecoderFallbackException>(() => parent.Child("valid"));
+        Assert.Equal(expected.Index, actual.Index);
+        Assert.Equal(expected.BytesUnknown, actual.BytesUnknown);
+        Assert.Equal(expected.Message, actual.Message);
+    }
+
+    [Fact]
+    public void ChildRejectsAnInvalidSurrogateAtThePathBoundary()
+    {
+        const string prefix = "章🙂";
+        const string child = "a\ud800";
+        var parent = new ResolvedPath(Utf8Text.Encode(prefix), ShellPath.Root);
+        Assert.False(parent.TryChild(child, out _));
+        Assert.Throws<ArgumentException>("name", () => parent.Child(child));
+    }
+
+    [Fact]
+    public void ResolveRejectsMalformedUtf16BeforeEncodingDisplayBytes()
+    {
+        const string raw = "./\ud800/../file";
+        Assert.False(PathResolution.TryResolveArgument(raw, ShellPath.Root, out _));
+        Assert.False(PathResolution.TryResolveReadArgument(raw, ShellPath.Root, out _));
+        Assert.Throws<FormatException>(() => PathResolution.ResolveArgument(raw, ShellPath.Root));
+        Assert.Throws<FormatException>(() => PathResolution.ResolveReadArgument(raw, ShellPath.Root));
+    }
+
     [Fact]
     public void FitsPathLimits_CountsPreservedInteriorSeparators()
     {
@@ -107,5 +159,11 @@ public sealed class PathResolutionTests
         var actual = PathResolution.ResolveAbsolute(string.Empty, "relative");
 
         Assert.Equal("/", actual);
+    }
+
+    [Fact]
+    public void ResolveAbsolute_PreservesCurrentDirectorySpellingForEmptyPath()
+    {
+        Assert.Equal("/reports/./daily//", PathResolution.ResolveAbsolute(string.Empty, "/reports/./daily//"));
     }
 }

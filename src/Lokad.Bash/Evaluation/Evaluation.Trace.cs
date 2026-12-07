@@ -63,7 +63,7 @@ public sealed partial class Evaluation
     private async Task TraceCompoundAssignmentAsync(AssignmentWord assignment, ScopedEvaluation scope)
     {
         using var record = new ByteMemoryBuilder(0, Memory.Budget);
-        if (!FunctionDefinitionFormatter.TryAppendAssignmentSource(assignment, record, Memory.Budget, _cancellationToken))
+        if (!SyntaxRenderer.TryAppendAssignmentSource(assignment, record, Memory.Budget, _cancellationToken))
             throw new ByteMemoryBuilder.LimitExceededException();
         await WriteTraceAsync(record, scope).ConfigureAwait(false);
     }
@@ -119,14 +119,14 @@ public sealed partial class Evaluation
     private async Task TraceForAsync(ForCommand command, ScopedEvaluation scope)
     {
         using var record = new ByteMemoryBuilder(0, Memory.Budget);
-        if (!FunctionDefinitionFormatter.TryAppendForHeaderSource(command, record, _cancellationToken))
+        if (!SyntaxRenderer.TryAppendForHeaderSource(command, record, _cancellationToken))
             throw new ByteMemoryBuilder.LimitExceededException();
         await WriteTraceAsync(record, scope).ConfigureAwait(false);
     }
 
     private void AppendTraceSourceWord(ByteMemoryBuilder record, Word word)
     {
-        if (!FunctionDefinitionFormatter.TryAppendWordSource(word, record, Memory.Budget, _cancellationToken))
+        if (!SyntaxRenderer.TryAppendWordSource(word, record, Memory.Budget, _cancellationToken))
             throw new ByteMemoryBuilder.LimitExceededException();
     }
 
@@ -223,7 +223,7 @@ public sealed partial class Evaluation
     private async Task WriteTraceAsync(ByteMemoryBuilder record, ScopedEvaluation scope)
     {
         var descriptor = _state.TraceDescriptor is { } logical
-            ? CaptureDescriptorBindings().Bindings.Resolve(logical) : FileDescriptor.Closed;
+            ? ResolveDescriptorBinding(logical).Handle : FileDescriptor.Closed;
         if (descriptor.IsClosed)
             descriptor = GetStdErrDescriptor();
         scope.Variables.TryGetScalar(TracePrefixName, out var prefix);
@@ -351,7 +351,7 @@ public sealed partial class Evaluation
         {
             if (_state.TraceDescriptor is { } old)
             {
-                var handle = CaptureDescriptorBindings().Bindings.Resolve(old);
+                var handle = ResolveDescriptorBinding(old).Handle;
                 BindPersistentDescriptor(old, DescriptorBinding.Closed);
                 _state.TraceDescriptor = null;
                 if (!handle.IsClosed && OwnsPersistentHandle(handle) && !_state.ReferencesDescriptor(handle)
@@ -366,7 +366,7 @@ public sealed partial class Evaluation
             && number is >= 0 and <= int.MaxValue)
         {
             var selected = new LogicalDescriptor((int)number);
-            var binding = CaptureDescriptorBindings().Bindings.ResolveBinding(selected);
+            var binding = ResolveDescriptorBinding(selected);
             if (!binding.Handle.IsClosed)
             {
                 if (binding.CannotWrite)

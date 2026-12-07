@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using Lokad.Bash.Syntax;
 
 namespace Lokad.Bash.Helpers;
@@ -19,9 +20,10 @@ public static class ShellCommandParser
     /// The command name and argument list if the command is a single simple command
     /// with UTF-8 words containing no command substitutions; <c>null</c> otherwise.
     /// </returns>
+    /// <exception cref="EncoderFallbackException">The command line has malformed UTF-16 and its length does not already exceed the source limit.</exception>
     public static (string Name, IReadOnlyList<string> Arguments)? TryParse(string commandLine)
     {
-        if (!Parser.TryParse(commandLine, out var script, out _))
+        if (!Parser.TryParseDisplay(commandLine, out var script, out _))
             return null;
 
         if (script.Commands.Count != 1)
@@ -44,9 +46,10 @@ public static class ShellCommandParser
     /// list; <c>null</c> if the command line isn't a single simple command or plain pipeline
     /// of simple commands with UTF-8 arguments.
     /// </returns>
+    /// <exception cref="EncoderFallbackException">The command line has malformed UTF-16 and its length does not already exceed the source limit.</exception>
     public static IReadOnlyList<(string Name, IReadOnlyList<string> Arguments)>? TryParsePipeline(string commandLine)
     {
-        if (!Parser.TryParse(commandLine, out var script, out _))
+        if (!Parser.TryParseDisplay(commandLine, out var script, out _))
             return null;
 
         if (script.Commands.Count != 1)
@@ -64,8 +67,9 @@ public static class ShellCommandParser
     /// Ordered segments with flattened simple pipeline stages where possible. Valid
     /// compound commands and substitutions retain their source but have null stages;
     /// headers sharing pending here-document bodies form one unflattened segment.
-    /// Malformed input and input exceeding the parser's source limit return null for the whole chain.
+    /// Invalid shell syntax and input exceeding the parser's source limit return null for the whole chain.
     /// </returns>
+    /// <exception cref="EncoderFallbackException">The command line has malformed UTF-16 and its length does not already exceed the source limit.</exception>
     public static IReadOnlyList<ShellCommandChainSegment>? TryParseChain(string commandLine)
     {
         if (string.IsNullOrEmpty(commandLine))
@@ -77,8 +81,8 @@ public static class ShellCommandParser
         // grammar's quote, expansion, comment, group, and heredoc handling instead of
         // maintaining a second character walker or reparsing each sliced pipeline.
         var source = ShellSource.FromMeasuredText(commandLine, byteCount);
-        var scanContext = new ShellScanContext { ScriptInput = source, LegacyOrigin = LegacySubstitutionOrigin.Script };
-        var tokenizer = new Tokenizer(source, 0, scanContext);
+        var scanContext = new ShellScanContext { ScriptInput = source, LegacyOrigin = LegacySubstitutionOrigin.Script, DisplayOnly = true };
+        using var tokenizer = new Tokenizer(source, 0, scanContext);
         var result = new List<ShellCommandChainSegment>();
         var start = 0;
         var requiresCommand = false;
@@ -145,29 +149,31 @@ public static class ShellCommandParser
     /// </summary>
     private static IReadOnlyList<(string Name, IReadOnlyList<string> Arguments)>? TryFlattenPipeline(ICommand command)
     {
-        // Parsed pipelines have a left spine; display extraction additionally
-        // rejects operators/negation that execution supports.
-        var stages = new List<(string Name, IReadOnlyList<string> Arguments)>();
-        while (command is PipelineCommand pipeline)
+        // Check the whole left spine before projecting any words.
+        var first = command;
+        var count = 1;
+        while (first is PipelineCommand pipeline)
         {
-            if (pipeline is not { Operator: PipelineOperator.Pipe, Negated: false }
-                || !AppendStage(pipeline.Right))
+            if (pipeline is not { Operator: PipelineOperator.Pipe, Negated: false, Right: SimpleCommand { Words.Count: > 0 } })
+                return null;
+            first = pipeline.Left;
+            count++;
+        }
+
+        if (first is not SimpleCommand simple || !TryFlattenSimpleCommand(simple, out var firstStage))
+            return null;
+        if (count == 1)
+            return [firstStage];
+
+        var stages = new (string Name, IReadOnlyList<string> Arguments)[count];
+        stages[0] = firstStage;
+        for (var index = count - 1; command is PipelineCommand pipeline; index--)
+        {
+            if (!TryFlattenSimpleCommand((SimpleCommand)pipeline.Right, out stages[index]))
                 return null;
             command = pipeline.Left;
         }
-
-        if (!AppendStage(command))
-            return null;
-        stages.Reverse();
         return stages;
-
-        bool AppendStage(ICommand item)
-        {
-            if (item is not SimpleCommand simple || !TryFlattenSimpleCommand(simple, out var stage))
-                return false;
-            stages.Add(stage);
-            return true;
-        }
     }
 
     /// <summary>
@@ -199,22 +205,36 @@ public static class ShellCommandParser
 
         bool TryFlattenCommandWord(Word word, out string text)
         {
-            if (!TryFlattenWord(word, out text))
+            if (!simple.DeclarationAssignments.TryGetValue(word, out var assignment)
+                || assignment.ArrayValues is not { } items)
+                return TryFlattenWord(word, out text);
+
+            using var compound = ByteMemoryBuilder.CreateUnaccounted(0);
+            text = "";
+            if (!TryAppendWord(word))
                 return false;
-            if (simple.DeclarationAssignments.TryGetValue(word, out var assignment)
-                && assignment.ArrayValues is { } items)
+            compound.Append((byte)'(');
+            for (var index = 0; index < items.Count; index++)
             {
-                var compound = new System.Text.StringBuilder(text).Append('(');
-                for (var index = 0; index < items.Count; index++)
-                {
-                    if (!TryFlattenWord(items[index].Word, out var item))
-                        return false;
-                    if (index != 0) compound.Append(' ');
-                    compound.Append(item);
-                }
-                text = compound.Append(')').ToString();
+                if (index != 0)
+                    compound.Append((byte)' ');
+                if (!TryAppendWord(items[index].Word))
+                    return false;
             }
-            return true;
+            compound.Append((byte)')');
+            // ASCII separators prevent incomplete UTF-8 from joining across words.
+            return ShellValue.FromBytes(compound.ToMemory()).TryGetUtf8Text(out text);
+
+            bool TryAppendWord(Word item)
+            {
+                foreach (var part in item.Parts)
+                {
+                    if (!TryGetDisplayPart(part, out var value))
+                        return false;
+                    compound.Append(value.Bytes);
+                }
+                return true;
+            }
         }
     }
 
@@ -228,23 +248,11 @@ public static class ShellCommandParser
         ByteMemoryBuilder? joined = null;
         foreach (var part in word.Parts)
         {
-            switch (part.Kind)
+            if (!TryGetDisplayPart(part, out var value))
             {
-                case WordPartKind.CommandSubstitution:
-                case WordPartKind.CommandSubstitutionQuoted:
-                    result = "";
-                    return false;
-                case WordPartKind.Unquoted:
-                case WordPartKind.DoubleQuoted:
-                    if (part is not SourceWordPart source || ContainsNestedCommandSubstitutionOrMalformedExpansion(source.Source))
-                    {
-                        result = "";
-                        return false;
-                    }
-
-                    break;
+                result = "";
+                return false;
             }
-            var value = part.GetUnexpandedValue();
             if (value.IsEmpty)
                 continue;
             if (joined != null)
@@ -255,11 +263,25 @@ public static class ShellCommandParser
                 joined = ByteMemoryBuilder.CreateUnaccounted(0).Append(first.Bytes).Append(value.Bytes);
         }
         return (joined == null ? first : ShellValue.FromBytes(joined.ToMemory())).TryGetUtf8Text(out result);
+    }
 
-        static bool ContainsNestedCommandSubstitutionOrMalformedExpansion(ShellSource text)
+    private static bool TryGetDisplayPart(WordPart part, out ShellValue value)
+    {
+        if (part.Kind is WordPartKind.CommandSubstitution or WordPartKind.CommandSubstitutionQuoted
+            || part.Kind is (WordPartKind.Unquoted or WordPartKind.DoubleQuoted)
+                && (part is not SourceWordPart source || ContainsNestedCommandSubstitutionOrMalformedExpansion(source)))
         {
+            value = default;
+            return false;
+        }
+        value = part.GetUnexpandedValue();
+        return true;
+
+        static bool ContainsNestedCommandSubstitutionOrMalformedExpansion(SourceWordPart source)
+        {
+            var text = source.Source;
             var bytes = text.AsSpan();
-            for (var index = 0; index < bytes.Length; index++)
+            for (var index = source.GetDisplayCheckedPrefixLength(); index < bytes.Length; index++)
             {
                 // A continuation before the opener does not affect its classification.
                 // The scanners still handle continuations within the opener.
@@ -276,36 +298,25 @@ public static class ShellCommandParser
 
                 if (ArithmeticExpansionScanner.HasPrefix(text, index))
                 {
-                    if (!ArithmeticExpansionScanner.TryScan(
-                            text,
-                            index,
-                            out var endIndex,
-                            out _,
-                            out var containsCommandSubstitution))
+                    if (source.TryGetDisplayArithmeticEnd(index, out var checkedEnd))
                     {
-                        return true;
+                        index = checkedEnd;
+                        continue;
                     }
 
-                    if (containsCommandSubstitution)
+                    if (ArithmeticExpansionScanner.ScanShape(new ShellScanContext(), text, index, out var arithmetic,
+                            trackIncompleteDelimiter: false)
+                        != ShellScanStatus.Complete || arithmetic.ContainsCommandSubstitution)
                         return true;
 
-                    index = endIndex;
+                    index = arithmetic.EndIndex;
                     continue;
                 }
 
                 if (BracedParameterScanner.HasPrefix(text, index))
                 {
-                    if (!BracedParameterScanner.TryScan(
-                            text,
-                            index,
-                            out var endIndex,
-                            out _,
-                            out var containsCommandSubstitution))
-                    {
-                        return true;
-                    }
-
-                    if (containsCommandSubstitution)
+                    if (BracedParameterScanner.Scan(text, index, out var endIndex, out _, out var containsCommandSubstitution)
+                        != BracedParameterScanStatus.Found || containsCommandSubstitution)
                         return true;
 
                     index = endIndex;

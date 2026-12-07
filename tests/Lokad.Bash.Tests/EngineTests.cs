@@ -13,6 +13,49 @@ namespace Lokad.Bash.Tests;
 public class EngineTests
 {
     [Fact]
+    public async Task SteppedCompletionRemainsAvailableToLaterWaits()
+    {
+        var state = new Eval(Parser.Parse(":"));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        Assert.Null(await state.GetNextStep(deadline.Token));
+        Assert.Null(await state.GetNextStep(deadline.Token));
+        Assert.Equal(0, state.LastExitCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASecondStepWaitCannotCollectOrReplaceThePendingOperation(bool cancelWait)
+    {
+        var state = new Eval(Parser.Parse("echo first; echo second"));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var waitCancellation = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var first = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
+        Assert.Equal("first\n"u8.ToArray(), first.Content.ToArray());
+
+        var next = state.GetNextStep(waitCancellation.Token);
+        Assert.False(next.IsCompleted);
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => state.GetNextStep(deadline.Token)).WaitAsync(deadline.Token);
+
+        if (cancelWait)
+        {
+            await waitCancellation.CancelAsync();
+            var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => next);
+            Assert.Equal(waitCancellation.Token, failure.CancellationToken);
+            next = state.GetNextStep(deadline.Token);
+        }
+
+        first.SetResult(DescriptorWriteResult.Open);
+        var second = Assert.IsType<WriteOperation>(await next);
+        Assert.Equal("second\n"u8.ToArray(), second.Content.ToArray());
+        second.SetResult(DescriptorWriteResult.Open);
+        Assert.Null(await state.GetNextStep(deadline.Token));
+        Assert.Equal(0, state.LastExitCode);
+    }
+
+    [Fact]
     public async Task UnsupportedPreparedCommandReportsItsKind()
     {
         await using var host = new TestHost();
@@ -261,7 +304,7 @@ public class EngineTests
         var diagnostic = Assert.Single(visitor.Appends);
         Assert.Equal(FileDescriptor.StdErr, diagnostic.Descriptor);
         Assert.Equal("shell: pipe quota reached\n"u8.ToArray(), diagnostic.Content);
-        Assert.Equal([new FileDescriptor(11), new FileDescriptor(10)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(11), new FileDescriptor(10)], visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -282,7 +325,7 @@ public class EngineTests
         var diagnostic = Assert.Single(visitor.Appends);
         Assert.Equal(FileDescriptor.StdErr, diagnostic.Descriptor);
         Assert.Equal("shell: capture pipe unavailable\n"u8.ToArray(), diagnostic.Content);
-        Assert.Equal([new FileDescriptor(9)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(9)], visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -302,7 +345,7 @@ public class EngineTests
         Assert.Equal(0, result.ExitCode);
         Assert.True(state.Variables["value"].IsEmpty);
         Assert.Empty(visitor.Appends);
-        Assert.Empty(visitor.ClosedDescriptors);
+        Assert.Empty(visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -329,9 +372,9 @@ public class EngineTests
         Assert.Equal(2, visitor.Appends.Count);
         Assert.Equal(new FileDescriptor(9), visitor.Appends[1].Descriptor);
         Assert.Equal("input pipe unavailable\n"u8.ToArray(), visitor.Appends[1].Content);
-        Assert.Equal(3, visitor.ClosedDescriptors.Count);
+        Assert.Equal(3, visitor.CloseRequests.Count);
         Assert.Equal([new FileDescriptor(9), new FileDescriptor(10), new FileDescriptor(11)],
-            visitor.ClosedDescriptors.OrderBy(descriptor => descriptor.Id));
+            visitor.CloseRequests.OrderBy(descriptor => descriptor.Id));
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -364,7 +407,7 @@ public class EngineTests
         Assert.Same(failure, await Record.ExceptionAsync(() => new Engine().RunAsync(state, visitor, timeout.Token)));
 
         Assert.False(state.Variables.ContainsKey("value"));
-        Assert.Equal([new FileDescriptor(11), new FileDescriptor(10)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(11), new FileDescriptor(10)], visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -406,7 +449,7 @@ public class EngineTests
         Assert.Equal(cancellation.Token, failure.CancellationToken);
         Assert.Equal(cancellation.Token, delivered.CancellationToken);
         Assert.True(stage.Completion.IsCompleted);
-        Assert.Equal([new FileDescriptor(11)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(11)], visitor.CloseRequests);
         Assert.Empty(stage.GetDescriptorsForCleanup());
     }
 
@@ -505,7 +548,7 @@ public class EngineTests
         finally { registration.Dispose(); }
 
         Assert.True(stage.Completion.IsCompleted);
-        Assert.Equal(descriptor, Assert.Single(visitor.ClosedDescriptors));
+        Assert.Equal(descriptor, Assert.Single(visitor.CloseRequests));
         Assert.Empty(stage.GetDescriptorsForCleanup());
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
@@ -536,7 +579,7 @@ public class EngineTests
         Assert.False(state.Variables.ContainsKey("value"));
         Assert.Empty(visitor.CommandNames);
         Assert.Equal([new FileDescriptor(11), new FileDescriptor(9), new FileDescriptor(10)],
-            visitor.ClosedDescriptors);
+            visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -570,8 +613,8 @@ public class EngineTests
         else
             Assert.Same(primary, evaluationFailure);
         Assert.Empty(state.GetDescriptorsForCleanup());
-        Assert.Contains(new FileDescriptor(9), visitor.ClosedDescriptors);
-        Assert.Contains(new FileDescriptor(10), visitor.ClosedDescriptors);
+        Assert.Contains(new FileDescriptor(9), visitor.CloseRequests);
+        Assert.Contains(new FileDescriptor(10), visitor.CloseRequests);
     }
 
     [Fact]
@@ -586,7 +629,7 @@ public class EngineTests
         var failure = await Assert.ThrowsAsync<IOException>(() => new Engine().RunAsync(state, visitor));
 
         Assert.Same(primary, failure);
-        Assert.Equal([new FileDescriptor(9)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(9)], visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -607,7 +650,7 @@ public class EngineTests
         var failure = await Record.ExceptionAsync(() => new Engine().RunAsync(state, visitor));
 
         Assert.Same(primary, failure);
-        Assert.Equal([new FileDescriptor(9)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(9)], visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -629,7 +672,7 @@ public class EngineTests
         var diagnostic = Assert.Single(visitor.Appends);
         Assert.Equal(FileDescriptor.StdErr, diagnostic.Descriptor);
         Assert.Equal("shell: publication failed\n"u8.ToArray(), diagnostic.Content.ToArray());
-        Assert.Equal([new FileDescriptor(9)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(9)], visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -658,7 +701,7 @@ public class EngineTests
         var diagnostic = Assert.Single(visitor.Appends);
         Assert.Equal(FileDescriptor.StdErr, diagnostic.Descriptor);
         Assert.Equal("shell: publication failed\n"u8.ToArray(), diagnostic.Content);
-        Assert.Equal([new FileDescriptor(9)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(9)], visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -679,7 +722,7 @@ public class EngineTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(["recover"], visitor.CommandNames);
-        Assert.Equal([new FileDescriptor(11), new FileDescriptor(10)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(11), new FileDescriptor(10)], visitor.CloseRequests);
         Assert.Equal("pipe close failed\n"u8.ToArray(), visitor.Appends[^1].Content);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
@@ -699,7 +742,7 @@ public class EngineTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(["recover"], visitor.CommandNames);
-        Assert.Equal([new FileDescriptor(11), new FileDescriptor(10)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(11), new FileDescriptor(10)], visitor.CloseRequests);
         Assert.Equal("shell: capture close failed\n"u8.ToArray(), Assert.Single(visitor.Appends).Content);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
@@ -724,7 +767,7 @@ public class EngineTests
         Assert.Equal(["recover"], visitor.CommandNames);
         Assert.False(state.Variables.ContainsKey("from_source"));
         Assert.Equal("shell: /input: source close failed\n"u8.ToArray(), Assert.Single(visitor.Appends).Content);
-        Assert.Equal([new FileDescriptor(9)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(9)], visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -740,7 +783,7 @@ public class EngineTests
 
         Assert.Equal(1, result.ExitCode);
         Assert.Empty(visitor.Appends);
-        Assert.Equal([new FileDescriptor(9)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(9)], visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -771,7 +814,7 @@ public class EngineTests
 
         Assert.Equal(cause, failure.Error);
         Assert.False(state.Variables.ContainsKey("value"));
-        Assert.Equal([new FileDescriptor(11), new FileDescriptor(10)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(11), new FileDescriptor(10)], visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -806,7 +849,7 @@ public class EngineTests
         Assert.Equal("No pipe descriptors are available for this operation.", exception.Message);
         Assert.Equal(
             [new FileDescriptor(11), new FileDescriptor(10)],
-            visitor.ClosedDescriptors);
+            visitor.CloseRequests);
     }
 
     [Fact]
@@ -840,7 +883,7 @@ public class EngineTests
         Assert.Equal("No pipe descriptors are available for this operation.", exception.Message);
         Assert.Equal(
             [new FileDescriptor(11), new FileDescriptor(10)],
-            visitor.ClosedDescriptors);
+            visitor.CloseRequests);
     }
 
     [Theory]
@@ -860,7 +903,7 @@ public class EngineTests
             () => new Engine().RunAsync(state, visitor));
 
         Assert.Same(setupFailure, exception);
-        Assert.Equal([new FileDescriptor(10)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(10)], visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
         Assert.Equal(expectedFd, state.Variables.TryGetValue("fd", out var fd) ? fd.ToUtf8String() : null);
     }
@@ -877,7 +920,7 @@ public class EngineTests
 
         Assert.Equal(7, state.LastExitCode);
         Assert.Equal(new RunResult(7, ShellPath.Root), result);
-        Assert.Equal([new FileDescriptor(10)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(10)], visitor.CloseRequests);
     }
 
     [Fact]
@@ -892,7 +935,7 @@ public class EngineTests
             () => new Engine().RunAsync(state, visitor));
 
         Assert.Equal("No command outcomes are available for this operation.", exception.Message);
-        Assert.Equal([new FileDescriptor(10)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(10)], visitor.CloseRequests);
     }
 
     [Fact]
@@ -909,7 +952,7 @@ public class EngineTests
             () => new Engine().RunAsync(state, visitor));
 
         Assert.Same(setupFailure, exception);
-        Assert.Equal([new FileDescriptor(10)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(10)], visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -927,7 +970,7 @@ public class EngineTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(["recover"], visitor.CommandNames);
         Assert.Equal("line 1: word: ambiguous redirect\n"u8.ToArray(), Assert.Single(visitor.Appends).Content);
-        Assert.Equal([new FileDescriptor(10)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(10)], visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -943,7 +986,7 @@ public class EngineTests
 
         Assert.Equal(0, state.LastExitCode);
         Assert.Equal(new RunResult(0, ShellPath.Root), result);
-        Assert.Equal([new FileDescriptor(10)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(10)], visitor.CloseRequests);
     }
 
     [Fact]
@@ -956,7 +999,7 @@ public class EngineTests
 
         await new Engine().RunAsync(state, visitor);
 
-        Assert.Equal([new FileDescriptor(3)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(3)], visitor.CloseRequests);
         Assert.Equal(["next"], visitor.CommandNames);
     }
 
@@ -972,7 +1015,7 @@ public class EngineTests
         visitor.BeforeAppend = (_, content) =>
         {
             if (content.Span.SequenceEqual("kept\n"u8))
-                Assert.Equal([new FileDescriptor(700)], visitor.ClosedDescriptors);
+                Assert.Equal([new FileDescriptor(700)], visitor.CloseRequests);
         };
         visitor.EnqueueOpenFileDescriptor(700);
         visitor.EnqueueOpenFileDescriptor(handle);
@@ -987,7 +1030,7 @@ public class EngineTests
         Assert.Equal(0, state.LastExitCode);
         Assert.Equal(new FileDescriptor[] { new(700), new(handle), new(handle) },
             visitor.Appends.Select(append => append.Descriptor));
-        Assert.Equal(new FileDescriptor[] { new(700), new(handle) }, visitor.ClosedDescriptors);
+        Assert.Equal(new FileDescriptor[] { new(700), new(handle) }, visitor.CloseRequests);
         Assert.Equal(["next"], visitor.CommandNames);
     }
 
@@ -1011,7 +1054,7 @@ public class EngineTests
         Assert.All(visitor.Appends, diagnostic => Assert.Equal(FileDescriptor.StdErr, diagnostic.Descriptor));
         Assert.Equal("line 1: fd: readonly variable\n"u8.ToArray(), visitor.Appends[0].Content);
         Assert.Equal("line 1: fd: cannot assign fd to variable\n"u8.ToArray(), visitor.Appends[1].Content);
-        Assert.Equal([new FileDescriptor(900)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(900)], visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -1027,7 +1070,7 @@ public class EngineTests
         Assert.Same(failure, await Record.ExceptionAsync(() => new Engine().RunAsync(state, visitor)));
 
         Assert.Equal("old", state.Variables["fd"].ToUtf8String());
-        Assert.Equal([new FileDescriptor(900)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(900)], visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -1046,7 +1089,7 @@ public class EngineTests
             {
                 Assert.Equal(escapeAlias
                     ? new FileDescriptor[] { new(700) }
-                    : new FileDescriptor[] { new(700), new(900) }, visitor.ClosedDescriptors);
+                    : new FileDescriptor[] { new(700), new(900) }, visitor.CloseRequests);
             }
         };
         visitor.EnqueueOpenFileDescriptor(700);
@@ -1060,7 +1103,7 @@ public class EngineTests
         await new Engine().RunAsync(state, visitor);
 
         Assert.Equal(0, state.LastExitCode);
-        Assert.Equal(new FileDescriptor[] { new(700), new(900) }, visitor.ClosedDescriptors);
+        Assert.Equal(new FileDescriptor[] { new(700), new(900) }, visitor.CloseRequests);
         if (escapeAlias)
             Assert.Equal(new FileDescriptor(900), visitor.Appends.Single(append => append.Content.AsSpan().SequenceEqual("kept\n"u8)).Descriptor);
         Assert.Empty(state.GetDescriptorsForCleanup());
@@ -1080,8 +1123,10 @@ public class EngineTests
         Assert.Null(await completion);
     }
 
-    [Fact]
-    public async Task RunPipelineEvaluations_PreservesStageFailureWhenCleanupFails()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RunPipelineEvaluations_PreservesStageFailureWhenCleanupFails(bool closeThrows)
     {
         var stage = new Eval(Parser.Parse("echo value"), new FileDescriptor(10));
         var operation = new RunPipelineEvaluations(
@@ -1091,12 +1136,176 @@ public class EngineTests
                 new PipelineEvaluationStage(new Eval(Parser.Parse("true")), [])
             ]);
         var visitor = new TestOperationVisitor([]);
+        var stageFailure = new InvalidOperationException("Synthetic stage write failure.");
+        visitor.EnqueueAppendTask(Task.FromException<DescriptorWriteResult>(stageFailure));
+        if (closeThrows)
+            visitor.EnqueueCloseDescriptorException(new IOException("Synthetic endpoint close failure."));
+        else
+            visitor.EnqueueCloseDescriptorResult(new OperationError("Synthetic endpoint close error.\n"));
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(
             () => ShellOperationDispatcher.DispatchAsync(operation, visitor, CancellationToken.None));
 
-        Assert.Equal("No append results are available for this operation.", exception.Message);
-        Assert.Equal([new FileDescriptor(10)], visitor.ClosedDescriptors);
+        Assert.Same(stageFailure, exception);
+        Assert.Equal([new FileDescriptor(10)], visitor.CloseRequests);
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(7, 7)]
+    public async Task RunPipelineEvaluations_ProjectsCloseDiagnosticsOnlyAfterSuccessfulExecution(int stageStatus, int expected)
+    {
+        var descriptor = new FileDescriptor(10);
+        var stage = new Eval(Parser.Parse($"exit {stageStatus}"), descriptor);
+        var completion = new TaskCompletionSource<IReadOnlyList<int>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var operation = new RunPipelineEvaluations(completion,
+        [
+            new PipelineEvaluationStage(stage, [descriptor]),
+            new PipelineEvaluationStage(new Eval(Parser.Parse(":")), [])
+        ]);
+        var visitor = new TestOperationVisitor([]) { RecordAppends = true };
+        visitor.EnqueueCloseDescriptorResult(new OperationError("Synthetic close error.\n"));
+        if (stageStatus == 0)
+            visitor.EnqueueAppendResult(DescriptorWriteResult.Open);
+
+        await ShellOperationDispatcher.DispatchAsync(operation, visitor, CancellationToken.None);
+
+        Assert.Equal([expected, 0], await completion.Task);
+        Assert.Equal(descriptor, Assert.Single(visitor.CloseRequests));
+        if (stageStatus == 0)
+        {
+            var diagnostic = Assert.Single(visitor.Appends);
+            Assert.Equal(FileDescriptor.StdErr, diagnostic.Descriptor);
+            Assert.Equal("shell: Synthetic close error.\n"u8.ToArray(), diagnostic.Content);
+        }
+        else
+            Assert.Empty(visitor.Appends);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EngineReportsTimingBoundaryFailureExactlyOnce(bool failOnDispose)
+    {
+        var failure = new InvalidOperationException("Synthetic timing scope failure.");
+        var visitor = new TestOperationVisitor([]) { Timing = new FailingTiming(failure, failOnDispose) };
+        var notifications = new List<Exception>();
+        var state = new Eval(Parser.Parse(":"));
+        var result = Engine.RunCoreAsync(state, visitor, visitor.MemoryBudget, CancellationToken.None, notifications.Add);
+
+        Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => result));
+        Assert.Same(failure, Assert.Single(notifications));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EngineKeepsFirstFailureThroughDescriptorAndScopeCleanup(bool writeFails)
+    {
+        var writeFailure = new IOException("Synthetic descriptor write failure.");
+        var monitorFailure = new IOException("Synthetic monitor disposal failure.");
+        var timingFailure = new InvalidOperationException("Synthetic timing disposal failure.");
+        var events = new List<string>();
+        var notifications = new List<Exception>();
+        var visitor = new TestOperationVisitor([])
+        {
+            Timing = new FailingTiming(timingFailure, failOnDispose: true, onDispose: () => events.Add("timing")),
+            Execution = new ShellExecutionContext(new CleanupMonitor(() =>
+            {
+                events.Add("monitor");
+                throw monitorFailure;
+            }), _ => null),
+            BeforeDescriptorClose = _ => events.Add("descriptor")
+        };
+        visitor.EnqueueOpenFileDescriptor(700);
+        visitor.EnqueueCloseDescriptor();
+        if (writeFails)
+            visitor.EnqueueAppendTask(Task.FromException<DescriptorWriteResult>(writeFailure));
+        else
+            visitor.EnqueueAppendResult(DescriptorWriteResult.Open);
+        var state = new Eval(Parser.Parse("printf '%s' value >out"));
+
+        var failure = await Assert.ThrowsAsync<IOException>(() => Engine.RunCoreAsync(
+            state, visitor, visitor.MemoryBudget, CancellationToken.None, notifications.Add));
+
+        Assert.Same(writeFails ? writeFailure : monitorFailure, failure);
+        Assert.Same(failure, Assert.Single(notifications));
+        Assert.Equal(["descriptor", "monitor", "timing"], events);
+        Assert.Equal([new FileDescriptor(700)], visitor.CloseRequests);
+    }
+
+    [Fact]
+    public void ExecutionScopeKeepsFirstDisposalFailureAndAttemptsEveryScope()
+    {
+        var failure = new IOException("Synthetic stderr writer disposal failure.");
+        var events = new List<string>();
+        var output = new CleanupPipeMonitor(() => Close("stdout", new InvalidOperationException()));
+        var error = new CleanupPipeMonitor(() => Close("stderr", failure));
+        var context = new ShellExecutionContext(new CleanupMonitor(() => Close("monitor", new InvalidOperationException())),
+            descriptor => descriptor == FileDescriptor.StdOut ? output : error);
+        var scope = context.BeginEvaluation(FileDescriptor.StdOut, FileDescriptor.StdErr);
+
+        Assert.Same(failure, Assert.Throws<IOException>(scope.Dispose));
+        Assert.Equal(["stderr", "stdout", "monitor"], events);
+
+        void Close(string name, Exception disposalFailure)
+        {
+            events.Add(name);
+            throw disposalFailure;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CloseDispatchDeliversSynchronousFailureThroughTheRequest(bool canceled)
+    {
+        var descriptor = new FileDescriptor(10);
+        var completion = new TaskCompletionSource<OperationError?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var token = new CancellationToken(canceled: true);
+        Exception failure = canceled ? new OperationCanceledException(token) : new IOException("Synthetic close failure.");
+        var visitor = new TestOperationVisitor([]) { BeforeDescriptorClose = _ => throw failure };
+
+        await ShellOperationDispatcher.DispatchAsync(new CloseDescriptorOperation(completion, descriptor), visitor, token);
+
+        Assert.Equal([descriptor], visitor.CloseRequests);
+        if (canceled)
+        {
+            var actual = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion.Task);
+            Assert.Equal(token, actual.CancellationToken);
+        }
+        else
+            Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => completion.Task));
+    }
+
+    private sealed class FailingTiming(Exception failure, bool failOnDispose, Action? onDispose = null) : IShellTiming
+    {
+        public IDisposable BeginEvaluation() => failOnDispose ? new CleanupScope(() =>
+        {
+            onDispose?.Invoke();
+            throw failure;
+        }) : throw failure;
+
+        public ShellTimingSnapshot Read() => default;
+    }
+
+    private sealed class CleanupMonitor(Action dispose) : IShellExecutionMonitor
+    {
+        public IShellCommandMonitor? CurrentCommand => null;
+        public IDisposable BeginEvaluation() => new CleanupScope(dispose);
+        public IShellPipeMonitor? CreatePipe() => null;
+        public IDisposable BeginCommand(CommandInvocation command, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
+    private sealed class CleanupPipeMonitor(Action dispose) : IShellPipeMonitor
+    {
+        public IDisposable BeginWrite() => new CleanupScope(dispose);
+        public IDisposable? BeginRead(ShellPipeWaitKind kind) => throw new NotSupportedException();
+    }
+
+    private sealed class CleanupScope(Action dispose) : IDisposable
+    {
+        public void Dispose() => dispose();
     }
 
     [Fact]
@@ -1126,12 +1335,12 @@ public class EngineTests
         var dispatch = ShellOperationDispatcher.DispatchAsync(operation, visitor, CancellationToken.None);
         try
         {
-            Assert.Equal([input], visitor.ClosedDescriptors);
+            Assert.Equal([input], visitor.CloseRequests);
             Assert.False(result.Task.IsCompleted);
 
             inputClose.SetResult();
             await outputReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal([input, output], visitor.ClosedDescriptors);
+            Assert.Equal([input, output], visitor.CloseRequests);
             Assert.False(dispatch.IsCompleted);
             Assert.False(result.Task.IsCompleted);
         }
@@ -1187,7 +1396,7 @@ public class EngineTests
                 Assert.Fail($"Evaluation completed with status {await run} before writing the diagnostic.");
             pending = await written.Task;
             Assert.False(run.IsCompleted);
-            Assert.Equal(descriptor, Assert.Single(visitor.ClosedDescriptors));
+            Assert.Equal(descriptor, Assert.Single(visitor.CloseRequests));
         }
         finally
         {
@@ -1234,26 +1443,6 @@ public class EngineTests
             var result = await new Engine().RunAsync(state, visitor, cancellation.Token);
             return result.ExitCode;
         }
-    }
-
-    [Fact]
-    public async Task RunPipelineEvaluations_PreservesStageFailureWhenCloseFails()
-    {
-        var stage = new Eval(Parser.Parse("echo value"), new FileDescriptor(10));
-        var operation = new RunPipelineEvaluations(
-            new TaskCompletionSource<IReadOnlyList<int>>(TaskCreationOptions.RunContinuationsAsynchronously),
-            [
-                new PipelineEvaluationStage(stage, [new FileDescriptor(10)]),
-                new PipelineEvaluationStage(new Eval(Parser.Parse("true")), [])
-            ]);
-        var visitor = new TestOperationVisitor([]);
-        visitor.EnqueueCloseDescriptorException(new IOException("close failed"));
-
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => ShellOperationDispatcher.DispatchAsync(operation, visitor, CancellationToken.None));
-
-        Assert.Equal("No append results are available for this operation.", exception.Message);
-        Assert.Equal([new FileDescriptor(10)], visitor.ClosedDescriptors);
     }
 
     [Theory]
@@ -1318,7 +1507,7 @@ public class EngineTests
             await readCanceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(running.IsCompleted);
             Assert.True(memory.ReservedBytes > 0);
-            Assert.DoesNotContain(readsLast ? pipe.Read : pipe.Write, host.ClosedDescriptors);
+            Assert.DoesNotContain(readsLast ? pipe.Read : pipe.Write, host.CloseRequests);
         }
         finally
         {
@@ -1331,11 +1520,11 @@ public class EngineTests
         }
 
         Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => running));
-        Assert.Equal(failDuringClose ? 2 : 3, host.ClosedDescriptors.Count);
-        Assert.Contains(pipe.Read, host.ClosedDescriptors);
-        Assert.Contains(pipe.Write, host.ClosedDescriptors);
+        Assert.Equal(failDuringClose ? 2 : 3, host.CloseRequests.Count);
+        Assert.Contains(pipe.Read, host.CloseRequests);
+        Assert.Contains(pipe.Write, host.CloseRequests);
         if (!failDuringClose)
-            Assert.Contains(redirected, host.ClosedDescriptors);
+            Assert.Contains(redirected, host.CloseRequests);
         owner.Dispose();
         Assert.Equal(0, memory.ReservedBytes);
     }
@@ -1367,9 +1556,9 @@ public class EngineTests
         var canceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => running.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(cancellation.Token, canceled.CancellationToken);
-        Assert.Equal(2, host.ClosedDescriptors.Count);
-        Assert.Contains(pipe.Read, host.ClosedDescriptors);
-        Assert.Contains(pipe.Write, host.ClosedDescriptors);
+        Assert.Equal(2, host.CloseRequests.Count);
+        Assert.Contains(pipe.Read, host.CloseRequests);
+        Assert.Contains(pipe.Write, host.CloseRequests);
     }
 
     [Fact]
@@ -1404,13 +1593,13 @@ public class EngineTests
         {
             await writeEntered.Task.WaitAsync(deadline.Token);
             await inputClose.Task.WaitAsync(deadline.Token);
-            Assert.Equal([pipe.Read], host.ClosedDescriptors);
+            Assert.Equal([pipe.Read], host.CloseRequests);
             Assert.False(running.IsCompleted);
         }
         finally { write.TrySetResult(DescriptorWriteResult.Open); }
 
         Assert.Equal(0, (await running).ExitCode);
-        Assert.Equal([pipe.Read, pipe.Write], host.ClosedDescriptors);
+        Assert.Equal([pipe.Read, pipe.Write], host.CloseRequests);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
     }
@@ -1553,7 +1742,7 @@ public class EngineTests
         }
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.Equal(new FileDescriptor(9), Assert.Single(host.ClosedDescriptors));
+        Assert.Equal(new FileDescriptor(9), Assert.Single(host.CloseRequests));
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -1568,7 +1757,7 @@ public class EngineTests
 
         Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => new Engine().RunAsync(state, visitor)));
 
-        Assert.Equal([new FileDescriptor(9)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(9)], visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -1588,7 +1777,7 @@ public class EngineTests
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => engine.RunAsync(state, visitor));
 
         Assert.Equal("Command failure.", exception.Message);
-        Assert.Equal([new FileDescriptor(9)], visitor.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(9)], visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -1606,7 +1795,7 @@ public class EngineTests
 
         await Assert.ThrowsAsync<IOException>(() => new Engine().RunAsync(state, visitor));
 
-        Assert.Equal(expectedDescriptors, visitor.ClosedDescriptors.Select(descriptor => descriptor.Id).Order());
+        Assert.Equal(expectedDescriptors, visitor.CloseRequests.Select(descriptor => descriptor.Id).Order());
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -1653,7 +1842,7 @@ public class EngineTests
                 new FileDescriptor(11),
                 new FileDescriptor(10)
             ],
-            visitor.ClosedDescriptors);
+            visitor.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 

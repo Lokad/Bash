@@ -84,16 +84,16 @@ public sealed partial class Evaluation
             // writes between calls invalidate this cursor through variable storage.
             variables.GetoptsPosition = cursor;
         }
-        return await FinishAsync(status).ConfigureAwait(false);
+        return Finish(status);
 
         async Task<EvaluationResult> UsageAsync()
         {
             var usage = BuiltinDocumentation.For(BuiltinKind.Getopts).Synopsis("getopts");
             await WriteDiagnosticUnlessStderrClosedAsync([command], [ShellValue.FromText("usage: " + usage)], diagnostics).ConfigureAwait(false);
-            return await FinishAsync(2).ConfigureAwait(false);
+            return Finish(2);
         }
 
-        ValueTask<EvaluationResult> FinishAsync(int code) => FinalizeResultAsync(
+        EvaluationResult Finish(int code) => FinalizeResult(
             EvaluationResult.FromExitCode(diagnostics.Result.CanAcceptMore ? code : 1), negated);
 
         Task<BuiltinAssignmentResult> AssignAsync(BindingName name, ShellValue? value) =>

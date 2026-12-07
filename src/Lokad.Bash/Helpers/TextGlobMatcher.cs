@@ -3,6 +3,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using Lokad.Bash.Evaluation;
@@ -47,6 +48,36 @@ public static class TextGlobMatcher
         Match(new PatternInput(new GlobInput(pattern, byteCharacters, reverse: false), mask, default, PatternTraversal.Forward, memory)
             { IgnoreAsciiCase = ignoreAsciiCase },
             new GlobInput(text, byteCharacters, reverse: false), requireEnd, shortestPrefix: false, cancellationToken, out _, out length);
+
+    /// <summary>Matches a byte pattern against ASCII names, reusing a bounded set of bracket decisions.</summary>
+    internal ref struct Utf8AsciiNameMatcher(
+        ReadOnlySpan<byte> pattern, GlobMaskSpan mask, bool byteCharacters, MemoryCapacity memory)
+    {
+        private readonly ReadOnlySpan<byte> _pattern = pattern;
+        private readonly GlobMaskSpan _mask = mask;
+        private AsciiBracketCache _cached;
+        private BracketScan _scan;
+
+        public bool Matches(scoped ReadOnlySpan<byte> name, CancellationToken cancellationToken)
+        {
+            var input = new PatternInput(new GlobInput(_pattern, byteCharacters, reverse: false), _mask, default,
+                PatternTraversal.Forward, memory)
+            {
+                Brackets = new PatternBrackets { Scan = _scan },
+                AsciiBrackets = _cached
+            };
+            try
+            {
+                return MatchCore(ref input, new GlobInput(name, byteCharacters, reverse: false), requireEnd: true,
+                    shortestPrefix: false, cancellationToken, out _, out _) == GlobMatchResult.Match;
+            }
+            finally
+            {
+                _scan = input.Brackets.Scan;
+                input.ReleaseBracketMemory();
+            }
+        }
+    }
 
     /// <summary>Finds a character-aligned prefix without rescanning every candidate length.</summary>
     internal static GlobMatchResult MatchUtf8Prefix(
@@ -93,12 +124,13 @@ public static class TextGlobMatcher
             _memory = memory;
         }
 
-        public bool TryFind(scoped ReadOnlySpan<byte> text, bool byteCharacters, CancellationToken cancellationToken,
+        /// <summary>Searches a slice of the prepared subject, which is folded for a case-insensitive literal.</summary>
+        public bool TryFindInPreparedSubject(scoped ReadOnlySpan<byte> preparedSubject, bool byteCharacters, CancellationToken cancellationToken,
             out int start, out int length)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (_literal)
-                return TryFindLiteral(_pattern, text, out start, out length);
+                return TryFindLiteral(_pattern, preparedSubject, out start, out length);
 
             if (_byteCharacters != byteCharacters)
             {
@@ -108,7 +140,7 @@ public static class TextGlobMatcher
                 _byteCharacters = byteCharacters;
             }
 
-            return MatchCore(ref _input, new GlobInput(text, byteCharacters, reverse: false), requireEnd: false,
+            return MatchCore(ref _input, new GlobInput(preparedSubject, byteCharacters, reverse: false), requireEnd: false,
                 shortestPrefix: false, cancellationToken, out start, out length) == GlobMatchResult.Match;
         }
 
@@ -600,7 +632,9 @@ public static class TextGlobMatcher
         private readonly int _rangeValue = ignoreAsciiCase ? AsciiByte.ToLowerAscii(value) : value;
         private bool _stopped;
         public bool Pathname { get; init; }
+        public bool CollectAsciiMembers { get; init; }
         public int RangeCount { get; private set; }
+        public UInt128 AsciiMembers { get; private set; }
         public uint Classes { get; private set; }
         public bool Negate { get; set; }
         public bool Matched { get; private set; }
@@ -632,6 +666,8 @@ public static class TextGlobMatcher
             Matched |= _rangeValue >= lower && _rangeValue <= upper;
             if (!_ranges.IsEmpty)
                 _ranges[RangeCount] = PackRange(lower, upper);
+            if (CollectAsciiMembers && lower < 128)
+                AsciiMembers |= (UInt128.MaxValue << lower) & (UInt128.MaxValue >> (127 - Math.Min(upper, 127)));
             RangeCount++;
         }
 
@@ -648,6 +684,28 @@ public static class TextGlobMatcher
     private static ulong PackRange(int lower, int upper) => ((ulong)(uint)lower << 32) | (uint)upper;
     private static int LowerBound(ulong range) => (int)(range >> 32);
     private static int UpperBound(ulong range) => (int)(uint)range;
+
+    // Help supplies only ASCII names. Fixed scratch avoids a new memory-admission requirement.
+    [InlineArray(4)]
+    private struct AsciiBracketCache
+    {
+        private AsciiPreparedBracket _element0;
+    }
+
+    private readonly record struct AsciiPreparedBracket(int StartPlusOne, int End, UInt128 Members, uint Classes, bool Negate)
+    {
+        public bool Matches(int value) => (((Members >> value) & 1) != 0 || MatchesAsciiClass(Classes, value)) != Negate;
+    }
+
+    private static bool MatchesAsciiClass(uint classes, int value)
+    {
+        if (value > 127)
+            return false;
+        for (; classes != 0; classes &= classes - 1)
+            if (ShellCharacterClass.Matches((ShellCharacterClass.Kind)BitOperations.TrailingZeroCount(classes), value))
+                return true;
+        return false;
+    }
 
     private readonly record struct PreparedBracket(int End, ReadOnlyMemory<ulong> Ranges, uint Classes, bool Negate)
     {
@@ -669,11 +727,7 @@ public static class TextGlobMatcher
                     return !Negate;
             }
 
-            if (value <= 127)
-                for (var classes = Classes; classes != 0; classes &= classes - 1)
-                    if (ShellCharacterClass.Matches((ShellCharacterClass.Kind)BitOperations.TrailingZeroCount(classes), value))
-                        return !Negate;
-            return Negate;
+            return MatchesAsciiClass(Classes, value) != Negate;
         }
     }
 
@@ -755,6 +809,7 @@ public static class TextGlobMatcher
         private readonly PatternTraversal _traversal;
         private readonly MemoryCapacity? _memory;
         public PatternBrackets Brackets;
+        public Span<AsciiPreparedBracket> AsciiBrackets { get; init; }
         public bool RepeatedMatches { get; init; }
         public bool IgnoreAsciiCase { get; init; }
         public bool Pathname { get; init; }
@@ -798,6 +853,21 @@ public static class TextGlobMatcher
             : position + _source.Width(Original(position));
         public bool MatchBracket(ref int position, int value, bool mayRetry, CancellationToken cancellationToken)
         {
+            var cacheSlot = 0;
+            for (; cacheSlot < AsciiBrackets.Length; cacheSlot++)
+            {
+                ref readonly var cached = ref AsciiBrackets[cacheSlot];
+                if (cached.StartPlusOne == 0)
+                    break;
+                if (cached.StartPlusOne == position + 1)
+                {
+                    if (cached.End == position)
+                        return false;
+                    position = cached.End;
+                    return cached.Matches(value);
+                }
+            }
+            var collectAsciiMembers = cacheSlot < AsciiBrackets.Length;
             if (Brackets.Prepared is { } brackets && brackets.TryGetValue(position, out var prepared))
             {
                 position = prepared.End;
@@ -815,16 +885,26 @@ public static class TextGlobMatcher
                     return false; // Atom preparation already established a literal '['.
             }
             var end = original;
-            var members = new BracketMembership(value, default, IgnoreAsciiCase) { Pathname = Pathname };
+            var members = new BracketMembership(value, default, IgnoreAsciiCase)
+            {
+                Pathname = Pathname,
+                CollectAsciiMembers = collectAsciiMembers
+            };
             // The reverse atom table already establishes that this bracket closes.
             if (!TryReadBracket(_source, in _mask, ref end, ref members, ref Brackets.Scan, cancellationToken,
                     closingBracketKnown: Reverse))
+            {
+                if (collectAsciiMembers)
+                    AsciiBrackets[cacheSlot] = new(position + 1, position, default, 0, false);
                 return false;
+            }
 
             var endPosition = Reverse ? position + 1 : end + (Search ? 1 : 0);
             // A wildcard retry or another subject can revisit a wide bracket.
             // Keep small and unrevisited brackets allocation-free.
-            if ((mayRetry || RepeatedMatches) && end - original >= PrepareBracketThreshold)
+            if (collectAsciiMembers)
+                AsciiBrackets[cacheSlot] = new(position + 1, endPosition, members.AsciiMembers, members.Classes, members.Negate);
+            else if ((mayRetry || RepeatedMatches) && end - original >= PrepareBracketThreshold)
             {
                 if (position < Brackets.FurthestPositionPlusOne)
                     PrepareBracket(position, original, endPosition, members.RangeCount, members.Classes,

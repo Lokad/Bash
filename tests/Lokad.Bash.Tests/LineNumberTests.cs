@@ -14,6 +14,23 @@ public sealed class LineNumberTests
     private const string ReadParentListing = "set > stored; pick < stored; : > stored\n";
 
     [Theory]
+    [InlineData(0, 3)]
+    [InlineData(1, 3)]
+    [InlineData(2, 3)]
+    [InlineData(3, 7)]
+    [InlineData(4, 7)]
+    [InlineData(7, 11)]
+    [InlineData(11, 11)]
+    public void PhysicalLineNavigationAdvancesOnlyAcrossLf(int position, int next)
+    {
+        var source = ShellSource.FromBytes("a\r\nb\rc\nlast"u8.ToArray());
+
+        Assert.Equal(next, source.FindNextPhysicalLineStart(position));
+        Assert.Equal("b\rc", source.GetPhysicalLine(4, out var start).ToUtf8String());
+        Assert.Equal(3, start);
+    }
+
+    [Theory]
     [BothExecutionModes("\n ${probe:=$LINENO} == value\n", 3, 5)]
     [BothExecutionModes("\n (\n ${probe:=$LINENO} == value\n )\n", 5, 7)]
     [BothExecutionModes("\n ${probe:=$LINENO} == value ||\n -n yes\n", 5, 6)]
@@ -463,41 +480,26 @@ public sealed class LineNumberTests
     {
         private const string PrintEnvironment = "/usr/bin/printenv";
 
-        public override async Task<IReadOnlyList<CommandLookupResult>> ResolveCommandsAsync(
-            IReadOnlyList<string> names, ShellPath directory, IReadOnlyList<EnvironmentVariable> environment,
-            CancellationToken cancellationToken)
-        {
-            var results = (await base.ResolveCommandsAsync(names, directory, environment, cancellationToken)).ToArray();
-            for (var index = 0; index < names.Count; index++)
-                if (names[index] == PrintEnvironment)
-                    results[index] = new CommandLookupResult.Found(PrintEnvironment);
-            return results;
-        }
+        protected override CommandLookupResult ResolveFixtureCommand(string name) =>
+            name == PrintEnvironment ? new CommandLookupResult.Found(PrintEnvironment) : base.ResolveFixtureCommand(name);
 
-        public override async Task<CommandExecutionResult> RunCommandAsync(
-            CommandInvocation command, CommandLaunchFailureReporting reporting, CancellationToken cancellationToken)
-        {
-            if (command.CommandName != PrintEnvironment)
-                return await base.RunCommandAsync(command, reporting, cancellationToken);
+        protected override Task<CommandExecutionResult>? RunCustomFixtureCommandAsync(CommandInvocation command, CancellationToken cancel) =>
+            command.CommandName == PrintEnvironment
+                ? RunPrintEnvironmentAsync(command, cancel)
+                : base.RunCustomFixtureCommandAsync(command, cancel);
 
-            try
+        private async Task<CommandExecutionResult> RunPrintEnvironmentAsync(CommandInvocation command, CancellationToken cancel)
+        {
+            Assert.Equal("LINENO", Assert.Single(command.Arguments).ToUtf8String());
+            foreach (var binding in command.Environment)
             {
-                Assert.Equal("LINENO", Assert.Single(command.Arguments).ToUtf8String());
-                foreach (var binding in command.Environment)
-                {
-                    if (binding.Name != "LINENO")
-                        continue;
-                    await WriteAsync(command.StdOut, binding.Value.Bytes, cancellationToken);
-                    await WriteAsync(command.StdOut, "\n"u8.ToArray(), cancellationToken);
-                    return new CommandExecutionResult.Completed(0);
-                }
-                return new CommandExecutionResult.Completed(1);
+                if (binding.Name != "LINENO")
+                    continue;
+                await WriteAsync(command.StdOut, binding.Value.Bytes, cancel);
+                await WriteAsync(command.StdOut, "\n"u8.ToArray(), cancel);
+                return new CommandExecutionResult.Completed(0);
             }
-            finally
-            {
-                foreach (var descriptor in command.DescriptorsToClose)
-                    await CloseDescriptorAsync(descriptor);
-            }
+            return new CommandExecutionResult.Completed(1);
         }
     }
 }

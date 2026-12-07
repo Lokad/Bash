@@ -19,11 +19,11 @@ public sealed class ByteAssociativeKeyTests
     [InlineData("declare -A a=([$'\\377']=$'\\376'); declare -p a; snapshot=$(declare -p a); unset a; eval \"$snapshot\"; printf '<%s><%s>' \"${!a[@]}\" \"${a[@]}\"", "6465636C617265202D4120613D285B24275C333737275D3D24275C3337362720290A3CFF3E3CFE3E", "")]
     public async Task References_PreserveKeyBytesAcrossConsumers(string script, string outputHex, string errorHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(errorHex), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
     }
 
     [Theory]
@@ -34,11 +34,11 @@ public sealed class ByteAssociativeKeyTests
         var source = ByteMemoryBuilder.CreateUnaccounted(0);
         source.Append(Utf8Text.Encode(prefix)).Append(0xff).Append(Utf8Text.Encode(suffix));
         var host = EndToEndHarness.WithMemoryBudget(EndToEndHarness.BuildTree([]), new Lokad.Bash.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
-        var result = await EndToEndHarness.RunSourceAsync(source.ToMemory(), host, TimeSpan.FromSeconds(5));
+        var result = await EndToEndHarness.RunSourceBytesAsync(source.ToMemory(), host, TimeSpan.FromSeconds(5));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), host.StandardOutput.Content.ToArray());
-        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.True(result.StdErr.Length == 0);
     }
 
     [Fact]

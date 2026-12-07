@@ -76,17 +76,55 @@ public static partial class ArithmeticEvaluation
         internal WordExpansion.ResolvedVariableReference.Scalar? PreparedScalar { get; init; }
     }
 
+    internal abstract record PreparedBindingOperation;
+
+    internal abstract record PreparedNameOperation(WordExpansion.ResolvedVariableReference.Scalar Name) : PreparedBindingOperation;
+
     internal sealed record NameBinary(WordExpansion.ResolvedVariableReference.Scalar Name, BinaryOperator Operator,
-        long Constant, bool ConstantFirst);
+        long Constant, bool ConstantFirst) : PreparedNameOperation(Name);
 
-    internal sealed record NameUpdate(WordExpansion.ResolvedVariableReference.Scalar Name, BinaryOperator Operator, bool Postfix);
+    internal sealed record NameUpdate(WordExpansion.ResolvedVariableReference.Scalar Name, BinaryOperator Operator, bool Postfix)
+        : PreparedNameOperation(Name);
 
-    internal sealed record NameAssignment(WordExpansion.ResolvedVariableReference.Scalar Name, AssignmentOperator Operator,
-        long Operand, int OperandStart, WordExpansion.ResolvedVariableReference.Scalar? OperandName);
+    internal readonly record struct AssignmentTarget(WordExpansion.ResolvedVariableReference.Scalar Name,
+        AssignmentOperator Operator, int OperandStart);
 
-    internal sealed record ConditionalAssignment(NameBinary Condition, BinaryOperator Operator, NameAssignment Assignment);
+    // Both atomic RHS forms can use the same binding and diagnostic path without reparsing.
+    internal readonly struct AtomicRightOperand
+    {
+        internal long Number { get; }
+        internal WordExpansion.ResolvedVariableReference.Scalar? Name { get; }
 
-    internal static NameAssignment? PrepareParameterAssignment(ShellSource source, int expansionStart, int expansionEnd,
+        internal AtomicRightOperand(long number) => Number = number;
+        internal AtomicRightOperand(WordExpansion.ResolvedVariableReference.Scalar name) => Name = name;
+    }
+
+    internal abstract record NameAssignment(AssignmentTarget Target) : PreparedBindingOperation
+    {
+        internal sealed record Atomic(AssignmentTarget Target, AtomicRightOperand Operand) : NameAssignment(Target);
+        internal sealed record WithBinaryOperand(AssignmentTarget Target, NameBinary Binary) : NameAssignment(Target);
+    }
+
+    internal sealed record ConditionalAssignment(NameBinary Condition, BinaryOperator Operator, NameAssignment Assignment)
+        : PreparedBindingOperation;
+
+    internal sealed record ParameterAssignment(AssignmentTarget Target);
+
+    // Literals and single names need no additional heap object beyond the lexical syntax.
+    internal readonly struct PreparedShape
+    {
+        private readonly long _literal;
+        private readonly bool _hasLiteral;
+        internal long? LiteralValue => _hasLiteral ? _literal : null;
+        internal WordExpansion.ResolvedVariableReference.Scalar? SingleName { get; }
+        internal PreparedBindingOperation? BindingOperation { get; }
+
+        internal PreparedShape(long literal) { _literal = literal; _hasLiteral = true; }
+        internal PreparedShape(WordExpansion.ResolvedVariableReference.Scalar name) => SingleName = name;
+        internal PreparedShape(PreparedBindingOperation operation) => BindingOperation = operation;
+    }
+
+    internal static ParameterAssignment? PrepareParameterAssignment(ShellSource source, int expansionStart, int expansionEnd,
         MemoryCapacity? memory)
     {
         var bytes = source.AsSpan();
@@ -111,7 +149,7 @@ public static partial class ArithmeticEvaluation
         memory?.Grow(160);
         var target = new WordExpansion.ResolvedVariableReference.Scalar(ReadReferenceName(source, start, name.Length, memory))
             { IsWholeBindingRead = true };
-        return new NameAssignment(target, assignment, Operand: 0, OperandStart: expansionStart, OperandName: null);
+        return new ParameterAssignment(new AssignmentTarget(target, assignment, expansionStart));
     }
 
     private static bool IsArithmeticBlank(byte value) => value is (byte)' ' or (byte)'\t' or (byte)'\n';
@@ -279,17 +317,12 @@ public static partial class ArithmeticEvaluation
         private readonly Dictionary<int, CachedReference>? _references;
         private readonly Dictionary<int, int>? _blanks;
         private readonly bool _onlyScalarReferences;
-        public long? LiteralValue { get; }
-        internal WordExpansion.ResolvedVariableReference.Scalar? SingleName { get; }
-        internal NameBinary? Binary { get; }
-        internal NameUpdate? Update { get; }
-        internal NameAssignment? Assignment { get; }
-        internal ConditionalAssignment? GuardedAssignment { get; }
+        internal readonly PreparedShape Prepared;
         internal bool CanStartWithBinary { get; }
 
         private LexicalSyntax(NameBinary binary)
         {
-            Binary = binary;
+            Prepared = new PreparedShape(binary);
             CanStartWithBinary = true;
         }
 
@@ -344,7 +377,7 @@ public static partial class ArithmeticEvaluation
                 {
                     if (tokens == null)
                     {
-                        LiteralValue = 0;
+                        Prepared = new PreparedShape(0L);
                         return;
                     }
                     RememberBlanks(previousEnd, index);
@@ -363,7 +396,7 @@ public static partial class ArithmeticEvaluation
                     next = SkipArithmeticBlanks(bytes, end, CancellationToken.None);
                     if (next == bytes.Length)
                     {
-                        LiteralValue = value;
+                        Prepared = new PreparedShape(value);
                         return;
                     }
                 }
@@ -439,7 +472,7 @@ public static partial class ArithmeticEvaluation
                                 { IsWholeBindingRead = true },
                         };
                         if (tokens.Count == 1 && SkipArithmeticBlanks(bytes, next, CancellationToken.None) == bytes.Length)
-                            SingleName = reference.PreparedScalar;
+                            Prepared = new PreparedShape(reference.PreparedScalar);
                     }
                     (references ??= new()).Add(index, reference);
                     // No execution can pass a malformed reference. Avoid rescanning its
@@ -454,16 +487,14 @@ public static partial class ArithmeticEvaluation
             _blanks = blanks;
             _onlyScalarReferences = onlyScalarReferences;
             CanStartWithBinary = production == ParseProduction.Binary && groupDepth == 0 && onlyScalarReferences;
-            Binary = PrepareBinary(bytes, tokens, references, memory);
-            if (Binary == null)
-            {
-                Update = PrepareUpdate(bytes, tokens, references, memory);
-                if (Update == null)
-                    Assignment = PrepareNameAssignment(bytes, tokens, references, memory);
-            }
-            if (CanStartWithBinary && firstGroupClose >= 0 && firstGroupClose < lastGroupClose)
-                GuardedAssignment = PrepareConditionalAssignment(bytes, firstGroupClose, lastGroupClose,
-                    tokens, references, memory);
+            PreparedBindingOperation? selected = PrepareBinary(bytes, tokens, references, memory);
+            selected ??= PrepareUpdate(bytes, tokens, references, memory);
+            selected ??= PrepareNameAssignment(bytes, tokens, references, memory);
+            // Guarded assignments contain two groups and cannot match the atomic forms above.
+            if (selected == null && CanStartWithBinary && firstGroupClose >= 0 && firstGroupClose < lastGroupClose)
+                selected = PrepareConditionalAssignment(bytes, firstGroupClose, lastGroupClose, tokens, references, memory);
+            if (selected != null)
+                Prepared = new PreparedShape(selected);
 
             void RememberBlanks(int start, int end)
             {
@@ -588,7 +619,7 @@ public static partial class ArithmeticEvaluation
         private static NameAssignment? PrepareNameAssignment(ReadOnlySpan<byte> bytes, Dictionary<int, CachedToken>? tokens,
             Dictionary<int, CachedReference>? references, MemoryCapacity? memory)
         {
-            if (tokens?.Count != 3 || references is not { Count: 1 or 2 })
+            if (tokens is not { Count: 3 or 5 } || references is not { Count: 1 or 2 })
                 return null;
             return PrepareNameAssignment(bytes, 0, bytes.Length, tokens, references, memory);
         }
@@ -603,9 +634,18 @@ public static partial class ArithmeticEvaluation
             if (!tokens.TryGetValue(operatorStart, out var operation) || operation.Assignment is not { } assignment)
                 return null;
             var operandStart = SkipArithmeticBlanks(bytes, operatorStart + operation.Shape.Length, CancellationToken.None);
-            if (!tokens.TryGetValue(operandStart, out var operand)
-                || SkipArithmeticBlanks(bytes, operandStart + operand.Shape.Length, CancellationToken.None) != end)
+            if (!tokens.TryGetValue(operandStart, out var operand))
                 return null;
+            var target = new AssignmentTarget(name, assignment, operandStart);
+
+            if (SkipArithmeticBlanks(bytes, operandStart + operand.Shape.Length, CancellationToken.None) != end)
+            {
+                if (assignment == AssignmentOperator.Assign
+                    || PrepareBinary(bytes, operandStart, end, tokens, references, memory) is not { } binary)
+                    return null;
+                memory?.Grow(64);
+                return new NameAssignment.WithBinaryOperand(target, binary);
+            }
 
             WordExpansion.ResolvedVariableReference.Scalar? operandName = null;
             if (operand is not { Shape.Kind: ArithmeticTokenKind.Number, NumberError: null })
@@ -618,7 +658,8 @@ public static partial class ArithmeticEvaluation
             }
 
             memory?.Grow(64);
-            return new NameAssignment(name, assignment, operand.Number, operandStart, operandName);
+            var atomic = operandName == null ? new AtomicRightOperand(operand.Number) : new AtomicRightOperand(operandName);
+            return new NameAssignment.Atomic(target, atomic);
         }
 
         public bool TryGetToken(int start, out CachedToken token)

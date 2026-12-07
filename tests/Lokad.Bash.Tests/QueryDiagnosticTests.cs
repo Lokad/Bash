@@ -106,11 +106,11 @@ public sealed class QueryDiagnosticTests
     public async Task QueriesRetainInvalidUtf8InDiagnostics(
         string script, string outputHex, string errorHex, int expectedExitCode)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(expectedExitCode, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(errorHex), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
     }
 
     [Fact]
@@ -146,7 +146,7 @@ public sealed class QueryDiagnosticTests
         Assert.Empty(result.StdOut);
         Assert.Empty(result.StdErr);
         Assert.Equal(expectedError + "command: usage: command [-pVv] command [arg ...]\n",
-            await EndToEndHarness.ReadFileAsync(result.Host, "/errors"));
+            result.Host.ReadFile("/errors"));
     }
 
     [Fact]
@@ -158,6 +158,6 @@ public sealed class QueryDiagnosticTests
         Assert.Empty(result.StdOut);
         Assert.Empty(result.StdErr);
         Assert.Equal("line 1: type: -z: invalid option\ntype: usage: type [-afptP] name [name ...]\n",
-            await EndToEndHarness.ReadFileAsync(result.Host, "/errors"));
+            result.Host.ReadFile("/errors"));
     }
 }

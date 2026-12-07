@@ -47,11 +47,11 @@ public sealed class EvaluationMapfileOptionTests
     public async Task OptionsPreserveDiagnosticAndEffectOrder(
         string script, int exitCode, string output, string error)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(exitCode, result.ExitCode);
-        Assert.Equal(Encoding.UTF8.GetBytes(output), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Encoding.UTF8.GetBytes(error), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Encoding.UTF8.GetBytes(output), result.StdOut);
+        Assert.Equal(Encoding.UTF8.GetBytes(error), result.StdErr);
     }
 
     [Theory]
@@ -59,7 +59,7 @@ public sealed class EvaluationMapfileOptionTests
     [InlineData("readarray $'-t\\377'; printf '<%s>' \"$?\"", "readarray")]
     public async Task InvalidOptionDiagnosticRetainsTheOriginalByte(string script, string builtin)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
         byte[] expected =
         [
             .. Encoding.UTF8.GetBytes("line 1: " + builtin + ": -"), 0xff,
@@ -67,8 +67,8 @@ public sealed class EvaluationMapfileOptionTests
         ];
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("<2>", result.StdOut);
-        Assert.Equal(expected, result.Host.StandardError.Content.ToArray());
+        Assert.Equal("<2>", Encoding.UTF8.GetString(result.StdOut));
+        Assert.Equal(expected, result.StdErr);
     }
 
     [Theory]

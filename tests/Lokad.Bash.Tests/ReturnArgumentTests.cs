@@ -155,7 +155,7 @@ public sealed class ReturnArgumentTests
 
         Assert.Equal(5, result.ExitCode);
         Assert.Equal("<body:2>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("line 2: return: invalid: numeric argument required\n"
             + "line 2: return: can only `return' from a function or sourced script\n", host.ReadFile("/reached-error"));
         Assert.Equal(0, host.OpenFileCount);
@@ -164,13 +164,13 @@ public sealed class ReturnArgumentTests
     [Fact]
     public async Task NumericDiagnosticPreservesInvalidUtf8AndReturnsFromTheFunction()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        var result = await EndToEndHarness.RunScriptBytesAsync(
             "f(){ return $'\\377'; printf wrong; }; f; printf '[%s]' \"$?\"", EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("[2]", result.StdOut);
+        Assert.Equal("[2]", System.Text.Encoding.UTF8.GetString(result.StdOut));
         Assert.Equal(Convert.FromHexString("6C696E6520313A2072657475726E3A20FF3A206E756D6572696320617267756D656E742072657175697265640A"),
-            result.Host.StandardError.Content.ToArray());
+            result.StdErr);
     }
 
     [Fact]

@@ -408,7 +408,7 @@ public partial class EvaluationTests
         Assert.Equal(0, status);
         Assert.Equal($"<callback:0:1:b' with spaces:c><readarray:0>[a][b' with spaces][d]<tail:{tailStatus}:e>",
             host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -1289,25 +1289,36 @@ public partial class EvaluationTests
     {
         var state = new Eval(Parser.Parse($"arr=(old); mapfile -td: -n2 -O0{skip} arr"));
         using var cancellation = new CancellationTokenSource();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var evaluation = state.EnsureRunning(cancellation.Token);
 
-        var first = Assert.IsType<ReadRecordBatchOperation>(await NextStepAsync(state));
+        var first = Assert.IsType<ReadRecordBatchOperation>(await state.GetNextStep(deadline.Token));
         Assert.Equal(2, first.Limit);
         first.SetResult(new DescriptorRecordBatch(Utf8Bytes("a:"), [], ByteReadResult.Success(2, reachedEoF: false)));
-        var last = Assert.IsType<ReadRecordBatchOperation>(await NextStepAsync(state));
+        var last = Assert.IsType<ReadRecordBatchOperation>(await state.GetNextStep(deadline.Token));
         Assert.Equal(1, last.Limit);
         using var pendingMemory = last.DestinationBudget.Reserve(512);
 
-        cancellation.Cancel();
-        var next = state.GetNextStep();
-        var completedBeforeRead = await Task.WhenAny(next, Task.Delay(TimeSpan.FromMilliseconds(100))) == next;
-        var reservedBeforeRead = pendingMemory.Bytes;
-        last.SetResult(new DescriptorRecordBatch(Utf8Bytes("b:"), [], ByteReadResult.Success(2, reachedEoF: false)));
+        var cancelledWait = state.GetNextStep(cancellation.Token);
+        try
+        {
+            cancellation.Cancel();
+            // Observe cancellation of the step waiter while the bounded read still owns its batch.
+            var waitFailure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelledWait.WaitAsync(deadline.Token));
+            Assert.Equal(cancellation.Token, waitFailure.CancellationToken);
+            Assert.False(evaluation.IsCompleted);
+            Assert.Equal(512, pendingMemory.Bytes);
+            Assert.Equal(ShellValue.FromText("old"), Assert.Single(state.IndexedArrays["arr"]));
+        }
+        finally
+        {
+            last.SetResult(new DescriptorRecordBatch(Utf8Bytes("b:"), [], ByteReadResult.Success(2, reachedEoF: false)));
+        }
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => next);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => evaluation);
-        Assert.False(completedBeforeRead);
-        Assert.Equal(512, reservedBeforeRead);
+        var nextFailure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => state.GetNextStep(deadline.Token));
+        Assert.Equal(cancellation.Token, nextFailure.CancellationToken);
+        var evaluationFailure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => evaluation.WaitAsync(deadline.Token));
+        Assert.Equal(cancellation.Token, evaluationFailure.CancellationToken);
         Assert.Equal(0, pendingMemory.Bytes);
         Assert.Equal(ShellValue.FromText("old"), Assert.Single(state.IndexedArrays["arr"]));
     }
@@ -1362,14 +1373,18 @@ public partial class EvaluationTests
         Assert.Equal(ShellValue.FromText("old"), state.IndexedArrays["arr"][0]);
     }
 
-    [Fact]
-    public async Task Evaluation_MapfileBuiltin_ReadsTheBorrowedLogicalDescriptor()
+    [Theory]
+    [InlineData("-u3")]
+    [InlineData("-u4 -u3")]
+    public async Task Evaluation_MapfileBuiltin_ReadsTheBorrowedLogicalDescriptor(string options)
     {
         var table = new DescriptorTable();
         var handle = new FileDescriptor(9);
         table.Set(new LogicalDescriptor(3), handle);
-        var descriptors = new EvaluationDescriptorSetup(table.Capture(), [handle]);
-        var state = new Eval(Parser.Parse("mapfile -tn1 -u3 arr"), descriptors,
+        var alternate = new FileDescriptor(10);
+        table.Set(new LogicalDescriptor(4), alternate);
+        var descriptors = new EvaluationDescriptorSetup(table.Capture(), [handle, alternate]);
+        var state = new Eval(Parser.Parse($"mapfile -tn1 {options} arr"), descriptors,
             publishNextStep: null, onComplete: null, EvaluationOptions.Default,
             new MemoryGovernor(TestMemoryBudget.EvaluationBytes), sourceMemory: null);
 

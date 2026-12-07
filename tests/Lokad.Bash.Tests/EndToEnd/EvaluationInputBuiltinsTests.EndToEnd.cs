@@ -172,12 +172,48 @@ public sealed class EvaluationInputBuiltinsTestsEndToEnd
     [InlineData("printf '%b' 'a\\nb'", "a\nb")]
     [InlineData("printf '%03d\\n' 7", "007\n")]
     [InlineData("printf '<%s><%s>' a", "<a><>")]
+    [InlineData("printf -- '%s' value", "value")]
+    [InlineData("printf -v result -- '%s' value; printf '<%s>' \"$result\"", "<value>")]
     public async Task Evaluation_PrintfBuiltin_MatchesBashFormatting(string script, string expected)
     {
         var result = await EvaluationTestHelper.RunAsync(script);
 
         Assert.Equal(expected, result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [Theory]
+    [InlineData("! printf '%s' '' >&-", "<1>", "")]
+    [InlineData("! printf '%s' value", "value<1>", "")]
+    [InlineData("! printf '%s' value >&-", "<0>", "printf")]
+    [InlineData("! echo -n >&-", "<1>", "")]
+    [InlineData("! echo -n value", "value<1>", "")]
+    [InlineData("! echo value >&-", "<0>", "echo")]
+    public async Task BuiltinOutputStatusIsNegatedAtCommandSettlement(string command, string output, string failedBuiltin)
+    {
+        var result = await EvaluationTestHelper.RunAsync(command + "; printf '<%s>' \"$?\"");
+
+        Assert.Equal(output, result.StdOut);
+        Assert.Equal(failedBuiltin.Length == 0 ? "" : $"line 1: {failedBuiltin}: write error: Bad file descriptor\n", result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [Fact]
+    public async Task PreparedPrintfUsesCurrentValuesAndFallsBackForNamerefsAndFunctions()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            show() { printf '<%s:%s>' literal "$item"; }
+            item=one; show
+            item=two; show
+            unset item; show
+            declare -n item=target; target=via; show
+            printf() { echo -n '<shadowed>'; }
+            show
+            """);
+
+        Assert.Equal("<literal:one><literal:two><literal:><literal:via><shadowed>", result.StdOut);
+        Assert.Empty(result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }
 
@@ -270,11 +306,11 @@ public sealed class EvaluationInputBuiltinsTestsEndToEnd
     public async Task Evaluation_PrintfBuiltin_DashVPreservesNonUtf8Output()
     {
         var script = "printf -v result '\\xff'; status=$?; printf 'status:%s value:<%s>\\n' \"$status\" \"$result\"";
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(Convert.FromHexString("7374617475733A302076616C75653A3CFF3E0A"),
-            result.Host.StandardOutput.Content.ToArray());
-        Assert.Empty(result.Host.StandardError.Content.ToArray());
+            result.StdOut);
+        Assert.Empty(result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }
 
@@ -380,7 +416,7 @@ public sealed class EvaluationInputBuiltinsTestsEndToEnd
         byte[] expected = [.. Utf8Text.Encode(assignment + "|").Span, .. Convert.FromHexString(tailHex)];
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -398,7 +434,7 @@ public sealed class EvaluationInputBuiltinsTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("0<2><a\u0001b\u007f><>next\n"u8.ToArray(), host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -421,7 +457,7 @@ public sealed class EvaluationInputBuiltinsTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<0:second><first:second-tail>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -452,7 +488,7 @@ public sealed class EvaluationInputBuiltinsTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("0<a>next\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
@@ -482,7 +518,7 @@ public sealed class EvaluationInputBuiltinsTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal([.. "<0><0><sa"u8, (byte)0xff, .. "ed\r><tail>"u8], host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
@@ -509,7 +545,7 @@ public sealed class EvaluationInputBuiltinsTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<0><65536><tail>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);

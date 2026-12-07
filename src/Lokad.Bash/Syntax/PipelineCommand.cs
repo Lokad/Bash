@@ -14,4 +14,8 @@ public sealed record PipelineCommand(
     ICommand Left,
     PipelineOperator Operator,
     ICommand Right,
-    bool Negated) : ICommand;
+    bool Negated) : ICommand
+{
+    public bool Equals(PipelineCommand? other) => CommandTreeStructure.AreEqual(this, other);
+    public override int GetHashCode() => CommandTreeStructure.GetStructuralHashCode(this);
+}

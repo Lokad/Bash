@@ -105,7 +105,7 @@ internal sealed class RedirectionEvaluation
                 await ReportFailureAsync(scope, new OperationError("Too many open files\n")).ConfigureAwait(false);
                 return;
             }
-            var previouslyTouched = _touchedDescriptors.Contains(targetDescriptor);
+            var previouslyTouched = allocate && persistAllocations && _touchedDescriptors.Contains(targetDescriptor);
             switch (redirection.Kind)
             {
                 case RedirectionKind.Input:
@@ -223,28 +223,40 @@ internal sealed class RedirectionEvaluation
         if (move && target.Parts.Count == 0)
             return await RejectBadDescriptorAsync(scope, redirection, targetDescriptor, sourceDescriptor: null)
                 .ConfigureAwait(false);
-        if ((scope.Effects.SuppressesTemporaryLookup || scope.Variables.DeferredFieldSeparators != null)
-            && !redirection.TryGetLiteralDescriptor(out _))
+        var hasLiteral = redirection.TryGetLiteralDescriptor(out var literalDescriptor);
+        if ((scope.Effects.SuppressesTemporaryLookup || scope.Variables.DeferredFieldSeparators != null) && !hasLiteral)
             ResumeTemporaryLookup(scope);
-        var (fieldCount, sourceWord) = await scope.Effects.ExpandRedirectionFieldsAsync(target, scope).ConfigureAwait(false);
-        if (scope.Effects.HasPendingExpansionError) return RedirectionOutcome.Failure;
-        if (fieldCount != 1 && !move)
+        var useLiteral = hasLiteral && !move && scope.CanExpand;
+        var sourceDescriptor = default(LogicalDescriptor);
+        var fieldCount = 1;
+        var sourceWord = string.Empty;
+        if (useLiteral)
         {
-            await ReportAmbiguousRedirectAsync(scope, redirection, target, fieldCount)
-                .ConfigureAwait(false);
-            return RedirectionOutcome.Failure;
+            scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+            sourceDescriptor = new LogicalDescriptor(literalDescriptor);
         }
-        if (sourceWord == "-" || move && fieldCount != 1)
+        else
         {
-            if (allocate)
-                return await CloseVariableAsync(scope, redirection).ConfigureAwait(false);
-            SetDescriptor(scope, targetDescriptor, DescriptorBinding.Closed);
-            return RedirectionOutcome.Success;
-        }
+            (fieldCount, sourceWord) = await scope.Effects.ExpandRedirectionFieldsAsync(target, scope).ConfigureAwait(false);
+            if (scope.Effects.HasPendingExpansionError) return RedirectionOutcome.Failure;
+            if (fieldCount != 1 && !move)
+            {
+                await ReportAmbiguousRedirectAsync(scope, redirection, target, fieldCount)
+                    .ConfigureAwait(false);
+                return RedirectionOutcome.Failure;
+            }
+            if (sourceWord == "-" || move && fieldCount != 1)
+            {
+                if (allocate)
+                    return await CloseVariableAsync(scope, redirection).ConfigureAwait(false);
+                SetDescriptor(scope, targetDescriptor, DescriptorBinding.Closed);
+                return RedirectionOutcome.Success;
+            }
 
-        if ((move || allocate) && sourceWord.Length == 0)
-            return await RejectBadDescriptorAsync(scope, redirection, targetDescriptor, sourceDescriptor: null)
-                .ConfigureAwait(false);
+            if ((move || allocate) && sourceWord.Length == 0)
+                return await RejectBadDescriptorAsync(scope, redirection, targetDescriptor, sourceDescriptor: null)
+                    .ConfigureAwait(false);
+        }
 
         if (allocate && !_descriptorTable.TryFindAvailableDescriptor(out targetDescriptor))
         {
@@ -252,7 +264,7 @@ internal sealed class RedirectionEvaluation
             return RedirectionOutcome.Failure;
         }
 
-        if (!LogicalDescriptor.TryParse(sourceWord.AsSpan(), out var sourceDescriptor))
+        if (!useLiteral && !LogicalDescriptor.TryParse(sourceWord.AsSpan(), out sourceDescriptor))
         {
             if (sourceWord.AsSpan().IndexOfAnyExceptInRange('0', '9') < 0)
                 return await RejectBadDescriptorAsync(scope, redirection, targetDescriptor, sourceDescriptor: null)
@@ -284,7 +296,8 @@ internal sealed class RedirectionEvaluation
             return await RejectBadDescriptorAsync(scope, redirection, targetDescriptor, sourceDescriptor)
                 .ConfigureAwait(false);
 
-        var previouslyTouched = _touchedDescriptors.Contains(targetDescriptor);
+        var persistAllocation = allocate && (persistence & RedirectionPersistence.Allocations) != 0;
+        var previouslyTouched = persistAllocation && _touchedDescriptors.Contains(targetDescriptor);
         var consumeSource = move && !allocate && (persistence & RedirectionPersistence.Moves) != 0
             && _descriptorTable.Resolve(targetDescriptor).IsClosed && !_touchedDescriptors.Contains(sourceDescriptor);
         SetDescriptor(scope, targetDescriptor, sourceBinding);
@@ -304,7 +317,7 @@ internal sealed class RedirectionEvaluation
             SetDescriptor(scope, sourceDescriptor, DescriptorBinding.Closed);
         if (allocate)
             await BindAllocatedDescriptorAsync(scope, redirection,
-                targetDescriptor, sourceBinding, previouslyTouched, (persistence & RedirectionPersistence.Allocations) != 0)
+                targetDescriptor, sourceBinding, previouslyTouched, persistAllocation)
                 .ConfigureAwait(false);
         return RedirectionOutcome.Success;
     }

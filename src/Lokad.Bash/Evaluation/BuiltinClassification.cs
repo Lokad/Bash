@@ -159,6 +159,7 @@ internal sealed record BuiltinRegistration
     public ShellValue NameValue { get; }
     public ReadOnlyMemory<byte> NameBytes => NameValue.Bytes;
     internal IReadOnlyList<ShellValue> NameOnlyOperands { get; }
+    internal Evaluation.CommandResolution.Builtin Resolution { get; }
 
     public BuiltinRegistration(string name, BuiltinKind kind)
     {
@@ -166,6 +167,7 @@ internal sealed record BuiltinRegistration
         Kind = kind;
         NameValue = ShellValue.FromBytes(Utf8Text.Encode(name));
         NameOnlyOperands = Array.AsReadOnly<ShellValue>([NameValue]);
+        Resolution = Evaluation.CommandResolution.CreateBuiltin(name, kind);
     }
 
     public void Deconstruct(out string name, out BuiltinKind kind) =>

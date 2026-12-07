@@ -8,7 +8,6 @@ using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
 using ShellEvaluation = Lokad.Bash.Evaluation.Evaluation;
-using static Lokad.Bash.Tests.EndToEnd.EvaluationTestHelper;
 
 namespace Lokad.Bash.Tests;
 
@@ -89,24 +88,32 @@ public sealed class CommandInvocationTests
         Assert.Empty(owned);
     }
 
-    [Fact]
-    public void RuntimeInheritanceUsesOneUnionAfterSelectingOwnedStreams()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RuntimeInheritancePreservesBorrowedHandleOrderAndOwnsNewOutput(bool indexed)
     {
+        var input = new FileDescriptor(8);
         var output = new FileDescriptor(9);
         var additional = new FileDescriptor(11);
         var bindings = DescriptorBindings.Snapshot.Standard.Fork();
         bindings.Set(new LogicalDescriptor(9), additional);
-        var handles = new List<FileDescriptor> { FileDescriptor.StdIn, FileDescriptor.StdErr };
+        bindings.Set(new LogicalDescriptor(10), additional);
+        var handles = new List<FileDescriptor> { input, FileDescriptor.StdErr };
         var collector = new DescriptorHandleCollector(handles);
+        if (indexed)
+            for (var index = 0; index < 130; index++)
+                collector.Add(new FileDescriptor(100 + index));
+        Assert.Equal(indexed, collector.MembershipIndex != null);
+        FileDescriptor[] expectedBorrowed = [.. handles, output, additional];
 
         var invocation = BashCommandInheritance.CreateInheritedCommand("synthetic", null, [], ShellPath.Root, [],
-            FileDescriptor.StdIn, output, FileDescriptor.StdErr, ref collector, bindings.Capture(), [], imports: null,
+            input, output, FileDescriptor.StdErr, ref collector, bindings.Capture(), [], imports: null,
             replacementShellIdentity: null);
 
         Assert.Same(handles, invocation.BorrowedDescriptors);
         Assert.Equal(output, Assert.Single(invocation.DescriptorsToClose));
-        Assert.Contains(output, invocation.BorrowedDescriptors);
-        Assert.Contains(additional, invocation.BorrowedDescriptors);
+        Assert.Equal(expectedBorrowed, invocation.BorrowedDescriptors);
     }
 
     private readonly record struct TestInheritance(int Value);
@@ -146,12 +153,12 @@ public sealed class CommandInvocationTests
 
         Assert.Equal(finalOutput, Assert.Single(grandchild.DescriptorsToClose));
         Assert.Contains(intermediateOutput, grandchild.BorrowedDescriptors);
-        Assert.Equal(originalOutput, await ReadTerminalTestDescriptorAsync(
+        Assert.Equal(originalOutput, await SettleTerminalStatusRequestAsync(
             ShellEvaluationStartup.CreateInherited(grandchild, Parser.Parse("test -t 0"), ShellValue.FromText("sh"), [])));
-        Assert.Equal(finalOutput, await ReadTerminalTestDescriptorAsync(
+        Assert.Equal(finalOutput, await SettleTerminalStatusRequestAsync(
             ShellEvaluationStartup.CreateInherited(grandchild, Parser.Parse("test -t 1"), ShellValue.FromText("sh"), [])));
         Assert.Equal(includeAdditionalMappings ? new FileDescriptor(11) : FileDescriptor.Closed,
-            await ReadTerminalTestDescriptorAsync(
+            await SettleTerminalStatusRequestAsync(
                 ShellEvaluationStartup.CreateInherited(grandchild, Parser.Parse("test -t 9"), ShellValue.FromText("sh"), [])));
 
     }
@@ -184,18 +191,21 @@ public sealed class CommandInvocationTests
             "PWD=/different PATH=/caller/path MARKER=prefix " + command + " argument; unexpected"),
             options: new EvaluationOptions(0, directory));
         var host = new MockFileSystem();
+        host.ObserveCommand = (invocation, _) =>
+        {
+            Assert.Equal("custom", invocation.CommandName);
+            Assert.Equal(ShellValue.FromText(expectedName), invocation.ArgumentZeroOverride);
+            Assert.Equal(ShellValue.FromText("argument"), Assert.Single(invocation.Arguments));
+            Assert.Equal(directory, invocation.CurrentDirectory);
+            if (clearEnvironment)
+                Assert.Empty(invocation.Environment);
+            else
+                Assert.Equal(ShellValue.FromText("prefix"), Assert.Single(invocation.Environment, item => item.Name == "MARKER").Value);
+        };
 
         await new Engine().RunAsync(evaluation, host);
 
-        var invocation = Assert.Single(host.CommandInvocations);
-        Assert.Equal("custom", invocation.CommandName);
-        Assert.Equal(ShellValue.FromText(expectedName), invocation.ArgumentZeroOverride);
-        Assert.Equal(ShellValue.FromText("argument"), Assert.Single(invocation.Arguments));
-        Assert.Equal(directory, invocation.CurrentDirectory);
-        if (clearEnvironment)
-            Assert.Empty(invocation.Environment);
-        else
-            Assert.Equal(ShellValue.FromText("prefix"), Assert.Single(invocation.Environment, item => item.Name == "MARKER").Value);
+        Assert.Equal(1, host.CommandCount);
         Assert.Equal(0, evaluation.LastExitCode);
     }
 
@@ -239,7 +249,7 @@ public sealed class CommandInvocationTests
     }
 
     [Fact]
-    public void TextEnvironmentRejectsByteNamesAndReusesTextNames()
+    public void TextEnvironmentReusesDecodedNamesAndRejectsMalformedBytes()
     {
         var invocation = new CommandInvocation("inspect", [], currentDirectory: ShellPath.Root, [], null, null, null);
         var name = new string('v', 100);
@@ -251,8 +261,22 @@ public sealed class CommandInvocationTests
 
         var byteName = BindingName.FromValue(ShellValue.FromBytes(new byte[] { (byte)'a', (byte)'[', 0xff, (byte)']' }));
         Assert.False(invocation.TryDecodeEnvironmentVariable(new(byteName, ShellValue.FromText("value")),
-            out _, out _, out error));
-        Assert.Equal("shell: text argument must be valid UTF-8\n", ShellValue.FromBytes(error).ToUtf8String());
+            out decodedName, out value, out error));
+        Assert.Equal(string.Empty, decodedName);
+        Assert.Equal(string.Empty, value);
+        Assert.Equal("shell: text argument must be valid UTF-8\n"u8.ToArray(), error.ToArray());
+
+        var byteValue = ShellValue.FromBytes(new byte[] { 0xff });
+        Assert.False(invocation.TryDecodeEnvironmentVariable(new(name, byteValue), out decodedName, out value, out var valueError));
+        Assert.Same(name, decodedName);
+        Assert.Equal(string.Empty, value);
+        Assert.Equal(error.ToArray(), valueError.ToArray());
+
+        Assert.True(invocation.TryDecodeEnvironmentVariable(new(BindingName.Empty, ShellValue.Empty),
+            out decodedName, out value, out error));
+        Assert.Equal(string.Empty, decodedName);
+        Assert.Equal(string.Empty, value);
+        Assert.True(error.IsEmpty);
     }
 
     [Fact]
@@ -274,7 +298,7 @@ public sealed class CommandInvocationTests
         Assert.Equal("normalized", renamed.CommandName);
         Assert.Same(owned, renamed.DescriptorsToClose);
         Assert.Same(invocation.Functions, renamed.Functions);
-        Assert.Equal(new FileDescriptor(11), await ReadTerminalTestDescriptorAsync(
+        Assert.Equal(new FileDescriptor(11), await SettleTerminalStatusRequestAsync(
             ShellEvaluationStartup.CreateInherited(renamed, Parser.Parse("test -t 9"), ShellValue.FromText("sh"), [])));
     }
 
@@ -339,9 +363,9 @@ public sealed class CommandInvocationTests
 
         Assert.Equal(parentOutput, Assert.Single(parent.DescriptorsToClose));
         Assert.Equal(childOutput, Assert.Single(child.DescriptorsToClose));
-        Assert.Equal(parentOutput, await ReadTerminalTestDescriptorAsync(
+        Assert.Equal(parentOutput, await SettleTerminalStatusRequestAsync(
             ShellEvaluationStartup.CreateInherited(child, Parser.Parse("exec 1>&-; test -t 0"), ShellValue.FromText("sh"), [])));
-        Assert.Equal(childOutput, await ReadTerminalTestDescriptorAsync(
+        Assert.Equal(childOutput, await SettleTerminalStatusRequestAsync(
             ShellEvaluationStartup.CreateInherited(child, Parser.Parse("test -t 1"), ShellValue.FromText("sh"), [])));
     }
 
@@ -400,13 +424,16 @@ public sealed class CommandInvocationTests
         var arguments = new[] { ShellValue.FromBytes(new byte[] { 0xff }), ShellValue.FromText("a b") };
         var evaluation = ShellEvaluationStartup.CreateInherited(
             invocation, Parser.Parse("inspect \"$0\" \"$1\" \"$2\" \"$#\""), argumentZero, arguments);
-        var host = new MockFileSystem();
+        var host = new MockFileSystem
+        {
+            ObserveCommand = (command, _) => Assert.Equal(
+                new[] { argumentZero, arguments[0], arguments[1], ShellValue.FromText("2") }, command.Arguments)
+        };
 
         await new Engine().RunAsync(evaluation, host, CancellationToken.None);
 
         Assert.Equal(0, evaluation.LastExitCode);
-        Assert.Equal(new[] { argumentZero, arguments[0], arguments[1], ShellValue.FromText("2") },
-            Assert.Single(host.CommandInvocations).Arguments);
+        Assert.Equal(1, host.CommandCount);
     }
 
     [Theory]
@@ -650,9 +677,9 @@ public sealed class CommandInvocationTests
 
         mappings.Set(new LogicalDescriptor(9), new FileDescriptor(12));
 
-        Assert.Equal(FileDescriptor.StdOut, await ReadTerminalTestDescriptorAsync(
+        Assert.Equal(FileDescriptor.StdOut, await SettleTerminalStatusRequestAsync(
             ShellEvaluationStartup.CreateInherited(invocation, Parser.Parse("exec 9>&1; test -t 9"), ShellValue.FromText("sh"), [])));
-        Assert.Equal(new FileDescriptor(11), await ReadTerminalTestDescriptorAsync(
+        Assert.Equal(new FileDescriptor(11), await SettleTerminalStatusRequestAsync(
             ShellEvaluationStartup.CreateInherited(invocation, Parser.Parse("test -t 9"), ShellValue.FromText("sh"), [])));
     }
 
@@ -664,13 +691,21 @@ public sealed class CommandInvocationTests
 
         Assert.Equal(options.CurrentDirectory, evaluation.CurrentDirectory);
         Assert.False(evaluation.Variables.ContainsKey("PARENT"));
-        Assert.Equal(FileDescriptor.StdIn, await ReadTerminalTestDescriptorAsync(
+        Assert.Equal(FileDescriptor.StdIn, await SettleTerminalStatusRequestAsync(
             ShellEvaluationStartup.CreateForNewHost(Parser.Parse("test -t 0"), options)));
         Assert.Equal(FileDescriptor.StdOut, evaluation.GetStdOutDescriptor());
         Assert.Equal(FileDescriptor.StdErr, evaluation.GetStdErrDescriptor());
-        Assert.Equal(FileDescriptor.Closed, await ReadTerminalTestDescriptorAsync(evaluation));
+        Assert.Equal(FileDescriptor.Closed, await SettleTerminalStatusRequestAsync(evaluation));
         Assert.Empty(evaluation.GetDescriptorsForCleanup());
     }
 
-
+    private static async Task<FileDescriptor> SettleTerminalStatusRequestAsync(ShellEvaluation evaluation)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var operation = Assert.IsType<TerminalStatusesOperation>(await evaluation.GetNextStep(deadline.Token));
+        var descriptor = Assert.Single(operation.Descriptors);
+        operation.SetResult([false]);
+        Assert.Null(await evaluation.GetNextStep(deadline.Token));
+        return descriptor;
+    }
 }

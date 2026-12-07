@@ -19,5 +19,5 @@ public sealed record EvaluationOptions(
     }
 
     /// <summary> Default evaluation options. </summary>
-    public static readonly EvaluationOptions Default = new(0, ShellPath.Root, DateTimeOffset.UnixEpoch);
+    public static readonly EvaluationOptions Default = new(0, ShellPath.CanonicalRoot, DateTimeOffset.UnixEpoch);
 }

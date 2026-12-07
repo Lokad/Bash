@@ -22,7 +22,7 @@ public readonly struct ResolvedPath(ReadOnlyMemory<byte> display, ShellPath abso
     /// <summary>Estimates path payload and temporary copies, including a prospective child suffix.</summary>
     public long EstimateMemoryBytes(int extraBytes)
     {
-        // Display bytes, absolute/lookup strings, and temporary copies made by TryChild.
+        // Display bytes, absolute/lookup strings, and temporary lookup spelling.
         const int PathBytesPerCharacter = 8;
         var length = Math.Max(Display.Length, Math.Max(Absolute.Path.Length, Lookup.Path.Length));
         return PathBytesPerCharacter * ((long)length + extraBytes);
@@ -35,6 +35,8 @@ public readonly struct ResolvedPath(ReadOnlyMemory<byte> display, ShellPath abso
     public ResolvedPath Child(string name, FileLinkFollowing linkFollowing) => TryChild(name, linkFollowing, out var child)
         ? child : throw new ArgumentException($"'{name}' is not a valid child path segment.", nameof(name));
 
+    /// <summary>Tries to append a canonical relative suffix while preserving the parent lookup's traversal.</summary>
+    /// <remarks>Constructs the child path locally with a lookup that follows its final link.</remarks>
     public bool TryChild(string name, out ResolvedPath child) => TryChild(name, FileLinkFollowing.Follow, out child);
 
     private bool TryChild(string name, FileLinkFollowing linkFollowing, out ResolvedPath child)
@@ -44,11 +46,19 @@ public readonly struct ResolvedPath(ReadOnlyMemory<byte> display, ShellPath abso
             child = default;
             return false;
         }
-        var display = Utf8Text.Decode(Display);
-        var childDisplay = display.Length == 0 || display[^1] == '/' ? display + name : display + "/" + name;
-        child = new ResolvedPath(Utf8Text.Encode(childDisplay), absolute,
+        var display = Display.Span;
+        Utf8Text.StrictUtf8.GetCharCount(display);
+        var separator = !display.IsEmpty && display[^1] != (byte)'/' ? 1 : 0;
+        var nameBytes = Utf8Text.StrictUtf8.GetByteCount(name.AsSpan());
+        var byteCount = checked(display.Length + separator + nameBytes);
+        byte[] childDisplay = byteCount == 0 ? [] : new byte[byteCount];
+        display.CopyTo(childDisplay);
+        if (separator != 0)
+            childDisplay[display.Length] = (byte)'/';
+        Utf8Text.StrictUtf8.GetBytes(name.AsSpan(), childDisplay.AsSpan(display.Length + separator));
+        child = new ResolvedPath(childDisplay, absolute,
             new FilePathLookup(RawShellPath.Parse(Lookup.Path.TrimEnd('/') + "/" + name),
-                ShellPath.Root, linkFollowing));
+                ShellPath.CanonicalRoot, linkFollowing));
         return true;
     }
 
@@ -160,17 +170,17 @@ public static class PathResolution
             // A virtual /dev/null need not have a /dev directory. Prove that traversal
             // reaches the same root before the remaining suffix, which contains no '..'.
             var prefix = RawShellPath.Parse(lookup[..(lastParentTraversal + 3)]);
-            if (prefix.ToAbsoluteClamped(ShellPath.Root, null).IsRoot
+            if (prefix.ToAbsoluteClamped(ShellPath.CanonicalRoot, null).IsRoot
                 && await CheckDirectoryIdentityAsync(host,
-                    new FilePathLookup(prefix, ShellPath.Root, FileLinkFollowing.Follow), ShellPath.Root, cancellationToken)
+                    new FilePathLookup(prefix, ShellPath.CanonicalRoot, FileLinkFollowing.Follow), ShellPath.CanonicalRoot, cancellationToken)
                     .ConfigureAwait(false) is null)
                 return null;
         }
 
         var parent = lookup[..lookup.LastIndexOf('/')];
         return await CheckDirectoryIdentityAsync(host,
-            new FilePathLookup(RawShellPath.Parse(parent), ShellPath.Root, FileLinkFollowing.Follow),
-            mutationPath.Parent ?? ShellPath.Root, cancellationToken)
+            new FilePathLookup(RawShellPath.Parse(parent), ShellPath.CanonicalRoot, FileLinkFollowing.Follow),
+            mutationPath.Parent ?? ShellPath.CanonicalRoot, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -181,7 +191,7 @@ public static class PathResolution
         var results = await host.ResolvePathsAsync(
             [preserved, new FilePathLookup(canonical, FileLinkFollowing.Follow)],
             FilePathInfoRequest.Metadata, FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false);
-        foreach (var result in results)
+        foreach (var result in HostResults.RequireCount(results, 2, "path lookup"))
             if (result.Error is { } error)
                 return error;
 
@@ -209,27 +219,35 @@ public static class PathResolution
     }
 
     /// <summary>Removes duplicate traversal roots and optionally descendants covered by another root.</summary>
+    /// <remarks>
+    /// Prepares candidates for the caller's creation operation. It may query the host to validate a pruned traversal.
+    /// </remarks>
     public static async Task<IReadOnlyList<ResolvedPath>> PruneCreatePathsAsync(
         IBashHost host, IReadOnlyList<ResolvedPath> candidates, bool pruneDescendants, CancellationToken cancellationToken)
     {
-        var unique = new Dictionary<string, ResolvedPath>(StringComparer.Ordinal);
-        var order = new List<string>();
+        var unique = new Dictionary<string, int>(StringComparer.Ordinal);
+        var order = new List<(string Key, ResolvedPath Candidate)>();
+        var shortestKey = int.MaxValue;
+        HashSet<(uint Hash, int Length)>? prefixFilter = null;
+        var deepMisses = 0;
         foreach (var candidate in candidates)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var key = GetTraversalKey(candidate.Lookup, candidate.Absolute);
-            if (unique.TryAdd(key, candidate))
-                order.Add(key);
-            else if (unique[key].Lookup != candidate.Lookup)
+            if (unique.TryAdd(key, order.Count))
+            {
+                order.Add((key, candidate));
+                shortestKey = Math.Min(shortestKey, key.Length);
+            }
+            else if (order[unique[key]].Candidate.Lookup != candidate.Lookup)
                 await ValidatePrunedPathAsync(candidate).ConfigureAwait(false);
         }
 
         var result = new List<ResolvedPath>(unique.Count);
-        foreach (var key in order)
+        foreach (var (key, candidate) in order)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var candidate = unique[key];
-            if (pruneDescendants && HasParentPath(key))
+            if (pruneDescendants && key.Length > shortestKey && HasParentPath(key))
                 await ValidatePrunedPathAsync(candidate).ConfigureAwait(false);
             else
                 result.Add(candidate);
@@ -241,6 +259,8 @@ public static class PathResolution
             // Check ancestors without comparing every pair, but never prune across '..'.
             var path = key.AsSpan();
             var lookup = unique.GetAlternateLookup<ReadOnlySpan<char>>();
+            var deep = key.Length > 64 && path.Count('/') > 16;
+            var misses = 0;
             while (path.Length > 1)
             {
                 var slash = path.LastIndexOf('/');
@@ -249,8 +269,50 @@ public static class PathResolution
                 path = slash == 0 ? "/" : path[..slash];
                 if (lookup.ContainsKey(path))
                     return true;
+                // Keep nearby parents on the reverse lookup. Build the filter only after repeated deep misses.
+                if (deep && ++misses == 8 && deepMisses >= 8)
+                    return HasFilteredParent(key);
+            }
+            if (misses >= 8)
+                deepMisses++;
+            return false;
+        }
+
+        bool HasFilteredParent(string key)
+        {
+            if (key.EndsWith("/..", StringComparison.Ordinal))
+                return false;
+            var lastParentStep = key.LastIndexOf("/../", StringComparison.Ordinal);
+            if (lastParentStep < 0 && unique.ContainsKey("/"))
+                return true;
+
+            if (prefixFilter is null)
+            {
+                prefixFilter = new HashSet<(uint, int)>(unique.Count);
+                foreach (var item in unique.Keys)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var fingerprint = 0u;
+                    foreach (var character in item)
+                        fingerprint = AppendCharacter(fingerprint, character);
+                    prefixFilter.Add((fingerprint, item.Length));
+                }
+            }
+
+            var lookup = unique.GetAlternateLookup<ReadOnlySpan<char>>();
+            var hash = AppendCharacter(0, '/');
+            for (var length = 1; length < key.Length; length++)
+            {
+                var character = key[length];
+                // A rolling fingerprint only filters out absent prefixes. Membership remains ordinal.
+                if (character == '/' && length >= shortestKey && length > lastParentStep
+                    && prefixFilter.Contains((hash, length)) && lookup.ContainsKey(key.AsSpan(0, length)))
+                    return true;
+                hash = AppendCharacter(hash, character);
             }
             return false;
+
+            static uint AppendCharacter(uint current, char character) => unchecked(current * 31 + character);
         }
 
         async Task ValidatePrunedPathAsync(ResolvedPath path)
@@ -289,18 +351,19 @@ public static class PathResolution
     }
 
     /// <summary>
-    /// Resolves a path against a current directory and returns an absolute unix-style path.
+    /// Performs lexical resolution against a current directory and returns an absolute Unix-style path.
     /// </summary>
     /// <param name="path">
-    /// The path to resolve. Relative paths are combined with <paramref name="currentDirectory"/>.
-    /// Absolute paths are returned as-is after separator and dot-segment normalization.
+    /// The path to resolve. Nonempty relative paths are combined with the effective current directory.
+    /// Nonempty absolute paths are normalized on their own.
     /// </param>
     /// <param name="currentDirectory">
     /// The base directory used for relative paths. If it is null, empty, or not absolute,
     /// the root path <c>/</c> is used.
     /// </param>
     /// <returns>
-    /// An absolute path with duplicate separators collapsed and <c>.</c>/<c>..</c> segments resolved.
+    /// For an empty path, the effective current directory with its original spelling.
+    /// For a nonempty path, an absolute path with collapsed separators and resolved dot segments.
     /// </returns>
     /// <remarks>
     /// This helper does not trim whitespace and does not translate backslashes.

@@ -63,6 +63,26 @@ public sealed class CommandSelectionTestsEndToEnd
     }
 
     [Fact]
+    public async Task PreparedOutputAndControlOperandsPublishExactLastArgumentBytes()
+    {
+        await using var host = new TestHost();
+        var result = await EndToEndHarness.RunScriptBytesAsync("""
+            : ''
+            printf '<%s:%s>' "$?" "$_"
+            printf '%s' $'\377'
+            printf '<%s:%s>' "$?" "$_"
+            : $'\376'
+            printf '<%s:%s>' "$?" "$_"
+            set -- 'new *' right
+            printf '<%s:%s:%s>' "$?" "$1" "$_"
+            """, host);
+
+        Assert.Equal<byte>([.. "<0:>"u8, 0xff, .. "<0:"u8, 0xff, .. "><0:"u8, 0xfe, .. "><0:new *:right>"u8], result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [Fact]
     public async Task LiteralFunctionArgumentsSurviveChangesToTheCalleePositionals()
     {
         var result = await EvaluationTestHelper.RunAsync("""
@@ -251,7 +271,7 @@ public sealed class CommandSelectionTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<captured>\n<0>\n", host.ReadFile("/out"));
         Assert.Equal("state:1:0", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -269,7 +289,7 @@ public sealed class CommandSelectionTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<alpha.txt:0>\n<alpha.txt:1>\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(2, host.DirectoryListingBatches.Count);
         Assert.Equal(0, host.OpenFileCount);
     }

@@ -125,7 +125,7 @@ public sealed partial class Evaluation
 
         if (functionResult.Flow == FlowControlKind.Return)
         {
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(functionResult.ExitCode), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(functionResult.ExitCode), negated);
         }
 
         // A function entered as a pipeline command uses the compound child boundary.

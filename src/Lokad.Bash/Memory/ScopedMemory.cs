@@ -10,10 +10,11 @@ namespace Lokad.Bash.Memory;
 /// </remarks>
 public static class ScopedMemory
 {
+    /// <summary>Decodes UTF-8 with replacement fallback under the supplied allowance.</summary>
     public static string DecodeUtf8(ReadOnlyMemory<byte> source, IMemoryBudget budget, long extraWorkspaceBytes) =>
         DecodeUtf8(source, budget, extraWorkspaceBytes, out _);
 
-    /// <summary>Returns the reservation so an unpublished decoded result can be refunded.</summary>
+    /// <summary>Decodes UTF-8 with replacement fallback and returns the reservation for refund if the result is discarded.</summary>
     public static string DecodeUtf8(ReadOnlyMemory<byte> source, IMemoryBudget budget, long extraWorkspaceBytes,
         out IMemoryReservation? reservation)
     {

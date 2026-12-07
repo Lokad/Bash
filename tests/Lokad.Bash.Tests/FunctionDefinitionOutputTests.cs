@@ -27,11 +27,27 @@ public sealed class FunctionDefinitionOutputTests
     {
         var function = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse("f(){ time -p :; }").Commands));
         using var output = new ByteMemoryBuilder(0, new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes));
-        Assert.True(FunctionDefinitionFormatter.TryAppend(function, output));
+        Assert.True(SyntaxRenderer.TryAppend(function, output));
         Assert.Equal("f () \n{ \n    time -p :\n}\n", Utf8Text.Decode(output.ToMemory()));
         var reparsed = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse(output.ToMemory()).Commands));
         var timed = Assert.IsType<TimedCommand>(Assert.IsType<GroupCommand>(reparsed.Body).Body);
         Assert.True(timed.Portable);
+    }
+
+    [Fact]
+    public void ReplacingASubshellBodyClearsItsAuthoredTimingAfterHereDocumentSettlement()
+    {
+        var parsed = Parser.Parse("time -p ( : <<END\npayload\nEND\n)\n");
+        var subshell = Assert.IsType<SubshellCommand>(Assert.Single(parsed.Commands));
+        var unchanged = subshell with { Body = subshell.Body };
+        using var output = new ByteMemoryBuilder(0, new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes));
+        Assert.True(SyntaxRenderer.TryAppendBashCommand(unchanged, output, CancellationToken.None));
+        Assert.StartsWith("time -p ( ", Utf8Text.Decode(output.ToMemory()));
+
+        var replacement = Assert.Single(Parser.Parse("printf edited").Commands);
+        output.Truncate(0);
+        Assert.True(SyntaxRenderer.TryAppendBashCommand(subshell with { Body = replacement }, output, CancellationToken.None));
+        Assert.Equal("( printf edited )", Utf8Text.Decode(output.ToMemory()));
     }
 
     [Theory]
@@ -51,7 +67,7 @@ public sealed class FunctionDefinitionOutputTests
                 context, source, captureStart, doubleQuoted: false, out _, out _, out _));
 
         using var output = ByteMemoryBuilder.CreateUnaccounted(0);
-        Assert.True(FunctionDefinitionFormatter.TryAppendSourceWithCaptures(source.Slice(1), context,
+        Assert.True(SyntaxRenderer.TryAppendSourceWithCaptures(source.Slice(1), context,
             output, budget: null, CancellationToken.None));
         Assert.Equal(prefix + (cached ? "$(" : opening) + suffix, Utf8Text.Decode(output.ToMemory()));
     }
@@ -62,9 +78,9 @@ public sealed class FunctionDefinitionOutputTests
         using var output = ByteMemoryBuilder.CreateUnaccounted(0);
         var context = new ShellScanContext();
         var canceled = new CancellationToken(canceled: true);
-        Assert.Throws<OperationCanceledException>(() => FunctionDefinitionFormatter.TryAppendSourceWithCaptures(
+        Assert.Throws<OperationCanceledException>(() => SyntaxRenderer.TryAppendSourceWithCaptures(
             ShellSource.FromText("$x"), context, output, budget: null, canceled));
-        Assert.True(FunctionDefinitionFormatter.TryAppendSourceWithCaptures(ShellSource.Empty, context,
+        Assert.True(SyntaxRenderer.TryAppendSourceWithCaptures(ShellSource.Empty, context,
             output, budget: null, canceled));
     }
 
@@ -76,7 +92,7 @@ public sealed class FunctionDefinitionOutputTests
         // Bash omits the required keyword here; preserve executable syntax instead of that printed form.
         var function = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse("function " + name + " { printf value; }").Commands));
         using var output = new ByteMemoryBuilder(0, new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes));
-        Assert.True(FunctionDefinitionFormatter.TryAppend(function, output));
+        Assert.True(SyntaxRenderer.TryAppend(function, output));
         var printed = Utf8Text.Decode(output.ToMemory());
         Assert.Equal("function " + name + " () \n{ \n    printf value\n}\n", printed);
         var reparsed = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse(printed).Commands));
@@ -95,7 +111,7 @@ public sealed class FunctionDefinitionOutputTests
         var source = "f(){ " + string.Concat(Enumerable.Repeat(":; ", 10000)) + "cat <<END; }\nbody\nEND\n";
         var function = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse(source).Commands));
         using var output = new ByteMemoryBuilder(0, new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes));
-        Assert.True(FunctionDefinitionFormatter.TryAppend(function, output));
+        Assert.True(SyntaxRenderer.TryAppend(function, output));
         Assert.EndsWith("    cat <<END\nbody\nEND\n\n}\n", Utf8Text.Decode(output.ToMemory()));
     }
 
@@ -119,7 +135,7 @@ public sealed class FunctionDefinitionOutputTests
         void Render()
         {
             output.Truncate(0);
-            Assert.True(FunctionDefinitionFormatter.TryAppend(definition, output));
+            Assert.True(SyntaxRenderer.TryAppend(definition, output));
         }
     }
 
@@ -143,7 +159,7 @@ public sealed class FunctionDefinitionOutputTests
         void Render()
         {
             output.Truncate(0);
-            Assert.True(FunctionDefinitionFormatter.TryAppend(definition, output));
+            Assert.True(SyntaxRenderer.TryAppend(definition, output));
         }
     }
 
@@ -159,7 +175,7 @@ public sealed class FunctionDefinitionOutputTests
         var definition = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse(
             "f() { value=$(\nprintf left\n" + commands + "\n); }").Commands));
         using var output = new ByteMemoryBuilder(0, new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes));
-        Assert.True(FunctionDefinitionFormatter.TryAppend(definition, output));
+        Assert.True(SyntaxRenderer.TryAppend(definition, output));
         Assert.Equal("f () \n{ \n    value=$(printf left\n" + expected + ")\n}\n", Utf8Text.Decode(output.ToMemory()));
     }
 
@@ -176,11 +192,11 @@ public sealed class FunctionDefinitionOutputTests
         var governor = new MemoryGovernor(2 * bufferSize);
         using var output = new ByteMemoryBuilder(bufferSize, governor);
 
-        Assert.Throws<MemoryBudgetExceededException>(() => FunctionDefinitionFormatter.TryAppend(wide, output));
+        Assert.Throws<MemoryBudgetExceededException>(() => SyntaxRenderer.TryAppend(wide, output));
         Assert.Equal(bufferSize, governor.ReservedBytes);
 
         output.Truncate(0);
-        Assert.True(FunctionDefinitionFormatter.TryAppend(narrow, output));
+        Assert.True(SyntaxRenderer.TryAppend(narrow, output));
         Assert.Equal(bufferSize, governor.ReservedBytes);
     }
 
@@ -203,14 +219,14 @@ public sealed class FunctionDefinitionOutputTests
             if (export)
             {
                 using var output = new BoundedByteMemoryBuilder(bufferSize, bufferSize, governor);
-                Assert.True(FunctionDefinitionFormatter.TryAppendExport(definition, output));
+                Assert.True(SyntaxRenderer.TryAppendExport(definition, output));
                 Assert.Contains(command, Utf8Text.Decode(output.ToMemory()), StringComparison.Ordinal);
                 Assert.Equal(bufferSize, governor.ReservedBytes);
             }
             else
             {
                 using var output = new ByteMemoryBuilder(bufferSize, governor);
-                Assert.True(FunctionDefinitionFormatter.TryAppend(definition, output));
+                Assert.True(SyntaxRenderer.TryAppend(definition, output));
                 Assert.Contains(command, Utf8Text.Decode(output.ToMemory()), StringComparison.Ordinal);
                 Assert.Equal(bufferSize, governor.ReservedBytes);
             }
@@ -231,13 +247,13 @@ public sealed class FunctionDefinitionOutputTests
         if (export)
         {
             using var output = new BoundedByteMemoryBuilder(0, 2048, governor);
-            Assert.True(FunctionDefinitionFormatter.TryAppendExport(definition, output));
+            Assert.True(SyntaxRenderer.TryAppendExport(definition, output));
             Assert.Contains(descriptor, Utf8Text.Decode(output.ToMemory()), StringComparison.Ordinal);
         }
         else
         {
             using var output = new ByteMemoryBuilder(0, governor);
-            Assert.True(FunctionDefinitionFormatter.TryAppend(definition, output));
+            Assert.True(SyntaxRenderer.TryAppend(definition, output));
             Assert.Contains(descriptor, Utf8Text.Decode(output.ToMemory()), StringComparison.Ordinal);
         }
         Assert.Equal(0, governor.ReservedBytes);
@@ -263,14 +279,14 @@ public sealed class FunctionDefinitionOutputTests
             if (export)
             {
                 using var output = new BoundedByteMemoryBuilder(bufferSize, bufferSize, governor);
-                Assert.True(FunctionDefinitionFormatter.TryAppendExport(definition, output));
+                Assert.True(SyntaxRenderer.TryAppendExport(definition, output));
                 Assert.Contains(assignment, Utf8Text.Decode(output.ToMemory()), StringComparison.Ordinal);
                 Assert.Equal(bufferSize, governor.ReservedBytes);
             }
             else
             {
                 using var output = new ByteMemoryBuilder(bufferSize, governor);
-                Assert.True(FunctionDefinitionFormatter.TryAppend(definition, output));
+                Assert.True(SyntaxRenderer.TryAppend(definition, output));
                 Assert.Contains(assignment, Utf8Text.Decode(output.ToMemory()), StringComparison.Ordinal);
                 Assert.Equal(bufferSize, governor.ReservedBytes);
             }
@@ -292,19 +308,19 @@ public sealed class FunctionDefinitionOutputTests
         var governor = new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes);
         using (var export = new BoundedByteMemoryBuilder(bufferSize, bufferSize, governor))
         {
-            Assert.True(FunctionDefinitionFormatter.TryAppendExport(ordinary, export));
+            Assert.True(SyntaxRenderer.TryAppendExport(ordinary, export));
             Assert.Equal(bufferSize, governor.ReservedBytes);
         }
 
         var limited = new MemoryGovernor(governor.PeakBytes);
         using (var export = new BoundedByteMemoryBuilder(bufferSize, bufferSize, limited))
         {
-            Assert.Throws<MemoryBudgetExceededException>(() => FunctionDefinitionFormatter.TryAppendExport(queued, export));
+            Assert.Throws<MemoryBudgetExceededException>(() => SyntaxRenderer.TryAppendExport(queued, export));
             Assert.Equal(bufferSize, limited.ReservedBytes);
         }
 
         using var admitted = new BoundedByteMemoryBuilder(bufferSize, bufferSize, governor);
-        Assert.True(FunctionDefinitionFormatter.TryAppendExport(queued, admitted));
+        Assert.True(SyntaxRenderer.TryAppendExport(queued, admitted));
         Assert.Contains(bodies, Utf8Text.Decode(admitted.ToMemory()), StringComparison.Ordinal);
         Assert.Equal(bufferSize, governor.ReservedBytes);
     }
@@ -333,13 +349,13 @@ public sealed class FunctionDefinitionOutputTests
             if (exported != null)
             {
                 exported.Reset(bufferSize);
-                Assert.True(FunctionDefinitionFormatter.TryAppendExport(definition, exported));
+                Assert.True(SyntaxRenderer.TryAppendExport(definition, exported));
             }
             else
             {
                 Assert.NotNull(display);
                 display.Truncate(0);
-                Assert.True(FunctionDefinitionFormatter.TryAppend(definition, display));
+                Assert.True(SyntaxRenderer.TryAppend(definition, display));
             }
         }
     }
@@ -358,7 +374,7 @@ public sealed class FunctionDefinitionOutputTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -385,7 +401,7 @@ public sealed class FunctionDefinitionOutputTests
         var governor = new MemoryGovernor(bufferSize + 1024);
         using var output = new ByteMemoryBuilder(bufferSize, governor);
 
-        Assert.Throws<MemoryBudgetExceededException>(() => FunctionDefinitionFormatter.TryAppend(definition, output));
+        Assert.Throws<MemoryBudgetExceededException>(() => SyntaxRenderer.TryAppend(definition, output));
         Assert.Equal(bufferSize, governor.ReservedBytes);
     }
 
@@ -401,8 +417,8 @@ public sealed class FunctionDefinitionOutputTests
         using var display = new ByteMemoryBuilder(0, budget);
         using var export = new BoundedByteMemoryBuilder(0, 1024, budget);
 
-        Assert.True(FunctionDefinitionFormatter.TryAppend(function, display));
-        Assert.True(FunctionDefinitionFormatter.TryAppendExport(function, export));
+        Assert.True(SyntaxRenderer.TryAppend(function, display));
+        Assert.True(SyntaxRenderer.TryAppendExport(function, export));
         Assert.Equal("f () \n{ \n    {" + name + "}> out\n}\n", Utf8Text.Decode(display.ToMemory()));
         foreach (var bytes in new[] { display.ToMemory(), export.ToMemory() })
         {
@@ -554,10 +570,10 @@ public sealed class FunctionDefinitionOutputTests
         using var display = new ByteMemoryBuilder(0, budget);
         using var export = new BoundedByteMemoryBuilder(0, 1024, budget);
 
-        Assert.True(FunctionDefinitionFormatter.TryAppend(definition, display));
+        Assert.True(SyntaxRenderer.TryAppend(definition, display));
         Assert.Equal("f () \n{ \n    value=\"" + opener + shown + closer + "\";\n    printf tail\n}\n",
             Utf8Text.Decode(display.ToMemory()));
-        Assert.True(FunctionDefinitionFormatter.TryAppendExport(definition, export));
+        Assert.True(SyntaxRenderer.TryAppendExport(definition, export));
         Assert.Contains(authored, Utf8Text.Decode(export.ToMemory()));
         Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse(export.ToMemory()).Commands));
     }
@@ -698,13 +714,13 @@ public sealed class FunctionDefinitionOutputTests
         var function = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse(definition).Commands));
         var bytes = Utf8Text.Encode(expected).Length;
         using var output = new ByteMemoryBuilder(0, new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes));
-        Assert.True(FunctionDefinitionFormatter.TryAppend(function, output));
+        Assert.True(SyntaxRenderer.TryAppend(function, output));
         var printed = Utf8Text.Decode(output.ToMemory());
         Assert.Equal(expected, printed);
 
         var reparsed = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse(printed).Commands));
         using var repeated = new ByteMemoryBuilder(0, new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes));
-        Assert.True(FunctionDefinitionFormatter.TryAppend(reparsed, repeated));
+        Assert.True(SyntaxRenderer.TryAppend(reparsed, repeated));
         Assert.Equal(printed, Utf8Text.Decode(repeated.ToMemory()));
 
         const string Initial = "x=value;y=word;n=0; ";
@@ -712,13 +728,14 @@ public sealed class FunctionDefinitionOutputTests
         var before = await EndToEndHarness.RunScriptAsync(Initial + definition + "; " + Invoke,
             EndToEndHarness.BuildTree([("/in", "input\n")]));
         Assert.NotEqual(124, before.ExitCode);
+        var expectedEntries = before.Host.CaptureEntries().ToArray();
         using var exported = new BoundedByteMemoryBuilder(0, bytes, new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes));
-        Assert.True(FunctionDefinitionFormatter.TryAppendExport(function, exported));
+        Assert.True(SyntaxRenderer.TryAppendExport(function, exported));
         using var exactExport = new BoundedByteMemoryBuilder(0, exported.Length, new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes));
-        Assert.True(FunctionDefinitionFormatter.TryAppendExport(function, exactExport));
+        Assert.True(SyntaxRenderer.TryAppendExport(function, exactExport));
         Assert.Equal(exported.ToMemory().ToArray(), exactExport.ToMemory().ToArray());
         using var shortExport = new BoundedByteMemoryBuilder(0, exported.Length - 1, new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes));
-        Assert.False(FunctionDefinitionFormatter.TryAppendExport(function, shortExport));
+        Assert.False(SyntaxRenderer.TryAppendExport(function, shortExport));
         Assert.InRange(shortExport.Length, 0, exported.Length - 1);
         foreach (var replay in new[] { printed, Utf8Text.Decode(exported.ToMemory()) + "\n" })
         {
@@ -727,14 +744,7 @@ public sealed class FunctionDefinitionOutputTests
             Assert.Equal(before.ExitCode, after.ExitCode);
             Assert.Equal(before.StdOut, after.StdOut);
             Assert.Equal(before.StdErr, after.StdErr);
-            foreach (var path in new[] { "/out", "/err" })
-            {
-                var exists = await EndToEndHarness.FileExistsAsync(before.Host, path);
-                Assert.Equal(exists, await EndToEndHarness.FileExistsAsync(after.Host, path));
-                if (exists)
-                    Assert.Equal(await EndToEndHarness.ReadFileAsync(before.Host, path),
-                        await EndToEndHarness.ReadFileAsync(after.Host, path));
-            }
+            Assert.Equal(expectedEntries, after.Host.CaptureEntries().ToArray());
         }
     }
 
@@ -746,7 +756,7 @@ public sealed class FunctionDefinitionOutputTests
         var function = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse("f(){ " + command + "; }").Commands));
         using var output = new ByteMemoryBuilder(0, new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes));
 
-        Assert.True(FunctionDefinitionFormatter.TryAppend(function, output));
+        Assert.True(SyntaxRenderer.TryAppend(function, output));
         Assert.Equal("f () \n{ \n    " + expected + "\n}\n", Utf8Text.Decode(output.ToMemory()));
     }
 
@@ -790,7 +800,7 @@ public sealed class FunctionDefinitionOutputTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal($"chain:{chainStatus}\nloaded:0\nchain:{chainStatus}\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(marks, host.ReadFile("/original"));
         Assert.Equal(marks, host.ReadFile("/restored"));
         Assert.Equal(0, host.OpenFileCount);

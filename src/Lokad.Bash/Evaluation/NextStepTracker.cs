@@ -13,9 +13,11 @@ internal sealed class NextStepTracker
     private readonly Lock _lock = new();
 
     /// <summary>
-    /// Holds the completion source for the next step; recreated after each GetNextStep call.
+    /// Holds the completion source for the next step or terminal result.
     /// </summary>
     private TaskCompletionSource<EvaluationOperation?> _tcs;
+
+    private bool _collecting;
 
     /// <summary>
     /// Stores a terminal exception to surface after the pending result is consumed.
@@ -103,41 +105,52 @@ internal sealed class NextStepTracker
     private bool HasNextStep { get; set; }
 
     /// <summary>
-    /// Returns the next operation once it is published, then resets the tracker.
+    /// Collects one published operation. A terminal result remains available for later waits.
     /// </summary>
     /// <returns>The next operation to execute, or null when complete.</returns>
-    public async Task<EvaluationOperation?> GetNextStep(CancellationToken cancellationToken)
+    public async Task<EvaluationOperation?> GetNextStep(CancellationToken cancellationToken,
+        Func<CancellationToken, Task>? startEvaluation = null)
     {
         Task<EvaluationOperation?> task;
         lock (_lock)
         {
+            if (_collecting)
+                throw new InvalidOperationException("Another evaluation step wait is already active.");
+            _collecting = true;
             task = _tcs.Task;
         }
 
-        var result = cancellationToken.CanBeCanceled
-            ? await task.WaitAsync(cancellationToken).ConfigureAwait(false)
-            : await task.ConfigureAwait(false);
-
-        lock (_lock)
+        EvaluationOperation? operation = null;
+        try
         {
-            _tcs = CreateSource();
-            HasNextStep = false;
-            if (_terminalException != null)
+            _ = startEvaluation?.Invoke(cancellationToken);
+            operation = cancellationToken.CanBeCanceled
+                ? await task.WaitAsync(cancellationToken).ConfigureAwait(false)
+                : await task.ConfigureAwait(false);
+            return operation;
+        }
+        finally
+        {
+            lock (_lock)
             {
-                var exception = _terminalException;
-                _terminalException = null;
-                _terminalCancellation = null;
-                _tcs.SetException(exception);
-            }
-            else if (_terminalCancellation.HasValue)
-            {
-                var token = _terminalCancellation.Value;
-                _terminalCancellation = null;
-                _tcs.SetCanceled(token);
+                _collecting = false;
+                if (operation != null)
+                {
+                    _tcs = CreateSource();
+                    HasNextStep = false;
+                    if (_terminalException is { } exception)
+                    {
+                        _terminalException = null;
+                        _tcs.SetException(exception);
+                    }
+                    else if (_terminalCancellation is { } token)
+                    {
+                        _terminalCancellation = null;
+                        _tcs.SetCanceled(token);
+                    }
+                }
             }
         }
-
-        return result;
     }
 
     /// <summary> Creates a completion source for the next step with async continuations. </summary>

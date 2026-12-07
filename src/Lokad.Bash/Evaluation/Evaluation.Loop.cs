@@ -56,24 +56,37 @@ public sealed partial class Evaluation
                 if (flow.TryPropagateLoopFlow(out var outward))
                     return ApplyNegation(outward, negated);
                 if (!shouldRun || flow.Flow == FlowControlKind.Break)
-                    return await FinalizeResultAsync(settled, negated).ConfigureAwait(false);
+                    return FinalizeResult(settled, negated);
 
                 lastBodyResult = settled;
                 continue;
             }
             if (!shouldRun)
             {
-                return await FinalizeResultAsync(lastBodyResult, negated);
+                return FinalizeResult(lastBodyResult, negated);
             }
 
             var bodyResult = await EvaluateCommandAsync(body, bodyScope, negated: false, bodyLocation).ConfigureAwait(false);
-            if (bodyResult.TryPropagateLoopFlow(out var bodyOutward))
-                return ApplyNegation(bodyOutward, negated);
-
-            lastBodyResult = bodyResult.ConsumeLoopFlow();
-            if (bodyResult.Flow == FlowControlKind.Break)
-                return await FinalizeResultAsync(lastBodyResult, negated).ConfigureAwait(false);
+            if (TryFinishLoopBody(bodyResult, negated, out lastBodyResult))
+                return lastBodyResult;
         }
+    }
+
+    // On continuation, the result becomes the loop's last body status.
+    private bool TryFinishLoopBody(EvaluationResult body, bool negated, out EvaluationResult result)
+    {
+        if (body.TryPropagateLoopFlow(out var outward))
+        {
+            result = ApplyNegation(outward, negated);
+            return true;
+        }
+
+        result = body.ConsumeLoopFlow();
+        if (body.Flow != FlowControlKind.Break)
+            return false;
+
+        result = FinalizeResult(result, negated);
+        return true;
     }
 
     private CommandLocationSelection PrepareLoopCommandLocation(ICommand command, ref ScopedEvaluation scope)
@@ -88,11 +101,13 @@ public sealed partial class Evaluation
 
         // A loop repeats the same source coordinates. The reached command still selects
         // the live function brace line and restores LINENO at its own boundary.
-        if (coordinates.FunctionBraceBeforeUnit == null && command is not ListCommand)
-            coordinates = SelectPreparedUnitReadLine(coordinates, command);
         var hasLocation = locations.TryGet(command, out var location);
         if (hasLocation)
+        {
+            if (coordinates.FunctionBraceBeforeUnit == null && command is not ListCommand)
+                coordinates = SelectPreparedUnitReadLine(coordinates, location);
             coordinates = coordinates.At(command, location);
+        }
         scope = scope with { Context = scope.Context.WithCoordinates(coordinates) };
         return hasLocation ? CommandLocationSelection.Located : CommandLocationSelection.Missing;
     }

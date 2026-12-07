@@ -13,7 +13,8 @@ public sealed class ArithmeticSyntaxReuseTests
     public async Task PreparedConditionalAssignmentReadsOnlyReachedBindings(string op, int skip, int reach, int skippedStatus)
     {
         var expression = $"(gate & 1) {op} (total += delta)";
-        Assert.NotNull(new ArithmeticSource(ShellSource.FromText(expression)).Syntax?.GuardedAssignment);
+        Assert.IsType<ArithmeticEvaluation.ConditionalAssignment>(
+            new ArithmeticSource(ShellSource.FromText(expression)).Syntax?.Prepared.BindingOperation);
         var syntax = Parser.Parse($$"""
             step() { (( {{expression}} )); }
             set -u
@@ -33,7 +34,7 @@ public sealed class ArithmeticSyntaxReuseTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal($"<{skippedStatus}:2><0:6><0:9>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -58,13 +59,16 @@ public sealed class ArithmeticSyntaxReuseTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
     public async Task PreparedPlainAssignmentOverwritesTheReachedValueWithoutReadingIt()
     {
-        Assert.NotNull(new ArithmeticSource(ShellSource.FromText("value=42")).Syntax?.Assignment);
+        var assignment = Assert.IsType<ArithmeticEvaluation.NameAssignment.Atomic>(
+            new ArithmeticSource(ShellSource.FromText("value=42")).Syntax?.Prepared.BindingOperation);
+        Assert.Equal(42, assignment.Operand.Number);
+        Assert.Null(assignment.Operand.Name);
         var syntax = Parser.Parse("""
             step() { ((value=42)); }
             marker=0 value='marker=81,9'
@@ -85,7 +89,9 @@ public sealed class ArithmeticSyntaxReuseTests
     [Fact]
     public async Task PreparedCompoundAssignmentReadsTheLeftValueBeforeTheNamedOperand()
     {
-        Assert.NotNull(new ArithmeticSource(ShellSource.FromText("total+=operand")).Syntax?.Assignment?.OperandName);
+        var assignment = Assert.IsType<ArithmeticEvaluation.NameAssignment.Atomic>(
+            new ArithmeticSource(ShellSource.FromText("total+=operand")).Syntax?.Prepared.BindingOperation);
+        Assert.NotNull(assignment.Operand.Name);
         var syntax = Parser.Parse("""
             step() { ((total+=operand)); }
             total=2
@@ -103,6 +109,31 @@ public sealed class ArithmeticSyntaxReuseTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<5><9>", host.StandardOutput.TextContent);
         Assert.True(host.StandardError.Content.IsEmpty);
+    }
+
+    [Theory]
+    [InlineData("total += delta + 1", false)]
+    [InlineData("total += 1 - delta", true)]
+    public void PreparedCompoundAssignmentRetainsTheBinaryOperand(string expression, bool constantFirst)
+    {
+        var arithmetic = new ArithmeticSource(ShellSource.FromText(expression));
+        var assignment = Assert.IsType<ArithmeticEvaluation.NameAssignment.WithBinaryOperand>(arithmetic.Syntax?.Prepared.BindingOperation);
+
+        BindingName expectedName = "delta";
+        Assert.Equal(expectedName, assignment.Binary.Name.Name);
+        Assert.Equal(1L, assignment.Binary.Constant);
+        Assert.Equal(constantFirst, assignment.Binary.ConstantFirst);
+    }
+
+    [Theory]
+    [InlineData("total = delta + 1")]
+    [InlineData("total += delta++ + 1")]
+    [InlineData("total += delta[0] + 1")]
+    [InlineData("total += delta / 1")]
+    [InlineData("total += delta && 1")]
+    public void CompoundAssignmentPreparationLeavesOtherExpressionsToTheGrammar(string expression)
+    {
+        Assert.Null(new ArithmeticSource(ShellSource.FromText(expression)).Syntax?.Prepared.BindingOperation);
     }
 
     [Fact]
@@ -232,7 +263,7 @@ public sealed class ArithmeticSyntaxReuseTests
             var result = await new Engine().RunAsync(evaluation, host);
             Assert.Equal(0, result.ExitCode);
             Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
+            ByteCaptureAssert.Empty(host.StandardError.Content);
         }
     }
 
@@ -279,7 +310,7 @@ public sealed class ArithmeticSyntaxReuseTests
             var result = await new Engine().RunAsync(evaluation, host);
             Assert.Equal(0, result.ExitCode);
             Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
+            ByteCaptureAssert.Empty(host.StandardError.Content);
         }
     }
 
@@ -301,7 +332,7 @@ public sealed class ArithmeticSyntaxReuseTests
         var result = await new Engine().RunAsync(new Evaluation.Evaluation(syntax), host);
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<14><30><43>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
@@ -310,11 +341,10 @@ public sealed class ArithmeticSyntaxReuseTests
         var source = ShellSource.FromText("$(( $(case x in x) "
             + string.Concat(Enumerable.Repeat(":; ", 8)) + "printf 3;; esac) + 1 ))");
         var scan = new ShellScanContext();
-        var status = ArithmeticExpansionScanner.ScanShape(scan, source, 0, out var end,
-            out var containsCapture, out _, out _, out var error);
+        var status = ArithmeticExpansionScanner.ScanShape(scan, source, 0, out var shape);
         Assert.Equal(ShellScanStatus.Complete, status);
-        Assert.True(containsCapture);
-        Assert.Null(error);
+        Assert.True(shape.ContainsCommandSubstitution);
+        Assert.Null(shape.Failure);
 
         var reached = Read();
         Assert.Equal(source.Length - 1, reached.End);
@@ -326,8 +356,8 @@ public sealed class ArithmeticSyntaxReuseTests
         AllocationAssert.SustainedReuse(() => _ = Read(), iterations, maximumBytes: iterations * 5500);
 
         ArithmeticExpansionScanner.ReachedParentheses Read() =>
-            ArithmeticExpansionScanner.ReadReachedArithmeticParentheses(scan, source, 0, end,
-                containsCommandSubstitution: containsCapture, authoredSpelling: false);
+            ArithmeticExpansionScanner.ReadReachedArithmeticParentheses(scan, source, 0, shape.EndIndex,
+                shape.ContainsCommandSubstitution, authoredSpelling: false);
     }
 
     [Theory]
@@ -349,7 +379,7 @@ public sealed class ArithmeticSyntaxReuseTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("13\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("reached", host.ReadFile("/events"));
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
@@ -426,6 +456,28 @@ public sealed class ArithmeticSyntaxReuseTests
     }
 
     [Theory]
+    [InlineData("\"$value\"", "$value", "value", -1)]
+    [InlineData("\"$val\\\nue\"", "$value", "value", -1)]
+    [InlineData("\"$value$((1))\"", "$value$((1))", null, 6)]
+    [InlineData("\"$[1]\"", "$[1]", null, 0)]
+    public void QuotedIdentifierAndArithmeticRetainTheirOwnPreparedForms(
+        string spelling, string joined, string? name, int arithmeticStart)
+    {
+        var word = Tokenizer.ReadExpansionWord(ShellSource.FromText(spelling), ExpansionWordSyntax.Parameter, ShellQuoteKind.None);
+        var part = Assert.IsType<SourceWordPart>(Assert.Single(word.Parts));
+
+        Assert.Equal(joined, part.GetUtf8Text());
+        Assert.Equal(name, part.ShortQuotedParameterName);
+        if (arithmeticStart >= 0)
+        {
+            Assert.True(part.TryGetArithmetic(arithmeticStart, out var arithmetic));
+            Assert.Equal("1", arithmetic.Operand?.Source.ToUtf8String());
+        }
+        else
+            Assert.False(part.TryGetArithmetic(0, out _));
+    }
+
+    [Theory]
     [InlineData("$((value+1))")]
     [InlineData("$[value+1]")]
     public void SourceSlicesReuseArithmeticMetadataWithinTheirPhysicalBounds(string expansion)
@@ -459,7 +511,7 @@ public sealed class ArithmeticSyntaxReuseTests
         var governor = new MemoryGovernor(0);
         using var memory = new MemoryCapacity(governor, 0);
         var source = new ArithmeticSource(ShellSource.FromText(expression), memory);
-        Assert.Equal(expected, source.Syntax?.LiteralValue);
+        Assert.Equal(expected, source.Syntax?.Prepared.LiteralValue);
         Assert.NotNull(source.DirectOperand);
         Assert.Equal(0, governor.ReservedBytes);
     }
@@ -657,7 +709,7 @@ public sealed class ArithmeticSyntaxReuseTests
             var result = await new Engine().RunAsync(evaluation, host, CancellationToken.None);
             Assert.Equal(0, result.ExitCode);
             Assert.Equal((start + 10).ToString(), host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
+            ByteCaptureAssert.Empty(host.StandardError.Content);
         }
     }
 
@@ -678,7 +730,29 @@ public sealed class ArithmeticSyntaxReuseTests
             var result = await new Engine().RunAsync(new Evaluation.Evaluation(script), host, CancellationToken.None);
             Assert.Equal(0, result.ExitCode);
             Assert.Equal(expected, host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
+            ByteCaptureAssert.Empty(host.StandardError.Content);
+        }
+    }
+
+    [Theory]
+    [InlineData("", "body")]
+    [InlineData(" \t", "body")]
+    [InlineData(" \n\t", "")]
+    [InlineData("0", "")]
+    public async Task PublicArithmeticForConstructionKeepsParsedConditionSemantics(string condition, string expected)
+    {
+        var parsedScript = Parser.Parse($"for ((;{condition};)); do printf body; break; done");
+        var parsed = Assert.IsType<ArithmeticForCommand>(Assert.Single(parsedScript.Commands));
+        var constructed = new ArithmeticForCommand(parsed.Expression, parsed.Body);
+        var initialized = new ArithmeticForCommand(ShellSource.FromText(";;"), parsed.Body) with { Expression = parsed.Expression };
+
+        foreach (var script in new[] { parsedScript, new ParsedScript([constructed]), new ParsedScript([initialized]) })
+        {
+            await using var host = new TestHost();
+            var result = await new Engine().RunAsync(new Evaluation.Evaluation(script), host);
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(expected, host.StandardOutput.TextContent);
+            Assert.True(host.StandardError.Content.IsEmpty);
         }
     }
 
@@ -697,7 +771,7 @@ public sealed class ArithmeticSyntaxReuseTests
         var changed = command with { Expression = ShellSource.FromText("7") };
         Assert.NotEqual(command, changed);
         Assert.NotSame(command.Syntax, changed.Syntax);
-        Assert.Equal(7, changed.Syntax.Syntax?.LiteralValue);
+        Assert.Equal(7, changed.Syntax.Syntax?.Prepared.LiteralValue);
 
         var body = Assert.Single(Parser.Parse(":").Commands);
         var loop = new ArithmeticForCommand(ShellSource.FromText("i=0;i<3;i++"), body);
@@ -707,7 +781,7 @@ public sealed class ArithmeticSyntaxReuseTests
         Assert.Same(loop.Condition, loopCopy.Condition);
         var changedLoop = loop with { Expression = ShellSource.FromText("i=0;0;i++") };
         Assert.NotEqual(loop, changedLoop);
-        Assert.Equal(0, changedLoop.Condition.Syntax?.LiteralValue);
+        Assert.Equal(0, changedLoop.Condition.Syntax?.Prepared.LiteralValue);
         Assert.NotSame(loop.Condition, changedLoop.Condition);
         changedLoop.Deconstruct(out var clauses, out var copiedBody);
         Assert.Equal("i=0;0;i++", clauses.ToUtf8String());

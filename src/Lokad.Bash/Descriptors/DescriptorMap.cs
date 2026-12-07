@@ -34,7 +34,10 @@ internal sealed class DescriptorMap
         RequiredSlots(SlotCount, _positions.Count, _firstFree, present, captured: true);
 
     internal bool TryGetValue(LogicalDescriptor descriptor, out DescriptorBinding binding) =>
-        TryGetValue(_positions, _slots, descriptor, out binding);
+        GetSlot(descriptor, out binding) >= 0;
+
+    internal int GetSlot(LogicalDescriptor descriptor, out DescriptorBinding binding) =>
+        GetSlot(_positions, _slots, descriptor, out binding);
 
     internal bool ContainsKey(LogicalDescriptor descriptor) => _positions.ContainsKey(descriptor);
 
@@ -46,16 +49,16 @@ internal sealed class DescriptorMap
         return present || (!captured && firstFree >= 0) ? slots : checked(slots + 1);
     }
 
-    private static bool TryGetValue(IReadOnlyDictionary<LogicalDescriptor, int> positions,
+    private static int GetSlot(IReadOnlyDictionary<LogicalDescriptor, int> positions,
         IReadOnlyList<Binding> slots, LogicalDescriptor descriptor, out DescriptorBinding binding)
     {
         if (positions.TryGetValue(descriptor, out var position))
         {
             binding = slots[position].Value;
-            return true;
+            return position;
         }
         binding = DescriptorBinding.Closed;
-        return false;
+        return -1;
     }
 
     internal void AddReferencedHandlesTo(ref Helpers.DescriptorHandleCollector handles)
@@ -91,8 +94,8 @@ internal sealed class DescriptorMap
         internal int RequiredSlots(bool present) =>
             DescriptorMap.RequiredSlots(SlotCount, _positions.Count, _firstFree, present, _captured);
 
-        internal bool TryGetValue(LogicalDescriptor descriptor, out DescriptorBinding binding) =>
-            DescriptorMap.TryGetValue(_positions, _slots, descriptor, out binding);
+        internal int GetSlot(LogicalDescriptor descriptor, out DescriptorBinding binding) =>
+            DescriptorMap.GetSlot(_positions, _slots, descriptor, out binding);
 
         internal bool ContainsKey(LogicalDescriptor descriptor) => _positions.ContainsKey(descriptor);
 
@@ -126,14 +129,14 @@ internal sealed class DescriptorMap
             _referenceChanges[last] = (_referenceChanges[last].Count, removed.Position);
         }
 
-        internal void Set(LogicalDescriptor descriptor, DescriptorBinding value)
+        // The caller already classified the slot before admitting the change.
+        internal void Set(LogicalDescriptor descriptor, DescriptorBinding value, int position, FileDescriptor oldHandle)
         {
-            PrepareWrite();
+            position = PrepareWrite(position);
             var handle = value.Handle;
             var binding = new Binding(descriptor, value, -1);
-            if (_positions.TryGetValue(descriptor, out var position))
+            if (position >= 0)
             {
-                var oldHandle = _slots[position].Handle;
                 if (oldHandle != handle)
                 {
                     ChangeReferences(oldHandle, -1);
@@ -164,30 +167,36 @@ internal sealed class DescriptorMap
 
         internal void Remove(LogicalDescriptor descriptor)
         {
-            PrepareWrite();
-            var position = _positions[descriptor];
+            var position = PrepareWrite(_positions[descriptor]);
             ChangeReferences(_slots[position].Handle, -1);
             _positions.Remove(descriptor);
             _slots[position] = new Binding(default, DescriptorBinding.Closed, _firstFree);
             _firstFree = position;
         }
 
-        private void PrepareWrite()
+        private int PrepareWrite(int selectedPosition)
         {
             _snapshot = null;
-            if (!_captured) return;
+            if (!_captured) return selectedPosition;
             _captured = false;
             // The former detached Dictionary compacted vacant slots. Discard
             // its free-list reuse at that boundary, preserving relative order.
             _firstFree = -1;
-            if (_slots.Count - _positions.Count <= _positions.Count) return;
+            if (_slots.Count - _positions.Count <= _positions.Count) return selectedPosition;
             var positions = ImmutableDictionary.CreateBuilder<LogicalDescriptor, int>();
             var slots = ImmutableList.CreateBuilder<Binding>();
+            var position = 0;
+            var selectedAfterCompaction = -1;
             foreach (var binding in _slots)
             {
-                if (!binding.IsPresent) continue;
-                positions.Add(binding.Descriptor, slots.Count);
-                slots.Add(binding);
+                if (binding.IsPresent)
+                {
+                    if (position == selectedPosition)
+                        selectedAfterCompaction = slots.Count;
+                    positions.Add(binding.Descriptor, slots.Count);
+                    slots.Add(binding);
+                }
+                position++;
             }
             _positions = positions;
             _slots = slots;
@@ -198,6 +207,7 @@ internal sealed class DescriptorMap
                 _referenceChanges = new Dictionary<FileDescriptor, (int Count, int Position)>(3);
                 _changedHandles = new List<FileDescriptor>(3);
             }
+            return selectedAfterCompaction;
         }
 
         private void MergeReferenceChanges()
@@ -207,11 +217,13 @@ internal sealed class DescriptorMap
             // an earlier wide batch, making later bounded captures quadratic.
             while (_changedHandles.Count != 0)
             {
-                var handle = _changedHandles[^1];
-                var change = _referenceChanges[handle];
-                if (change.Count == 0) _references.Remove(handle);
-                else _references[handle] = change.Count;
-                RemoveReferenceChange(handle);
+                var lastPosition = _changedHandles.Count - 1;
+                var handle = _changedHandles[lastPosition];
+                var count = _referenceChanges[handle].Count;
+                if (count == 0) _references.Remove(handle);
+                else _references[handle] = count;
+                _referenceChanges.Remove(handle);
+                _changedHandles.RemoveAt(lastPosition);
             }
         }
 

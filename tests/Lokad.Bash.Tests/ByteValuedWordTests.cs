@@ -28,6 +28,18 @@ public sealed class ByteValuedWordTests
         Assert.Equal(expected, word.HasBraceDelimiterCandidate);
     }
 
+    [Theory]
+    [InlineData("{left,right}#$((1))", true)]
+    [InlineData("{left,right}#$\\\n((1))", true)]
+    [InlineData("{left,right}$((1))", false)]
+    [InlineData("#$((1))", false)]
+    public void BraceDelimiterCandidateUsesTheSamePartForAnArithmeticOpening(string spelling, bool expected)
+    {
+        var word = new Word([WordPart.FromText(WordPartKind.Unquoted, spelling)]);
+
+        Assert.Equal(expected, word.HasBraceDelimiterCandidate);
+    }
+
     [Fact]
     public async Task QuotedParameterRetainsItsBytesAcrossBindingReplacement()
     {
@@ -184,7 +196,7 @@ public sealed class ByteValuedWordTests
         Assert.Equal(0, result.ExitCode);
         byte[] expected = [.. "<alpha><"u8, 0xff, .. "omega/beta><zeta>"u8];
         Assert.Equal(expected, host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -274,7 +286,7 @@ public sealed class ByteValuedWordTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("1:/", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal($"reached\nline 1: {command}: too many arguments\n", host.ReadFile("/errors"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -282,7 +294,7 @@ public sealed class ByteValuedWordTests
     [Fact]
     public async Task PopdReportsAByteValuedInvalidOperandWithoutChangingTheStack()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        var result = await EndToEndHarness.RunScriptBytesAsync(
             "pushd /tmp >/dev/null; popd $'\\377'; printf '%s:%s\\n' \"$?\" \"$PWD\"; dirs",
             EndToEndHarness.BuildTree(["/tmp"], []));
         byte[] expected =
@@ -292,25 +304,25 @@ public sealed class ByteValuedWordTests
         ];
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("2:/tmp\n/tmp /\n", result.StdOut);
-        Assert.Equal(expected, result.Host.StandardError.Content.ToArray());
+        Assert.Equal("2:/tmp\n/tmp /\n", System.Text.Encoding.UTF8.GetString(result.StdOut));
+        Assert.Equal(expected, result.StdErr);
     }
 
     [Fact]
     public async Task CallerReportsTheOriginalBytesOfAnInvalidIndex()
     {
-        var result = await EndToEndHarness.RunScriptAsync("f() { caller $'\\377'; }; f", new TestHost());
+        var result = await EndToEndHarness.RunScriptBytesAsync("f() { caller $'\\377'; }; f", new TestHost());
         byte[] expected = [.. "line 1: caller: "u8, 0xff, .. ": invalid number\ncaller: usage: caller [expr]\n"u8];
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Empty(result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(expected, result.Host.StandardError.Content.ToArray());
+        Assert.Empty(result.StdOut);
+        Assert.Equal(expected, result.StdErr);
     }
 
     [Fact]
     public async Task DirsPreservesDeferredPathAndDiagnosticBytes()
     {
-        var result = await EndToEndHarness.RunScriptAsync("""
+        var result = await EndToEndHarness.RunScriptBytesAsync("""
             pushd -n $'home\377/leaf\376' >/dev/null
             HOME=$'home\377' dirs -p
             dirs -c $'\377'
@@ -321,8 +333,8 @@ public sealed class ByteValuedWordTests
         byte[] expectedOutput = [.. "/\n~/leaf"u8, 0xfe, .. "\n2\nhome"u8, 0xff, .. "/leaf"u8, 0xfe, (byte)'\n'];
         byte[] expectedError = [.. "line 3: dirs: "u8, 0xff, .. ": invalid option\ndirs: usage: dirs [-clpv] [+N] [-N]\n"u8];
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(expectedOutput, result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(expectedError, result.Host.StandardError.Content.ToArray());
+        Assert.Equal(expectedOutput, result.StdOut);
+        Assert.Equal(expectedError, result.StdErr);
     }
 
     [Fact]
@@ -330,16 +342,16 @@ public sealed class ByteValuedWordTests
     {
         var host = new TestHost();
         host.AddDirectory("/home");
-        var result = await EndToEndHarness.RunScriptAsync("""
+        var result = await EndToEndHarness.RunScriptBytesAsync("""
             cd /home
             pushd -n $'/home\377/leaf' >/dev/null
             HOME=$'/home\377' dirs -p
             """, host);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("/home\n~/leaf\n"u8.ToArray(), result.Host.StandardOutput.Content.ToArray());
-        Assert.Empty(result.Host.StandardError.Content.ToArray());
-        Assert.Equal(0, result.Host.OpenFileCount);
+        Assert.Equal("/home\n~/leaf\n"u8.ToArray(), result.StdOut);
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     // Bash 5.2.37: ignored mapfile operands still expand once before the builtin reads input.
@@ -516,12 +528,12 @@ public sealed class ByteValuedWordTests
     [InlineData("OLDPWD=/base; printf '<%s>' ~-/\"$(printf 'a b')\"\n", "</base/a b>")]
     public async Task Evaluation_DecodesOnlyAfterLiteralConcatenation(string script, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        var result = await EndToEndHarness.RunScriptBytesAsync(
             script, EndToEndHarness.BuildTree([("/é-one", string.Empty)]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Utf8Text.Encode(expected).ToArray(), result.Host.StandardOutput.Content.ToArray());
-        Assert.Empty(result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Utf8Text.Encode(expected).ToArray(), result.StdOut);
+        Assert.Empty(result.StdErr);
     }
 
     [Fact]
@@ -554,6 +566,7 @@ public sealed class ByteValuedWordTests
     [InlineData("FF")]
     [InlineData("EDA080")]
     [InlineData("C080")]
+    [InlineData("F09F99")]
     public void TextBoundaries_RejectInvalidUtf8WithoutReplacement(string hex)
     {
         var value = ShellValue.FromBytes(Convert.FromHexString(hex));

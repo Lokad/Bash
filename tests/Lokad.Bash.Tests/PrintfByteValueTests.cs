@@ -9,12 +9,14 @@ namespace Lokad.Bash.Tests;
 
 public sealed class PrintfByteValueTests
 {
-    [Fact]
-    public async Task SingleStringConversionBorrowsThePreparedArgumentThroughWrite()
+    [Theory]
+    [InlineData("printf '%s' $'\\377\\r'\n", 2)]
+    [InlineData("printf -- '%s' $'\\377\\r'\n", 3)]
+    public async Task SingleStringConversionBorrowsThePreparedArgumentThroughWrite(string source, int argumentIndex)
     {
-        var script = Parser.Parse("printf '%s' $'\\377\\r'\n");
+        var script = Parser.Parse(source);
         var command = Assert.IsType<SimpleCommand>(Assert.Single(script.Commands));
-        var fields = command.Words[2].LiteralFields;
+        var fields = command.Words[argumentIndex].LiteralFields;
         Assert.NotNull(fields);
         var argument = Assert.Single(Assert.Single(fields).Segments).Content.Bytes;
         var evaluation = new Evaluation.Evaluation(script);
@@ -26,6 +28,42 @@ public sealed class PrintfByteValueTests
         write.SetResult(DescriptorWriteResult.Open);
         Assert.Null(await evaluation.GetNextStep());
         Assert.Equal(0, evaluation.LastExitCode);
+    }
+
+    [Theory]
+    [InlineData("printf '%s\\n' $'\\377\\r'", "FF0D0A")]
+    [InlineData("printf $'%s\\n'", "0A")]
+    [InlineData("printf '%s\\n' $'\\377\\r' b", "FF0D0A620A")]
+    public async Task StringLineFormatWritesExactBytesWithZeroOneOrTwoOperands(string source, string expected)
+    {
+        var evaluation = new Evaluation.Evaluation(Parser.Parse(source));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var write = Assert.IsType<WriteOperation>(await evaluation.GetNextStep(deadline.Token));
+
+        Assert.Equal(FileDescriptor.StdOut, write.FileDescriptor);
+        Assert.Equal(Convert.FromHexString(expected), write.Content.ToArray());
+        write.SetResult(DescriptorWriteResult.Open);
+        Assert.Null(await evaluation.GetNextStep(deadline.Token));
+        Assert.Equal(0, evaluation.LastExitCode);
+    }
+
+    [Fact]
+    public async Task RefusedStringLineReportsTheFormatterDiagnosticWithoutWritingOutput()
+    {
+        var governor = new MemoryGovernor(64 * 1024);
+        using var owner = governor.CreateScope();
+        var budget = new RefuseOutputReservation(owner, MemoryCapacity.ArrayBackingBytes<byte>(7));
+        var evaluation = new Evaluation.Evaluation(Parser.Parse("printf '%s\\n' value!"));
+        evaluation.Memory.Budget = budget;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var diagnostic = Assert.IsType<WriteOperation>(await evaluation.GetNextStep(deadline.Token));
+
+        Assert.Equal(FileDescriptor.StdErr, diagnostic.FileDescriptor);
+        Assert.Equal("printf: shared memory budget exhausted\n"u8.ToArray(), diagnostic.Content.ToArray());
+        diagnostic.SetResult(DescriptorWriteResult.Open);
+        Assert.Null(await evaluation.GetNextStep(deadline.Token));
+        Assert.Equal(1, evaluation.LastExitCode);
+        Assert.Equal(1, budget.Refusals);
     }
 
     [Theory]
@@ -92,21 +130,36 @@ public sealed class PrintfByteValueTests
     [InlineData("printf '%q' $'\\U0001f642\\377z'\n", "2427F09F99825C3337377A27")]
     public async Task Evaluation_PreservesFormatAndArgumentBytes(string script, string outputHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Empty(result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Empty(result.StdErr);
     }
 
     [Fact]
     public async Task InvalidConversion_PreservesTheDiagnosticByte()
     {
-        var result = await EndToEndHarness.RunScriptAsync("printf $'%\\377'\n", EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync("printf $'%\\377'\n", EndToEndHarness.BuildTree([]));
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(result.Host.StandardOutput.Content.ToArray());
+        Assert.Empty(result.StdOut);
         Assert.Equal(Convert.FromHexString("6C696E6520313A207072696E74663A2060FF273A20696E76616C696420666F726D6174206368617261637465720A"),
-            result.Host.StandardError.Content.ToArray());
+            result.StdErr);
+    }
+
+    private sealed class RefuseOutputReservation(IMemoryBudget owner, long outputBytes) : IMemoryBudget
+    {
+        internal int Refusals { get; private set; }
+        public IMemoryScope CreateScope() => owner.CreateScope();
+
+        public bool TryReserve(long bytes, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IMemoryReservation? reservation)
+        {
+            if (bytes != outputBytes)
+                return owner.TryReserve(bytes, out reservation);
+            Refusals++;
+            reservation = null;
+            return false;
+        }
     }
 }

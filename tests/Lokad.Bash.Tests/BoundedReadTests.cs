@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Lokad.Bash.Evaluation;
 using Lokad.Bash.Files;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
@@ -7,6 +8,188 @@ namespace Lokad.Bash.Tests;
 
 public sealed class BoundedReadTests
 {
+    [Fact]
+    public void TrustedLineFactoryRetainsTheProducersContentAndOffsets()
+    {
+        ReadOnlyMemory<byte> content = "x\r\ny\n"u8.ToArray();
+        int[] offsets = [3];
+
+        var trusted = ReadResult.FromValidatedLines(content: content, lineStartOffsets: offsets, reachedEoF: true);
+
+        Assert.Equal(ReadResult.Success(content, offsets, reachedEoF: true), trusted);
+        Assert.Same(offsets, trusted.LineStartOffsets);
+        Assert.Equal(content, trusted.Content);
+    }
+
+    [Fact]
+    public void OnlyTheValidatingLineFactoryScansTheContentForOffsets()
+    {
+        ReadOnlyMemory<byte> content = "first\nsecond"u8.ToArray();
+        int[] incompleteOffsets = [];
+
+        Assert.Throws<ArgumentException>("lineStartOffsets", () => ReadResult.Success(content, incompleteOffsets, reachedEoF: false));
+        Assert.Same(incompleteOffsets, ReadResult.FromValidatedLines(content, incompleteOffsets, reachedEoF: false).LineStartOffsets);
+    }
+
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(1, true)]
+    public void ReusableLineRequestRejectsConflictingBatchArguments(int limit, bool batchOwner)
+    {
+        using var owner = new MemoryGovernor(1024).CreateScope();
+        using var buffer = new ByteMemoryBuilder(0, owner);
+
+        Assert.Throws<ArgumentException>(() =>
+        {
+            _ = ReadLineOperation.AsTask(static _ => throw new InvalidOperationException("Request was published."),
+                FileDescriptor.StdIn, limit, batchOwner ? owner : null, buffer);
+        });
+    }
+
+    [Fact]
+    public async Task HostedTextReadReplacesMalformedUtf8AndPreservesCarriageReturn()
+    {
+        await using var host = new MockFileSystem();
+        host.AddFile("/file", new byte[] { 0xff, 13, 10 });
+        var path = new FilePathLookup(new ShellPath("/file"), FileLinkFollowing.Follow);
+
+        var result = await host.TryReadFileAsync(path, CancellationToken.None);
+
+        Assert.Equal(TextFileReadOutcome.Completed, result.Outcome);
+        Assert.Equal("\ufffd\r\n", result.Content);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TextReadProjectsTheFirstDescriptorDiagnosticWithoutPartialContent(bool readFails)
+    {
+        var path = new FilePathLookup(new ShellPath("/file"), FileLinkFollowing.Follow);
+        var descriptor = new FileDescriptor(71);
+        var readError = new OperationError("Sample read error\r\n") { Kind = OperationErrorKind.PermissionDenied };
+        var closeError = new OperationError("Sample close error\n");
+        var host = new TestOperationVisitor([]);
+        byte[] bytes = [0xce, 0xbb];
+        host.EnqueueOpenFileDescriptor(descriptor);
+        host.EnqueueByteReadResult(bytes, readFails ? ByteReadResult.Failure(bytes.Length, readError, reachedEoF: false)
+            : ByteReadResult.Success(bytes.Length, reachedEoF: true));
+        host.EnqueueCloseDescriptorResult(closeError);
+
+        var result = await host.TryReadFileAsync(path, CancellationToken.None);
+
+        Assert.Equal(TextFileReadOutcome.ReadFailed, result.Outcome);
+        Assert.Null(result.Content);
+        var expected = readFails ? readError : closeError;
+        Assert.Equal(expected, result.Error);
+        Assert.Equal(expected, result.ReadFailure.Error);
+        Assert.True(result.ReadFailure.Content.IsEmpty);
+        Assert.Equal(descriptor, Assert.Single(host.CloseRequests));
+    }
+
+    [Fact]
+    public async Task TextReadDistinguishesUnsupportedCaptureFromAccessFailureForTheSameKind()
+    {
+        var path = new FilePathLookup(new ShellPath("/pipe"), FileLinkFollowing.Follow);
+        var inspected = FilePathResolutionResult.Success(FilePathInfo.FromKind(FilePathKind.Fifo));
+        var denied = new OperationError("Sample access failure\n") { Kind = OperationErrorKind.PermissionDenied };
+        var host = new TestOperationVisitor([]);
+
+        var nonFile = await host.TryReadFileAsync(path, inspected with { File = FileSnapshotResult.NotFile(FilePathKind.Fifo) },
+            CancellationToken.None);
+        var failed = await host.TryReadFileAsync(path, inspected with { File = FileSnapshotResult.Failure(denied) },
+            CancellationToken.None);
+
+        Assert.Equal(TextFileReadOutcome.NotFile, nonFile.Outcome);
+        Assert.Equal(TextFileReadOutcome.OpenFailed, failed.Outcome);
+        Assert.Equal(denied, failed.Error);
+        Assert.Empty(host.ResolutionBatches);
+        Assert.Empty(host.CloseRequests);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TextReadPreservesDescriptorOpenDiagnostic(bool explicitError)
+    {
+        var host = new TestOperationVisitor([]);
+        var path = new FilePathLookup(new ShellPath("/file"), FileLinkFollowing.Follow);
+        var error = explicitError
+            ? new OperationError("Sample open error\r\n") { Kind = OperationErrorKind.PermissionDenied }
+            : new OperationError("Cannot open file\n");
+        host.EnqueueFileOpenResult(explicitError ? FileOpenResult.Failed(error) : default);
+
+        var result = await host.TryReadFileAsync(path, CancellationToken.None);
+
+        Assert.Equal(TextFileReadOutcome.OpenFailed, result.Outcome);
+        Assert.Equal(error, result.Error);
+        Assert.Null(result.Content);
+        Assert.Empty(host.CloseRequests);
+    }
+
+    [Theory]
+    [InlineData("/directory")]
+    [InlineData("/missing")]
+    public async Task MandatoryTextReadOverloadsReportTheSameNonFileOutcome(string name)
+    {
+        await using var host = new MockFileSystem();
+        host.AddDirectory("/directory");
+        var path = new FilePathLookup(new ShellPath(name), FileLinkFollowing.Follow);
+        var resolved = await host.ResolveFileAsync(path, CancellationToken.None);
+
+        var byPath = await Assert.ThrowsAsync<ArgumentException>(() => host.ReadFileAsync(path, CancellationToken.None));
+        var bySnapshot = await Assert.ThrowsAsync<ArgumentException>(() => host.ReadFileAsync(path, resolved, CancellationToken.None));
+
+        Assert.Equal("path", byPath.ParamName);
+        Assert.Equal(byPath.Message, bySnapshot.Message);
+        Assert.Null(await host.ReadFileIfExistsAsync(path, CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task SuccessiveWholeInputReadsChargeTheSelectedOwner(bool textFile, bool callerOwned)
+    {
+        var governor = new MemoryGovernor(32 * 1024);
+        const string sample = "sample\r\n";
+        using (var hostBudget = governor.CreateScope())
+        {
+            await using var host = new MockFileSystem { MemoryBudget = hostBudget };
+            host.AddFile("/file", sample);
+            var path = new FilePathLookup(new ShellPath("/file"), FileLinkFollowing.Follow);
+            long retained = 0;
+            for (var read = 0; read < 2; read++)
+            {
+                using (var resultBudget = governor.CreateScope())
+                {
+                    if (textFile)
+                    {
+                        var result = callerOwned ? await host.TryReadFileAsync(path, resultBudget, CancellationToken.None)
+                            : await host.TryReadFileAsync(path, CancellationToken.None);
+                        Assert.Equal(TextFileReadOutcome.Completed, result.Outcome);
+                        Assert.Equal(sample, result.Content);
+                        Assert.Equal(0, host.OpenFileCount);
+                    }
+                    else
+                    {
+                        host.SetStandardInputBytes("sample\r\n"u8.ToArray());
+                        var result = callerOwned ? await host.ReadToEndAsync(FileDescriptor.StdIn, resultBudget, CancellationToken.None)
+                            : await host.ReadToEndAsync(FileDescriptor.StdIn, CancellationToken.None);
+                        Assert.True(result.Span.SequenceEqual("sample\r\n"u8));
+                    }
+
+                    Assert.True(governor.ReservedBytes > retained);
+                    if (!callerOwned)
+                        retained = governor.ReservedBytes;
+                }
+                Assert.Equal(retained, governor.ReservedBytes);
+            }
+        }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Fact]
     public void PrivateBufferReturnsReplacedBackingAndPublishesTheCompactCopy()
     {
@@ -306,7 +489,7 @@ public sealed class BoundedReadTests
         var memory = new MemoryGovernor(0);
         using var budget = memory.CreateScope();
         using var output = ByteMemoryBuilder.CreateUnaccounted(4).Append("#\n"u8);
-        var destination = new SourceReadDestination(output, 6);
+        var destination = new SourceReadDestination(output, 6, budget);
         var consumed = new List<int>();
         var owner = new DescriptorReadBufferOwner(consumed.Add, budget);
         var content = "ab\ncd\nef\n"u8.ToArray();
@@ -314,18 +497,80 @@ public sealed class BoundedReadTests
         var result = readFails ? ByteReadResult.Failure(content.Length, error, reachedEoF: false)
             : ByteReadResult.Success(content.Length, reachedEoF: true);
 
-        var batch = await DescriptorReader.ReadSourceAsync(owner, Read, destination, budget, CancellationToken.None);
+        var outcome = await DescriptorReader.ReadSourceAsync(owner, Read, destination, CancellationToken.None);
 
-        Assert.Empty(batch.Content.ToArray());
-        Assert.Empty(batch.LineStartOffsets);
-        Assert.Equal(!readFails, batch.IsTooLarge);
-        Assert.Equal(readFails ? error : (OperationError?)null, batch.Error);
+        Assert.Equal(readFails ? ByteReadResult.Failure(0, error, reachedEoF: false) : ByteReadResult.TooLarge, outcome);
         Assert.Equal([readFails ? 0 : 5], consumed);
         Assert.Equal("#\n"u8.ToArray(), output.ToMemory().ToArray());
         Assert.Equal(0, memory.PeakBytes);
 
         ValueTask<DescriptorReadBuffer> Read(DescriptorReadBufferOwner source, DescriptorReadRequest _, CancellationToken __) =>
             ValueTask.FromResult(source.Borrow(content, result, canRetain: false));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SourceLookaheadRestartsAtTheAliasCursorBeforePublishingNewBytes(bool refuseGrowth)
+    {
+        var governor = new MemoryGovernor(refuseGrowth ? 2 : 16);
+        using var budget = governor.CreateScope();
+        using var output = new ByteMemoryBuilder(2, budget);
+        var commits = new List<int>();
+        var owner = new DescriptorReadBufferOwner(commits.Add, budget);
+        byte[] source = [.. "ignored"u8, 0xff, 10, 0, 13, (byte)'x'];
+        const int skipped = 7;
+        var requests = 0;
+
+        var reading = DescriptorReader.ReadSourceAsync(owner, Read, new SourceReadDestination(output, 64, budget),
+            CancellationToken.None);
+        if (refuseGrowth)
+        {
+            await Assert.ThrowsAsync<MemoryBudgetExceededException>(() => reading.AsTask());
+            Assert.Equal(new byte[] { 0xff, 10 }, output.ToMemory().ToArray());
+            Assert.Equal(2, governor.ReservedBytes);
+        }
+        else
+        {
+            Assert.Equal(ByteReadResult.EndOfFile, await reading);
+            Assert.Equal(source[skipped..], output.ToMemory().ToArray());
+            Assert.Equal(source.Length - skipped, governor.ReservedBytes);
+        }
+
+        Assert.Equal(3, requests);
+        Assert.Equal([0, skipped, 2, 3], commits);
+        Assert.Equal(source.Length, owner.Position);
+        Assert.True(owner.WasRetained);
+        output.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+
+        ValueTask<DescriptorReadBuffer> Read(DescriptorReadBufferOwner descriptor, DescriptorReadRequest request,
+            CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Assert.Equal(DescriptorReader.BufferSize, request.MaximumBytes);
+            if (requests++ == 0)
+            {
+                Assert.Equal(1, request.MinimumBytes);
+                return ValueTask.FromResult(descriptor.Borrow(source.AsMemory(0, skipped),
+                    ByteReadResult.Success(skipped, reachedEoF: false), canRetain: true));
+            }
+            if (requests == 2)
+            {
+                Assert.Equal(skipped + 1, request.MinimumBytes);
+                using (var alias = descriptor.Borrow(source.AsMemory(0, skipped),
+                    ByteReadResult.Success(skipped, reachedEoF: false), canRetain: true))
+                    alias.Consume(skipped);
+                Assert.Equal(1, request.MinimumBytes);
+                return ValueTask.FromResult(descriptor.Borrow(source.AsMemory(skipped, 3),
+                    ByteReadResult.Success(3, reachedEoF: false), canRetain: true));
+            }
+            Assert.Equal(1, request.MinimumBytes);
+            Assert.Equal(skipped + 2, descriptor.Position);
+            var tail = source.AsMemory((int)descriptor.Position);
+            return ValueTask.FromResult(descriptor.Borrow(tail,
+                ByteReadResult.Success(tail.Length, reachedEoF: true), canRetain: true));
+        }
     }
 
     [Theory]
@@ -340,10 +585,10 @@ public sealed class BoundedReadTests
         using var output = ByteMemoryBuilder.CreateUnaccounted(2).Append("#\n"u8);
         var owner = new DescriptorReadBufferOwner(consumed => Assert.Equal(input.Length, consumed), budget);
 
-        var result = await DescriptorReader.ReadSourceAsync(owner, Read, new SourceReadDestination(output, 64), budget,
+        var result = await DescriptorReader.ReadSourceAsync(owner, Read, new SourceReadDestination(output, 64, budget),
             CancellationToken.None);
 
-        Assert.Equal(ReadResult.EndOfFile, result);
+        Assert.Equal(ByteReadResult.EndOfFile, result);
         Assert.Equal(canRetain, owner.WasRetained);
         Assert.Equal(expected, output.ToMemory().ToArray());
         Assert.Equal(input.Length, owner.Position);
@@ -357,6 +602,134 @@ public sealed class BoundedReadTests
                 buffer.ReleaseWith(() => Array.Clear(input));
             return ValueTask.FromResult(buffer);
         }
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task SourceGrowthSettlesTheBorrowBeforeCancellationOrAdmission(bool canRetain, bool releaseFails)
+    {
+        byte[] input = "echo\n"u8.ToArray();
+        var allowance = 2 + (canRetain ? 0 : input.Length);
+        var memory = new MemoryGovernor(allowance);
+        using var budget = memory.CreateScope();
+        using var output = new ByteMemoryBuilder(2, budget).Append("#\n"u8);
+        using var cancellation = new CancellationTokenSource();
+        var consumed = new List<int>();
+        var owner = new DescriptorReadBufferOwner(consumed.Add, budget);
+        var releaseCalls = 0;
+        var releaseFailure = new IOException("source borrow release failed");
+
+        var read = DescriptorReader.ReadSourceAsync(owner, Read, new SourceReadDestination(output, 64, budget),
+            cancellation.Token).AsTask();
+
+        if (releaseFails)
+            Assert.Same(releaseFailure, await Assert.ThrowsAsync<IOException>(() => read));
+        else
+            Assert.Equal(cancellation.Token, (await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read)).CancellationToken);
+
+        Assert.Equal([input.Length], consumed);
+        Assert.Equal(input.Length, owner.Position);
+        Assert.Equal(1, releaseCalls);
+        Assert.Equal(canRetain, owner.WasRetained);
+        Assert.Equal("#\n"u8.ToArray(), output.ToMemory().ToArray());
+        Assert.Equal(2, memory.ReservedBytes);
+        Assert.Equal(allowance, memory.PeakBytes);
+
+        ValueTask<DescriptorReadBuffer> Read(DescriptorReadBufferOwner source, DescriptorReadRequest _, CancellationToken __)
+        {
+            var buffer = source.Borrow(input, ByteReadResult.Success(input.Length, reachedEoF: true), canRetain);
+            buffer.ReleaseWith(() =>
+            {
+                releaseCalls++;
+                cancellation.Cancel();
+                if (releaseFails)
+                    throw releaseFailure;
+            });
+            return ValueTask.FromResult(buffer);
+        }
+    }
+
+    [Fact]
+    public void RetainingAnImmutableReadValidatesTheRangeAndCurrentBorrowBeforePublication()
+    {
+        byte[] bytes = [0xff, 13, 10];
+        var result = ByteReadResult.Success(bytes.Length, reachedEoF: false);
+        var owner = new DescriptorReadBufferOwner(_ => { }, new MemoryGovernor(0));
+        var stale = owner.Borrow(bytes, result, canRetain: true);
+        stale.Dispose();
+        using var active = owner.Borrow(bytes, result, canRetain: true);
+
+        Assert.Throws<ObjectDisposedException>(() => stale.Retain(bytes.Length + 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => active.Retain(bytes.Length + 1));
+        Assert.False(owner.WasRetained);
+
+        var retained = active.Retain(2);
+        Assert.True(owner.WasRetained);
+        Assert.True(retained.Equals(bytes.AsMemory(0, 2)));
+        active.Dispose();
+        Assert.Equal(bytes[..2], retained.ToArray());
+    }
+
+    [Fact]
+    public void ReadBufferConstructionChecksShapeBeforePublishingABorrow()
+    {
+        byte[] bytes = [0xff];
+        var result = ByteReadResult.Success(bytes.Length, reachedEoF: true);
+        var owner = new DescriptorReadBufferOwner(_ => { }, new MemoryGovernor(0));
+
+        Assert.Throws<ArgumentException>("owner", () => new DescriptorReadBuffer(null, 0, bytes, result, canRetain: true));
+        Assert.Throws<ArgumentException>("result", () => owner.Borrow(bytes, ByteReadResult.EndOfFile, canRetain: true));
+        Assert.Throws<ArgumentException>("result", () => new DescriptorReadBuffer(owner, 0, bytes, ByteReadResult.EndOfFile, canRetain: true));
+
+        using var active = owner.Borrow(bytes, result, canRetain: true);
+        Assert.True(active.Content.Equals(bytes.AsMemory()));
+    }
+
+    [Fact]
+    public void EmptyTerminalReadsAllowAnEmptyRetainedPrefix()
+    {
+        var eof = DescriptorReadBuffer.EndOfFile;
+        var failure = DescriptorReadBuffer.Failure(ByteReadResult.ReadFailure);
+
+        Assert.True(eof.Retain(0).IsEmpty);
+        Assert.True(failure.Retain(0).IsEmpty);
+        Assert.Throws<ArgumentOutOfRangeException>(() => eof.Retain(1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => failure.Retain(-1));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BorrowReleaseAttemptsEveryCallbackAndKeepsTheFirstException(bool commitFails)
+    {
+        var commitFailure = new IOException("Synthetic descriptor commit failure.");
+        var releaseFailure = new InvalidOperationException("Synthetic release failure.");
+        var events = new List<string>();
+        var owner = new DescriptorReadBufferOwner(consumed =>
+        {
+            Assert.Equal(1, consumed);
+            events.Add("commit");
+            if (commitFails)
+                throw commitFailure;
+        }, new MemoryGovernor(0));
+        var borrow = owner.Borrow(new byte[] { 0xff }, ByteReadResult.Success(1, reachedEoF: true), canRetain: true);
+        borrow.Consume(1);
+        borrow.ReleaseWith(() =>
+        {
+            events.Add("first release");
+            throw releaseFailure;
+        });
+        borrow.ReleaseWith(() => events.Add("last release"));
+
+        var failure = Record.Exception(borrow.Dispose);
+        borrow.Dispose();
+
+        Assert.Same(commitFails ? commitFailure : (Exception)releaseFailure, failure);
+        Assert.Equal(["commit", "first release", "last release"], events);
+        Assert.Equal(commitFails ? 0 : 1, owner.Position);
     }
 
     [Theory]
@@ -632,6 +1005,68 @@ public sealed class BoundedReadTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ThrownRecordLimitPropagatesWithoutRetainingAReadFailure(bool wholeInput)
+    {
+        var governor = new MemoryGovernor(1024);
+        using var owner = governor.CreateScope();
+        var limit = new ByteMemoryBuilder.LimitExceededException();
+        var reads = 0;
+        using var reader = AsyncLineReader.CreateStreaming((_, budget, _) =>
+        {
+            var content = ScopedMemory.Copy("last"u8.ToArray(), budget);
+            return ++reads == 1
+                ? ValueTask.FromException<ReadResult>(limit)
+                : ValueTask.FromResult(ReadResult.Success(content, [], reachedEoF: true));
+        }, CancellationToken.None, 1, owner);
+
+        var caught = await Assert.ThrowsAsync<ByteMemoryBuilder.LimitExceededException>(() => wholeInput
+            ? reader.TryReadToEndAsync().AsTask()
+            : reader.ReachedEof().AsTask());
+        Assert.Same(limit, caught);
+        Assert.Equal(0, governor.ReservedBytes);
+
+        Assert.False(await reader.ReachedEof());
+        Assert.Equal("last"u8.ToArray(), reader.ReadLine().Raw.ToArray());
+        Assert.True(await reader.ReachedEof());
+        Assert.Equal(2, reads);
+        reader.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task ReportedLineFailureRemainsTerminalAcrossBothReaderEntries()
+    {
+        var governor = new MemoryGovernor(1024);
+        using var owner = governor.CreateScope();
+        var error = new OperationError("line read failed\n");
+        var reads = 0;
+        using var reader = AsyncLineReader.CreateStreaming((_, budget, _) =>
+        {
+            if (++reads == 1)
+            {
+                var content = ScopedMemory.Copy("first\n"u8.ToArray(), budget);
+                return ValueTask.FromResult(ReadResult.Success(content, [], reachedEoF: false));
+            }
+            Assert.Equal(2, reads);
+            return ValueTask.FromResult(ReadResult.Failure(error));
+        }, CancellationToken.None, 1, owner);
+
+        Assert.False(await reader.ReachedEof());
+        Assert.Equal("first\n"u8.ToArray(), reader.ReadLine().Raw.ToArray());
+        var lookahead = await Assert.ThrowsAsync<ShellDescriptorReadException>(() => reader.ReachedEof().AsTask());
+        Assert.Equal(error, lookahead.Error);
+
+        var whole = Assert.IsType<BoundedReadResult.Failed>(await reader.TryReadToEndAsync());
+        Assert.Equal(ByteReadResult.Failure(0, error, reachedEoF: false), whole.Failure);
+        var repeated = await Assert.ThrowsAsync<ShellDescriptorReadException>(() => reader.ReachedEof().AsTask());
+        Assert.Equal(error, repeated.Error);
+        Assert.Equal(2, reads);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
@@ -709,7 +1144,7 @@ public sealed class BoundedReadTests
         Assert.Equal(finalRead ? [(byteCount, (long)maximumBytes)] : [(1, maximumBytes), (0, maximumBytes)], charges);
         Assert.Equal(maximumBytes + byteCount, memory.PeakBytes);
         Assert.Equal(0, memory.ReservedBytes);
-        Assert.Empty(host.ClosedDescriptors);
+        Assert.Empty(host.CloseRequests);
     }
 
     [Fact]
@@ -766,7 +1201,7 @@ public sealed class BoundedReadTests
         Assert.Equal(Enumerable.Repeat(chunkBytes, length / chunkBytes), charges);
         Assert.Equal(length, memory.PeakBytes);
         Assert.Equal(0, memory.ReservedBytes);
-        Assert.Empty(host.ClosedDescriptors);
+        Assert.Empty(host.CloseRequests);
     }
 
     [Theory]
@@ -798,7 +1233,7 @@ public sealed class BoundedReadTests
         Assert.Equal(finalDataIsEof ? new[] { readBufferBytes, tailBytes } : [readBufferBytes, tailBytes, 0], charges);
         Assert.Equal(memory.LimitBytes, memory.PeakBytes);
         Assert.Equal(0, memory.ReservedBytes);
-        Assert.Empty(host.ClosedDescriptors);
+        Assert.Empty(host.CloseRequests);
     }
 
     [Fact]
@@ -820,7 +1255,7 @@ public sealed class BoundedReadTests
         Assert.Equal([readBufferBytes, 1], charges);
         Assert.Equal(2 * readBufferBytes, memory.PeakBytes);
         Assert.Equal(0, memory.ReservedBytes);
-        Assert.Empty(host.ClosedDescriptors);
+        Assert.Empty(host.CloseRequests);
     }
 
     [Fact]
@@ -833,7 +1268,7 @@ public sealed class BoundedReadTests
         var host = new TestOperationVisitor([]) { MemoryBudget = budget };
         host.EnqueueByteReadResult("x"u8.ToArray(), ByteReadResult.Success(1, reachedEoF: true));
         var readAccounted = false;
-        budget.AdmissionSucceeded += () =>
+        budget.ReservationUpdated += () =>
         {
             if (readAccounted)
                 cancellation.Cancel();
@@ -847,7 +1282,7 @@ public sealed class BoundedReadTests
         Assert.True(readAccounted);
         Assert.Equal(maximumBytes + 1, memory.PeakBytes);
         Assert.Equal(0, memory.ReservedBytes);
-        Assert.Empty(host.ClosedDescriptors);
+        Assert.Empty(host.CloseRequests);
     }
 
     [Theory]
@@ -871,7 +1306,46 @@ public sealed class BoundedReadTests
         }
         Assert.Equal(0, memory.ReservedBytes);
         Assert.Equal(finalDataIsEof ? new[] { 3, 3 } : [3, 3, 0], charged);
-        Assert.Empty(host.ClosedDescriptors);
+        Assert.Empty(host.CloseRequests);
+    }
+
+    [Theory]
+    [InlineData(0, true, false)]
+    [InlineData(0, true, true)]
+    [InlineData(1, false, false)]
+    [InlineData(1, false, true)]
+    [InlineData(1, true, false)]
+    [InlineData(1, true, true)]
+    public void FailedWholeReadRejectsSuccessfulOutcomes(int bytesRead, bool reachedEoF, bool replace)
+    {
+        var outcome = bytesRead == 0 ? ByteReadResult.EndOfFile : ByteReadResult.Success(bytesRead, reachedEoF);
+        var original = new BoundedReadResult.Failed(Failure: ByteReadResult.ReadFailure);
+
+        Assert.Throws<ArgumentException>("Failure", () => replace
+            ? original with { Failure = outcome }
+            : new BoundedReadResult.Failed(Failure: outcome));
+        Assert.Equal(ByteReadResult.ReadFailure, original.Failure);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FailedWholeReadRetainsPartialFailureThroughRecordConstructionAndReplacement(bool reachedEoF)
+    {
+        var originalError = new OperationError("Sample read error\r\n") { Kind = OperationErrorKind.PermissionDenied };
+        var replacementError = new OperationError("Replacement read error\n");
+        var partial = ByteReadResult.Failure(3, originalError, reachedEoF);
+        var replacement = ByteReadResult.Failure(5, replacementError, !reachedEoF);
+        var original = new BoundedReadResult.Failed(Failure: partial);
+        var updated = original with { Failure = replacement };
+
+        original.Deconstruct(Failure: out var before);
+        updated.Deconstruct(Failure: out var after);
+        Assert.Equal(partial, before);
+        Assert.Equal(replacement, after);
+        Assert.Equal(new BoundedReadResult.Failed(Failure: replacement), updated);
+        Assert.Equal(originalError, Assert.Throws<ShellDescriptorReadException>(() => original.GetContentOrThrow()).Error);
+        Assert.Equal(replacementError, Assert.Throws<ShellDescriptorReadException>(() => updated.GetContentOrThrow()).Error);
     }
 
     [Theory]
@@ -889,7 +1363,7 @@ public sealed class BoundedReadTests
 
         Assert.Equal(failure, Assert.IsType<BoundedReadResult.Failed>(result).Failure);
         Assert.Equal([6], charged);
-        Assert.Empty(host.ClosedDescriptors);
+        Assert.Empty(host.CloseRequests);
     }
 
     [Fact]
@@ -1046,7 +1520,7 @@ public sealed class BoundedReadTests
         var requests = new List<int>();
         host.BeforeReadBuffer = buffer => requests.Add(buffer);
 
-        var result = await host.TryReadAllBytesAsync(FileDescriptor.StdIn, 8200, static _ => { }, host.MemoryBudget, CancellationToken.None);
+        var result = await host.TryReadAllBytesAsync(FileDescriptor.StdIn, 8200, host.MemoryBudget, CancellationToken.None);
 
         Assert.IsType<BoundedReadResult.TooLarge>(result);
         Assert.Equal([8192, 9], requests);
@@ -1063,7 +1537,7 @@ public sealed class BoundedReadTests
         var requests = new List<int>();
         host.BeforeReadBuffer = buffer => requests.Add(buffer);
 
-        var result = await host.TryReadAllBytesAsync(FileDescriptor.StdIn, 0, static _ => { }, host.MemoryBudget, CancellationToken.None);
+        var result = await host.TryReadAllBytesAsync(FileDescriptor.StdIn, 0, host.MemoryBudget, CancellationToken.None);
 
         if (hasInput)
             Assert.IsType<BoundedReadResult.TooLarge>(result);
@@ -1086,7 +1560,7 @@ public sealed class BoundedReadTests
             host.BeforeRead = cancellation.Cancel;
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            host.TryReadAllBytesAsync(FileDescriptor.StdIn, 4, static _ => { }, host.MemoryBudget, cancellation.Token).AsTask());
+            host.TryReadAllBytesAsync(FileDescriptor.StdIn, 4, host.MemoryBudget, cancellation.Token).AsTask());
 
         Assert.Equal(beforeRead ? 0 : 1, host.ReadCallCount);
     }
@@ -1106,7 +1580,7 @@ public sealed class BoundedReadTests
             host.TryReadAllBytesAsync(new(71), width, _ => cancellation.Cancel(), owner, cancellation.Token).AsTask());
 
         Assert.Equal(0, memory.ReservedBytes);
-        Assert.Empty(host.ClosedDescriptors);
+        Assert.Empty(host.CloseRequests);
     }
 
     [Fact]

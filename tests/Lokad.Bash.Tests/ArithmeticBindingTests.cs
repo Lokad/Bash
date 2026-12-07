@@ -6,6 +6,54 @@ namespace Lokad.Bash.Tests;
 
 public sealed class ArithmeticBindingTests
 {
+    [Fact]
+    public void ZeroIsAValidSelectedValue()
+    {
+        var binding = new ArithmeticBinding<int>(0, 0);
+
+        Assert.True(binding.TryGetSelection(out var selection, out var error));
+        Assert.Equal(0, selection.Target);
+        Assert.Equal(0, selection.Value);
+        Assert.Null(error);
+        Assert.Throws<ArgumentNullException>(() => new ArithmeticBinding<string?>(null, 0));
+    }
+
+    [Theory]
+    [InlineData(true, "left")]
+    [InlineData(true, "right")]
+    [InlineData(false, "left")]
+    [InlineData(false, "right")]
+    public async Task UninitializedBindingCannotSupplyAnAssignmentTargetOrOperand(bool prepared, string uninitialized)
+    {
+        var source = ShellSource.FromText("left+=right");
+        var operand = ArithmeticOperand.FromValue(source.ToValue());
+        if (prepared)
+        {
+            var syntax = new ArithmeticEvaluation.LexicalSyntax(source, null);
+            Assert.IsType<ArithmeticEvaluation.NameAssignment.Atomic>(syntax.Prepared.BindingOperation);
+            operand = ArithmeticOperand.FromSyntax(source, syntax);
+        }
+        var operations = new List<string>();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ArithmeticEvaluation.EvaluateAsync<string>(operand, Bind, Write).AsTask());
+
+        Assert.Equal(uninitialized == "left" ? new[] { "left" } : ["left", "right"], operations);
+
+        ValueTask<ArithmeticBinding<string>> Bind(ArithmeticReference reference, ArithmeticReferenceUse use)
+        {
+            Assert.Equal(ArithmeticReferenceUse.Read, use);
+            var name = reference.Syntax.Name.ToValue().ToUtf8String();
+            operations.Add(name);
+            return new(name == uninitialized ? default(ArithmeticBinding<string>) : new ArithmeticBinding<string>(name, 0));
+        }
+
+        ValueTask<ArithmeticError?> Write(ArithmeticReference reference, string target, long value)
+        {
+            operations.Add("write");
+            return new((ArithmeticError?)null);
+        }
+    }
+
     [Theory]
     [InlineData(" value \t", 7, false)]
     [InlineData(" value \t", 7, true)]
@@ -18,7 +66,7 @@ public sealed class ArithmeticBindingTests
     {
         var source = ShellSource.FromText(expression);
         var syntax = new ArithmeticEvaluation.LexicalSyntax(source, null);
-        Assert.NotNull(syntax.SingleName ?? syntax.Binary?.Name);
+        Assert.NotNull(syntax.Prepared.SingleName ?? (syntax.Prepared.BindingOperation as ArithmeticEvaluation.NameBinary)?.Name);
         using var cancellation = new CancellationTokenSource();
         var selected = new TaskCompletionSource<ArithmeticBinding<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var reads = 0;
@@ -54,7 +102,7 @@ public sealed class ArithmeticBindingTests
     {
         var source = ShellSource.FromText(expression);
         var syntax = new ArithmeticEvaluation.LexicalSyntax(source, null);
-        Assert.NotNull(syntax.Update);
+        Assert.IsType<ArithmeticEvaluation.NameUpdate>(syntax.Prepared.BindingOperation);
         using var cancellation = new CancellationTokenSource();
         var written = new TaskCompletionSource<ArithmeticError?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var writes = 0;

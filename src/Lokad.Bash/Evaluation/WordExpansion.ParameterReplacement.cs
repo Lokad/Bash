@@ -1,5 +1,7 @@
 using System;
 using System.Buffers;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Unicode;
 using System.Threading;
@@ -12,7 +14,143 @@ namespace Lokad.Bash.Evaluation;
 internal static partial class WordExpansion
 {
     private readonly record struct PatternReplacementText(
-        ReadOnlyMemory<byte> Bytes, Func<ReadOnlyMemory<byte>>? ResolveTemplate, int SyntaxStart);
+        ReadOnlyMemory<byte> Bytes, ReplacementTemplate? Template);
+
+    private static ReplacementTemplate? CreateReplacementTemplate(ShellValue replacement, GlobMask? activity,
+        IMemoryBudget budget)
+    {
+        if (activity is not { } mask)
+            return null;
+        var bytes = replacement.Bytes;
+        var syntaxStart = bytes.Span.IndexOfAny((byte)'&', (byte)'\\');
+        return syntaxStart < 0 ? null : new ReplacementTemplate(bytes, mask.Memory, syntaxStart, budget);
+    }
+
+    // The usual template fits inline. An unusually wide template only admits its
+    // remaining edits if a second match actually needs them.
+    private sealed class ReplacementTemplate(ReadOnlyMemory<byte> bytes, ReadOnlyMemory<byte> activity,
+        int syntaxStart, IMemoryBudget budget) : IDisposable
+    {
+        private const int InlineCapacity = 4;
+        [InlineArray(InlineCapacity)]
+        private struct InlineEdits
+        {
+            private ReplacementEdit _first;
+        }
+
+        private ReadOnlyMemory<byte> _spelling;
+        private ByteMemoryBuilder? _encoded;
+        private InlineEdits _edits;
+        private int _count;
+        private int? _tailStart;
+        private List<ReplacementEdit>? _tail;
+        private MemoryCapacity? _tailMemory;
+        private bool _prepared;
+
+        internal void AppendTo(ByteMemoryBuilder output, ReadOnlySpan<byte> match, CancellationToken token)
+        {
+            var literalStart = 0;
+            if (!_prepared)
+            {
+                _spelling = Encode(token);
+                var spelling = _spelling.Span;
+                var search = syntaxStart;
+                while (TryReadReplacementEdit(spelling, ref search, token, out var edit))
+                {
+                    if (_count < InlineCapacity)
+                        _edits[_count++] = edit;
+                    else
+                        _tailStart ??= edit.Offset;
+                    AppendEdit(output, spelling, match, edit, ref literalStart, token);
+                }
+                _prepared = true;
+            }
+            else
+            {
+                var spelling = _spelling.Span;
+                for (var index = 0; index < _count; index++)
+                    AppendEdit(output, spelling, match, _edits[index], ref literalStart, token);
+                if (_tailStart is { } search)
+                {
+                    var memory = _tailMemory = new MemoryCapacity(budget, 32);
+                    var tail = _tail = [];
+                    while (TryReadReplacementEdit(spelling, ref search, token, out var edit))
+                    {
+                        memory.PrepareListCapacity(tail, 1);
+                        tail.Add(edit);
+                        AppendEdit(output, spelling, match, edit, ref literalStart, token);
+                    }
+                    _tailStart = null;
+                }
+                else if (_tail is { } tail)
+                {
+                    foreach (var edit in tail)
+                        AppendEdit(output, spelling, match, edit, ref literalStart, token);
+                }
+            }
+            token.ThrowIfCancellationRequested();
+            output.Append(_spelling.Span[literalStart..]);
+        }
+
+        private ReadOnlyMemory<byte> Encode(CancellationToken token)
+        {
+            if (activity.IsEmpty)
+                return bytes;
+            var source = bytes.Span;
+            var mask = new GlobMaskSpan(activity.Span);
+            ByteMemoryBuilder? encoded = null;
+            var copiedThrough = 0;
+            for (var index = NextReplacementMarker(source, syntaxStart, token); index >= 0;
+                index = NextReplacementMarker(source, index + 1, token))
+            {
+                // Preserve quoted escapes in one stream so a preceding active backslash can consume them.
+                if (mask[index] == GlobMask.Active)
+                    continue;
+                encoded ??= _encoded = new ByteMemoryBuilder(0, budget);
+                encoded.Append(source[copiedThrough..index]).Append((byte)'\\');
+                copiedThrough = index;
+            }
+            return encoded == null ? bytes : encoded.Append(source[copiedThrough..]).ToMemory();
+        }
+
+        public void Dispose()
+        {
+            _tailMemory?.Dispose();
+            _encoded?.Dispose();
+        }
+    }
+
+    private readonly record struct ReplacementEdit(int Offset, bool InsertsMatch);
+
+    private static bool TryReadReplacementEdit(ReadOnlySpan<byte> spelling, ref int start, CancellationToken token,
+        out ReplacementEdit edit)
+    {
+        for (var index = NextReplacementMarker(spelling, start, token); index >= 0;
+            index = NextReplacementMarker(spelling, index + 1, token))
+        {
+            var insertsMatch = spelling[index] == (byte)'&';
+            if (!insertsMatch && (index + 1 >= spelling.Length || spelling[index + 1] is not ((byte)'&' or (byte)'\\')))
+                continue;
+            start = index + (insertsMatch ? 1 : 2);
+            edit = new ReplacementEdit(index, insertsMatch);
+            return true;
+        }
+        edit = default;
+        return false;
+    }
+
+    private static void AppendEdit(ByteMemoryBuilder output, ReadOnlySpan<byte> spelling, ReadOnlySpan<byte> match,
+        ReplacementEdit edit, ref int literalStart, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        output.Append(spelling[literalStart..edit.Offset]);
+        if (edit.InsertsMatch)
+        {
+            token.ThrowIfCancellationRequested();
+            output.Append(match);
+        }
+        literalStart = edit.Offset + 1;
+    }
 
     private static ParameterReplacementMode ReadReplacementMode(ref ShellSource operand)
     {
@@ -22,17 +160,35 @@ internal static partial class WordExpansion
         return ParameterReplacementMode.All;
     }
 
-    private static bool TryReadVerbatimReplacement(ShellSource operand, out ShellValue pattern,
-        out ShellValue replacement, out ParameterReplacementMode mode)
+    private static bool TryReadVerbatimReplacementPattern(ShellSource operand, out ShellValue pattern, out int separator)
     {
-        mode = ReadReplacementMode(ref operand);
-        var separator = operand.AsSpan().IndexOf((byte)'/');
-        pattern = default;
-        replacement = default;
-        // A leading slash after the global flag is part of the pattern.
-        // Quoting, expansions and template syntax use the usual operand readers.
-        return separator > 0 && TryReadVerbatimPatternOperand(operand[..separator], out pattern)
-            && TryReadVerbatimPatternOperand(operand[(separator + 1)..], out replacement);
+        var bytes = operand.AsSpan();
+        separator = bytes.IndexOfAnyExcept(VerbatimPatternOperandBytes);
+        // A leading slash after the global flag belongs to the pattern.
+        if (separator <= 0 || bytes[separator] != (byte)'/' || !Utf8.IsValid(bytes[..separator]))
+        {
+            pattern = default;
+            return false;
+        }
+
+        pattern = operand[..separator].ToValue();
+        return true;
+    }
+
+    private static bool TryReadReplacementScalarName(ShellSource operand, out ShellSource name)
+    {
+        name = operand.Length >= 2 && operand[0] == (byte)'$' ? operand[1..] : default;
+        return VariableNames.IsValidVariableName(name.AsSpan());
+    }
+
+    private static bool TryReadPlainReplacementScalar(ShellSource name, in ScopedEvaluation scope, out ShellValue value)
+    {
+        value = default;
+        if (!scope.CanExpand)
+            return false;
+
+        scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+        return BindingNameExpansion.TryReadPlainScalar(name, scope, out value);
     }
 
     private static int NextReplacementMarker(ReadOnlySpan<byte> bytes, int start, CancellationToken cancellationToken)
@@ -59,10 +215,10 @@ internal static partial class WordExpansion
         var bytes = value.Bytes.Span;
         if (pattern.IsEmpty && mode is ParameterReplacementMode.First or ParameterReplacementMode.All)
             return value;
-        if (mode == ParameterReplacementMode.All && replacement.ResolveTemplate == null && replacement.Bytes.Span is [var newByte]
+        if (mode == ParameterReplacementMode.All && replacement.Template == null && replacement.Bytes.Span is [var newByte]
             && pattern.TryGetCaseSensitiveLiteralByte(out var oldByte))
             return ReplaceAllLiteralBytes(value, oldByte, newByte, scratch, cancellationToken);
-        var matchBytes = pattern.GetMatchBytes(value, scratch, cancellationToken);
+        var preparedSubject = pattern.PrepareSubjectBytes(value, scratch, cancellationToken);
         var byteCharacters = pattern.UsesByteCharacters(bytes);
         var validSuffixStart = -1;
         var replaced = false;
@@ -78,23 +234,26 @@ internal static partial class WordExpansion
             if (mode == ParameterReplacementMode.Prefix)
             {
                 offset = 0;
-                found = pattern.TryMatchPrefix(matchBytes[position..], shortest: false, byteCharacters, cancellationToken, out length);
+                found = pattern.TryMatchPreparedPrefix(preparedSubject[position..], shortest: false, byteCharacters, cancellationToken, out length);
             }
             else if (mode == ParameterReplacementMode.Suffix)
             {
-                found = pattern.TryMatchSuffix(matchBytes[position..], shortest: false, byteCharacters, cancellationToken, out offset);
+                found = pattern.TryMatchPreparedSuffix(preparedSubject[position..], shortest: false, byteCharacters, cancellationToken, out offset);
                 length = found ? bytes.Length - position - offset : 0;
             }
             else if (mode == ParameterReplacementMode.All)
-                found = search.TryFind(matchBytes[position..], byteCharacters, cancellationToken, out offset, out length);
+                found = search.TryFindInPreparedSubject(preparedSubject[position..], byteCharacters, cancellationToken, out offset, out length);
             else
-                found = pattern.TryFind(matchBytes[position..], byteCharacters, cancellationToken, out offset, out length);
+                found = pattern.TryFindInPreparedSubject(preparedSubject[position..], byteCharacters, cancellationToken, out offset, out length);
             if (!found)
                 break;
             replaced = true;
             position += offset;
             Append(bytes[copiedThrough..position]);
-            AppendReplacement(bytes.Slice(position, length));
+            if (replacement.Template is { } template)
+                template.AppendTo(builder, bytes.Slice(position, length), cancellationToken);
+            else
+                Append(replacement.Bytes.Span);
             position += length;
             copiedThrough = position;
             if (mode != ParameterReplacementMode.All || position == bytes.Length)
@@ -141,35 +300,6 @@ internal static partial class WordExpansion
                 end = start;
             }
             return 0;
-        }
-
-        void AppendReplacement(ReadOnlySpan<byte> match)
-        {
-            // Operand expansion is eager; template spelling is needed only after a match.
-            if (replacement.ResolveTemplate == null)
-            {
-                Append(replacement.Bytes.Span);
-                return;
-            }
-            var insert = replacement.ResolveTemplate().Span;
-            var literalStart = 0;
-            for (var index = NextReplacementMarker(insert, replacement.SyntaxStart, cancellationToken); index >= 0;
-                index = NextReplacementMarker(insert, index + 1, cancellationToken))
-            {
-                if (insert[index] == (byte)'&')
-                {
-                    Append(insert[literalStart..index]);
-                    Append(match);
-                    literalStart = index + 1;
-                }
-                else if (insert[index] == (byte)'\\' && index + 1 < insert.Length
-                    && insert[index + 1] is (byte)'&' or (byte)'\\')
-                {
-                    Append(insert[literalStart..index]);
-                    literalStart = ++index;
-                }
-            }
-            Append(insert[literalStart..]);
         }
 
         void Append(ReadOnlySpan<byte> content)

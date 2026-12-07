@@ -821,10 +821,10 @@ public sealed class GlobPatternTests
                 Assert.False(ignore.Excludes("elsewhere/missing", CancellationToken.None));
 
             var prepared = governor.ReservedBytes;
-            counted.AdmissionSucceeded += CancelAfterBackingAdmission;
+            counted.ReservationUpdated += CancelAfterBackingAdmission;
             Assert.ThrowsAny<OperationCanceledException>(
                 () => ignore.Excludes("elsewhere/missing", cancellation.Token));
-            counted.AdmissionSucceeded -= CancelAfterBackingAdmission;
+            counted.ReservationUpdated -= CancelAfterBackingAdmission;
             Assert.True(governor.ReservedBytes > prepared);
 
             void CancelAfterBackingAdmission()
@@ -1226,6 +1226,64 @@ public sealed class GlobPatternTests
                 memory.Finish(retainVariables: false);
                 Assert.Equal(0, governor.ReservedBytes);
             }
+        }
+    }
+
+    [Theory]
+    [InlineData("/work/assets/", false)]
+    [InlineData("/work//assets/", false)]
+    [InlineData("assets/", false)]
+    [InlineData("/work/assets/", true)]
+    public async Task DotComponentRunsPreserveLookupAndDisplayOwnership(string prefix, bool terminal)
+    {
+        const string LookupPrefix = "/work/assets";
+        const int ShortRun = 4;
+        const int LongRun = 64;
+        var shortRun = await Run(ShortRun);
+        var longRun = await Run(LongRun);
+        var extraSpellingBytes = (LongRun - ShortRun) * 2 * "/./..".Length;
+        Assert.Equal(extraSpellingBytes, longRun.ResultBytes - shortRun.ResultBytes);
+        if (!terminal)
+            Assert.Equal(2 * extraSpellingBytes, longRun.ListingBytes - shortRun.ListingBytes);
+
+        async Task<(long ListingBytes, long ResultBytes)> Run(int pairs)
+        {
+            var dotRun = string.Concat(Enumerable.Repeat("/./..", pairs));
+            var authoredDotRun = string.Concat(Enumerable.Repeat("/.//..", pairs));
+            var suffix = terminal ? "/" : "/leaf";
+            var output = prefix + "child" + dotRun + suffix;
+            var childLookup = LookupPrefix + "/child" + dotRun;
+            var governor = new MemoryGovernor(64 * 1024);
+            using var owner = governor.CreateScope();
+            var memory = new EvaluationMemory(owner);
+            using var paths = new MemoryCapacity(owner, 0);
+            var word = new ExpandedWord([
+                new ExpandedSegment(ShellValue.FromText(prefix + "*"), isGlobQuoted: false),
+                new ExpandedSegment(ShellValue.FromText(authoredDotRun + suffix), isGlobQuoted: true)
+            ]);
+            Assert.True(GlobPattern.TryFromExpandedWord(word, memory, out var pattern));
+
+            DirectoryEntry[] directories = [new("child", FilePathKind.Directory)];
+            DirectoryEntry[] files = [new("leaf", FilePathKind.File)];
+            var listingBytes = 0L;
+            var requests = new List<string>(2);
+            var listing = new GlobListing(path =>
+            {
+                requests.Add(path);
+                if (path == LookupPrefix)
+                    return directories;
+                listingBytes = paths.Bytes;
+                return files;
+            });
+            var glob = new GlobEvaluation(pattern, new ShellPath("/work"), paths, CancellationToken.None);
+            Assert.Equal(output, Assert.Single(await glob.EvaluateAsync(listing)));
+            Assert.Equal(terminal ? [LookupPrefix] : [LookupPrefix, childLookup], requests);
+            var resultBytes = paths.Bytes;
+
+            paths.Dispose();
+            memory.Finish(retainVariables: false);
+            Assert.Equal(0, governor.ReservedBytes);
+            return (listingBytes, resultBytes);
         }
     }
 

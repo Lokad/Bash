@@ -9,6 +9,44 @@ namespace Lokad.Bash.Tests;
 
 public sealed class BuiltinWriteBindingStateTests
 {
+    [Theory]
+    [InlineData("destination=temporary printf -v destination '%s' kept", true)]
+    [InlineData("destination=temporary printf -v destination '%s' \"$value\"", false)]
+    [InlineData("destination=temporary printf -v destination '%s' ke*", false)]
+    [InlineData("destination=temporary printf -v 'destination[0]' '%s' kept", false)]
+    [InlineData("destination=temporary printf -v destination 'x%nY' count", false)]
+    public void PrintfPreparesOnlyBoundedLiteralScalarAssignmentOperands(string source, bool prepared)
+    {
+        var command = Assert.IsType<SimpleCommand>(Assert.Single(Parser.Parse(source).Commands));
+        var words = Assert.IsType<PreparedSimpleCommandWords>(command.Words);
+
+        if (prepared)
+        {
+            Assert.Equal(new[] { ShellValue.FromText("-v"), ShellValue.FromText("destination"),
+                ShellValue.FromText("%s"), ShellValue.FromText("kept") }, words.LiteralPrintfAssignmentArguments);
+        }
+        else
+            Assert.Null(words.LiteralPrintfAssignmentArguments);
+    }
+
+    [Theory]
+    [BothExecutionModes("destination=before; destination=temporary printf -v destination '%s' kept; "
+        + "printf '<%s:%s>' \"$destination\" \"$_\"", "<kept:kept>")]
+    [BothExecutionModes("destination=before; printf() { command printf '<shadow:%s:%s>' \"$2\" \"$destination\"; }; "
+        + "destination=temporary printf -v destination '%s' kept; command printf '<%s>' \"$destination\"",
+        "<shadow:destination:temporary><before>")]
+    public async Task PreparedPrintfArgumentsPreserveLiveDispatchAndPrefixWrites(bool prepared, string script, string expected)
+    {
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
+    }
+
     [Fact]
     public async Task CommandSubstitutionKeepsStderrOutsideItsStdoutCapture()
     {
@@ -26,6 +64,10 @@ public sealed class BuiltinWriteBindingStateTests
     [InlineData("a=([3]=old); printf -v a '%s' new; printf '<%s>' \"${!a[@]}\" \"${a[@]}\"", "a", true, false, "<0><3><new><old>")]
     [InlineData("a=outer; a=temporary printf -v 'a[0]' '%s' new; printf '<%s>' \"${!a[@]}\" \"${a[@]}\"", "a", true, false, "<0><new>")]
     [InlineData("a=outer; a=temporary printf -v a '%s' new; printf '<%s>' \"$a\"", "a", false, false, "<new>")]
+    [InlineData("declare -ux a=outer; a=temporary printf -v a '%s' new; printf '<%s>' \"$a\"", "a", false, true, "<NEW>")]
+    [InlineData("declare -lx a=OUTER; other=temporary printf -v a '%s' NEW; printf '<%s><%s>' \"$a\" \"${other-unset}\"", "a", false, true, "<new><unset>")]
+    [InlineData("a=outer; a=temporary printf -v a 'x%nY' a; printf '<%s>' \"$a\"", "a", false, false, "<xY>")]
+    [InlineData("a=outer; n=old; a=temporary n=temporary printf -v a 'x%nY' n; printf '<%s:%s>' \"$a\" \"$n\"", "a", false, false, "<xY:1>")]
     [InlineData("export a=outer; a=temporary printf -v 'a[0]' '%s' new; printf '<%s>' \"${!a[@]}\" \"${a[@]}\"", "a", true, true, "<0><new>")]
     [InlineData("i=outer; i=0 printf -v 'a[i++]' value; printf '<%s>' \"$i\"", "i", false, false, "<1>")]
     [InlineData("count=old; count=temp printf 'abc%n' count; printf '<%s>' \"$count\"", "count", false, false, "abc<3>")]
@@ -37,7 +79,7 @@ public sealed class BuiltinWriteBindingStateTests
         await new Engine().RunAsync(state, host);
 
         Assert.Equal(0, state.LastExitCode);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(System.Text.Encoding.UTF8.GetBytes(output), host.StandardOutput.Content.ToArray());
         Assert.Equal(array, state.IndexedArrays.ContainsKey(name));
         Assert.Equal(exported, state.ExportedVariables.Contains(name));

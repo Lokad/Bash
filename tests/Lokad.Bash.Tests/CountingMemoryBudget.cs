@@ -21,11 +21,11 @@ internal sealed class CountingMemoryBudget : IMemoryBudget
     public long ReservationCalls => Interlocked.Read(ref _counter.Reservations);
     public long EmptyReservationCalls => Interlocked.Read(ref _counter.EmptyReservations);
 
-    /// <summary>Observes successful admission after storage has been charged.</summary>
-    public event Action AdmissionSucceeded
+    /// <summary>Observes a successful reservation or resize after the budget is updated.</summary>
+    public event Action ReservationUpdated
     {
-        add => _counter.AdmissionSucceeded += value;
-        remove => _counter.AdmissionSucceeded -= value;
+        add => _counter.ReservationUpdated += value;
+        remove => _counter.ReservationUpdated -= value;
     }
 
     public IMemoryScope CreateScope() => new Scope(_budget.CreateScope(), _counter);
@@ -42,7 +42,7 @@ internal sealed class CountingMemoryBudget : IMemoryBudget
             return false;
         }
         reservation = new Reservation(admitted, _counter);
-        _counter.AdmissionSucceeded?.Invoke();
+        _counter.ReservationUpdated?.Invoke();
         return true;
     }
 
@@ -51,7 +51,7 @@ internal sealed class CountingMemoryBudget : IMemoryBudget
         public long Calls;
         public long Reservations;
         public long EmptyReservations;
-        public Action? AdmissionSucceeded;
+        public Action? ReservationUpdated;
     }
 
     private sealed class Scope(IMemoryScope scope, Counter counter) : IMemoryScope
@@ -70,7 +70,7 @@ internal sealed class CountingMemoryBudget : IMemoryBudget
         {
             Interlocked.Increment(ref counter.Calls);
             if (!reservation.TryResize(bytes)) return false;
-            counter.AdmissionSucceeded?.Invoke();
+            counter.ReservationUpdated?.Invoke();
             return true;
         }
         public void Dispose() => reservation.Dispose();

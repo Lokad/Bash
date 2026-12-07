@@ -168,16 +168,16 @@ internal static partial class WordExpansion
         var binding = parameter.InspectionBinding;
         if (binding == null && parameter.Target is { } target && !target.Name.IsEmpty)
         {
-            var owner = target.ReadOwner ?? scope.Variables;
+            var owner = target.BindingOwner ?? scope.Variables;
             // A bare name that reaches an element still reads the value, but it has
             // no declaration of its own. Explicit subscripts use the array's declaration.
             if ((target.IsWholeBindingRead || parameter.Source?.Kind == VariableReferenceKind.Element)
                 && !owner.TryGetNameref(target.Name, out _))
                 binding = new VariableBinding(VariableReference.ForName(target.Name), owner);
         }
-        var attributes = binding is { } selected
-            ? selected.Owner.GetDeclarationAttributes(selected.Name)
-            : ShellValue.Empty;
+        var declaration = binding is { } selected
+            ? Variables.VariableDeclaration.SelectForInspection(selected.Owner, selected.Name) : default;
+        var attributes = declaration.GetAttributes();
         if (transform == 'a')
         {
             if (entireArray)
@@ -201,7 +201,7 @@ internal static partial class WordExpansion
 
         var includeValue = parameter.IsSet && !parameter.InspectionDeclarationOnly;
         if (binding is { } assignment && (!attributes.IsEmpty || includeValue))
-            EmitAssignment(assignment, attributes, entireArray);
+            EmitAssignment(assignment.Name, declaration, attributes, entireArray);
         else if (kind is VariableReferenceKind.At or VariableReferenceKind.Star)
             Emit([]);
         else
@@ -293,7 +293,7 @@ internal static partial class WordExpansion
             }
         }
 
-        void EmitAssignment(VariableBinding selected, ShellValue flags, bool entireArray)
+        void EmitAssignment(BindingName name, Variables.VariableDeclaration declaration, ShellValue flags, bool entireArray)
         {
             using var rendered = new ByteMemoryBuilder(0, budget);
             var separators = FieldSeparators.FromVariables(scope.Variables);
@@ -310,10 +310,10 @@ internal static partial class WordExpansion
                     rendered.Append((byte)' ');
             }
             var prefixLength = rendered.Length;
-            rendered.Append(selected.Name.ToValue().Bytes);
+            rendered.Append(name.ToValue().Bytes);
             if (entireArray)
             {
-                if (!selected.Owner.TryAppendArrayAssignment(selected.Name, rendered, cancellationToken))
+                if (!declaration.TryAppendArrayAssignment(rendered, cancellationToken))
                     throw new ByteMemoryBuilder.LimitExceededException();
             }
             else if (includeValue)

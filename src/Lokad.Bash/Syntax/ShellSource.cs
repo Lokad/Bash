@@ -68,6 +68,13 @@ public readonly struct ShellSource
         return false;
     }
 
+    /// <summary>Returns the byte after the next physical LF, or the end of this source.</summary>
+    internal int FindNextPhysicalLineStart(int position)
+    {
+        var newline = AsSpan()[position..].IndexOf((byte)'\n');
+        return newline < 0 ? Length : position + newline + 1;
+    }
+
     /// <summary>Returns the physical source line at a read position, excluding its terminating LF.</summary>
     internal ShellSource GetPhysicalLine(int position, out int start)
     {
@@ -109,6 +116,7 @@ internal readonly record struct SourceSpelling(ShellSource Source, IReadOnlyList
     // The physical delimiters were read, but they do not belong to the normalized word.
     internal bool EndsAtDecodedNul { get; init; }
     internal bool HasShellIdentityOpener { get; init; }
+    internal bool ContainsCommandSubstitution { get; init; }
 
     internal void CopyCaptures(int offset, ref List<SpellingCapture>? destination, MemoryCapacity? memory)
     {
@@ -128,6 +136,13 @@ internal readonly record struct SourceSpelling(ShellSource Source, IReadOnlyList
 internal readonly record struct SpellingCapture(int Offset, int Length, CommandSubstitutionSyntax Syntax)
 {
     internal CaptureDocumentRead DocumentRead { get; init; }
+
+    /// <summary>Rebases a complete capture onto a view of its original spelling.</summary>
+    internal bool TryGetOffsetIn(int viewStart, int viewLength, out int offset)
+    {
+        offset = Offset - viewStart;
+        return offset >= 0 && Length <= viewLength - offset;
+    }
 }
 
 internal enum CaptureDocumentRead : byte { Ordinary, Selector, QuotedSelector }

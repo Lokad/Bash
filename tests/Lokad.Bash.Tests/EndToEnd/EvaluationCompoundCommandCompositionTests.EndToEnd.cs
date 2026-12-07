@@ -95,7 +95,7 @@ public sealed class EvaluationCompoundCommandCompositionTestsEndToEnd
         if (exitCode == 0)
         {
             Assert.True(createdFile);
-            Assert.Equal("hit", await EndToEndHarness.ReadFileAsync(host, "/out"));
+            Assert.Equal("hit", host.ReadFile("/out"));
             Assert.Empty(host.StandardError.TextContent);
         }
         else

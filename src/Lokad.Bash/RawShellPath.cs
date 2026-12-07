@@ -11,9 +11,9 @@ namespace Lokad.Bash;
 /// is preserved unchanged.
 /// </summary>
 /// <remarks>
-/// The same character constraints as <see cref="ShellPath"/> apply (no control
-/// characters), but '.' and '..' segments are allowed, and the path need not be
-/// absolute.
+/// The same character constraints as <see cref="ShellPath"/> apply (well-formed
+/// UTF-16 with no control characters), but '.' and '..' segments are allowed,
+/// and the path need not be absolute.
 /// Call <see cref="ToAbsolute(ShellPath)"/> to resolve the path against a working directory.
 /// </remarks>
 public sealed class RawShellPath : IParsable<RawShellPath>
@@ -28,7 +28,7 @@ public sealed class RawShellPath : IParsable<RawShellPath>
 
     /// <summary> Returns true if <paramref name="s"/> satisfies all RawShellPath constraints. </summary>
     public static bool IsValid(string? s) =>
-        !string.IsNullOrEmpty(s) && !ShellPath.ContainsForbiddenCharacters(s);
+        !string.IsNullOrEmpty(s) && ShellPath.HasValidText(s);
 
     public static RawShellPath Parse(string s) => Parse(s, null);
 
@@ -104,7 +104,7 @@ public sealed class RawShellPath : IParsable<RawShellPath>
 
     // Entry lookup checks ordinary ancestors and handles the remaining checkpoints in order.
     internal ShellPath ToAbsoluteForEntryLookup(List<ShellPath> requiredDirectories) =>
-        ToAbsoluteCore(ShellPath.Root, jail: false, requiredDirectories, clampAtRoot: true, omitCoveredCheckpoints: true);
+        ToAbsoluteCore(ShellPath.CanonicalRoot, jail: false, requiredDirectories, clampAtRoot: true, omitCoveredCheckpoints: true);
 
     private ShellPath ToAbsoluteCore(
         ShellPath current,
@@ -204,7 +204,7 @@ public sealed class RawShellPath : IParsable<RawShellPath>
             if (requiredDirectories != null
                 && (omitCoveredCheckpoints ? checkAfterPop || (isDotDot && segments.Count > 0) : checkpointChanged))
             {
-                requiredDirectories.Add(new ShellPath(BuildNormalizedPath(combined, segments)));
+                requiredDirectories.Add(ShellPath.FromCanonical(BuildNormalizedPath(combined, segments)));
                 checkpointChanged = false;
                 checkAfterPop = false;
             }
@@ -233,7 +233,7 @@ public sealed class RawShellPath : IParsable<RawShellPath>
             ? combined
             : BuildNormalizedPath(combined, segments);
 
-        result = new ShellPath(resultPath);
+        result = ShellPath.FromCanonical(resultPath);
         if (requiredDirectories != null)
         {
             if (omitCoveredCheckpoints)
@@ -247,8 +247,8 @@ public sealed class RawShellPath : IParsable<RawShellPath>
             {
                 var lastSlash = combined.EndsWith('/') ? resultPath.Length : resultPath.LastIndexOf('/');
                 requiredDirectories.Add(lastSlash <= 0
-                    ? ShellPath.Root
-                    : new ShellPath(resultPath[..lastSlash]));
+                    ? ShellPath.CanonicalRoot
+                    : ShellPath.FromCanonical(resultPath[..lastSlash]));
             }
         }
 

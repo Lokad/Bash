@@ -32,7 +32,9 @@ public sealed class IntegersTests
 
     [Theory]
     [InlineData("2147483647", int.MaxValue)]
+    [InlineData("+2147483647", int.MaxValue)]
     [InlineData("-2147483648", int.MinValue)]
+    [InlineData("-00002", -2)]
     public void TryParseInt_ParsesBoundaries(string input, int expected)
     {
         Assert.True(Integers.TryParseInt(input.AsSpan(), out var value));
@@ -46,6 +48,21 @@ public sealed class IntegersTests
     public void TryParseInt_RejectsOverflow(string input)
     {
         Assert.False(Integers.TryParseInt(input.AsSpan(), out _));
+    }
+
+    [Theory]
+    [InlineData("+-1")]
+    [InlineData("-+1")]
+    [InlineData("++1")]
+    [InlineData("--1")]
+    [InlineData("+")]
+    [InlineData(" 1")]
+    [InlineData("1\0")]
+    [InlineData("\u0662")]
+    public void TryParseInt_RejectsIncompleteOrNonDecimalTokens(string input)
+    {
+        Assert.False(Integers.TryParseInt(input.AsSpan(), out var value));
+        Assert.Equal(0, value);
     }
 
     [Theory]

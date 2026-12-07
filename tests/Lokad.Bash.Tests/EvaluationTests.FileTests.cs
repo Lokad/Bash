@@ -24,7 +24,41 @@ public partial class EvaluationTests
         Assert.Equal(new[] { FileDescriptor.StdIn, FileDescriptor.StdOut, FileDescriptor.StdIn, FileDescriptor.Closed },
             Assert.Single(basic.TerminalStatusBatches));
         Assert.Empty(basic.PathInfoBatches);
-        Assert.Empty(basic.ClosedDescriptors);
+        Assert.Empty(basic.CloseRequests);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task TerminalStatuses_InvalidHostBatchFaultsEvaluationAndClosesRedirection(int count)
+    {
+        var state = new Eval(Parser.Parse("test -t 0 2>diagnostics"));
+        var descriptor = new FileDescriptor(42);
+        var host = new TestOperationVisitor([]);
+        host.EnqueueOpenFileDescriptor(descriptor);
+        host.EnqueueTerminalStatuses(new bool[count]);
+        host.EnqueueCloseDescriptor();
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => new Engine().RunAsync(state, host));
+
+        Assert.Equal("Host returned an unexpected number of terminal status results.", failure.Message);
+        Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => state.Completion));
+        Assert.Equal(descriptor, Assert.Single(host.CloseRequests));
+    }
+
+    [Fact]
+    public async Task PathLookup_MalformedSteppedResponseCanBeReplacedBeforeSettlement()
+    {
+        var state = new Eval(Parser.Parse("test -f file -a -d dir"));
+        var operation = await NextPathKindsAsync(state);
+        Assert.Equal(["/file", "/dir"], operation.Paths.Select(path => path.Path));
+
+        Assert.Throws<InvalidOperationException>(() => operation.SetResult([]));
+        Assert.Throws<InvalidOperationException>(() => operation.SetResult([default, default, default]));
+        operation.SetResult([PathKindResult(FilePathKind.File), PathKindResult(FilePathKind.Directory)]);
+
+        Assert.Null(await NextStepAsync(state));
+        Assert.Equal(0, state.LastExitCode);
     }
 
     [Theory]
@@ -355,6 +389,7 @@ public partial class EvaluationTests
     {
         var state = new Eval(Parser.Parse(script));
         var paths = await NextPathKindsAsync(state);
+        Assert.False(paths.Paths is IList<FilePathLookup> or System.Collections.ICollection);
         Assert.Equal(new[] { "/same", "/dir", "/missing" }, paths.Paths.Select(path => path.Path));
         paths.SetResult([PathKindResult(FilePathKind.File), PathKindResult(FilePathKind.Directory),
             PathKindResult(FilePathKind.Missing)]);

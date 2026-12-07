@@ -39,7 +39,7 @@ public sealed partial class Evaluation
             {
                 await ReportBuiltinDiagnosticAsync(ShellValue.FromText(commandName), "missing `]'", scope.Context)
                     .ConfigureAwait(false);
-                return await FinalizeResultAsync(EvaluationResult.FromExitCode(2), negated);
+                return FinalizeResult(EvaluationResult.FromExitCode(2), negated);
             }
 
             argumentLimit--;
@@ -53,25 +53,25 @@ public sealed partial class Evaluation
             mixed = await AwaitWordExpansionAsync(evaluation.EvaluateVariablePredicatesAsync(scope, TestFileAsync))
                 .ConfigureAwait(false);
             if (!scope.CanExpand)
-                return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+                return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
         }
         if (evaluation.ParseError is { } error)
         {
             await ReportBuiltinDiagnosticAsync([ShellValue.FromText(commandName)],
                 [ShellValue.FromText(error.Prefix), error.Operand, ShellValue.FromText(error.Suffix)], scope.Context)
                 .ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(2), negated);
+            return FinalizeResult(EvaluationResult.FromExitCode(2), negated);
         }
 
         if (mixed is { } matched)
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(matched ? 0 : 1), negated).ConfigureAwait(false);
-        var fileTests = evaluation.CollectFileTests(out var result);
-        if (result.HasValue)
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(result.Value ? 0 : 1), negated);
+            return FinalizeResult(EvaluationResult.FromExitCode(matched ? 0 : 1), negated);
+        var fileTests = evaluation.FileTests;
+        if (fileTests.Count == 0)
+            return FinalizeResult(EvaluationResult.FromExitCode(evaluation.CompleteFileTests([]) ? 0 : 1), negated);
 
         var exitCode = await ExecuteFileTestsForEvaluationAsync(fileTests, evaluation.CompleteFileTests)
             .ConfigureAwait(false);
-        return await FinalizeResultAsync(EvaluationResult.FromExitCode(exitCode), negated);
+        return FinalizeResult(EvaluationResult.FromExitCode(exitCode), negated);
 
         async Task<bool> TestFileAsync(UnresolvedFileTest file) =>
             await ExecuteFileTestsForEvaluationAsync([file], results => results[0]).ConfigureAwait(false) == 0;
@@ -81,17 +81,23 @@ public sealed partial class Evaluation
     /// Writes a builtin's prepared bytes to stdout and reports any descriptor failure.
     /// </summary>
     /// <returns>The finalized evaluation result.</returns>
-    private async ValueTask<EvaluationResult> WritePreparedBuiltinOutputAsync(
+    private async ValueTask<EvaluationResult> EvaluateBuiltinOutputAsync(
         string name,
         ReadOnlyMemory<byte> content,
-        IMemoryScope? outputMemory,
-        EvaluationContext context,
-        bool negated)
+        IDisposable? outputMemory,
+        EvaluationContext context)
     {
-        var write = content.IsEmpty ? DescriptorWriteResult.Open
-            : await ExecuteWriteAsync(GetStdOutDescriptor(), content).ConfigureAwait(false);
-        content = default;
-        outputMemory?.Dispose();
+        DescriptorWriteResult write;
+        try
+        {
+            write = content.IsEmpty ? DescriptorWriteResult.Open
+                : await ExecuteWriteAsync(GetStdOutDescriptor(), content).ConfigureAwait(false);
+        }
+        finally
+        {
+            content = default;
+            outputMemory?.Dispose();
+        }
         if (write.IsError)
         {
             using var diagnostics = BeginBuiltinDiagnostics();
@@ -99,7 +105,7 @@ public sealed partial class Evaluation
                 .ConfigureAwait(false);
         }
         var exitCode = write.IsError ? 1 : 0;
-        return FinalizeResult(EvaluationResult.FromExitCode(exitCode), negated);
+        return FinalizeResult(EvaluationResult.FromExitCode(exitCode), negated: false);
     }
 
     /// <summary>Handles reset, deletion and queries against the emulator's empty command cache.</summary>
@@ -123,7 +129,7 @@ public sealed partial class Evaluation
             await WriteInvalidShortOptionUnlessStderrClosedAsync(command, ShellValue.FromText("-"), flag,
                     BuiltinKind.Hash, "hash", GetBuiltinDiagnosticPrefix(context))
                 .ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(2), negated: false).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(2), negated: false);
         }
         if (options.RequestedHelp)
             return await WriteBuiltinHelpUnlessStdoutClosedAsync(command, BuiltinKind.Hash, "hash", negated: false)
@@ -162,7 +168,7 @@ public sealed partial class Evaluation
                 .ConfigureAwait(false);
             status = write.IsError ? 1 : 0;
         }
-        return await FinalizeResultAsync(EvaluationResult.FromExitCode(status), negated: false).ConfigureAwait(false);
+        return FinalizeResult(EvaluationResult.FromExitCode(status), negated: false);
     }
 
     /// <summary>
@@ -211,13 +217,13 @@ public sealed partial class Evaluation
                 commandVars,
                 context)
             .ConfigureAwait(false);
-        return await FinalizeResultAsync(EvaluationResult.FromExitCode(exitCode), negated);
+        return FinalizeResult(EvaluationResult.FromExitCode(exitCode), negated);
 
         async Task<EvaluationResult> InvalidOptionAsync(ShellValue option)
         {
             await WriteBuiltinOptionDiagnosticAsync(words[0], ShellValue.FromText("-"), option, "invalid option",
                 BuiltinKind.Type, "type", GetBuiltinDiagnosticPrefix(context)).ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(2), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(2), negated);
         }
     }
 
@@ -250,7 +256,8 @@ public sealed partial class Evaluation
             ? new (bool Keyword, CommandQueryResolution.Function? Function, bool Builtin)[nameCount]
             : null;
         List<FunctionBinding>? functionOwners = null;
-        CommandQueryResolution.Function? lastFunction = null;
+        CommandQueryResolution.Function? firstFunction = null;
+        Dictionary<FunctionBinding, CommandQueryResolution.Function>? otherFunctions = null;
         try
         {
             var resolutions = new CommandQueryResolution[nameCount];
@@ -379,7 +386,7 @@ public sealed partial class Evaluation
                     }
 
                     var start = output.Length;
-                    if (!FunctionDefinitionFormatter.TryAppend(binding.Definition, output))
+                    if (!SyntaxRenderer.TryAppend(binding.Definition, output))
                         return false;
                     function.RenderedDefinition = (start, output.Length - start);
                     return true;
@@ -408,7 +415,8 @@ public sealed partial class Evaluation
                 resolutions = [];
                 localMatches = null;
                 hostResults = [];
-                lastFunction = null;
+                firstFunction = null;
+                otherFunctions = null;
                 resolutionMemory.Resize(MemoryCapacity.ArrayBackingBytes<FunctionBinding>(functionOwners?.Capacity ?? 0));
                 resolutionMemory.ReleaseUnusedCapacity();
                 runMemory?.ReleaseUnusedCapacity();
@@ -521,8 +529,7 @@ public sealed partial class Evaluation
                     }
 
                     // Host command names must be nonempty UTF-8. Local names stay byte-valued.
-                    if ((lookupMode == CommandLookupMode.BuiltinOnly && !hostBuiltin)
-                        || value.IsEmpty || !Utf8.IsValid(value.Bytes.Span))
+                    if (value.IsEmpty || !Utf8.IsValid(value.Bytes.Span))
                     {
                         resolutions[index] = CommandQueryResolution.Missing.Instance;
                         continue;
@@ -556,8 +563,6 @@ public sealed partial class Evaluation
                 var results = await ResolveCommandsOperation.AsTask(PublishOperation, hostNames, _state.CurrentDirectory, environment)
                     .ConfigureAwait(false);
                 CheckCancellation();
-                if (results.Count != hostNames.Count)
-                    throw new InvalidOperationException("Host returned an unexpected number of command lookup results.");
                 return results;
             }
 
@@ -565,11 +570,29 @@ public sealed partial class Evaluation
             {
                 if (outputMode != CommandQueryOutputMode.TypeDescription)
                     return CommandQueryResolution.Function.Classification;
-                if (lastFunction is { } selected && ReferenceEquals(selected.Binding, binding))
-                    return selected;
+
+                if (firstFunction is { } first)
+                {
+                    if (ReferenceEquals(first.Binding, binding))
+                        return first;
+                    if (otherFunctions == null)
+                    {
+                        resolutionMemory.Grow(64);
+                        otherFunctions = new(ReferenceEqualityComparer.Instance);
+                    }
+                    if (otherFunctions.TryGetValue(binding, out var cached))
+                        return cached;
+                    resolutionMemory.PrepareDictionaryCapacity(otherFunctions, bytesPerEntry: 32);
+                }
+
+                var selected = new CommandQueryResolution.Function(binding);
                 (functionOwners ??= []).Add(binding);
                 binding.Retain();
-                return lastFunction = new CommandQueryResolution.Function(binding);
+                if (otherFunctions == null)
+                    firstFunction = selected;
+                else
+                    otherFunctions.Add(binding, selected);
+                return selected;
             }
         }
         finally { ReleaseFunctionOwners(); }

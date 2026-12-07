@@ -9,6 +9,39 @@ namespace Lokad.Bash.Tests;
 
 public sealed class CommandSubstitutionSyntaxTests
 {
+    [Fact]
+    public void VariantsProjectTheSameSourceThroughTheirPositionalAndInheritedMembers()
+    {
+        var original = ShellSource.FromText("printf before");
+        var updated = ShellSource.FromText("printf after");
+        CommandSubstitutionSyntax[] captures =
+        [
+            new CommandSubstitutionSyntax.Parsed(original, Parser.Parse(":"), SubstitutionSyntaxFailure.None, false),
+            new CommandSubstitutionSyntax.Legacy(original, ShellSource.FromText("`printf before`"), LegacySubstitutionOrigin.Script),
+            new CommandSubstitutionSyntax.Deferred(original),
+            new CommandSubstitutionSyntax.AdjacentSubshell(original),
+            new CommandSubstitutionSyntax.Recovered(original)
+        ];
+
+        foreach (var capture in captures)
+        {
+            var edited = capture with { Source = updated };
+            Assert.NotEqual(capture, edited);
+            Assert.Equal(capture, edited with { Source = original });
+            Assert.Equal(original, capture.Source);
+            Assert.Equal(updated, edited.Source);
+            Assert.Equal(updated, edited switch
+            {
+                CommandSubstitutionSyntax.Parsed(var source, _, _, _) => source,
+                CommandSubstitutionSyntax.Legacy(var source, _, _) => source,
+                CommandSubstitutionSyntax.Deferred(var source) => source,
+                CommandSubstitutionSyntax.AdjacentSubshell(var source) => source,
+                CommandSubstitutionSyntax.Recovered(var source) => source,
+                _ => throw new InvalidOperationException("Unknown capture variant.")
+            });
+        }
+    }
+
     [Theory]
     [BothExecutionModes(false)]
     [BothExecutionModes(true)]
@@ -28,7 +61,7 @@ public sealed class CommandSubstitutionSyntaxTests
 
         Assert.Equal(0, exitCode);
         Assert.Equal("96:prefix:item", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
@@ -319,7 +352,7 @@ public sealed class CommandSubstitutionSyntaxTests
         host.AddFile("/fixture", ":\nprintf '<%s>' \"$(\\\n(printf inside); cat <<STOP)\"\n");
         Assert.Equal(0, await RunAsync("source ./fixture 2>log\n", host, prepared));
         Assert.Equal("<inside>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("./fixture: line 2: warning: here-document at line 2 delimited by end-of-file (wanted `STOP')\n",
             host.ReadFile("/log"));
         Assert.Equal(0, host.OpenFileCount);

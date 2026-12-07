@@ -76,23 +76,24 @@ public sealed partial class Evaluation
         // including numbers outside the emulator's supported condition set.
         const int MaximumLegacySignalNumber = 64;
         var action = words[index++];
+        var singleReset = index == words.Count;
+        var singleCondition = default(TrapCondition);
+        if (singleReset && !ShellTraps.TryParse(action, out singleCondition))
+            return await ReportUsageAsync(invalidFlag: default).ConfigureAwait(false);
+
         var actionBytes = action.Bytes.Span;
-        var numericReset = actionBytes.IndexOfAnyExceptInRange((byte)'0', (byte)'9') < 0
+        var numericReset = !singleReset && actionBytes.IndexOfAnyExceptInRange((byte)'0', (byte)'9') < 0
             && Integers.TryParseNumber(actionBytes, out var number) && number <= MaximumLegacySignalNumber;
         var reset = numericReset || actionBytes.SequenceEqual("-"u8);
-        if (index == words.Count)
-        {
-            if (!ShellTraps.TryParse(action, out _))
-                return await ReportUsageAsync(invalidFlag: default).ConfigureAwait(false);
-            reset = true;
-            index--;
-        }
-        else if (numericReset)
+        if (numericReset)
             index--;
 
         traps?.DiscardInheritedListing();
         try
         {
+            if (singleReset)
+                traps?.Reset(singleCondition);
+
             for (; index < words.Count; index++)
             {
                 if (!ShellTraps.TryParse(words[index], out var condition))

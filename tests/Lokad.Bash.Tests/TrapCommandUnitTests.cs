@@ -1,4 +1,3 @@
-using System.Reflection;
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Files;
 using Lokad.Bash.Memory;
@@ -48,7 +47,7 @@ public sealed class TrapCommandUnitTests
 
         Assert.Equal(8, result.ExitCode);
         Assert.Equal(output, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(diagnostic + reachedSuffix, host.ReadFile("/reached-error"));
         Assert.Equal(invocationTiming, host.ReadFile("/invocation-error"));
         Assert.Empty(host.ReadFileBytes("/outer-error"));
@@ -103,7 +102,7 @@ public sealed class TrapCommandUnitTests
 
         Assert.Equal(1, exitCode);
         Assert.Equal("<exit:1:1:inner:local><exit:1:0 1:inner:unset>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("line 7: ${value@Z}: bad substitution\nhandlerhandler", host.ReadFile("/reached-error"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -136,8 +135,8 @@ public sealed class TrapCommandUnitTests
             : await host.RunAsync(script, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("line 7: ${value@Z}: bad substitution\n", host.ReadFile("/active-error"));
         Assert.Equal("<result:1:0 1>", host.ReadFile("/active-out"));
         Assert.Equal("<exit:1:outer:unset><input:reader><parent><exit:0:outer:unset><input:eof>",
@@ -200,7 +199,7 @@ public sealed class TrapCommandUnitTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<result:1:0 1>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("line 4: ${value@Z}: bad substitution\nhandlerhandler", host.ReadFile("/stage-error"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -266,7 +265,7 @@ public sealed class TrapCommandUnitTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<exit:1:1:outer:unset><result:1:0 1><exit:0:0:outer:unset>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("./sample.sh: line 1: ${value@Z}: bad substitution\n", host.ReadFile("/reader-error"));
         Assert.Equal("handlerhandler", host.ReadFile("/capture-error"));
         Assert.Equal(0, host.OpenFileCount);
@@ -298,7 +297,7 @@ public sealed class TrapCommandUnitTests
 
         Assert.Equal(1, status);
         Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("handler", host.ReadFile("/" + expectedFile));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -327,7 +326,7 @@ public sealed class TrapCommandUnitTests
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(handlerPath == "/outer-error" ? "handler" : "", host.ReadFile("/outer-error"));
         Assert.Equal(handlerPath == "/function-error" ? "handler" : "", host.ReadFile("/function-error"));
         if (innerRedirection.Length != 0)
@@ -362,7 +361,7 @@ public sealed class TrapCommandUnitTests
 
         Assert.Equal(2, result.ExitCode);
         Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal($"handler{diagnosticSource}line 1: return: can only `return' from a function or sourced script\n",
             host.ReadFile("/eval-error"));
         Assert.Empty(host.ReadFileBytes("/source-error"));
@@ -396,8 +395,8 @@ public sealed class TrapCommandUnitTests
         var result = await host.RunAsync(script, CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("output", host.ReadFile("/mapfile-out"));
         Assert.Equal("handler", host.ReadFile("/group-error"));
         Assert.Equal("third", host.ReadFile("/mapfile-three"));
@@ -478,7 +477,7 @@ public sealed class TrapCommandUnitTests
 
         Assert.Equal(8, result.ExitCode);
         Assert.Equal(expected, host.StandardError.TextContent);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Empty(host.ReadFileBytes("/outer-error"));
         Assert.Empty(host.ReadFileBytes("/inner-error"));
         Assert.Empty(host.ReadFileBytes("/reader-error"));
@@ -564,8 +563,8 @@ public sealed class TrapCommandUnitTests
             """, CancellationToken.None);
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("line 1: return: can only `return' from a function or sourced script\n", host.ReadFile("/reader-error"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -594,7 +593,7 @@ public sealed class TrapCommandUnitTests
 
         Assert.Equal(0, exitCode);
         Assert.Equal(expectedOutput, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("handler", host.ReadFile("/stage-error"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -623,7 +622,7 @@ public sealed class TrapCommandUnitTests
         Assert.Equal(0, exitCode);
         Assert.Equal($"<exit:{status}:{pipelineStatus}:outer:unset><local><parent:{status}:0 {status}>",
             host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(diagnostic + "handler", host.ReadFile("/stage-error"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -645,7 +644,7 @@ public sealed class TrapCommandUnitTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<exit:1:1:outer:unset><parent:9:0 9>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("handler", host.ReadFile("/stage-error"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -699,7 +698,7 @@ public sealed class TrapCommandUnitTests
         Assert.Equal(2, result.ExitCode);
         Assert.Equal(eval ? "reached<exit:2:0:function:local>" : "reached<exit:2:0:inner:local>",
             host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(diagnostic + "handler", host.ReadFile("/error"));
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
@@ -718,7 +717,7 @@ public sealed class TrapCommandUnitTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(":parent:2:<reached<exit:2:0:inner:unset>>:", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("./sample.sh: line 2: syntax error near unexpected token `)'\nhandler", host.ReadFile("/error"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -785,7 +784,7 @@ public sealed class TrapCommandUnitTests
         var local = direct ? "unset" : "local";
         Assert.Equal($"earlier<exit:{exitStatus}:{pipelineStatus}:reader:{local}><caller:0 {stageStatus}>",
             host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(diagnostic + "handler", host.ReadFile("/error"));
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
@@ -807,7 +806,7 @@ public sealed class TrapCommandUnitTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("earlier<exit:1:2:inner:local><binding:value><stage:0 1>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("./sample.sh: line 3: syntax error: arithmetic expression required\n"
             + "./sample.sh: line 3: syntax error: `((1;))'\nhandler", host.ReadFile("/error"));
         Assert.Equal(0, host.OpenFileCount);
@@ -833,7 +832,7 @@ public sealed class TrapCommandUnitTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal($"before<exit:1:{parserStatus}:middle:unset><stage:0 1>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(diagnostic, host.ReadFile("/inner-error"));
         Assert.Equal("handler", host.ReadFile("/outer-error"));
         Assert.Equal(0, host.OpenFileCount);
@@ -934,11 +933,10 @@ public sealed class TrapCommandUnitTests
         var evaluation = new Eval(Parser.Parse(script));
         await using var host = new TestHost();
         var result = await new Engine().RunAsync(evaluation, host);
-        var state = Assert.IsType<EvaluationState>(typeof(Eval)
-            .GetField("_state", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(evaluation));
+        var state = EvaluationInspection.State(evaluation);
 
         Assert.Equal(status, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal(diagnostic, host.StandardError.TextContent);
         Assert.Null(state.Traps);
     }
@@ -962,7 +960,7 @@ public sealed class TrapCommandUnitTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(output + $"|result:{status}||caller:0|", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(diagnostic, host.ReadFile("/errs"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -1023,7 +1021,7 @@ public sealed class TrapCommandUnitTests
         var result = await host.RunAsync(Script, CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal("./definition: line 1: missing: action\n", host.StandardError.TextContent);
         Assert.Equal(0, host.OpenFileCount);
         Assert.Equal(0, governor.ReservedBytes);
@@ -1091,7 +1089,7 @@ public sealed class TrapCommandUnitTests
 
         Assert.Equal(7, result.ExitCode);
         Assert.Equal("earlier", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("./ending: exit trap: line 2: syntax error near unexpected token `)'\n"
             + "./ending: exit trap: line 2: `)'\n", host.ReadFile("/diagnostics"));
         Assert.Equal(0, host.OpenFileCount);
@@ -1135,8 +1133,8 @@ public sealed class TrapCommandUnitTests
             .. ": invalid option\ntrap: usage: trap [-p] [--] [action condition ...]\n"u8];
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(expected, host.ReadFileBytes("/diagnostic"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -1154,7 +1152,7 @@ public sealed class TrapCommandUnitTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<2><2>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.StartsWith("trap: trap [-p] [--] [action condition ...]\n    ", host.ReadFile("/documentation"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -1215,6 +1213,21 @@ public sealed class TrapCommandUnitTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal($"<{status}>", result.StdOut);
+        Assert.Equal(diagnostic, result.StdErr);
+    }
+
+    [Theory]
+    [InlineData("TERM", "<0>", "")]
+    [InlineData("unknown_name", "<2>trap -- ':' SIGTERM\n", "trap: usage: trap [-p] [--] [action condition ...]\n")]
+    public async Task SingleTrapResetDiscardsInheritedListingOnlyAfterValidatingTheCondition(
+        string condition, string expected, string diagnostic)
+    {
+        await using var host = new TestHost();
+        var result = await EndToEndHarness.RunScriptAsync(
+            $"trap ':' TERM; (trap {condition}; printf '<%s>' \"$?\"; trap -p TERM); trap - TERM", host);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(expected, result.StdOut);
         Assert.Equal(diagnostic, result.StdErr);
     }
 
@@ -1301,8 +1314,8 @@ public sealed class TrapCommandUnitTests
         var result = await host.RunAsync("trap ':' HUP TERM; " + listing + " >&- 2>diagnostic", CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(diagnostic, host.ReadFile("/diagnostic"));
         Assert.Equal(0, host.OpenFileCount);
     }

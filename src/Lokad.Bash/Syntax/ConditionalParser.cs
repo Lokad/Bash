@@ -73,11 +73,11 @@ internal sealed class ConditionalParser : IDisposable
         if (!parser.TryParse(out var expression, out error))
             return false;
         var closing = parser.Peek();
-        var original = parser.GetSpelling(start, closing.Offset, display: false).Source.TrimBlanks();
+        var parsedSpelling = parser.GetSpelling(start, closing.Offset, display: false).Source.TrimBlanks();
         var spelling = parser._spellingEdits == null && parser._spacingEdits == null
-            ? new SourceSpelling(original, Captures: null)
+            ? new SourceSpelling(parsedSpelling, Captures: null)
             : parser.GetSpelling(parser._firstTokenStart, parser._previousTokenEnd, display: true);
-        command = new ConditionalCommand(original, expression, spelling);
+        command = new ConditionalCommand(parsedSpelling, expression, spelling);
         end = parser._position;
         predicateEnd = parser._predicateEnd;
         return true;
@@ -148,7 +148,8 @@ internal sealed class ConditionalParser : IDisposable
         var termStart = Peek().Offset;
         Span<byte> operation = stackalloc byte[3];
         var negated = false;
-        while (ReadOperator(Peek(), operation) == 1 && operation[0] == (byte)'!')
+        int unaryLength;
+        while ((unaryLength = ReadOperator(Peek(), operation)) == 1 && operation[0] == (byte)'!')
         {
             Take();
             negated = !negated;
@@ -185,7 +186,6 @@ internal sealed class ConditionalParser : IDisposable
                 FailReader("Conditional operand expected.", token, ConditionalReaderError.Term, token.Offset);
                 return null;
             }
-            var unaryLength = ReadOperator(token, operation);
             if (ShellPredicates.TryGetUnaryPredicate(operation[..unaryLength], out var unary))
             {
                 RecordSpacing(token, termStart, negated, implicitPredicate: false);
@@ -315,7 +315,7 @@ internal sealed class ConditionalParser : IDisposable
         var selectorOpening = opening;
         if (quoted && source.AsSpan()[opening..].IndexOf("\\\""u8) >= 0)
         {
-            selectorSource = FunctionDefinitionFormatter.RenderReadAheadCaptures(source.Slice(opening), _context);
+            selectorSource = SyntaxRenderer.RenderReadAheadCaptures(source.Slice(opening), _context);
             // An enclosing double quote can supply escaped quotes to the selector grammar.
             _ = ArithmeticExpansionScanner.TryPrepareDoubleQuotedBracketOperand(_context, ref selectorSource);
             selectorOpening = 0;
@@ -471,7 +471,7 @@ internal sealed class ConditionalParser : IDisposable
                     { ListOperator: ListOperator.And } => TokenKind.And,
                     { ListOperator: ListOperator.Or } => TokenKind.Or,
                     { RedirectionKind: RedirectionKind.Input or RedirectionKind.Output } => TokenKind.Order,
-                    _ when Tokenizer.PeeksPastShellOperator(shellOperator) => TokenKind.InvalidWithLookahead,
+                    { LooksPastEnd: true } => TokenKind.InvalidWithLookahead,
                     _ => TokenKind.Invalid
                 };
                 _position = shellOperator.Source.End.Value;
@@ -873,7 +873,7 @@ internal sealed class ConditionalParser : IDisposable
         var edits = display ? _spellingEdits : null;
         var spacing = display ? _spacingEdits : null;
         if (_ignoredRanges == null && edits == null && spacing == null)
-            return new SourceSpelling(FunctionDefinitionFormatter.RenderReadAheadCaptures(_source.Slice(start, end - start), _context),
+            return new SourceSpelling(SyntaxRenderer.RenderReadAheadCaptures(_source.Slice(start, end - start), _context),
                 Captures: null);
         var capacity = end - start;
         if (!display && _ignoredRanges != null)
@@ -924,33 +924,36 @@ internal sealed class ConditionalParser : IDisposable
         void AppendRange(int beginning, int finish)
         {
             if (beginning < finish)
-                FunctionDefinitionFormatter.AppendReadAheadCaptures(_source.Slice(beginning, finish - beginning), _context, output);
+                SyntaxRenderer.AppendReadAheadCaptures(_source.Slice(beginning, finish - beginning), _context, output);
         }
 
         bool AppendEdit(SpellingEdit edit)
         {
-            if (edit.Capture is { } capture)
+            switch (edit.Kind)
             {
-                if (captures == null)
-                {
-                    _context.SyntaxMemory?.Grow(32);
-                    captures = [];
-                }
-                _context.SyntaxMemory?.PrepareListCapacity(captures, 1);
-                captures.Add(new SpellingCapture(output.Length, 0, capture));
-                return true;
+                case SpellingEditKind.Capture:
+                    var capture = edit.Capture ?? throw new InvalidOperationException("The capture edit needs its parsed capture.");
+                    if (captures == null)
+                    {
+                        _context.SyntaxMemory?.Grow(32);
+                        captures = [];
+                    }
+                    _context.SyntaxMemory?.PrepareListCapacity(captures, 1);
+                    captures.Add(new SpellingCapture(output.Length, 0, capture));
+                    return true;
+                case SpellingEditKind.Parameter:
+                    if (!output.TryAppend("${"u8))
+                        return false;
+                    edit.Spelling.CopyCaptures(output.Length, ref captures, _context.SyntaxMemory);
+                    return output.TryAppend(edit.Spelling.Source.AsSpan())
+                        && (edit.Spelling.EndsAtDecodedNul || output.TryAppend((byte)'}'));
+                case SpellingEditKind.Omit:
+                    return true;
+                case SpellingEditKind.Literal:
+                    return ShellArgumentEscaping.TryAppendBashSingleQuoted(output, edit.Spelling.Source.AsSpan());
+                default:
+                    throw new InvalidOperationException("Unknown operand spelling edit.");
             }
-            var bytes = edit.Spelling.Source.AsSpan();
-            if (edit.Kind == SpellingEditKind.Parameter)
-            {
-                if (!output.TryAppend("${"u8))
-                    return false;
-                edit.Spelling.CopyCaptures(output.Length, ref captures, _context.SyntaxMemory);
-                return output.TryAppend(bytes) && (edit.Spelling.EndsAtDecodedNul || output.TryAppend((byte)'}'));
-            }
-            if (edit.Kind == SpellingEditKind.Omit)
-                return true;
-            return ShellArgumentEscaping.TryAppendBashSingleQuoted(output, bytes);
         }
     }
 
@@ -970,5 +973,5 @@ internal sealed class ConditionalParser : IDisposable
     {
         End, Word, And, Or, Open, Close, Order, DescriptorNumber, DescriptorVariable, EndCommand, Newline, Invalid, InvalidWithLookahead
     }
-    private sealed record Token(TokenKind Kind, ShellSource Source, int Offset);
+    private readonly record struct Token(TokenKind Kind, ShellSource Source, int Offset);
 }

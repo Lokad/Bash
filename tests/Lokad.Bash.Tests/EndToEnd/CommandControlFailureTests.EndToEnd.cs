@@ -103,10 +103,10 @@ public sealed class CommandControlFailureTestsEndToEnd
     [InlineData("command $'-\\xff'", "6C696E6520313A20636F6D6D616E643A202DFF3A20696E76616C6964206F7074696F6E0A636F6D6D616E643A2075736167653A20636F6D6D616E64205B2D7056765D20636F6D6D616E64205B617267202E2E2E5D0A", 2)]
     public async Task FailureDiagnosticsPreserveArgumentBytes(string script, string errorHex, int exitCode)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(exitCode, result.ExitCode);
         Assert.Empty(result.StdOut);
-        Assert.Equal(Convert.FromHexString(errorHex), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
     }
 }

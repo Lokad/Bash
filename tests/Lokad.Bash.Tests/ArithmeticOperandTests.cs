@@ -10,6 +10,40 @@ namespace Lokad.Bash.Tests;
 public sealed class ArithmeticOperandTests
 {
     [Theory]
+    [InlineData(false, 3)]
+    [InlineData(true, 1)]
+    public async Task ArrayWritesKeepTheDestinationAndNegativeIndexBoundsOwners(bool compound, long expectedIndex)
+    {
+        var governor = new MemoryGovernor(TestMemoryBudget.EvaluationBytes);
+        using var owner = governor.CreateScope();
+        var evaluation = new Eval(Parser.Parse(string.Empty));
+        evaluation.Memory.Budget = owner;
+        var active = Variables.CreateEmpty();
+        var destination = Variables.CreateEmpty();
+        var value = ShellValue.FromText("value");
+        Assert.True(active.TryAssignArray("items", [value, value, value, value], ArrayKind.Indexed));
+        Assert.True(active.TrySetScalar("selector", ShellValue.FromText("-1")));
+        Assert.True(destination.TryAssignArray("items", [value, value], ArrayKind.Indexed));
+        var scope = new ScopedEvaluation(evaluation, active, default);
+        var selector = ShellSource.FromText("selector");
+        var reference = VariableReference.ForElement("items", selector);
+
+        using (evaluation.Memory.BeginCommand(scope))
+        {
+            var resolved = compound
+                ? await WordExpansion.ResolveCompoundElementAsync(reference, selector.ToValue(), value, AssignmentOperator.Replace,
+                    scope, destination, initializesArrayNameref: false)
+                : await WordExpansion.ResolveDeclarationReferenceAsync(reference, scope, destination, active);
+            var indexed = Assert.IsType<WordExpansion.ResolvedVariableReference.Indexed>(resolved);
+            Assert.Same(destination, indexed.BindingOwner);
+            Assert.Equal(expectedIndex, indexed.Index.Value);
+        }
+
+        evaluation.Memory.Finish(retainVariables: false);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData("", false)]
     [InlineData("[0]", false)]
     [InlineData("[0]", true)]
@@ -311,7 +345,7 @@ public sealed class ArithmeticOperandTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
@@ -360,7 +394,7 @@ public sealed class ArithmeticOperandTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal($"<{value}>\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(effects, host.ReadFile("/events"));
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
@@ -392,7 +426,7 @@ public sealed class ArithmeticOperandTests
             CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal("line 1: missing: stop\n", host.StandardError.TextContent);
         Assert.Equal("reached", host.ReadFile("/effect"));
         Assert.False(host.FileExists("/unreached"));

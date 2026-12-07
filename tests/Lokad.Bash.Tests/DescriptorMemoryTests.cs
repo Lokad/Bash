@@ -167,7 +167,7 @@ public sealed class DescriptorMemoryTests
         var number = new LogicalDescriptor(10);
 
         var replacement = new DescriptorBinding(FileDescriptor.DevNull);
-        Assert.Equal(FileDescriptor.StdOut, table.PrepareSet(number, replacement, memory.Workspace));
+        Assert.Equal(FileDescriptor.StdOut, table.PrepareSet(number, replacement, memory.Workspace).Binding.Previous);
         Assert.True(governor.ReservedBytes > 0);
         Assert.Equal(0, table.OwnedMemoryBytes);
         Assert.Equal(FileDescriptor.StdOut, table.Resolve(number));
@@ -579,7 +579,8 @@ public sealed class DescriptorMemoryTests
         Assert.Equal(metadata + root.OwnedMemoryBytes + child.OwnedMemoryBytes + rootOwner.OwnedMemoryBytes, beforePop);
         var batch = new OrderedDescriptorSet();
         batch.PrepareAdditional(opened.Length, null);
-        var closing = state.TransferHandles(opened, null, batch);
+        var transfer = opened.Concat(opened.Where((_, index) => index % 2 == 0)).ToArray();
+        var closing = state.TransferHandles(transfer, null, batch);
 
         Assert.Equal(retained, state.OpenedDescriptors);
         Assert.Equal(opened.Except(retained).Reverse(), closing);
@@ -607,7 +608,7 @@ public sealed class DescriptorMemoryTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("|1|tail", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(new[] { "/error", "/effect" }, opens);
         Assert.Empty(host.ReadFile("/effect")); // The reached open/truncation remains an earlier effect.
         Assert.Contains("shared memory budget exhausted", host.ReadFile("/error"));
@@ -697,7 +698,7 @@ public sealed class DescriptorMemoryTests
 
         Assert.Equal(0, (await running).ExitCode);
         Assert.Equal("|1|tail", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("kept", host.ReadFile("/one"));
         Assert.Empty(host.ReadFile("/two"));
         Assert.Contains("shared memory budget exhausted", host.ReadFile("/error"));
@@ -776,7 +777,7 @@ public sealed class DescriptorMemoryTests
 
         Assert.Equal(0, (await running.WaitAsync(deadline.Token)).ExitCode);
         Assert.Equal("|1:unset|:0:", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("kept", host.ReadFile("/one"));
         Assert.Empty(host.ReadFile("/temporary"));
         Assert.Empty(host.ReadFile("/two"));

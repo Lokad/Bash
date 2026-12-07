@@ -44,47 +44,54 @@ internal sealed class HereDocumentReader
         var eofLineAdvance = tokenizer.HereDocumentHeaderLineAdvance;
         while (_pending.TryDequeue(out var redirection))
         {
+            var memory = tokenizer.ScanContext.SyntaxMemory;
             bool allowExpansion;
             ShellSource delimiter;
+            ByteMemoryBuilder? scratch = null;
             if (redirection.DelimiterSyntax is { } syntax)
             {
                 allowExpansion = syntax.AllowsExpansion;
                 delimiter = syntax.Value;
             }
-            else delimiter = GetHereDocumentDelimiter(redirection.Target, tokenizer.ScanContext.SyntaxMemory, out allowExpansion);
-            var bodyStart = tokenizer.Position;
-            var documentLineAdvance = eofLineAdvance;
-            var complete = tokenizer.TryReadHereDocument(delimiter, redirection.Kind == RedirectionKind.HereDocumentStripTabs,
-                joinContinuations: allowExpansion, out var content, out var continuedFinalLine, out var documentLineFeeds);
-            tokenizer.RecordCaptureDocumentRead(bodyStart);
-            lineFeeds += documentLineFeeds;
-            if (continuedFinalLine)
-                eofLineAdvance = 1;
-            if (!complete)
+            else delimiter = GetHereDocumentDelimiter(redirection.Target, memory, out allowExpansion, out scratch);
+            ShellSource content;
+            using (scratch)
             {
-                if (!tokenizer.AllowEofHereDocuments)
-                    return false;
+                var bodyStart = tokenizer.Position;
+                var documentLineAdvance = eofLineAdvance;
+                var complete = tokenizer.TryReadHereDocument(delimiter, redirection.Kind == RedirectionKind.HereDocumentStripTabs,
+                    joinContinuations: allowExpansion, out content, out var continuedFinalLine, out var documentLineFeeds);
+                tokenizer.RecordCaptureDocumentRead(bodyStart);
+                lineFeeds += documentLineFeeds;
+                if (continuedFinalLine)
+                    eofLineAdvance = 1;
+                if (!complete)
+                {
+                    if (!tokenizer.AllowEofHereDocuments)
+                        return false;
 
-                var memory = tokenizer.ScanContext.SyntaxMemory;
-                if (_warnings == null)
-                {
-                    memory?.Grow(32);
-                    _warnings = [];
+                    if (_warnings == null)
+                    {
+                        memory?.Grow(32);
+                        _warnings = [];
+                    }
+                    memory?.PrepareListCapacity(_warnings, 1);
+                    // The reader starts after the header LF or the previous delimiter line.
+                    var documentLine = tokenizer.GetHereDocumentWarningLine(Math.Max(0, bodyStart - 1)) + documentLineAdvance;
+                    var readerLine = tokenizer.GetHereDocumentWarningLine(Math.Max(0, tokenizer.Position - 1)) + eofLineAdvance;
+                    if (scratch is not null)
+                        delimiter = ShellSource.FromBytes(scratch.DetachSnapshot());
+                    _warnings.Add(new HereDocumentWarning(documentLine, delimiter)
+                    {
+                        ReaderLine = readerLine,
+                        SourceEchoOffset = tokenizer.GetScriptReadOffset()
+                    });
                 }
-                memory?.PrepareListCapacity(_warnings, 1);
-                // The reader starts after the header LF or the previous delimiter line.
-                var documentLine = tokenizer.GetHereDocumentWarningLine(Math.Max(0, bodyStart - 1)) + documentLineAdvance;
-                var readerLine = tokenizer.GetHereDocumentWarningLine(Math.Max(0, tokenizer.Position - 1)) + eofLineAdvance;
-                _warnings.Add(new HereDocumentWarning(documentLine, delimiter)
-                {
-                    ReaderLine = readerLine,
-                    SourceEchoOffset = tokenizer.GetScriptReadOffset()
-                });
             }
             var kind = allowExpansion ? WordPartKind.HereDocument : WordPartKind.SingleQuoted;
             _completed.Add(redirection, new Redirection(redirection.Kind, redirection.FileDescriptor,
                 new Word([WordPart.FromSource(kind, content, tokenizer.ScanContext.SyntaxMemory)]), redirection.VariableName,
-                redirection.Target, redirection.DescriptorElement, tokenizer.ScanContext.SyntaxMemory)
+                redirection.Target, redirection.DescriptorTarget, tokenizer.ScanContext.SyntaxMemory)
             {
                 DelimiterSyntax = redirection.DelimiterSyntax
             });
@@ -92,9 +99,11 @@ internal sealed class HereDocumentReader
         return true;
     }
 
-    /// <summary>Prepares the delimiter bytes and expansion policy for body collection.</summary>
-    internal static ShellSource GetHereDocumentDelimiter(Word word, MemoryCapacity? memory, out bool allowExpansion)
+    /// <summary>Borrows one part or joins multiple parts in caller-owned scratch.</summary>
+    internal static ShellSource GetHereDocumentDelimiter(Word word, MemoryCapacity? memory, out bool allowExpansion,
+        out ByteMemoryBuilder? scratch)
     {
+        scratch = null;
         if (word.Parts is [var single])
         {
             // The delimiter word already owns the bytes used by the reader and formatter.
@@ -103,16 +112,24 @@ internal sealed class HereDocumentReader
         }
 
         allowExpansion = true;
-        var builder = memory is null ? ByteMemoryBuilder.CreateUnaccounted(0) : new ByteMemoryBuilder(0, memory);
-        foreach (var part in word.Parts)
+        var builder = ByteMemoryBuilder.CreateForPublication(0, memory);
+        try
         {
-            if (part.Kind != WordPartKind.Unquoted)
-                allowExpansion = false;
+            foreach (var part in word.Parts)
+            {
+                if (part.Kind != WordPartKind.Unquoted)
+                    allowExpansion = false;
 
-            builder.Append(part.GetUnexpandedValue().Bytes);
+                builder.Append(part.GetUnexpandedValue().Bytes);
+            }
+            scratch = builder;
+            return ShellSource.FromBytes(builder.ToMemory());
         }
-
-        return ShellSource.FromBytes(builder.ToMemory());
+        catch
+        {
+            builder.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Rebuilds only changed nodes, without recursive traversal of left-associated command lists.</summary>
@@ -121,64 +138,39 @@ internal sealed class HereDocumentReader
         if (_completed.Count == 0) return root;
 
         using var scratch = budget == null ? null : new MemoryCapacity(budget, 0);
-        var replacements = new Dictionary<ICommand, ICommand>(ReferenceEqualityComparer.Instance);
-        var work = new List<(ICommand Command, bool Visited)>();
-        Push(root, false);
-        while (work.Count != 0)
+        var traversal = new CompletionTraversal(scratch);
+        traversal.Push(root, false);
+        while (traversal.Work.Count != 0)
         {
-            var (command, visited) = work[^1];
-            work.RemoveAt(work.Count - 1);
+            var (command, visited) = traversal.Work[^1];
+            traversal.Work.RemoveAt(traversal.Work.Count - 1);
             if (!visited)
-            {
-                Push(command, true);
-                switch (command)
-                {
-                    case ListCommand list: Visit(list.Left); Visit(list.Right); break;
-                    case PipelineCommand pipe: Visit(pipe.Left); Visit(pipe.Right); break;
-                    case GroupCommand group: Visit(group.Body); break;
-                    case SubshellCommand subshell: Visit(subshell.Body); break;
-                    case RedirectedCommand redirected: Visit(redirected.Body); break;
-                    case NegatedCommand negated: Visit(negated.Inner); break;
-                    case TimedCommand timed: Visit(timed.Inner); break;
-                    case FunctionDefinition function: Visit(function.Body); break;
-                    case ForCommand loop: Visit(loop.Body); break;
-                    case ArithmeticForCommand loop: Visit(loop.Body); break;
-                    case WhileCommand loop: Visit(loop.Condition); Visit(loop.Body); break;
-                    case UntilCommand loop: Visit(loop.Condition); Visit(loop.Body); break;
-                    case IfCommand conditional:
-                        Visit(conditional.Condition); Visit(conditional.ThenBody);
-                        foreach (var clause in conditional.ElifClauses) { Visit(clause.Condition); Visit(clause.Body); }
-                        if (conditional.ElseBody is { } elseBody) Visit(elseBody);
-                        break;
-                    case CaseCommand selection:
-                        foreach (var item in selection.Items) Visit(item.Body);
-                        break;
-                }
-                continue;
-            }
+                traversal.Push(command, true);
 
             var result = command switch
             {
-                SimpleCommand simple when ReplaceRedirections(simple.Redirections) is { } redirections => simple with { Redirections = redirections },
-                ListCommand list when TryReplacePair(list.Left, list.Right, out var left, out var right) =>
+                SimpleCommand simple when visited && ReplaceRedirections(simple.Redirections) is { } redirections =>
+                    simple with { Redirections = redirections },
+                ListCommand list when traversal.MapPair(list.Left, list.Right, visited, out var left, out var right) =>
                     list with { Left = left, Right = right },
-                PipelineCommand pipe when TryReplacePair(pipe.Left, pipe.Right, out var left, out var right) =>
+                PipelineCommand pipe when traversal.MapPair(pipe.Left, pipe.Right, visited, out var left, out var right) =>
                     pipe with { Left = left, Right = right },
-                GroupCommand group when replacements.TryGetValue(group.Body, out var body) => group with { Body = body },
-                SubshellCommand subshell when replacements.TryGetValue(subshell.Body, out var body) => subshell with { Body = body },
-                RedirectedCommand redirected => ReplaceRedirected(redirected),
-                NegatedCommand negated when replacements.TryGetValue(negated.Inner, out var inner) => negated with { Inner = inner },
-                TimedCommand timed when replacements.TryGetValue(timed.Inner, out var inner) => timed with { Inner = inner },
-                FunctionDefinition function when replacements.TryGetValue(function.Body, out var body) => function with { Body = body },
-                ForCommand loop when replacements.TryGetValue(loop.Body, out var body) => loop with { Body = body },
-                ArithmeticForCommand loop when replacements.TryGetValue(loop.Body, out var body) => loop with { Body = body },
-                WhileCommand loop when TryReplacePair(loop.Condition, loop.Body, out var condition, out var body) =>
+                GroupCommand group when traversal.MapChild(group.Body, visited, out var body) => group with { Body = body },
+                SubshellCommand subshell when traversal.MapChild(subshell.Body, visited, out var body) =>
+                    subshell with { Body = body, AuthoredTimingPortable = subshell.AuthoredTimingPortable },
+                RedirectedCommand redirected => ReplaceRedirected(redirected, visited),
+                NegatedCommand negated when traversal.MapChild(negated.Inner, visited, out var inner) => negated with { Inner = inner },
+                TimedCommand timed when traversal.MapChild(timed.Inner, visited, out var inner) => timed with { Inner = inner },
+                FunctionDefinition function when traversal.MapChild(function.Body, visited, out var body) => function with { Body = body },
+                ForCommand loop when traversal.MapChild(loop.Body, visited, out var body) => loop with { Body = body },
+                ArithmeticForCommand loop when traversal.MapChild(loop.Body, visited, out var body) => loop with { Body = body },
+                WhileCommand loop when traversal.MapPair(loop.Condition, loop.Body, visited, out var condition, out var body) =>
                     loop with { Condition = condition, Body = body },
-                UntilCommand loop when TryReplacePair(loop.Condition, loop.Body, out var condition, out var body) =>
+                UntilCommand loop when traversal.MapPair(loop.Condition, loop.Body, visited, out var condition, out var body) =>
                     loop with { Condition = condition, Body = body },
-                IfCommand conditional => ReplaceIf(conditional),
-                CaseCommand selection when ReplaceItems(selection.Items, replacements, static (item, commands) =>
-                    commands.TryGetValue(item.Body, out var body)
+                IfCommand conditional => ReplaceIf(conditional, visited),
+                CaseCommand selection when ReplaceItems(selection.Items, (Traversal: traversal, Visited: visited), static (item, state) =>
+                    state.Traversal.MapChild(item.Body, state.Visited, out var body)
                     ? new CaseItem(item.Patterns, body) { Continuation = item.Continuation }
                     : item) is { } items => selection with { Items = items },
                 _ => command
@@ -186,59 +178,41 @@ internal sealed class HereDocumentReader
             if (!ReferenceEquals(result, command))
             {
                 // Two references, hash and chain fields, bucket storage and alignment.
-                scratch?.PrepareDictionaryCapacity(replacements, bytesPerEntry: 32);
-                replacements.Add(command, result);
+                scratch?.PrepareDictionaryCapacity(traversal.Replacements, bytesPerEntry: 32);
+                traversal.Replacements.Add(command, result);
             }
         }
         // Publish location changes once all scratch growth has succeeded.
         if (locations != null)
-            foreach (var replacement in replacements)
+            foreach (var replacement in traversal.Replacements)
                 locations.Replace(replacement.Key, replacement.Value);
-        return Get(root);
-
-        void Visit(ICommand command) => Push(command, false);
-        void Push(ICommand command, bool visited)
-        {
-            scratch?.PrepareListCapacity(work, 1);
-            work.Add((command, visited));
-        }
-        ICommand Get(ICommand command) => replacements.TryGetValue(command, out var replacement) ? replacement : command;
-
-        bool TryReplacePair(ICommand first, ICommand second, out ICommand newFirst, out ICommand newSecond)
-        {
-            newFirst = Get(first);
-            newSecond = Get(second);
-            return !ReferenceEquals(first, newFirst) || !ReferenceEquals(second, newSecond);
-        }
+        return traversal.Replacements.TryGetValue(root, out var replacementRoot) ? replacementRoot : root;
 
         IReadOnlyList<Redirection>? ReplaceRedirections(IReadOnlyList<Redirection> redirections) =>
             ReplaceItems(redirections, _completed, static (redirection, completed) =>
                 completed.TryGetValue(redirection, out var replacement) ? replacement : redirection);
 
-        ICommand ReplaceRedirected(RedirectedCommand command)
+        ICommand ReplaceRedirected(RedirectedCommand command, bool visited)
         {
-            var redirections = ReplaceRedirections(command.Redirections);
-            var body = Get(command.Body);
-            return redirections != null || !ReferenceEquals(command.Body, body)
+            var redirections = visited ? ReplaceRedirections(command.Redirections) : null;
+            var bodyChanged = traversal.MapChild(command.Body, visited, out var body);
+            return redirections != null || bodyChanged
                 ? command with { Body = body, Redirections = redirections ?? command.Redirections }
                 : command;
         }
 
-        ICommand ReplaceIf(IfCommand command)
+        ICommand ReplaceIf(IfCommand command, bool visited)
         {
-            var clauses = ReplaceItems(command.ElifClauses, replacements, static (clause, commands) =>
+            var branchChanged = traversal.MapPair(command.Condition, command.ThenBody, visited, out var condition, out var thenBody);
+            var clauses = ReplaceItems(command.ElifClauses, (Traversal: traversal, Visited: visited), static (clause, state) =>
             {
-                var conditionChanged = commands.TryGetValue(clause.Condition, out var condition);
-                var bodyChanged = commands.TryGetValue(clause.Body, out var body);
-                return conditionChanged || bodyChanged
-                    ? new ElifClause(condition ?? clause.Condition, body ?? clause.Body)
+                return state.Traversal.MapPair(clause.Condition, clause.Body, state.Visited, out var condition, out var body)
+                    ? new ElifClause(condition, body)
                     : clause;
             });
-            var condition = Get(command.Condition);
-            var thenBody = Get(command.ThenBody);
-            var elseBody = command.ElseBody is { } body ? Get(body) : null;
-            return clauses != null || !ReferenceEquals(command.Condition, condition)
-                || !ReferenceEquals(command.ThenBody, thenBody) || !ReferenceEquals(command.ElseBody, elseBody)
+            ICommand? elseBody = null;
+            var elseChanged = command.ElseBody is { } body && traversal.MapChild(body, visited, out elseBody);
+            return clauses != null || branchChanged || elseChanged
                 ? command with { Condition = condition, ThenBody = thenBody,
                     ElifClauses = clauses ?? command.ElifClauses, ElseBody = elseBody }
                 : command;
@@ -264,6 +238,39 @@ internal sealed class HereDocumentReader
                 else result?.Add(item);
             }
             return result;
+        }
+    }
+
+    private readonly struct CompletionTraversal(MemoryCapacity? scratch)
+    {
+        internal List<(ICommand Command, bool Visited)> Work { get; } = [];
+        internal Dictionary<ICommand, ICommand> Replacements { get; } = new(ReferenceEqualityComparer.Instance);
+
+        internal void Push(ICommand command, bool visited)
+        {
+            scratch?.PrepareListCapacity(Work, 1);
+            Work.Add((command, visited));
+        }
+
+        // Discover the child at this position on the first visit and replace it on the return visit.
+        internal bool MapChild(ICommand child, bool visited, out ICommand replacement)
+        {
+            if (!visited)
+                Push(child, false);
+            else if (Replacements.TryGetValue(child, out var changed))
+            {
+                replacement = changed;
+                return true;
+            }
+            replacement = child;
+            return false;
+        }
+
+        internal bool MapPair(ICommand first, ICommand second, bool visited, out ICommand newFirst, out ICommand newSecond)
+        {
+            var firstChanged = MapChild(first, visited, out newFirst);
+            var secondChanged = MapChild(second, visited, out newSecond);
+            return firstChanged || secondChanged;
         }
     }
 }

@@ -13,6 +13,27 @@ public sealed class EvaluationDirectoryStackTestsEndToEnd
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task DirectoryStackTransformRefreshesValuesAndHandlesAnOrdinaryReplacement(bool prepared)
+    {
+        const string script = """
+            IFS=:
+            pushd -n alpha >/dev/null
+            printf '<%s>\n' "${DIRSTACK[*]@A}"
+            DIRSTACK[1]=beta
+            printf '<%s>\n' "${DIRSTACK[*]@A}"
+            unset DIRSTACK
+            DIRSTACK=([3]=ordinary)
+            printf '<%s>\n' "${DIRSTACK[*]@A}"
+            """;
+        await AssertDirectoryStackAsync(script, prepared,
+            "<declare -a DIRSTACK=([0]=\"/\" [1]=\"alpha\")>\n"
+            + "<declare -a DIRSTACK=([0]=\"/\" [1]=\"beta\")>\n"
+            + "<declare -a DIRSTACK=([3]=\"ordinary\")>\n");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task DirectoryStackReadsLivePathsAndRetainsExpandedValues(bool prepared)
     {
         const string script = """
@@ -289,7 +310,7 @@ public sealed class EvaluationDirectoryStackTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
@@ -303,6 +324,8 @@ public sealed class EvaluationDirectoryStackTestsEndToEnd
     [InlineData("pushd -7 -n +1", 1, "line 3: pushd: -7: directory stack index out of range\n")]
     [InlineData("popd +1 stray", 2, "line 3: popd: stray: invalid argument\npopd: usage: popd [-n] [+N | -N]\n")]
     [InlineData("popd -n --help", 2, "line 3: popd: --help: invalid number\npopd: usage: popd [-n] [+N | -N]\n")]
+    [InlineData("popd +07 -q", 2, "line 3: popd: -q: invalid number\npopd: usage: popd [-n] [+N | -N]\n")]
+    [InlineData("popd +2 ''", 1, "line 3: popd: +2: directory stack index out of range\n")]
     public async Task InvalidStackOperandsLeavePathsAndBindingsUntouched(string command, int status, string error)
     {
         await using var host = EndToEndHarness.BuildTree(["/alpha", "/beta"], []);
@@ -447,7 +470,7 @@ public sealed class EvaluationDirectoryStackTestsEndToEnd
 
         Assert.Equal(2, result.ExitCode);
         Assert.StartsWith("popd: popd [-n] [+N | -N]\n", host.StandardOutput.TextContent, StringComparison.Ordinal);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
@@ -473,7 +496,7 @@ public sealed class EvaluationDirectoryStackTestsEndToEnd
             + "parent:/root:/root/beta:/root/alpha\n"
             + "rotated:/root/beta:/root/alpha:/root\n"
             + "/root/beta /root/alpha\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -559,7 +582,7 @@ public sealed class EvaluationDirectoryStackTestsEndToEnd
         if (status == 2)
             Assert.Equal("line 3: dirs: : invalid option\ndirs: usage: dirs [-clpv] [+N] [-N]\n", host.StandardError.TextContent);
         else
-            Assert.Empty(host.StandardError.Content.ToArray());
+            ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("reached", host.ReadFile("/target/effect"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -585,7 +608,7 @@ public sealed class EvaluationDirectoryStackTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected + "status:0 cwd:/target/leaf\n/target/leaf /targeted /target /\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -635,11 +658,12 @@ public sealed class EvaluationDirectoryStackTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
     }
 
-    [Fact]
-    public async Task Evaluation_PopdBuiltin_EmptyStackReturnsFailure()
+    [Theory]
+    [InlineData("popd")]
+    [InlineData("popd +99")]
+    [InlineData("popd ''")]
+    public async Task Evaluation_PopdBuiltin_EmptyStackReturnsFailure(string script)
     {
-        // Missing stack entries fail with a diagnostic and no stdout.
-        var script = @"popd";
         var result = await EvaluationTestHelper.RunAsync(script);
 
         Assert.Equal(string.Empty, result.StdOut);

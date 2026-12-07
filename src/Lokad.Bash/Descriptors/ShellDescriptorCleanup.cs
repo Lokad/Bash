@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
+using Eval = Lokad.Bash.Evaluation.Evaluation;
 
 namespace Lokad.Bash;
 
@@ -13,8 +14,19 @@ namespace Lokad.Bash;
 /// </remarks>
 public static class ShellDescriptorCleanup
 {
-    /// <summary>Reports an expected close failure after evaluator operations have ended.</summary>
-    internal static async ValueTask WriteErrorAsync(IBashHost host, FileDescriptor descriptor, OperationError error,
+    /// <summary>Projects the cleanup outcome once its owner has attempted every close.</summary>
+    internal static ValueTask<int> SettleExitCodeAsync(int exitCode, DescriptorCloseResult cleanup,
+        IBashHost host, Eval evaluation, IMemoryBudget budget, CancellationToken cancellationToken)
+    {
+        if (exitCode != 0)
+            return new(exitCode);
+        cleanup.Exception?.Throw();
+        return cleanup.Error is { } error
+            ? ReportCloseFailureAsync(host, evaluation.GetStdErrDescriptor(), error, budget, cancellationToken)
+            : new(0);
+    }
+
+    private static async ValueTask<int> ReportCloseFailureAsync(IBashHost host, FileDescriptor descriptor, OperationError error,
         IMemoryBudget budget, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -25,7 +37,7 @@ public static class ShellDescriptorCleanup
         if (!ShellDiagnostic.TryReserve(budget, length, out var reservation))
         {
             await host.WriteAsync(descriptor, ShellDiagnostic.MemoryRefusal, cancellationToken).ConfigureAwait(false);
-            return;
+            return 1;
         }
 
         using var memory = reservation;
@@ -33,6 +45,7 @@ public static class ShellDescriptorCleanup
         prefix.CopyTo(buffer);
         encoding.GetBytes(error.Message.AsSpan(), buffer.AsSpan(prefix.Length));
         await host.WriteAsync(descriptor, buffer, cancellationToken).ConfigureAwait(false);
+        return 1;
     }
 
     /// <summary>Completes an owned handle's cleanup, capturing its failure without retrying.</summary>

@@ -1,5 +1,6 @@
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Files;
+using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
 using Lokad.Bash.Tests.EndToEnd;
@@ -9,6 +10,32 @@ namespace Lokad.Bash.Tests;
 
 public sealed class ReadTargetBindingTests
 {
+    [Theory]
+    [InlineData("mapfile items", null, 0)]
+    [InlineData("read -a items", "first\n", 0)]
+    [InlineData("read -a items", "first", 1)]
+    public async Task ClosedNamerefWarningStopsIndexedInputWithTheReachedReadStatus(string command, string? record, int status)
+    {
+        var state = new Eval(Parser.Parse("declare -n items; " + command));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        if (record != null)
+        {
+            var read = Assert.IsType<ReadLineOperation>(await state.GetNextStep(deadline.Token));
+            read.SetResult(ReadResult.Success(Utf8Text.Encode(record), [], reachedEoF: true));
+        }
+
+        var diagnostic = Assert.IsType<WriteOperation>(await state.GetNextStep(deadline.Token));
+        Assert.Equal(FileDescriptor.StdErr, diagnostic.FileDescriptor);
+        Assert.True(diagnostic.Content.Span.EndsWith("items: removing nameref attribute\n"u8));
+        diagnostic.SetResult(DescriptorWriteResult.Closed);
+
+        Assert.Null(await state.GetNextStep(deadline.Token));
+        Assert.Equal(status, state.LastExitCode);
+        Assert.True(state.Namerefs.ContainsKey("items"));
+        Assert.False(state.IndexedArrays.ContainsKey("items"));
+    }
+
     [Theory]
     [InlineData("", "  one\\ two  \nnext\n", "<0><  one two  ><next>")]
     [InlineData("-d :", " a\\:b  :next\n", "<0>< a:b  ><next>")]
@@ -94,7 +121,7 @@ public sealed class ReadTargetBindingTests
         Assert.True(variables.TrySetScalar("IFS", ShellValue.FromText(emptyIfs ? "" : ":")));
         var record = ShellValue.FromText(emptyIfs ? new string('x', 1024) : ":a::");
         var options = new ReadBuiltinOptions(FieldSeparators.FromVariables(variables),
-            ReadBackslashMode.Preserve, ReadFieldMode.Split);
+            ReadBackslashMode.Preserve, ReadFieldMode.SplitWithRemainder);
 
         var fields = ReadFieldSplitter.Split(record.Bytes, 256, options, scratch, variables, memory, CancellationToken.None);
 
@@ -121,7 +148,7 @@ public sealed class ReadTargetBindingTests
         var value = new string(whitespaceOnly ? ' ' : 'x', 1024);
         var record = ShellValue.FromText(value + ending);
         var options = new ReadBuiltinOptions(FieldSeparators.FromVariables(variables),
-            ReadBackslashMode.Preserve, ReadFieldMode.Split);
+            ReadBackslashMode.Preserve, ReadFieldMode.SplitWithRemainder);
 
         var fields = ReadFieldSplitter.Split(record.Bytes, 256, options, scratch, variables, memory, CancellationToken.None);
 
@@ -149,7 +176,7 @@ public sealed class ReadTargetBindingTests
         var prefix = new string('x', 1024);
         var record = ShellValue.FromText(prefix + delimiters + "tail");
         var options = new ReadBuiltinOptions(FieldSeparators.FromVariables(variables),
-            ReadBackslashMode.Preserve, ReadFieldMode.Split);
+            ReadBackslashMode.Preserve, ReadFieldMode.SplitWithRemainder);
 
         var fields = ReadFieldSplitter.Split(record.Bytes, 256, options, scratch, variables, memory, CancellationToken.None);
 
@@ -606,7 +633,7 @@ public sealed class ReadTargetBindingTests
         Assert.Equal(ShellValue.FromText("a:b"), state.Variables["value"]);
         Assert.Equal(ShellValue.FromText("tail"), state.Variables["tail"]);
         Assert.Equal(ShellValue.FromText("0"), state.Variables["status"]);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
     }
@@ -630,8 +657,11 @@ public sealed class ReadTargetBindingTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
-    [Fact]
-    public async Task ReadDelimitedFailureConsumesOnlyTheFailedPhysicalRecord()
+    [Theory]
+    [InlineData("-d:", 3)]
+    [InlineData("-n2 -d:", 0)]
+    [InlineData("-N2 -d:", 0)]
+    public async Task ReadFailureConsumesOnlyAnUncountedPhysicalRecord(string options, int consumed)
     {
         var governor = new MemoryGovernor(TestMemoryBudget.EvaluationBytes);
         using var owner = governor.CreateScope();
@@ -643,7 +673,7 @@ public sealed class ReadTargetBindingTests
             ReadOverride = _ => ValueTask.FromResult(borrow.Borrow(bytes,
                 ByteReadResult.Failure(bytes.Length, error, false), canRetain: true))
         };
-        var state = new Eval(Parser.Parse("value=old; read -d: value"));
+        var state = new Eval(Parser.Parse($"value=old; read {options} value"));
         state.Memory.Budget = owner;
         var read = await state.GetNextStep();
         Assert.NotNull(read);
@@ -656,7 +686,7 @@ public sealed class ReadTargetBindingTests
         Assert.Null(await state.GetNextStep());
         Assert.Equal(1, state.LastExitCode);
         Assert.Equal(ShellValue.FromText("old"), state.Variables["value"]);
-        Assert.Equal(3, borrow.Position);
+        Assert.Equal(consumed, borrow.Position);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
     }
@@ -821,11 +851,11 @@ public sealed class ReadTargetBindingTests
     public async Task SelectsTargetsAfterInputAndPriorWrites(
         string script, int exitCode, string outputHex, string errorHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(exitCode, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(errorHex), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
     }
 
     [Theory]
@@ -845,12 +875,13 @@ public sealed class ReadTargetBindingTests
     [InlineData("""a=outer; f(){ local -n r=a; b=prefix read -r r <<<new; }; f; printf '<%s>' "$a" """, "<new>")]
     public async Task ReadSelectsOutputsAcrossTemporaryBindings(string script, string expected)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        await using var host = EndToEndHarness.BuildTree([]);
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, host);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(expected, result.Host.StandardOutput.TextContent);
-        Assert.Empty(result.Host.StandardError.Content.ToArray());
-        Assert.Equal(0, result.Host.OpenFileCount);
+        Assert.Equal(expected, System.Text.Encoding.UTF8.GetString(result.StdOut));
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]
@@ -869,13 +900,14 @@ public sealed class ReadTargetBindingTests
             }
             f
             """;
-        var result = await EndToEndHarness.RunScriptAsync(script,
-            EndToEndHarness.BuildTree([("/input", "new second\nremaining\n")]));
+        await using var host = EndToEndHarness.BuildTree([("/input", "new second\nremaining\n")]);
+        var result = await EndToEndHarness.RunScriptBytesAsync(script,
+            host);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("<0><new><second><remaining>", result.Host.StandardOutput.TextContent);
-        Assert.Empty(result.Host.StandardError.Content.ToArray());
-        Assert.Equal(0, result.Host.OpenFileCount);
+        Assert.Equal("<0><new><second><remaining>", System.Text.Encoding.UTF8.GetString(result.StdOut));
+        Assert.Empty(result.StdErr);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     private sealed class PendingReadHost : MockFileSystem

@@ -93,8 +93,8 @@ public sealed class CircularDeclarationTestsEndToEnd
 
         const string warning = "./body: line 2: warning: first: circular name reference\n";
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("<4 0>\n", result.Host.StandardOutput.TextContent);
-        Assert.Equal(warning + warning + warning, result.Host.StandardError.TextContent);
+        Assert.Equal("<4 0>\n", result.StdOut);
+        Assert.Equal(warning + warning + warning, result.StdErr);
         Assert.Equal(0, result.Host.OpenFileCount);
     }
 
@@ -138,7 +138,7 @@ public sealed class CircularDeclarationTestsEndToEnd
     [Fact]
     public async Task CurrentCircularElementInitializerEvaluatesTheSelectorAndRejectsTheWrite()
     {
-        var result = await EvaluationTestHelper.RunAsync("""
+        var result = await EvaluationTestHelper.RunBytesAsync("""
             i=0; first=outer
             f() {
                 local -n first=second second=first
@@ -151,12 +151,12 @@ public sealed class CircularDeclarationTestsEndToEnd
             """);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("<1:1:kept>\ndeclare -an first=()\ndeclare -n second=\"first\"\ndeclare -- first=\"outer\"\n", result.StdOut);
+        Assert.Equal("<1:1:kept>\ndeclare -an first=()\ndeclare -n second=\"first\"\ndeclare -- first=\"outer\"\n", System.Text.Encoding.UTF8.GetString(result.StdOut));
         Assert.Equal<byte>([
             .. "rhs\nline 4: warning: first: circular name reference\nline 4: warning: first: circular name reference\nline 4: local: `"u8,
             0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
             .. "': not a valid identifier\n"u8
-        ], result.Host.StandardError.Content.ToArray());
+        ], result.StdErr);
     }
 
     [Fact]

@@ -51,12 +51,21 @@ public sealed partial class Evaluation
         var coordinates = scope.Context.Coordinates;
         var resolveLocation = locationSelection == CommandLocationSelection.Resolve;
         var updatesCoordinates = coordinates.FunctionBraceBeforeUnit == null && command is not ListCommand;
-        if (updatesCoordinates)
-            coordinates = resolveLocation ? BeginPreparedUnitCoordinates(coordinates, command, beginsExecutionUnit: true)
-                : BeginCommandUnit(coordinates);
         var locationCommand = resolveLocation && _pipelineStageSource is { } source && IsPipelineStageCommand(command) ? source : command;
+        var locations = resolveLocation ? coordinates.Locations : null;
+        var readAnchor = updatesCoordinates && locations != null ? CommandLocations.UnitLocationAnchor(command) : null;
+        CommandLocation location = default;
+        var readLocated = readAnchor != null && locations?.TryGet(readAnchor, out location) == true;
+        if (updatesCoordinates)
+        {
+            if (readLocated)
+                coordinates = SelectPreparedUnitReadLine(coordinates, location);
+            coordinates = BeginCommandUnit(coordinates);
+        }
         var hasLocation = locationSelection == CommandLocationSelection.Located;
-        if (resolveLocation && coordinates.Locations is { } locations && locations.TryGet(locationCommand, out var location))
+        var executionLocated = ReferenceEquals(readAnchor, locationCommand) ? readLocated
+            : locations?.TryGet(locationCommand, out location) == true;
+        if (executionLocated)
         {
             coordinates = coordinates.At(locationCommand, location);
             hasLocation = true;
@@ -246,7 +255,7 @@ public sealed partial class Evaluation
                 useDocumentLine: false, fixedPrefix: GetHereDocumentWarningPrefix(scope)).ConfigureAwait(false);
         else if (readDiagnostics.HereDocumentWarnings is { } warnings)
             await ReportHereDocumentWarningsAsync(warnings, coordinates.Offset, scope.Context.DiagnosticName,
-                useDocumentLine: false, fixedPrefix: GetHereDocumentWarningPrefix(scope)).ConfigureAwait(false);
+                fixedPrefix: GetHereDocumentWarningPrefix(scope)).ConfigureAwait(false);
         if (readDiagnostics.CompoundItems is { } items
             && await ReportCompoundItemReadDiagnosticsAsync(items, scope, coordinates.Offset)
                 .ConfigureAwait(false) is { } readFailure)
@@ -539,18 +548,14 @@ public sealed partial class Evaluation
 
     private CommandCoordinates BeginPreparedUnitCoordinates(CommandCoordinates coordinates, ICommand command, bool beginsExecutionUnit)
     {
-        coordinates = SelectPreparedUnitReadLine(coordinates, command);
+        if (coordinates.Locations is { } locations
+            && locations.TryGet(CommandLocations.UnitLocationAnchor(command), out var location))
+            coordinates = SelectPreparedUnitReadLine(coordinates, location);
         return beginsExecutionUnit ? BeginCommandUnit(coordinates) : coordinates;
     }
 
-    private static CommandCoordinates SelectPreparedUnitReadLine(CommandCoordinates coordinates, ICommand command)
-    {
-        if (coordinates.Locations is { } locations
-            && locations.TryGet(CommandLocations.UnitLocationAnchor(command), out var location)
-            && location.UnitReadLine != 0)
-            coordinates = coordinates with { UnitReadLine = coordinates.Offset + location.UnitReadLine };
-        return coordinates;
-    }
+    private static CommandCoordinates SelectPreparedUnitReadLine(CommandCoordinates coordinates, CommandLocation location) =>
+        location.UnitReadLine == 0 ? coordinates : coordinates with { UnitReadLine = coordinates.Offset + location.UnitReadLine };
 
     private CommandCoordinates BeginCommandUnit(CommandCoordinates coordinates) => coordinates with
     {

@@ -102,7 +102,9 @@ public sealed partial class ComplexityRegressionTests
 
         long Measure(int digits)
         {
-            var argument = ShellValue.FromText((digit == 'f' ? "0x" : "") + new string(digit, digits));
+            var unsigned = digit == '9';
+            var argumentText = (unsigned ? "" : "0x") + new string(digit, digits);
+            var argument = ShellValue.FromText(argumentText);
             var pattern = ShellValue.FromText(format);
             var memory = new MemoryGovernor(1024 * 1024);
             using var owner = memory.CreateScope();
@@ -111,7 +113,13 @@ public sealed partial class ComplexityRegressionTests
             var result = PrintfFormatting.EvaluateCommand(pattern, [argument], owner);
             var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
             Assert.Equal(0, result.ExitCode);
-            Assert.InRange(result.Output.Length, 1, 64);
+            var expected = unsigned ? "18446744073709551615" : FormattableString.Invariant($"0x8p+{4 * digits - 3}");
+            Assert.Equal(expected, System.Text.Encoding.ASCII.GetString(result.Output.Span));
+            if (unsigned)
+                Assert.Equal($"warning: {argumentText}: Numerical result out of range",
+                    Assert.Single(result.Diagnostics).ToUtf8String());
+            else
+                Assert.Empty(result.Diagnostics);
             owner.Dispose();
             Assert.Equal(0, memory.ReservedBytes);
             return allocated;

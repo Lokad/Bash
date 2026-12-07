@@ -51,7 +51,7 @@ public sealed partial class Evaluation
                             result = await owner.ApplyCloseErrorAsync(result, error).ConfigureAwait(false);
                     }
                     else
-                        await owner.CloseDescriptorsAsync([input.Handle], operationFailed: true).ConfigureAwait(false);
+                        await owner.CloseOwnedDescriptorAsync(input.Handle, operationFailed: true).ConfigureAwait(false);
                 }
                 Result = result;
             }

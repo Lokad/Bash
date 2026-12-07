@@ -74,20 +74,8 @@ public partial class EvaluationTests
     public async Task MetadataPredicates_BatchDistinctPathsAndPreserveOtherPredicateResults(string script)
     {
         var state = new Eval(Parser.Parse(script));
-        var kinds = await NextPathKindsAsync(state);
-        Assert.Equal("/same", Assert.Single(kinds.Paths).Path);
-        kinds.SetResult([PathKindResult(FilePathKind.File)]);
-
-        var metadata = await NextMetadataAsync(state);
-        Assert.Equal(new[] { "/same", "/missing" }, metadata.Paths.Select(path => path.Path));
-        metadata.SetResult([KnownAccessTimeResult(), default]);
-
-        var hostTests = await NextTerminalStatusesAsync(state);
-        Assert.Equal(FileDescriptor.StdIn, Assert.Single(hostTests.Descriptors));
-        hostTests.SetResult([true]);
-
-        Assert.Null(await NextStepAsync(state));
-        Assert.Equal(0, state.LastExitCode);
+        await AssertKindMetadataAndTerminalResultsAsync(state, "/same",
+            ["/same", "/missing"], [KnownAccessTimeResult(), default]);
     }
 
     [Fact]
@@ -107,18 +95,62 @@ public partial class EvaluationTests
         Assert.Equal(0, state.LastExitCode);
     }
 
-    [Theory]
-    [InlineData(OperationErrorKind.PermissionDenied)]
-    [InlineData(OperationErrorKind.NotFound)]
-    [InlineData(OperationErrorKind.Unknown)]
-    public async Task MetadataPredicates_LookupFailuresDoNotInvalidateKindOrOtherMetadataResults(OperationErrorKind errorKind)
+    private static async Task AssertKindMetadataAndTerminalResultsAsync(Eval state, string kindPath,
+        string[] metadataPaths, FilePathResolutionResult[] metadataResults)
     {
-        var state = new Eval(Parser.Parse("test -e denied -a ! denied -nt old -a ! -N denied -a ! -r denied -a ! -w denied -a ! -x denied -a -N good -a -r good -a -w good -a -x good"));
+        await SetKindAndMetadataResultsAsync(state, kindPath, metadataPaths, metadataResults);
+        var terminal = await NextTerminalStatusesAsync(state);
+        Assert.Equal(FileDescriptor.StdIn, Assert.Single(terminal.Descriptors));
+        terminal.SetResult([true]);
+
+        Assert.Null(await NextStepAsync(state));
+        Assert.Equal(0, state.LastExitCode);
+    }
+
+    private static async Task SetKindAndMetadataResultsAsync(Eval state, string kindPath,
+        string[] metadataPaths, FilePathResolutionResult[] metadataResults)
+    {
         var kinds = await NextPathKindsAsync(state);
+        Assert.Equal(kindPath, Assert.Single(kinds.Paths).Path);
         kinds.SetResult([PathKindResult(FilePathKind.File)]);
+
         var metadata = await NextMetadataAsync(state);
-        Assert.Equal(new[] { "/denied", "/old", "/good" }, metadata.Paths.Select(path => path.Path));
-        metadata.SetResult([FilePathResolutionResult.Failure(new OperationError("lookup failed\n") { Kind = errorKind }), TimeInfo(0), KnownAccessTimeResult()]);
+        Assert.Equal(metadataPaths, metadata.Paths.Select(path => path.Path));
+        metadata.SetResult(metadataResults);
+    }
+
+    public enum MetadataFailureFamily { AccessAndTimes, Ownership, SpecialMode }
+
+    [Theory]
+    [InlineData(MetadataFailureFamily.AccessAndTimes, OperationErrorKind.PermissionDenied)]
+    [InlineData(MetadataFailureFamily.AccessAndTimes, OperationErrorKind.NotFound)]
+    [InlineData(MetadataFailureFamily.AccessAndTimes, OperationErrorKind.Unknown)]
+    [InlineData(MetadataFailureFamily.Ownership, OperationErrorKind.PermissionDenied)]
+    [InlineData(MetadataFailureFamily.Ownership, OperationErrorKind.NotFound)]
+    [InlineData(MetadataFailureFamily.Ownership, OperationErrorKind.Unknown)]
+    [InlineData(MetadataFailureFamily.SpecialMode, OperationErrorKind.PermissionDenied)]
+    [InlineData(MetadataFailureFamily.SpecialMode, OperationErrorKind.NotFound)]
+    [InlineData(MetadataFailureFamily.SpecialMode, OperationErrorKind.Unknown)]
+    public async Task PathPredicates_IsolateFailedMetadataFromKindsAndOtherResults(
+        MetadataFailureFamily family, OperationErrorKind errorKind)
+    {
+        var (script, good) = family switch
+        {
+            MetadataFailureFamily.AccessAndTimes => (
+                "test -e denied -a ! denied -nt old -a ! -N denied -a ! -r denied -a ! -w denied -a ! -x denied -a -N good -a -r good -a -w good -a -x good",
+                KnownAccessTimeResult()),
+            MetadataFailureFamily.Ownership => (
+                "test -e denied -a ! denied -nt old -a ! -O denied -a ! -G denied -a -O good -a -G good",
+                OwnershipResult(FileOwnershipMatch.EffectiveUser | FileOwnershipMatch.EffectiveGroup, FilePathKind.Other)),
+            MetadataFailureFamily.SpecialMode => (
+                "test -e denied -a ! denied -nt old -a ! -N denied -a ! -u denied -a ! -g denied -a ! -k denied -a -u good -a -g good -a -k good",
+                SpecialModeResult(FileSpecialModeBits.SetUserId | FileSpecialModeBits.SetGroupId | FileSpecialModeBits.Sticky,
+                    FilePathKind.Other)),
+            _ => throw new ArgumentOutOfRangeException(nameof(family))
+        };
+        var state = new Eval(Parser.Parse(script));
+        await SetKindAndMetadataResultsAsync(state, "/denied", ["/denied", "/old", "/good"],
+            [FilePathResolutionResult.Failure(new OperationError("lookup failed\n") { Kind = errorKind }), TimeInfo(0), good]);
 
         Assert.Null(await NextStepAsync(state));
         Assert.Equal(0, state.LastExitCode);

@@ -20,6 +20,7 @@ public sealed class MemoryCapacity : IDisposable
     private const long CapacityIncrementBytes = 64 * 1024;
     private const long MinimumGrowthBytes = 256;
     private const long DisposedBaseline = -1;
+    private const long IndexHeaderBytes = 64;
     private readonly IMemoryBudget _budget;
     private IMemoryReservation? _reservation;
     private long _retainedBaseline;
@@ -231,11 +232,16 @@ public sealed class MemoryCapacity : IDisposable
         FinishIndexGrowth(previous, capacity, replacement, bytesPerEntry);
     }
 
-    private static (int Target, long Replacement) IndexGrowth(int previous, long bytesPerEntry, int minimumCapacity)
+    /// <summary>Estimates descriptor membership-index growth before its replacement is allocated.</summary>
+    internal static (int Target, long Replacement) DescriptorIndexGrowth(int previous, int required) =>
+        IndexGrowth(previous, bytesPerEntry: 32, Math.Max(4, required), headerBytes: 128);
+
+    private static (int Target, long Replacement) IndexGrowth(int previous, long bytesPerEntry, int minimumCapacity,
+        long headerBytes = IndexHeaderBytes)
     {
         var target = (int)Math.Min(int.MaxValue, Math.Max(minimumCapacity, 2L * previous));
         // Account for prime rounding and the previous index until EnsureCapacity returns.
-        var replacement = IndexBackingBytes(2L * target + 1, bytesPerEntry);
+        var replacement = checked(headerBytes + bytesPerEntry * (2L * target + 1));
         return (target, replacement);
     }
 
@@ -243,7 +249,7 @@ public sealed class MemoryCapacity : IDisposable
         Resize(Bytes - replacement - IndexBackingBytes(previous, bytesPerEntry) + IndexBackingBytes(capacity, bytesPerEntry));
 
     private static long IndexBackingBytes(long count, long bytesPerEntry) =>
-        count == 0 ? 0 : checked(64L + bytesPerEntry * count);
+        count == 0 ? 0 : checked(IndexHeaderBytes + bytesPerEntry * count);
 
     /// <summary>Returns large amounts of unused credit after a batch has relinquished its storage.</summary>
     public void TrimExcess()

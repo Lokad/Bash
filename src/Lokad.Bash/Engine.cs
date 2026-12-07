@@ -48,160 +48,181 @@ public sealed class Engine
         IBashHost visitor,
         IMemoryBudget evaluationMemory,
         CancellationToken cancellationToken) =>
-        RunAsync(state, visitor, evaluationMemory, cancellationToken, reportFailure: null);
+        RunCoreAsync(state, visitor, evaluationMemory, cancellationToken, reportFailure: null);
 
     /// <summary>A pipeline stage can report an escaping failure before draining its local resources.</summary>
-    /// <remarks>The callback signals its peers and must return without throwing or waiting for them.</remarks>
-    internal async Task<RunResult> RunAsync(
+    /// <remarks>
+    /// The callback signals its peers and must return without throwing or waiting for them.
+    /// A null evaluation memory retains the workspace installed by the caller.
+    /// </remarks>
+    internal static async Task<RunResult> RunCoreAsync(
         global::Lokad.Bash.Evaluation.Evaluation state,
         IBashHost visitor,
-        IMemoryBudget evaluationMemory,
+        IMemoryBudget? evaluationMemory,
         CancellationToken cancellationToken,
         Action<Exception>? reportFailure)
     {
-        state.Memory.Budget = evaluationMemory;
-        using var timing = visitor.Timing.BeginEvaluation();
-        // Builtins and argument expansion can wait before any tool command starts.
-        // Keep this producer connection through evaluation and descriptor cleanup.
-        using var execution = visitor.Execution?.BeginEvaluation(state.GetStdOutDescriptor(), state.GetStdErrDescriptor());
-        var actualVisitor = visitor;
-        if (state.Options.Verbosity >= 1 && visitor is not LoggingBashHost)
-        {
-            actualVisitor = new LoggingBashHost(visitor);
-        }
-
         Exception? runFailure = null;
-        var drivesFreshEvaluation = !state.HasStarted;
-        if (drivesFreshEvaluation)
-            state.EngineWrite = WriteAsync;
+        IDisposable? timing = null;
+        IDisposable? execution = null;
+        var outcome = default(RunResult);
         try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            _ = state.EnsureRunning(cancellationToken);
-            while (true)
+            if (evaluationMemory is null)
+                evaluationMemory = state.Memory.Budget;
+            else
+                state.Memory.Budget = evaluationMemory;
+            timing = visitor.Timing.BeginEvaluation();
+            // Builtins and argument expansion can wait before any tool command starts.
+            // Keep this producer connection through evaluation and descriptor cleanup.
+            execution = visitor.Execution?.BeginEvaluation(state.GetStdOutDescriptor(), state.GetStdErrDescriptor());
+            var actualVisitor = visitor;
+            if (state.Options.Verbosity >= 1 && visitor is not LoggingBashHost)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var operation = await state.WaitForNextStepAsync(cancellationToken).ConfigureAwait(false);
-                if (operation == null)
-                    break;
-
-                try
-                {
-                    await ShellOperationDispatcher.DispatchAsync(operation, actualVisitor, cancellationToken)
-                        .ConfigureAwait(false);
-                }
-                catch (MemoryBudgetExceededException)
-                {
-                    // Dispatch already delivered the refusal to evaluation. Let the builtin
-                    // handle it through its own redirected error descriptor.
-                }
+                actualVisitor = new LoggingBashHost(visitor);
             }
-        }
-        catch (Exception ex)
-        {
-            RecordFailure(ex);
-            if (state.HasStarted)
-                await DrainCleanupAsync().ConfigureAwait(false);
-        }
 
-        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-        async ValueTask<DescriptorWriteResult> WriteAsync(FileDescriptor descriptor, ReadOnlyMemory<byte> content)
-        {
+            var drivesFreshEvaluation = !state.HasStarted;
+            if (drivesFreshEvaluation)
+                state.EngineWrite = WriteAsync;
             try
             {
-                return await ShellOperationDispatcher.WriteAsync(actualVisitor, descriptor, content, cancellationToken)
-                    .ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                _ = state.EnsureRunning(cancellationToken);
+                while (true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var operation = await state.WaitForNextStepAsync(cancellationToken).ConfigureAwait(false);
+                    if (operation == null)
+                        break;
+
+                    try
+                    {
+                        await ShellOperationDispatcher.DispatchAsync(operation, actualVisitor, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    catch (MemoryBudgetExceededException)
+                    {
+                        // Dispatch already delivered the refusal to evaluation. Let the builtin
+                        // handle it through its own redirected error descriptor.
+                    }
+                }
             }
-            catch (Exception exception) when (exception is not MemoryBudgetExceededException)
+            catch (Exception ex)
             {
-                RecordFailure(exception);
-                throw;
+                RecordFailure(ex);
+                if (state.HasStarted)
+                    await DrainCleanupAsync().ConfigureAwait(false);
             }
+
+            [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+            async ValueTask<DescriptorWriteResult> WriteAsync(FileDescriptor descriptor, ReadOnlyMemory<byte> content)
+            {
+                try
+                {
+                    return await actualVisitor.WriteAsync(descriptor, content, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not MemoryBudgetExceededException)
+                {
+                    RecordFailure(exception);
+                    throw;
+                }
+            }
+
+            async Task DrainCleanupAsync()
+            {
+                while (true)
+                {
+                    EvaluationOperation? operation;
+                    try
+                    {
+                        operation = await state.WaitForNextStepAsync(CancellationToken.None).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        return;
+                    }
+
+                    if (operation == null)
+                        return;
+
+                    try
+                    {
+                        await ShellOperationDispatcher.DispatchAsync(operation, actualVisitor, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // The operation result has already been returned to the evaluator. Keep draining so
+                        // later descriptor-close operations still run before the original failure escapes.
+                    }
+                }
+            }
+
+            try
+            {
+                await state.Completion.ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                RecordFailure(ex);
+            }
+            finally
+            {
+                if (drivesFreshEvaluation)
+                    state.EngineWrite = null;
+            }
+
+            var cleanupFailure = await TryCleanupDescriptorsAsync().ConfigureAwait(false);
+            if (runFailure == null)
+            {
+                var exitCode = await ShellDescriptorCleanup.SettleExitCodeAsync(state.LastExitCode ?? 0, cleanupFailure,
+                    actualVisitor, state, evaluationMemory, cancellationToken).ConfigureAwait(false);
+                outcome = new RunResult(exitCode, state.CurrentDirectory);
+            }
+
+            async Task<DescriptorCloseResult> TryCleanupDescriptorsAsync()
+            {
+                var failure = new DescriptorCloseResult(true, null, null);
+                while (state.TryGetDescriptorForCleanup(out var descriptor))
+                {
+                    var result = await ShellDescriptorCleanup.CloseAsync(actualVisitor, descriptor, earlierException: null)
+                        .ConfigureAwait(false);
+                    state.MarkDescriptorCleanupCompleted(descriptor);
+                    if (reportFailure != null && runFailure == null && (state.LastExitCode ?? 0) == 0
+                        && failure.Closed && result.Exception is { } closeFailure)
+                        RecordFailure(closeFailure.SourceException);
+                    failure = DescriptorCloseResult.FirstFailure(failure, result);
+                }
+
+                state.ReleaseDescriptorCleanupMemory();
+                return failure;
+            }
+        }
+        catch (Exception exception)
+        {
+            RecordFailure(exception);
+        }
+        finally
+        {
+            DisposeScope(execution);
+            DisposeScope(timing);
+        }
+
+        if (runFailure != null)
+            ExceptionDispatchInfo.Capture(runFailure).Throw();
+        return outcome;
+
+        void DisposeScope(IDisposable? scope)
+        {
+            try { scope?.Dispose(); }
+            catch (Exception exception) { RecordFailure(exception); }
         }
 
         void RecordFailure(Exception exception)
         {
             if (Interlocked.CompareExchange(ref runFailure, exception, null) == null)
                 reportFailure?.Invoke(exception);
-        }
-
-        async Task DrainCleanupAsync()
-        {
-            while (true)
-            {
-                EvaluationOperation? operation;
-                try
-                {
-                    operation = await state.WaitForNextStepAsync(CancellationToken.None).ConfigureAwait(false);
-                }
-                catch
-                {
-                    return;
-                }
-
-                if (operation == null)
-                    return;
-
-                try
-                {
-                    await ShellOperationDispatcher.DispatchAsync(operation, actualVisitor, cancellationToken).ConfigureAwait(false);
-                }
-                catch
-                {
-                    // The operation result has already been returned to the evaluator. Keep draining so
-                    // later descriptor-close operations still run before the original failure escapes.
-                }
-            }
-        }
-
-        try
-        {
-            await state.Completion.ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            RecordFailure(ex);
-        }
-        finally
-        {
-            if (drivesFreshEvaluation)
-                state.EngineWrite = null;
-        }
-
-        var cleanupFailure = await TryCleanupDescriptorsAsync().ConfigureAwait(false);
-        if (runFailure != null)
-            ExceptionDispatchInfo.Capture(runFailure).Throw();
-
-        var exitCode = state.LastExitCode ?? 0;
-        if (exitCode != 0)
-            return new RunResult(exitCode, state.CurrentDirectory);
-
-        cleanupFailure.Exception?.Throw();
-        if (cleanupFailure.Error is { } error)
-        {
-            await ShellDescriptorCleanup.WriteErrorAsync(actualVisitor, state.GetStdErrDescriptor(),
-                error, evaluationMemory, cancellationToken).ConfigureAwait(false);
-            return new RunResult(1, state.CurrentDirectory);
-        }
-
-        return new RunResult(exitCode, state.CurrentDirectory);
-
-        async Task<DescriptorCloseResult> TryCleanupDescriptorsAsync()
-        {
-            var failure = new DescriptorCloseResult(true, null, null);
-            while (state.TryGetDescriptorForCleanup(out var descriptor))
-            {
-                var result = await ShellDescriptorCleanup.CloseAsync(actualVisitor, descriptor, earlierException: null)
-                    .ConfigureAwait(false);
-                state.MarkDescriptorCleanupCompleted(descriptor);
-                if (reportFailure != null && runFailure == null && (state.LastExitCode ?? 0) == 0
-                    && failure.Closed && result.Exception is { } closeFailure)
-                    reportFailure(closeFailure.SourceException);
-                failure = DescriptorCloseResult.FirstFailure(failure, result);
-            }
-
-            state.ReleaseDescriptorCleanupMemory();
-            return failure;
         }
     }
 }

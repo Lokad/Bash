@@ -29,6 +29,11 @@ public interface IBashHost
     /// Optional monitored execution scopes bound to this host's descriptors. Scope creation
     /// registers pipe writers; keep each scope through execution and descriptor cleanup.
     /// </summary>
+    /// <remarks>
+    /// The engine enters the evaluation scope. A host that monitors individual launches calls
+    /// <see cref="ShellExecutionContext.BeginCommand"/> within <see cref="RunCommandAsync"/> and
+    /// keeps that scope through command cleanup.
+    /// </remarks>
     ShellExecutionContext? Execution { get; }
 
     /// <summary>Optionally scopes filesystem lookups to a single simple command.</summary>
@@ -275,6 +280,8 @@ public interface IBashHost
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <remarks>
     /// Returns one result per path in request order, or an empty list for an empty request.
+    /// Borrow the path list through completion of the returned task. Copy it under the host's
+    /// memory budget to retain the ordered paths for a longer lifetime.
     /// Resolve each preserved path in traversal order, following intermediate symbolic links before '..'.
     /// Follow inspects the final target; NoFollow inspects the final link, including a dangling link.
     /// A trailing slash requires a directory and follows the final link under either policy.

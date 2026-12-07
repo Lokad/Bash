@@ -20,8 +20,7 @@ internal static partial class WordExpansion
                 {
                     if (capture.DocumentRead == CaptureDocumentRead.Selector)
                         continue;
-                    var offset = capture.Offset - source.SourceOffset;
-                    if (offset >= 0 && capture.Length <= source.Source.Length - offset)
+                    if (source.TryGetCaptureOffset(capture, out _))
                         await scope.Effects.EchoCaptureDocumentsAsync(capture.Syntax).ConfigureAwait(false);
                 }
             }
@@ -33,7 +32,7 @@ internal static partial class WordExpansion
         var next = 0;
         while (true)
         {
-            var position = FunctionDefinitionFormatter.FindNextCapture(source, scan, next, readAheadOnly: false,
+            var position = SyntaxRenderer.FindNextCapture(source, scan, next, readAheadOnly: false,
                 scope.Effects.CancellationToken, out var capture);
             if (position < 0 || capture.Length > source.Length - position)
                 return;

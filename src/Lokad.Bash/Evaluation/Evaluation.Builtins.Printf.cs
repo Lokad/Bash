@@ -17,14 +17,50 @@ public sealed partial class Evaluation
     /// <summary>Writes an unmodified string conversion directly, or runs the formatter with its shell bindings.</summary>
     private ValueTask<EvaluationResult> EvaluateBuiltinPrintfAsync(
         IReadOnlyList<ShellValue> operands, Variables targetVars, Variables.CommandBindings? bindings,
-        in EvaluationContext context, bool negated)
+        in EvaluationContext context)
     {
-        if (operands.Count > 0 && PrintfFormatting.TryBorrowStringOutput(operands[0], operands, 1, out var output))
+        switch (PrintfFormatting.SelectDirectStringOutput(operands, out var argument))
         {
-            CheckCancellation();
-            return WritePreparedBuiltinOutputAsync("printf", output, outputMemory: null, context, negated);
+            case PrintfFormatting.DirectStringOutput.Borrowed:
+                CheckCancellation();
+                return EvaluateBuiltinOutputAsync("printf", argument, outputMemory: null, context);
+            case PrintfFormatting.DirectStringOutput.Line:
+                return WritePrintfStringLineAsync(argument, context);
+            default:
+                return EvaluateFormattedPrintfAsync(operands, targetVars, bindings, context);
         }
-        return EvaluateFormattedPrintfAsync(operands, targetVars, bindings, context, negated);
+    }
+
+    private ValueTask<EvaluationResult> WritePrintfStringLineAsync(ReadOnlyMemory<byte> argument, in EvaluationContext context)
+    {
+        CheckCancellation();
+        var length = argument.Length + 1;
+        if (!Memory.Budget.TryReserve(MemoryCapacity.ArrayBackingBytes<byte>(length), out var reservation))
+            return ReportMemoryRefusalAsync();
+
+        byte[] line;
+        try
+        {
+            line = new byte[length];
+            argument.Span.CopyTo(line);
+            line[^1] = (byte)'\n';
+        }
+        catch
+        {
+            reservation.Dispose();
+            throw;
+        }
+        return EvaluateBuiltinOutputAsync("printf", line, reservation, context);
+
+        async ValueTask<EvaluationResult> ReportMemoryRefusalAsync()
+        {
+            if (!GetStdErrDescriptor().IsClosed)
+            {
+                using var diagnostics = BeginBuiltinDiagnostics();
+                await WritePrintfDiagnosticAsync(PrintfFormatting.Diagnostic.MemoryRefusal, default, diagnostics).ConfigureAwait(false);
+            }
+            return FinalizeResult(EvaluationResult.FromExitCode(1), negated: false);
+        }
     }
 
     /// <summary>Formats printf output and applies count writes before selecting the final -v destination.</summary>
@@ -34,8 +70,7 @@ public sealed partial class Evaluation
         IReadOnlyList<ShellValue> operands,
         Variables targetVars,
         Variables.CommandBindings? bindings,
-        EvaluationContext context,
-        bool negated)
+        EvaluationContext context)
     {
         static string Usage() => "usage: " + BuiltinDocumentation.For(BuiltinKind.Printf).Synopsis("printf");
 
@@ -56,10 +91,10 @@ public sealed partial class Evaluation
 
             if (option == ShortOptionField.Help)
                 return await WriteBuiltinHelpUnlessStdoutClosedAsync(ShellValue.FromText("printf"), BuiltinKind.Printf,
-                    "printf", negated).ConfigureAwait(false);
+                    "printf", negated: false).ConfigureAwait(false);
 
             if (optionBytes.Span[1] != (byte)'v')
-                return await FinishInvalidInvocationAsync(this, negated, WriteInvalidShortOptionUnlessStderrClosedAsync(
+                return await FinishInvalidInvocationAsync(this, WriteInvalidShortOptionUnlessStderrClosedAsync(
                     ShellValue.FromText("printf"), ShellValue.FromText("-"), optionBytes.Slice(1, 1), BuiltinKind.Printf,
                     "printf", GetBuiltinDiagnosticPrefix(context)))
                     .ConfigureAwait(false);
@@ -71,14 +106,13 @@ public sealed partial class Evaluation
             {
                 operandIndex++;
                 if (operandIndex >= operands.Count)
-                    return await ReportUsageAsync(this, context, negated, missingDestination: true).ConfigureAwait(false);
+                    return await ReportUsageAsync(this, context, missingDestination: true).ConfigureAwait(false);
                 outputVariable = operands[operandIndex];
             }
 
             if (!VariableReference.TryParseBuiltinOperand(ShellSource.FromBytes(outputVariable.Bytes), Memory.Workspace,
-                    AssocExpandOnceEnabled ? targetVars : null, out var reference)
-                || reference.Kind != VariableReferenceKind.Name && reference.Subscript.IsEmpty)
-                return await FinishInvalidInvocationAsync(this, negated,
+                    AssocExpandOnceEnabled ? targetVars : null, out var reference))
+                return await FinishInvalidInvocationAsync(this,
                     WriteInvalidIdentifierDiagnosticAsync(ShellValue.FromText("printf"), outputVariable,
                         scope: null, ClosedStderrHandling.Discard, GetBuiltinDiagnosticPrefix(context))).ConfigureAwait(false);
 
@@ -87,13 +121,15 @@ public sealed partial class Evaluation
         }
 
         if (operandIndex >= operands.Count)
-            return await ReportUsageAsync(this, context, negated, missingDestination: false).ConfigureAwait(false);
+            return await ReportUsageAsync(this, context, missingDestination: false).ConfigureAwait(false);
 
         var format = operands[operandIndex++];
         var scope = new ScopedEvaluation(this, targetVars, context) { SelectorBindings = bindings };
         using var diagnostics = BeginBuiltinDiagnostics();
         // A stored value can share compact immutable backing. Let the formatter handle truncation and slices of large storage.
-        var borrowsOutput = PrintfFormatting.TryBorrowStringOutput(format, operands, operandIndex, out var borrowedOutput)
+        // The entry already tried the format at index zero.
+        ReadOnlyMemory<byte> borrowedOutput = default;
+        var borrowsOutput = operandIndex > 1 && PrintfFormatting.TryBorrowStringOutput(format, operands, operandIndex, out borrowedOutput)
             && (!outputReference.HasValue || borrowedOutput.IsEmpty
                 || ShellValue.FromBytes(borrowedOutput).TryGetCompactArrayCapacity(out _) && !borrowedOutput.Span.Contains((byte)0));
         IMemoryScope? outputMemory = borrowsOutput ? null : Memory.Budget.CreateScope();
@@ -122,8 +158,11 @@ public sealed partial class Evaluation
                     outputMemory?.Dispose();
                 }
                 // Select the live slot after formatting and its count writes have completed.
-                var assignedDirectly = bindings == null && destination.Kind == VariableReferenceKind.Name
-                    && scope.CanExpand && targetVars.TryReplaceOwnedScalar(destination.Name, value, Memory, AllexportEnabled);
+                var assignedDirectly = destination.Kind == VariableReferenceKind.Name && scope.CanExpand
+                    && (bindings == null
+                        ? targetVars.TryReplaceOwnedScalar(destination.Name, value, Memory, AllexportEnabled)
+                        : bindings.TryReplaceOwnedScalarOutput(targetVars, destination.Name, value, Memory,
+                            _cancellationToken, AllexportEnabled));
                 if (!assignedDirectly)
                 {
                     var assignment = await AssignBuiltinAsync(destination, value,
@@ -151,7 +190,7 @@ public sealed partial class Evaluation
             if (diagnostics.Result.IsError)
                 exitCode = 1;
 
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(exitCode), negated);
+            return FinalizeResult(EvaluationResult.FromExitCode(exitCode), negated: false);
         }
         finally
         {
@@ -161,19 +200,27 @@ public sealed partial class Evaluation
         }
 
         static Task<EvaluationResult> ReportUsageAsync(Evaluation evaluation, EvaluationContext context,
-            bool negated, bool missingDestination) => FinishInvalidInvocationAsync(evaluation, negated,
+            bool missingDestination) => FinishInvalidInvocationAsync(evaluation,
             evaluation.WriteDiagnosticUnlessStderrClosedAsync([ShellValue.FromText("printf")],
                 [ShellValue.FromText(missingDestination ? "-v: option requires an argument\nprintf: " + Usage() : Usage())],
                 scope: null, missingDestination ? GetBuiltinDiagnosticPrefix(context) : default));
 
-        static async Task<EvaluationResult> FinishInvalidInvocationAsync(Evaluation evaluation, bool negated,
+        static async Task<EvaluationResult> FinishInvalidInvocationAsync(Evaluation evaluation,
             Task<DescriptorWriteResult> diagnostic)
         {
             var result = await diagnostic.ConfigureAwait(false);
-            return await evaluation.FinalizeResultAsync(EvaluationResult.FromExitCode(result.IsError ? 1 : 2), negated)
-                .ConfigureAwait(false);
+            return evaluation.FinalizeResult(EvaluationResult.FromExitCode(result.IsError ? 1 : 2), negated: false);
         }
 
+    }
+
+    private Task<DescriptorWriteResult> WritePrintfDiagnosticAsync(PrintfFormatting.Diagnostic diagnostic,
+        EvaluationContext context, BuiltinDiagnosticScope scope)
+    {
+        var prefix = diagnostic == PrintfFormatting.Diagnostic.MemoryRefusal ? default : GetBuiltinDiagnosticPrefix(context);
+        return WriteDiagnosticAsync([ShellValue.FromText("printf")],
+            [ShellValue.FromText(diagnostic.Prefix), diagnostic.Operand, ShellValue.FromText(diagnostic.Suffix)],
+            scope, ClosedStderrHandling.AttemptWrite, prefix);
     }
 
     private async ValueTask<(ReadOnlyMemory<byte> Output, int ExitCode, bool DiscardedSuffix)> FormatBuiltinPrintfAsync(
@@ -204,7 +251,7 @@ public sealed partial class Evaluation
             IMemoryScope outputMemory, ScopedEvaluation scope, BuiltinDiagnosticScope diagnostics)
         {
             _invocation = new Invocation(scope, diagnostics);
-            BeginFormat(format, operands, firstArgument, scope.Effects.Options.Timestamp, allowAssignments: true,
+            BeginFormat(format, operands, firstArgument, scope.Effects.Options.Timestamp, PrintfFormatting.CountAssignments.Publish,
                 assignOutput, outputMemory, !scope.Effects.GetStdErrDescriptor().IsClosed, scope.Effects._cancellationToken);
             return RunAsync();
         }
@@ -224,11 +271,7 @@ public sealed partial class Evaluation
         protected override async ValueTask<bool> ReportDiagnosticAsync(PrintfFormatting.Diagnostic diagnostic)
         {
             var (scope, diagnostics) = _invocation;
-            var prefix = diagnostic == PrintfFormatting.Diagnostic.MemoryRefusal
-                ? default : GetBuiltinDiagnosticPrefix(scope.Context);
-            await scope.Effects.WriteDiagnosticAsync([ShellValue.FromText("printf")],
-                [ShellValue.FromText(diagnostic.Prefix), diagnostic.Operand, ShellValue.FromText(diagnostic.Suffix)],
-                diagnostics, ClosedStderrHandling.AttemptWrite, prefix).ConfigureAwait(false);
+            await scope.Effects.WritePrintfDiagnosticAsync(diagnostic, scope.Context, diagnostics).ConfigureAwait(false);
             return diagnostics.Result.CanAcceptMore;
         }
     }

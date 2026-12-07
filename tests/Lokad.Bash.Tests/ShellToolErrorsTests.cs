@@ -132,6 +132,14 @@ public sealed class ShellToolErrorsTests
         Assert.True(diagnostic.Span.SequenceEqual(expected));
     }
 
+    [Fact]
+    public void TransferDiagnosticUsesTheFramedDefaultOperationError()
+    {
+        var diagnostic = ShellToolErrors.FormatTransferError("copy", "from"u8.ToArray(), "to"u8.ToArray(),
+            new FileTransferError(default, FileTransferOperand.Operation));
+        Assert.True(diagnostic.Span.SequenceEqual("copy: from -> to: Operation failed\n"u8));
+    }
+
     private static byte[] SamplePath()
     {
         var path = new byte[4096];

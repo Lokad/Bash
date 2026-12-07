@@ -52,7 +52,7 @@ public readonly record struct FilePathInfo
     public override string ToString() => HasMetadata ? $"{Kind} ({Metadata})" : Kind.ToString();
 }
 
-/// <summary>Selects the information a host path lookup must retrieve.</summary>
+/// <summary>Selects the information requested by <see cref="IBashHost.ResolvePathsAsync"/>.</summary>
 public enum FilePathInfoRequest
 {
     /// <summary>Return existence and kind without requiring metadata or reading file contents.</summary>
@@ -66,6 +66,7 @@ public enum FilePathInfoRequest
 }
 
 /// <summary>Controls whether metadata lookup may read file contents to determine their length.</summary>
+/// <remarks>Host path lookups express their size requirements through <see cref="FilePathInfoRequest"/>.</remarks>
 public enum FileSizeRequest
 {
     /// <summary>Return the size when already known, without retrieving file contents.</summary>
@@ -83,7 +84,7 @@ public readonly struct FileMetadata
     /// <summary>
     /// Initializes a new instance of the <see cref="FileMetadata"/> struct.
     /// </summary>
-    /// <param name="size">The exact size in bytes, or null when unknown.</param>
+    /// <param name="size">The exact nonnegative size in bytes, or null when unknown.</param>
     /// <param name="modifiedAt">The last modification time.</param>
     /// <param name="effectiveAccess">The entry's effective access in the host's execution context.</param>
     /// <param name="statusChangedAt">The last status/path change time, or null when unknown.</param>
@@ -91,6 +92,7 @@ public readonly struct FileMetadata
     /// <param name="specialModeBits">Stored special mode bits, or null when unknown; None means known unset.</param>
     /// <param name="ownershipMatch">Effective ownership matches, or null when unknown; None means known non-matching.</param>
     /// <param name="identity">The filesystem object identity, or null when unknown.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="size"/> is negative.</exception>
     public FileMetadata(
         long? size,
         DateTimeOffset modifiedAt,
@@ -101,6 +103,8 @@ public readonly struct FileMetadata
         FileOwnershipMatch? ownershipMatch,
         FileIdentity? identity)
     {
+        if (size < 0)
+            throw new ArgumentOutOfRangeException(nameof(size));
         Size = size;
         ModifiedAt = modifiedAt;
         EffectiveAccess = effectiveAccess;

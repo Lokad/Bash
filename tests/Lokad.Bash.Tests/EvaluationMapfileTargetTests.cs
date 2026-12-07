@@ -28,11 +28,11 @@ public sealed class EvaluationMapfileTargetTests
     public async Task TargetsRetainNativeBytesAndBindingPolicy(
         string script, string outputHex, string errorHex, int exitCode)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(exitCode, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(errorHex), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
     }
 
     [Theory]
@@ -49,8 +49,8 @@ public sealed class EvaluationMapfileTargetTests
             """, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("<2><first><kept>", result.Host.StandardOutput.TextContent);
-        Assert.Equal(diagnostic.Length == 0 ? string.Empty : $"line 2: {diagnostic}\n", result.Host.StandardError.TextContent);
+        Assert.Equal("<2><first><kept>", result.StdOut);
+        Assert.Equal(diagnostic.Length == 0 ? string.Empty : $"line 2: {diagnostic}\n", result.StdErr);
         Assert.Equal(0, result.Host.OpenFileCount);
     }
 
@@ -72,8 +72,8 @@ public sealed class EvaluationMapfileTargetTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<0>declare -nx first=\"second\"\ndeclare -n second=\"first\"\n"
-            + $"declare -ax first=({elements})\ndeclare -r other=\"kept\"\n", result.Host.StandardOutput.TextContent);
-        Assert.Equal("line 4: warning: first: circular name reference\n", result.Host.StandardError.TextContent);
+            + $"declare -ax first=({elements})\ndeclare -r other=\"kept\"\n", result.StdOut);
+        Assert.Equal("line 4: warning: first: circular name reference\n", result.StdErr);
         Assert.Equal(0, result.Host.OpenFileCount);
     }
 
@@ -107,7 +107,7 @@ public sealed class EvaluationMapfileTargetTests
         if (circular) Assert.Equal(ShellValue.FromText("ref"), state.Namerefs["second"]);
         Assert.Equal(new BindingName[] { "BASH_ARGC", "BASH_ARGV", "BASH_LINENO", "BASH_SOURCE", "BASH_VERSINFO", "DIRSTACK", "FUNCNAME", "PIPESTATUS" },
             state.IndexedArrays.Keys.OrderBy(name => name.CachedText, StringComparer.Ordinal));
-        Assert.Empty(host.ClosedDescriptors);
+        Assert.Empty(host.CloseRequests);
     }
 
     [Theory]

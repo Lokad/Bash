@@ -65,18 +65,30 @@ public static class EchoFormatting
         return Format(arguments, format, expandEscapes, memory);
     }
 
-    /// <summary>Formats output, borrowing an unchanged operand when no bytes need to be added.</summary>
-    /// <remarks>The caller retains the expanded operands and their owners through the write.</remarks>
+    /// <summary>Formats output and supplies an owner only for newly allocated bytes.</summary>
+    /// <remarks>The caller retains expanded operands and disposes any output owner after the write settles.</remarks>
     internal static ReadOnlyMemory<byte> Format(
-        IReadOnlyList<ShellValue> arguments, bool escapesByDefault, IMemoryScope memory)
+        IReadOnlyList<ShellValue> arguments, bool escapesByDefault, IMemoryBudget budget, out IMemoryScope? outputMemory)
     {
+        outputMemory = null;
         var format = GetOutputFormat(arguments, escapesByDefault, out var needsEscaping);
         if (!needsEscaping && format.SuppressNewline && format.FirstArgument == arguments.Count - 1)
             return arguments[format.FirstArgument].Bytes;
         if (format.Length == 0)
             return ReadOnlyMemory<byte>.Empty;
 
-        return Format(arguments, format, needsEscaping, memory);
+        var owner = budget.CreateScope();
+        try
+        {
+            var content = Format(arguments, format, needsEscaping, owner);
+            outputMemory = owner;
+            return content;
+        }
+        catch
+        {
+            owner.Dispose();
+            throw;
+        }
     }
 
     private static ReadOnlyMemory<byte> Format(

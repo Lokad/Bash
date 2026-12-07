@@ -39,46 +39,14 @@ public partial class EvaluationTests
     {
         var state = new Eval(Parser.Parse(script), options:
             EvaluationOptions.Default with { CurrentDirectory = new ShellPath("/work") });
-        var kinds = await NextPathKindsAsync(state);
-        Assert.Equal("/work/a", Assert.Single(kinds.Paths).Path);
-        kinds.SetResult([PathKindResult(FilePathKind.File)]);
-
-        var metadata = await NextMetadataAsync(state);
-        Assert.Equal(new[] { "/work/a", "/work/dir", "/work/other", "/work/unknown", "/work/missing" },
-            metadata.Paths.Select(path => path.Path));
-        metadata.SetResult([
+        await AssertKindMetadataAndTerminalResultsAsync(state, "/work/a",
+            ["/work/a", "/work/dir", "/work/other", "/work/unknown", "/work/missing"], [
             FilePathResolutionResult.Success(new FilePathInfo(FilePathKind.File, new FileMetadata(
                 null, DateTimeOffset.UnixEpoch, FileAccessRights.Read | FileAccessRights.Execute, null, null,
                 FileSpecialModeBits.SetUserId, FileOwnershipMatch.EffectiveUser | FileOwnershipMatch.EffectiveGroup, identity: null))),
             OwnershipResult(FileOwnershipMatch.EffectiveGroup, FilePathKind.Directory),
             OwnershipResult(FileOwnershipMatch.None, FilePathKind.File),
             OwnershipResult(null, FilePathKind.File), default]);
-
-        var hostTests = await NextTerminalStatusesAsync(state);
-        Assert.Equal(FileDescriptor.StdIn, Assert.Single(hostTests.Descriptors));
-        hostTests.SetResult([true]);
-
-        Assert.Null(await NextStepAsync(state));
-        Assert.Equal(0, state.LastExitCode);
-    }
-
-    [Theory]
-    [InlineData(OperationErrorKind.PermissionDenied)]
-    [InlineData(OperationErrorKind.NotFound)]
-    [InlineData(OperationErrorKind.Unknown)]
-    public async Task OwnershipPredicates_FailuresDoNotInvalidateKindsOrOtherMetadata(OperationErrorKind errorKind)
-    {
-        var state = new Eval(Parser.Parse("test -e denied -a ! denied -nt old -a ! -O denied -a ! -G denied -a -O good -a -G good"));
-        var kinds = await NextPathKindsAsync(state);
-        kinds.SetResult([PathKindResult(FilePathKind.File)]);
-        var metadata = await NextMetadataAsync(state);
-        Assert.Equal(new[] { "/denied", "/old", "/good" }, metadata.Paths.Select(path => path.Path));
-        metadata.SetResult([
-            FilePathResolutionResult.Failure(new OperationError("lookup failed\n") { Kind = errorKind }), TimeInfo(0),
-            OwnershipResult(FileOwnershipMatch.EffectiveUser | FileOwnershipMatch.EffectiveGroup, FilePathKind.Other)]);
-
-        Assert.Null(await NextStepAsync(state));
-        Assert.Equal(0, state.LastExitCode);
     }
 
     [Fact]

@@ -263,6 +263,33 @@ public sealed class FieldSeparatorsTests : IDisposable
     }
 
     [Fact]
+    public void ExpansionAppendsCaptureCurrentMarkerDelimitersAndSpaceProtection()
+    {
+        var variables = Variables.CreateEmpty();
+        Assert.True(variables.TrySetNameref("IFS", ShellValue.FromText("separator")));
+        var builder = new ExpandedWordBuilder(variables, _memory, ExpansionPurpose.Normal, ImplicitEmptyPolicy.Preserve)
+        {
+            OperandFields = ParameterOperandFields.Unquoted,
+        };
+        var value = ShellValue.FromText("left \u0001middle\u007fright");
+
+        Assert.True(variables.TrySetScalar("separator", ShellValue.FromByte(0x01)));
+        builder.AppendExpansion(value, allowWordSplitting: false, globQuoted: false);
+        Assert.True(variables.TrySetScalar("separator", ShellValue.FromByte(0x7f)));
+        builder.AppendExpansion(value, allowWordSplitting: false, globQuoted: false);
+        Assert.True(variables.TrySetScalar("separator", ShellValue.Empty));
+        builder.AppendExpansion(value, allowWordSplitting: false, globQuoted: false);
+
+        var segments = Assert.Single(builder.Build()).Segments;
+        Assert.Equal([CaseQuoteBytes.Expansion | CaseQuoteBytes.Escape,
+            CaseQuoteBytes.Expansion | CaseQuoteBytes.Null, CaseQuoteBytes.Expansion],
+            segments.Select(segment => segment.CaseQuoteBytes));
+        Assert.Equal([OperandSpaces.Exposed, OperandSpaces.Exposed, OperandSpaces.Protected],
+            segments.Select(segment => segment.Spaces));
+        Assert.All(segments, segment => Assert.Equal(value, segment.Content));
+    }
+
+    [Fact]
     public void CacheTracksEmptyUnsetAndArrayBindings()
     {
         var variables = Variables.CreateEmpty();

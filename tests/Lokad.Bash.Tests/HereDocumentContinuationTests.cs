@@ -1,9 +1,3 @@
-using System.Text.Json;
-using Lokad.Bash.Evaluation;
-using Lokad.Bash.Memory;
-using Lokad.Bash.Syntax;
-using Eval = Lokad.Bash.Evaluation.Evaluation;
-
 namespace Lokad.Bash.Tests;
 
 // GNU Bash 5.2.21/5.2.37, file-backed C locale: logical here-document framing before execution.
@@ -142,27 +136,7 @@ public sealed class HereDocumentContinuationTests
 
     [Theory]
     [MemberData(nameof(Cases))]
-    public async Task LogicalDelimiterRecognitionPreservesSourceAndEffects(
-        bool prepared, string source, int status, string outputHex, string errorHex, string filesJson)
-    {
-        var governor = new MemoryGovernor(4 * 1024 * 1024);
-        using var owner = governor.CreateScope();
-        await using var host = new ExportTestHost { MemoryBudget = owner };
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var result = prepared
-            ? await new Engine().RunAsync(new Eval(Parser.Parse(source)), host, owner, cancellation.Token)
-            : await BashScript.RunAsync(host, source, EvaluationOptions.Default, cancellation.Token);
-
-        Assert.Equal(status, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(errorHex), host.StandardError.Content.ToArray());
-        var expected = JsonSerializer.Deserialize<Dictionary<string, string>>(filesJson)
-            ?? throw new InvalidDataException("Missing synthetic expected tree.");
-        var actual = host.CaptureEntries().ToDictionary(entry => entry.Key.TrimStart('/'),
-            entry => entry.Value.Kind + ":" + entry.Value.ContentHex);
-        Assert.Equal(expected.OrderBy(entry => entry.Key), actual.OrderBy(entry => entry.Key));
-        Assert.Equal(0, host.OpenFileCount);
-        owner.Dispose();
-        Assert.Equal(0, governor.ReservedBytes);
-    }
+    public Task LogicalDelimiterRecognitionPreservesSourceAndEffects(
+        bool prepared, string source, int status, string outputHex, string errorHex, string filesJson) =>
+        ExportTestHost.AssertOutcomeAsync(source, prepared, new(status, outputHex, errorHex, filesJson));
 }

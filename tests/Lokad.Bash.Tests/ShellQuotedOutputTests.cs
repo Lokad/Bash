@@ -88,7 +88,8 @@ public sealed class ShellQuotedOutputTests
     public void Printf_EmptyQuotedValue_AppliesPrecisionBeforeFinalOutputBudget()
     {
         var format = string.Concat(Enumerable.Repeat("%1048576s", 63)) + "%1048574s%.1q";
-        var result = PrintfFormatting.Evaluate(ShellValue.FromText(format), [], DateTimeOffset.UnixEpoch, new Lokad.Bash.Memory.MemoryGovernor(TestMemoryBudget.TextToolBytes));
+        using var owner = new Lokad.Bash.Memory.MemoryGovernor(TestMemoryBudget.TextToolBytes).CreateScope();
+        var result = PrintfFormatting.EvaluateCommand(ShellValue.FromText(format), [], owner);
 
         Assert.Empty(result.Diagnostics);
         Assert.Equal((64 * 1024 * 1024) - 1, result.Output.Length);

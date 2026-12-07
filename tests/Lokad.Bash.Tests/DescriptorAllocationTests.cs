@@ -7,6 +7,71 @@ namespace Lokad.Bash.Tests;
 public sealed class DescriptorAllocationTests
 {
     [Theory]
+    [InlineData("7", true, 7, false)]
+    [InlineData("7-", true, 7, true)]
+    [InlineData("'7'", false, 0, false)]
+    [InlineData("'7-'", false, 0, false)]
+    [InlineData("$value", false, 0, false)]
+    [InlineData("2147483648", false, 0, false)]
+    public void LiteralDescriptorClassificationPreservesSourceAndMoveRules(
+        string spelling, bool literal, int descriptor, bool moves)
+    {
+        var command = Assert.IsType<SimpleCommand>(Assert.Single(Parser.Parse(": " + spelling).Commands));
+        var redirection = new Redirection(RedirectionKind.DuplicateInput, null, command.Words[1], "", null);
+
+        Assert.Equal(moves, redirection.MovesDescriptor);
+        Assert.Equal(literal, redirection.TryGetLiteralDescriptor(out var actual));
+        Assert.Equal(descriptor, actual);
+    }
+
+    [Fact]
+    public void RepeatedLiteralDescriptorQueriesUseThePreparedValue()
+    {
+        using var authored = new ObservedByteMemory("7-"u8.ToArray());
+        var target = new Word([WordPart.FromSource(WordPartKind.Unquoted, ShellSource.FromBytes(authored.Memory))]);
+        var redirection = new Redirection(RedirectionKind.DuplicateInput, null, target, "", null);
+        var readsAtConstruction = authored.Reads;
+
+        Assert.True(redirection.MovesDescriptor);
+        Assert.True(redirection.TryGetLiteralDescriptor(out var first));
+        Assert.True(redirection.TryGetLiteralDescriptor(out var second));
+        Assert.Equal(7, first);
+        Assert.Equal(first, second);
+        Assert.Equal(readsAtConstruction, authored.Reads);
+    }
+
+    [Theory]
+    [InlineData(">out")]
+    [InlineData("<<EOF\nbody\nEOF\n")]
+    public void ScalarDescriptorSpellingRetainsItsParsedBytes(string redirection)
+    {
+        const string prefix = ": {";
+        const string spelling = "descriptor";
+        var source = ShellSource.FromText(prefix + spelling + "}" + redirection).Bytes.ToArray();
+        var command = Assert.IsType<SimpleCommand>(Assert.Single(Parser.Parse(source).Commands));
+        var target = Assert.Single(command.Redirections);
+
+        Assert.Equal(spelling, target.VariableName);
+        Assert.Equal(VariableReferenceKind.Name, target.DescriptorVariable.Kind);
+        Assert.True(target.DescriptorVariableSpelling.Bytes.Equals(source.AsMemory(prefix.Length, spelling.Length)));
+    }
+
+    [Fact]
+    public void ScalarDescriptorSpellingPreservesContinuationAndPublicConstruction()
+    {
+        var command = Assert.IsType<SimpleCommand>(Assert.Single(Parser.Parse(": {des\\\ncriptor}>out").Commands));
+        var target = Assert.Single(command.Redirections);
+        var constructed = new Redirection(target.Kind, target.FileDescriptor, target.Target,
+            target.VariableName, target.HereDocumentDelimiter);
+
+        Assert.Equal("descriptor", target.DescriptorVariableSpelling.ToUtf8String());
+        Assert.Equal(VariableReferenceKind.Name, target.DescriptorVariable.Kind);
+        Assert.NotNull(target.DescriptorTarget);
+        Assert.Null(constructed.DescriptorTarget);
+        Assert.Equal(target.DescriptorVariableSpelling, constructed.DescriptorVariableSpelling);
+    }
+
+    [Theory]
     [InlineData(">out")]
     [InlineData("<<EOF\nbody\nEOF\n")]
     public void DescriptorElementSpellingAndSelectorShareTheirAuthoredBytes(string redirection)
@@ -38,7 +103,7 @@ public sealed class DescriptorAllocationTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Empty(host.ReadFileBytes("/out"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -59,7 +124,7 @@ public sealed class DescriptorAllocationTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("0:" + expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Empty(host.ReadFileBytes("/out"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -96,7 +161,7 @@ public sealed class DescriptorAllocationTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("7", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("kept", host.ReadFile("/original"));
         Assert.Empty(host.ReadFileBytes("/temporary"));
         Assert.Equal(0, host.OpenFileCount);
@@ -127,7 +192,7 @@ public sealed class DescriptorAllocationTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(output, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(content, host.ReadFile("/out"));
     }
 
@@ -200,7 +265,7 @@ public sealed class DescriptorAllocationTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("10:seed", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
@@ -211,9 +276,24 @@ public sealed class DescriptorAllocationTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("10", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("x", host.ReadFile("/old"));
         Assert.Empty(host.ReadFileBytes("/new"));
+    }
+
+    [Fact]
+    public async Task EarlierTemporaryTargetRestoresTheOriginalMappingAfterDuplicateAllocation()
+    {
+        await using var host = new TestHost();
+        var result = await host.RunAsync("exec 3>source 10>old; : 10>&- {fd}>&3; printf x >&$fd; printf '%s' \"$fd\"",
+            CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("10", host.StandardOutput.TextContent);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
+        Assert.Equal("x", host.ReadFile("/old"));
+        Assert.Empty(host.ReadFileBytes("/source"));
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Theory]
@@ -226,7 +306,7 @@ public sealed class DescriptorAllocationTests
         var result = await host.RunAsync(script, CancellationToken.None);
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Contains(diagnostic, host.StandardError.TextContent);
         Assert.Equal(content, host.ReadFile("/out"));
     }
@@ -322,7 +402,7 @@ public sealed class DescriptorAllocationTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(output, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Empty(host.ReadFileBytes("/out"));
     }
 
@@ -339,7 +419,7 @@ public sealed class DescriptorAllocationTests
 
             Assert.Equal(0, result.ExitCode);
             Assert.Equal(occupied ? "11" : "10", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
+            ByteCaptureAssert.Empty(host.StandardError.Content);
             Assert.Equal("x", host.ReadFile("/out"));
         }
     }

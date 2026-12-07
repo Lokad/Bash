@@ -91,7 +91,7 @@ public sealed class EvaluationExpansionTests
         // Charge actual words/copies, not absent entries up to the maximum index.
         var result = await EvaluationTestHelper.RunAsync(
             "a[" + index + "]=x; IFS=; echo \"" + expansion + "\" 2>/errors; echo after");
-        var errors = await EndToEndHarness.ReadFileAsync(result.Host, "/errors");
+        var errors = result.Host.ReadFile("/errors");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("x\nafter\n", result.StdOut);

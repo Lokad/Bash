@@ -1,4 +1,5 @@
 using Lokad.Bash.Commands;
+using Lokad.Bash.Evaluation;
 using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
 using Lokad.Bash.Tests.EndToEnd;
@@ -8,6 +9,98 @@ namespace Lokad.Bash.Tests;
 
 public sealed class EvaluationBashCommandTests
 {
+    [Fact]
+    public void CompactionRetainsTheOriginalCommandUntilRenderingFits()
+    {
+        var script = Parser.Parse(": preserved");
+        var state = new EvaluationState(script, ShellPath.Root, inheritedDescriptorTable: null);
+        var governor = new MemoryGovernor(128 * 1024);
+        var memory = new EvaluationMemory(governor);
+        state.SetShellMemory(memory);
+        try
+        {
+            var sourceOwner = new SourceMemory(governor.CreateScope());
+            try
+            {
+                sourceOwner.SyntaxMemory.Grow(32 * 1024);
+                state.SelectBashCommand(Assert.Single(script.Commands), sourceOwner);
+                using (governor.Reserve(governor.LimitBytes - governor.ReservedBytes))
+                {
+                    state.CompactBashCommandSource(sourceOwner, CancellationToken.None);
+                    var selectedOwner = state.RetainPipelineCommandSource(memory);
+                    try { Assert.Same(sourceOwner, selectedOwner); }
+                    finally { selectedOwner?.Release(); }
+                }
+
+                state.CompactBashCommandSource(sourceOwner, CancellationToken.None);
+            }
+            finally { sourceOwner.Release(); }
+
+            Assert.Equal(0, sourceOwner.SyntaxMemory.Bytes);
+            Assert.Equal(ShellValue.FromText(": preserved"), state.ReadBashCommand());
+            var renderedOwner = state.RetainPipelineCommandSource(memory);
+            try
+            {
+                Assert.NotNull(renderedOwner);
+                Assert.NotSame(sourceOwner, renderedOwner);
+            }
+            finally { renderedOwner?.Release(); }
+        }
+        finally
+        {
+            state.ReleaseBashCommand();
+            memory.Finish(retainVariables: false);
+        }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void ForkedArithmeticBorrowsItsOperandWhileTheReaderRestoresTheOriginalSelection()
+    {
+        var script = Parser.Parse(":");
+        var state = new EvaluationState(script, ShellPath.Root, inheritedDescriptorTable: null);
+        var governor = new MemoryGovernor(128 * 1024);
+        var memory = new EvaluationMemory(governor);
+        var authored = ShellSource.FromText("1+2");
+        var expanded = ShellValue.FromText("30+40");
+        var owner = new SourceMemory(governor.CreateScope());
+        try
+        {
+            owner.SyntaxMemory.Grow(1024);
+            state.SelectBashArithmetic(authored.ToValue(), authored, owner);
+            Assert.Equal(authored.ToValue(), state.ReadBashCommand());
+            state.SetShellMemory(memory);
+
+            using (state.SaveBashCommand())
+            {
+                var previous = memory.Workspace.Bytes;
+                state.SelectBashArithmetic(expanded, authored, owner);
+                Assert.Equal(previous + Variables.EstimateValueBytes(expanded), memory.Workspace.Bytes);
+                var fork = state.CloneForSubshell(memory, inheritedExitBindings: null);
+                try
+                {
+                    fork.SetShellMemory(memory);
+                    var forkBytes = memory.Workspace.Bytes;
+                    var inheritedOwner = fork.RetainPipelineCommandSource(memory);
+                    try { Assert.Null(inheritedOwner); }
+                    finally { inheritedOwner?.Release(); }
+                    Assert.Equal(forkBytes, memory.Workspace.Bytes);
+                    Assert.Equal(ShellValue.FromText("((30+40))"), fork.ReadBashCommand());
+                }
+                finally { fork.ReleaseBashCommand(); }
+                Assert.Equal(ShellValue.FromText("((30+40))"), state.ReadBashCommand());
+            }
+            Assert.Equal(ShellValue.FromText("((1+2))"), state.ReadBashCommand());
+        }
+        finally
+        {
+            state.ReleaseBashCommand();
+            owner.Release();
+            memory.Finish(retainVariables: false);
+        }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -106,7 +199,7 @@ public sealed class EvaluationBashCommandTests
 
         Assert.Equal(7, await RunAsync(source, prepared, host));
         Assert.Equal("exit=<source ./outer>\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -124,7 +217,7 @@ public sealed class EvaluationBashCommandTests
         Assert.Equal(0, await RunAsync(source, prepared, host));
         Assert.Equal("callback=<printf 'callback=<%s>\\n' \"$BASH_COMMAND\">\n"
             + "<mapfile -t -c 1 -C callback data <<< word>\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -140,7 +233,7 @@ public sealed class EvaluationBashCommandTests
 
         Assert.Equal(7, await RunAsync(source, prepared, host));
         Assert.Equal("exit=<mapfile -t -c 1 -C 'exit 7; :' data <<< word>\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -158,7 +251,7 @@ public sealed class EvaluationBashCommandTests
 
         Assert.Equal(0, await RunAsync(source, prepared, host));
         Assert.Equal("counter=<2>\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -194,7 +287,7 @@ public sealed class EvaluationBashCommandTests
 
         Assert.Equal(0, await RunAsync(source, prepared, host));
         Assert.Equal("counter=<2>\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -214,7 +307,7 @@ public sealed class EvaluationBashCommandTests
 
         Assert.Equal(0, await RunAsync(source, prepared, host));
         Assert.Equal("counter=<2>\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -254,7 +347,7 @@ public sealed class EvaluationBashCommandTests
 
         Assert.Equal(0, await RunAsync(source, prepared, host));
         Assert.Equal("child=<1>\nparent=<1>\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -270,7 +363,7 @@ public sealed class EvaluationBashCommandTests
 
         Assert.Equal(0, await RunAsync(source, prepared, host));
         Assert.Equal(["5"], host.Values);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -291,7 +384,7 @@ public sealed class EvaluationBashCommandTests
         Assert.Equal(0, await RunAsync(source, prepared, host));
         Assert.Equal(["5", "5", "7"], host.Values);
         Assert.Equal("live=<printf 'live=<%s>\\n' \"$BASH_COMMAND\">\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -311,7 +404,7 @@ public sealed class EvaluationBashCommandTests
         Assert.Equal(0, await RunAsync(source, prepared, host));
         Assert.Equal(["saved", "saved"], host.Values);
         Assert.Equal("declare -nx BASH_COMMAND=\"declare -p BASH_COMMAND\"\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -336,26 +429,26 @@ public sealed class EvaluationBashCommandTests
 
         Assert.Equal(0, await RunAsync(source, prepared, host));
         Assert.Equal(["5", "5", ": \"$BASH_COMMAND\"", "5"], host.Values);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RedirectionFailureOnAFoundCommandCanSeedTheBashCommandExport(bool prepared)
+    [BothExecutionModes(true)]
+    [BothExecutionModes(false)]
+    public async Task RedirectionOnAFoundCommandCanSeedTheBashCommandExport(bool prepared, bool fail)
     {
-        const string source = """
+        var source = $$"""
             declare -ix BASH_COMMAND=5
-            cat <missing
+            cat {{(fail ? "<missing" : ">sink")}}
             : "$BASH_COMMAND"
             cat
             """;
         await using var host = new BashCommandExportHost();
 
         Assert.Equal(0, await RunAsync(source, prepared, host));
-        Assert.Equal(["5"], host.Values);
-        Assert.Equal("line 2: missing: No such file or directory\n", host.StandardError.TextContent);
+        Assert.Equal(fail ? ["5"] : new[] { "5", "5" }, host.Values);
+        Assert.Equal(fail ? "line 2: missing: No such file or directory\n" : "", host.StandardError.TextContent);
     }
 
     [Theory]
@@ -373,7 +466,7 @@ public sealed class EvaluationBashCommandTests
 
         Assert.Equal(0, await RunAsync(source, prepared, host));
         Assert.Equal(["temporary", "BASH_COMMAND=temporary cat"], host.Values);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -391,7 +484,7 @@ public sealed class EvaluationBashCommandTests
 
         Assert.Equal(0, await RunAsync(source, prepared, host));
         Assert.Equal(["5"], host.Values);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -407,7 +500,7 @@ public sealed class EvaluationBashCommandTests
         Assert.Equal(0, await RunAsync(source, prepared, host));
         Assert.Equal([null, "declare -p BASH_COMMAND"], host.Values);
         Assert.Equal("declare -x BASH_COMMAND=\"declare -p BASH_COMMAND\"\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     private sealed class BashCommandExportHost : TestHost
@@ -441,7 +534,7 @@ public sealed class EvaluationBashCommandTests
 
         Assert.Equal(0, await RunAsync(source, prepared, host));
         Assert.Equal("<live>\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -463,7 +556,7 @@ public sealed class EvaluationBashCommandTests
 
         Assert.Equal(0, await RunAsync(source, prepared, host));
         Assert.Equal("saved=<first> true=<last>\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -504,7 +597,7 @@ public sealed class EvaluationBashCommandTests
         Assert.Equal(0, await RunAsync(source, prepared, host));
         Assert.Equal("declare -n BASH_COMMAND=\"declare -p BASH_COMMAND\"\n"
             + "declare -- BASH_COMMAND=\"declare -p BASH_COMMAND\"\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -523,7 +616,7 @@ public sealed class EvaluationBashCommandTests
         Assert.Equal(0, await RunAsync(source, prepared, host));
         Assert.Equal("declare -- saved=\"old\"\ndeclare -n BASH_COMMAND=\"declare -p saved BASH_COMMAND\"\n",
             host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -544,7 +637,7 @@ public sealed class EvaluationBashCommandTests
         Assert.Equal("declare -- BASH_COMMAND=\"declare -p BASH_COMMAND\"\n"
             + "local=<printf 'local=<%s>\\n' \"$BASH_COMMAND\">\n"
             + "declare -n BASH_COMMAND=\"declare -p BASH_COMMAND\"\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -578,7 +671,7 @@ public sealed class EvaluationBashCommandTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(": prior\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         Assert.Equal(0, governor.ReservedBytes);
     }

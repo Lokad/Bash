@@ -94,13 +94,15 @@ public sealed class CommandFileLookupScopeTests
                 await release.Task.WaitAsync(token);
             }
         };
-        host.AddFile("/tree/first.txt", "");
-        var run = host.RunAsync(setup + ": /tree/*.txt | echo /tree/*.txt", deadline.Token);
+        host.AddFile("/left/first.txt", "");
+        host.AddFile("/right/second.txt", "");
+        var run = host.RunAsync(setup + ": /left/*.txt | echo /right/*.txt", deadline.Token);
         try
         {
             await bothEntered.Task.WaitAsync(deadline.Token);
-            Assert.Equal(2, host.Scopes.Count);
-            Assert.All(host.Scopes, scope => Assert.Equal(0, scope.DisposeCount));
+            var live = host.Scopes.ToArray();
+            Assert.All(live, scope => Assert.Equal(0, scope.DisposeCount));
+            Assert.Equal(["/left", "/right"], live.Select(scope => Assert.Single(scope.Listed)).Order(StringComparer.Ordinal));
         }
         finally
         {
@@ -108,7 +110,27 @@ public sealed class CommandFileLookupScopeTests
         }
 
         Assert.Equal(0, (await run).ExitCode);
-        Assert.All(host.Scopes, scope => Assert.Equal(1, scope.DisposeCount));
+        Assert.Equal("/right/second.txt\n", host.StandardOutput.TextContent);
+        Assert.All(host.Scopes, scope =>
+        {
+            Assert.Single(scope.Listed);
+            Assert.Equal(1, scope.DisposeCount);
+        });
+    }
+
+    [Fact]
+    public async Task ADeclinedScopeIsCachedForTheReachedCommand()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var host = new LookupHost { DeclineScopes = true };
+        host.AddFile("/tree/first.txt", "");
+
+        var result = await host.RunAsync("echo /tree/*.txt /tree/*.txt; echo /tree/*.txt", deadline.Token);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("/tree/first.txt /tree/first.txt\n/tree/first.txt\n", host.StandardOutput.TextContent);
+        Assert.Equal(2, host.BeginCount);
+        Assert.Empty(host.Scopes);
     }
 
     [Fact]
@@ -178,13 +200,19 @@ public sealed class CommandFileLookupScopeTests
     private sealed class LookupHost : TestHost, IBashHost
     {
         private int _closed;
+        private int _started;
         public ConcurrentQueue<LookupScope> Scopes { get; } = new();
+        public int BeginCount => Volatile.Read(ref _started);
+        public bool DeclineScopes { get; init; }
         public bool AddFileOnFirstScopeClose { get; init; }
         public Func<CancellationToken, Task>? BeforeList { get; init; }
         public Func<Task>? OnClose { get; init; }
 
-        public ICommandFileLookupScope BeginCommandFileLookups()
+        public ICommandFileLookupScope? BeginCommandFileLookups()
         {
+            Interlocked.Increment(ref _started);
+            if (DeclineScopes)
+                return null;
             var scope = new LookupScope(this);
             Scopes.Enqueue(scope);
             return scope;

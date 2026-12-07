@@ -135,7 +135,7 @@ public sealed class BuiltinAssignmentDiagnosticTests
         Assert.Equal(ShellValue.FromText(circular ? "other" : ""), state.Namerefs["ref"]);
         Assert.Equal(new BindingName[] { "BASH_ARGC", "BASH_ARGV", "BASH_LINENO", "BASH_SOURCE", "BASH_VERSINFO", "DIRSTACK", "FUNCNAME", "PIPESTATUS" },
             state.IndexedArrays.Keys.OrderBy(name => name.CachedText, StringComparer.Ordinal));
-        Assert.Empty(host.ClosedDescriptors);
+        Assert.Empty(host.CloseRequests);
     }
 
     [Fact]

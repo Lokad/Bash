@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
 
@@ -299,54 +300,84 @@ internal struct RedirectionState
         var current = CurrentTable;
         var active = includeCurrent ? current : null;
         DescriptorHandleOwner? longestOwner = active == null ? null : _openedDescriptors;
-        if (active != null)
-            PrepareTarget(ref this, active, _openedDescriptors);
+        var activeWrite = active == null ? default : PrepareTarget(ref this, active, _openedDescriptors);
 
-        var preparedFrames = 0;
-        if (!includeCurrent || !_changedDescriptors.Contains(descriptor))
+        SavedBindingWrites inlineWrites = default;
+        Span<SavedBindingWrite> savedWrites = inlineWrites;
+        IMemoryReservation? overflowMemory = null;
+        var savedCount = 0;
+        try
         {
-            foreach (var frame in _frames)
+            if (!includeCurrent || !_changedDescriptors.Contains(descriptor))
             {
-                preparedFrames++;
-                if (frame.Table is { } saved)
+                foreach (var frame in _frames)
                 {
-                    PrepareTarget(ref this, saved, frame.Opened);
-                    longestOwner = frame.Opened;
+                    if (frame.Table is { } saved)
+                    {
+                        var prepared = PrepareTarget(ref this, saved, frame.Opened);
+                        if (prepared.Binding.Changes)
+                        {
+                            if (savedCount == savedWrites.Length)
+                            {
+                                var capacity = (int)Math.Min(_frames.Count, 2L * savedWrites.Length);
+                                var nextMemory = memory?.Budget.Reserve(MemoryCapacity.ArrayBackingBytes<SavedBindingWrite>(capacity));
+                                try
+                                {
+                                    var expanded = new SavedBindingWrite[capacity];
+                                    savedWrites.CopyTo(expanded);
+                                    savedWrites = expanded;
+                                }
+                                catch
+                                {
+                                    nextMemory?.Dispose();
+                                    throw;
+                                }
+                                overflowMemory?.Dispose();
+                                overflowMemory = nextMemory;
+                            }
+                            savedWrites[savedCount++] = new SavedBindingWrite(saved, prepared);
+                        }
+                        longestOwner = frame.Opened;
+                    }
+                    if (frame.Changed.Contains(descriptor))
+                        break;
                 }
-                if (frame.Changed.Contains(descriptor))
-                    break;
             }
-        }
-        var publishOwnership = acquired && !handle.IsClosed && longestOwner != null
-            && !longestOwner.Contains(handle) && !HasLongerOwner(longestOwner, handle);
-        if (publishOwnership && longestOwner != null)
-            PrepareHandles(longestOwner, 1, memory, publication: true);
-        // Only publish after every target has admitted the binding. The admission pass found the restoration boundary.
-        active?.Set(descriptor, binding);
-        if (preparedFrames != 0)
-        {
-            foreach (var frame in _frames)
-            {
-                if (frame.Table is { } saved)
-                {
-                    var before = saved.OwnedMemoryBytes;
-                    saved.Set(descriptor, binding);
-                    if (!ReferenceEquals(saved, current))
-                        _savedAdditionalBytes = checked(_savedAdditionalBytes + saved.OwnedMemoryBytes - before);
-                }
-                if (--preparedFrames == 0)
-                    break;
-            }
-        }
-        if (publishOwnership && longestOwner != null)
-            longestOwner.PublishPrepared(handle);
+            var publishOwnership = acquired && !handle.IsClosed && longestOwner != null
+                && !longestOwner.Contains(handle) && !HasLongerOwner(longestOwner, handle);
+            if (publishOwnership && longestOwner != null)
+                PrepareHandles(longestOwner, 1, memory, publication: true);
 
-        void PrepareTarget(ref RedirectionState state, DescriptorTable table, DescriptorHandleOwner opened)
+            active?.PublishSet(descriptor, binding, activeWrite);
+            for (var index = 0; index < savedCount; index++)
+            {
+                var (saved, prepared) = savedWrites[index];
+                var before = saved.OwnedMemoryBytes;
+                saved.PublishSet(descriptor, binding, prepared);
+                if (!ReferenceEquals(saved, current))
+                    _savedAdditionalBytes = checked(_savedAdditionalBytes + saved.OwnedMemoryBytes - before);
+            }
+            if (publishOwnership && longestOwner != null)
+                longestOwner.PublishNewPrepared(handle);
+        }
+        finally { overflowMemory?.Dispose(); }
+
+        DescriptorTable.PreparedWrite PrepareTarget(ref RedirectionState state, DescriptorTable table, DescriptorHandleOwner opened)
         {
-            var old = table.PrepareSet(descriptor, binding, memory?.Workspace);
+            var prepared = table.PrepareSet(descriptor, binding, memory?.Workspace);
+            var old = prepared.Binding.Previous;
             if (old != handle && opened.Contains(old))
                 state.PrepareHandles(opened, 0, memory, publication: false);
+            return prepared;
         }
+    }
+
+    private readonly record struct SavedBindingWrite(DescriptorTable Table, DescriptorTable.PreparedWrite Prepared);
+
+    [InlineArray(12)]
+    private struct SavedBindingWrites
+    {
+        private SavedBindingWrite _first;
     }
 
     /// <summary>
@@ -366,7 +397,6 @@ internal struct RedirectionState
         else
             foreach (var descriptor in descriptors)
                 TransferHandle(descriptor, memory, closing);
-        closing.Reverse();
         return closing;
     }
 
@@ -395,7 +425,7 @@ internal struct RedirectionState
             SettleHandle(_openedDescriptors, descriptor, discard: true);
             foreach (var frame in _frames)
                 SettleHandle(frame.Opened, descriptor, discard: true);
-            closing.AddPrepared(descriptor);
+            closing.AddFirstPrepared(descriptor);
         }
     }
 
@@ -458,11 +488,9 @@ internal struct RedirectionState
 
     private void SettleHandle(DescriptorHandleOwner owner, FileDescriptor descriptor, bool discard)
     {
-        var before = owner.OwnedMemoryBytes;
-        if (discard) owner.DiscardUnsettled(descriptor);
-        else owner.SettlePrepared(descriptor);
-        if (!ReferenceEquals(owner, _openedDescriptors))
-            _savedAdditionalBytes = checked(_savedAdditionalBytes + owner.OwnedMemoryBytes - before);
+        var retired = owner.SettlePublication(descriptor, discard);
+        if (retired != 0 && !ReferenceEquals(owner, _openedDescriptors))
+            _savedAdditionalBytes = checked(_savedAdditionalBytes - retired);
     }
 
     private void PrepareHandles(DescriptorHandleOwner owner, int additional, EvaluationMemory? memory, bool publication)

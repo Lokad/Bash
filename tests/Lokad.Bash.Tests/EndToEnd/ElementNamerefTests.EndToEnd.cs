@@ -24,7 +24,7 @@ public sealed class ElementNamerefTestsEndToEnd
         Assert.Empty(evaluation.AssociativeArrays);
         Assert.False(evaluation.Variables.ContainsKey(BindingName.Empty));
         Assert.Equal(ShellValue.Empty, Assert.Single(evaluation.Namerefs).Value);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.NotEmpty(host.StandardError.Content.ToArray());
     }
 
@@ -85,18 +85,9 @@ public sealed class ElementNamerefTestsEndToEnd
     [InlineData("a=(outer); declare -n r='a[0]'; f(){ local -a a=(inner); printf '<%s>' \"$r\"; r=changed; printf '<%s>' \"${a[0]}\"; }; f; printf '<%s>' \"$r\"", "<inner><changed><outer>", 0, "")]
     [InlineData("a=(outer); declare -n r='a[0]'; (r=inner; printf '<%s>' \"$r\"); printf '<%s>' \"$r\"", "<inner><outer>", 0, "")]
     [InlineData("i=0; declare -n r='a[i++]'; r=temp eval 'printf \"<%s>\" \"$r\"'; printf '<%s><%s>' \"${!r}\" \"$i\"", "<temp><a[i++]><0>", 0, "")]
-    public async Task ElementNamerefs_PreserveReadsWritesAndLength(
-        string script, string expectedOutput, int expectedStatus, string diagnostic)
-    {
-        var result = await EvaluationTestHelper.RunAsync(script);
-
-        Assert.Equal(expectedOutput, result.StdOut);
-        Assert.Equal(expectedStatus, result.ExitCode);
-        if (diagnostic.Length == 0)
-            Assert.Empty(result.StdErr);
-        else
-            Assert.Contains(diagnostic, result.StdErr, StringComparison.Ordinal);
-    }
+    public Task ElementNamerefs_PreserveReadsWritesAndLength(
+        string script, string expectedOutput, int expectedStatus, string diagnostic) =>
+        EvaluationTestHelper.AssertTextOutcomeAsync(script, expectedOutput, expectedStatus, diagnostic);
 
     // Intentional Bash divergence: element aliases cannot bypass readonly protection.
     [Theory]
@@ -132,7 +123,7 @@ public sealed class ElementNamerefTestsEndToEnd
     [Fact]
     public async Task ArrayElementNamerefDefaultPreservesTheRawScalarValue()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        var result = await EndToEndHarness.RunScriptBytesAsync(
             """
             a=([0]=$'\377\r')
             declare -n r='a[3]'
@@ -141,8 +132,8 @@ public sealed class ElementNamerefTestsEndToEnd
             """, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(new byte[] { 0xff, 0x0d, (byte)'/', (byte)'n', (byte)'e', (byte)'w' },
-            result.Host.StandardOutput.Content.ToArray());
-        Assert.True(result.Host.StandardError.Content.IsEmpty);
+            result.StdOut);
+        Assert.Empty(result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }
 

@@ -1,6 +1,5 @@
 using System;
 using System.Runtime.ExceptionServices;
-using System.Threading;
 using System.Threading.Tasks;
 using Lokad.Bash.Files;
 using Lokad.Bash.Helpers;
@@ -96,7 +95,10 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
                     scope = scope with { Context = scope.Context.WithSourceMemory(parsedMemory) };
                 }
 
-                finalInput = SelectFinalInput(parsed, outer.CancellationToken, out readInCaller);
+                if (script is CommandSubstitutionSyntax.Parsed preparedCapture)
+                    (finalInput, readInCaller) = preparedCapture.SelectPreparedInput(outer.CancellationToken);
+                else
+                    finalInput = SelectAuthoredFinalInput(parsed, out readInCaller);
                 if (readInCaller && script is CommandSubstitutionSyntax.Parsed capture && parsed.ExtendedQuotesDisabled
                     && !outer.ExtendedQuotesDisabled && capture.MayNeedExtendedQuoteReread(outer.CancellationToken))
                 {
@@ -107,7 +109,7 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
                     var source = input.DetachSource(parsedMemory.Budget);
                     parsed = Parser.Parse(source.Bytes, new ShellScanContext { SyntaxMemory = parsedMemory.SyntaxMemory });
                     scope = scope with { Context = scope.Context.WithSourceMemory(parsedMemory) };
-                    finalInput = SelectFinalInput(parsed, outer.CancellationToken, out readInCaller);
+                    (finalInput, readInCaller) = CommandSubstitutionSyntax.ClassifyRenderedInput(parsed, outer.CancellationToken);
                 }
             }
             catch (SyntaxException exception)
@@ -177,7 +179,7 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
                 output = CommandSubstitutionResult.FromCapture(result.Output.GetContentOrThrow(), result.ExitCode, outer.Memory);
             }
 
-            var closeError = await outer.CloseDescriptorsAsync([pipe.Read], operationFailed: output.ExitCode != 0).ConfigureAwait(false);
+            var closeError = await outer.CloseOwnedDescriptorAsync(pipe.Read, operationFailed: output.ExitCode != 0).ConfigureAwait(false);
             if (closeError is { } closeFailure)
             {
                 await outer.ReportOperationErrorAsync(closeFailure).ConfigureAwait(false);
@@ -194,45 +196,11 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
         }
     }
 
-    private SimpleCommand? SelectFinalInput(ParsedScript parsed, CancellationToken cancellationToken, out bool readInCaller)
+    private SimpleCommand? SelectAuthoredFinalInput(ParsedScript parsed, out bool readInCaller)
     {
         readInCaller = false;
-        if (parsed.Commands is not [var first])
+        if (parsed.Commands is not [var first] || CommandSubstitutionSyntax.SelectTerminalInput(first, rendered: false) is not { } input)
             return null;
-
-        var rendered = script is CommandSubstitutionSyntax.Parsed;
-        var last = first;
-        if (first is ListCommand list)
-        {
-            // The redirection must be the only command in the final reader unit.
-            if (list.Operator != ListOperator.Sequence || (!list.HasNewlineConnector && (rendered || !list.StartsCommandUnit)))
-                return null;
-            last = list.Right;
-        }
-
-        if (SelectInputCommand(last) is not { } input)
-            return null;
-
-        if (rendered)
-        {
-            // The renderer prints a simple command's words and assignments before its redirects.
-            for (;;)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (first is ListCommand connected)
-                    first = connected.Left;
-                else if (first is PipelineCommand { Negated: false } pipeline)
-                    first = pipeline.Left;
-                else
-                    break;
-            }
-            readInCaller = first is SimpleCommand
-            {
-                Assignments.Count: 0, Words.Count: 0,
-                Redirections: [{ Kind: RedirectionKind.Input, FileDescriptor: null or 0, VariableName.Length: 0 }, ..]
-            };
-            return input;
-        }
 
         var suffix = script.Source.AsSpan()[parsed.LastCommandEnd..].TrimStart(" \t"u8);
         if (suffix.StartsWith(";"u8))
@@ -248,17 +216,6 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
             return null;
         readInCaller = StartsWithInput(script.Source);
         return input;
-    }
-
-    internal static SimpleCommand? SelectInputCommand(ICommand command)
-    {
-        while (command is NegatedCommand negated)
-            command = negated.Inner;
-        return command is SimpleCommand
-        {
-            Assignments.Count: 0, Words.Count: 0,
-            Redirections: [{ Kind: RedirectionKind.Input, FileDescriptor: null or 0, VariableName.Length: 0 }]
-        } input ? input : null;
     }
 
     private static bool StartsWithInput(ShellSource source)

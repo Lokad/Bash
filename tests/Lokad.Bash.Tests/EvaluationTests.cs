@@ -106,9 +106,7 @@ public partial class EvaluationTests
         var script = Parser.Parse("cmd hi");
         var state = new Eval(script);
 
-        var operation = await NextStepAsync(state);
-        Assert.NotNull(operation);
-        var runCommand = Assert.IsType<RunCommand>(operation);
+        var runCommand = Assert.IsType<RunCommand>(await NextStepAsync(state));
         var command = runCommand.Command;
         Assert.Equal("cmd", command.CommandName);
 
@@ -123,10 +121,7 @@ public partial class EvaluationTests
         var script = Parser.Parse("cmd hi");
         var state = new Eval(script);
 
-        var operation = await NextStepAsync(state);
-        Assert.NotNull(operation);
-
-        var runCommand = Assert.IsType<RunCommand>(operation);
+        var runCommand = Assert.IsType<RunCommand>(await NextStepAsync(state));
         runCommand.SetResult(new CommandExecutionResult.Completed(0));
 
         var next = await NextStepAsync(state);
@@ -1065,16 +1060,6 @@ public partial class EvaluationTests
         var append = await NextWriteAsync(state);
         Assert.Equal("hi\n", Text(append.Content));
         append.SetResult(DescriptorWriteResult.Open);
-
-        Assert.Null(await NextStepAsync(state));
-        Assert.Equal(0, state.LastExitCode);
-    }
-
-    [Fact]
-    public async Task Evaluation_EvalBuiltin_NoArgumentsReturnsSuccess()
-    {
-        var script = Parser.Parse("eval");
-        var state = new Eval(script);
 
         Assert.Null(await NextStepAsync(state));
         Assert.Equal(0, state.LastExitCode);
@@ -2116,7 +2101,7 @@ public partial class EvaluationTests
         var append = Assert.Single(host.Appends);
         Assert.Equal(writer, append.Descriptor.Id);
         Assert.Equal(content, Text(append.Content));
-        Assert.Equal(writer, Assert.Single(host.ClosedDescriptors).Id);
+        Assert.Equal(writer, Assert.Single(host.CloseRequests).Id);
         return host;
     }
 
@@ -2822,9 +2807,7 @@ public partial class EvaluationTests
         var script = Parser.Parse("echo *.txt");
         var state = new Eval(script);
 
-        var operation = await NextStepAsync(state);
-        Assert.NotNull(operation);
-        Assert.IsType<ListDirectoryOperation>(operation);
+        Assert.IsType<ListDirectoryOperation>(await NextStepAsync(state));
     }
 
     [Theory]
@@ -3370,11 +3353,16 @@ public partial class EvaluationTests
         Assert.Equal(0, state.LastExitCode);
     }
 
-    [Fact]
-    public async Task Evaluation_CommandBuiltin_NoArgumentsReturnsSuccess()
+    [Theory]
+    [InlineData("eval")]
+    [InlineData("command")]
+    [InlineData("type")]
+    [InlineData("builtin :")]
+    [InlineData("builtin")]
+    [InlineData("exec")]
+    public async Task SilentBuiltinsCompleteWithoutHostOperations(string invocation)
     {
-        var script = Parser.Parse("command");
-        var state = new Eval(script);
+        var state = new Eval(Parser.Parse(invocation));
 
         Assert.Null(await NextStepAsync(state));
         Assert.Equal(0, state.LastExitCode);
@@ -3642,16 +3630,6 @@ public partial class EvaluationTests
     }
 
     [Fact]
-    public async Task Evaluation_TypeBuiltin_NoArgumentsReturnsSuccess()
-    {
-        var script = Parser.Parse("type");
-        var state = new Eval(script);
-
-        Assert.Null(await NextStepAsync(state));
-        Assert.Equal(0, state.LastExitCode);
-    }
-
-    [Fact]
     public async Task Evaluation_BuiltinBuiltin_UsesBuiltinEvenWhenFunctionExists()
     {
         var script = Parser.Parse("echo() { command echo nope; }; builtin echo hi");
@@ -3660,16 +3638,6 @@ public partial class EvaluationTests
         var append = await NextWriteAsync(state);
         Assert.Equal("hi\n", Text(append.Content));
         append.SetResult(DescriptorWriteResult.Open);
-
-        Assert.Null(await NextStepAsync(state));
-        Assert.Equal(0, state.LastExitCode);
-    }
-
-    [Fact]
-    public async Task Evaluation_BuiltinBuiltin_ReportsSuccessForColon()
-    {
-        var script = Parser.Parse("builtin :");
-        var state = new Eval(script);
 
         Assert.Null(await NextStepAsync(state));
         Assert.Equal(0, state.LastExitCode);
@@ -3691,16 +3659,6 @@ public partial class EvaluationTests
     }
 
     [Fact]
-    public async Task Evaluation_BuiltinBuiltin_NoArgumentsReturnsSuccess()
-    {
-        var script = Parser.Parse("builtin");
-        var state = new Eval(script);
-
-        Assert.Null(await NextStepAsync(state));
-        Assert.Equal(0, state.LastExitCode);
-    }
-
-    [Fact]
     public async Task Evaluation_ExecBuiltin_TerminatesAfterCommand()
     {
         var script = Parser.Parse("exec first; second");
@@ -3708,16 +3666,6 @@ public partial class EvaluationTests
 
         var first = await NextCommandAsync(state, "first");
         first.SetResult(new CommandExecutionResult.Completed(0));
-
-        Assert.Null(await NextStepAsync(state));
-        Assert.Equal(0, state.LastExitCode);
-    }
-
-    [Fact]
-    public async Task Evaluation_ExecBuiltin_NoArgumentsReturnsSuccess()
-    {
-        var script = Parser.Parse("exec");
-        var state = new Eval(script);
 
         Assert.Null(await NextStepAsync(state));
         Assert.Equal(0, state.LastExitCode);
@@ -4469,11 +4417,7 @@ public partial class EvaluationTests
     private static async Task<CreatePipeOperation> NextPipeAsync(
         Eval state)
     {
-        var operation = await NextStepAsync(state);
-        Assert.NotNull(operation);
-
-        var pipe = Assert.IsType<CreatePipeOperation>(operation);
-        return pipe;
+        return Assert.IsType<CreatePipeOperation>(await NextStepAsync(state));
     }
 
     /// <summary>
@@ -4481,10 +4425,7 @@ public partial class EvaluationTests
     /// </summary>
     private static async Task<RunCommand> NextCommandAsync(Eval state, string expectedName)
     {
-        var operation = await NextStepAsync(state);
-        Assert.NotNull(operation);
-
-        var runCommand = Assert.IsType<RunCommand>(operation);
+        var runCommand = Assert.IsType<RunCommand>(await NextStepAsync(state));
         Assert.Equal(expectedName, runCommand.Command.CommandName);
         return runCommand;
     }
@@ -4494,10 +4435,7 @@ public partial class EvaluationTests
     /// </summary>
     private static async Task<RunCommand> NextCommandAsync(Eval state)
     {
-        var operation = await NextStepAsync(state);
-        Assert.NotNull(operation);
-
-        return Assert.IsType<RunCommand>(operation);
+        return Assert.IsType<RunCommand>(await NextStepAsync(state));
     }
 
     /// <summary>
@@ -4505,18 +4443,12 @@ public partial class EvaluationTests
     /// </summary>
     private static async Task<ResolveCommandsOperation> NextResolveCommandsAsync(Eval state)
     {
-        var operation = await NextStepAsync(state);
-        Assert.NotNull(operation);
-
-        return Assert.IsType<ResolveCommandsOperation>(operation);
+        return Assert.IsType<ResolveCommandsOperation>(await NextStepAsync(state));
     }
 
     private static async Task<RunPipelineEvaluations> NextPipelineAsync(Eval state)
     {
-        var operation = await NextStepAsync(state);
-        Assert.NotNull(operation);
-
-        return Assert.IsType<RunPipelineEvaluations>(operation);
+        return Assert.IsType<RunPipelineEvaluations>(await NextStepAsync(state));
     }
 
     /// <summary>
@@ -4524,20 +4456,14 @@ public partial class EvaluationTests
     /// </summary>
     private static async Task<PathInfosOperation> NextPathKindsAsync(Eval state)
     {
-        var operation = await NextStepAsync(state);
-        Assert.NotNull(operation);
-
-        var paths = Assert.IsType<PathInfosOperation>(operation);
+        var paths = Assert.IsType<PathInfosOperation>(await NextStepAsync(state));
         Assert.Equal(FilePathInfoRequest.KindOnly, paths.Request);
         return paths;
     }
 
     private static async Task<TerminalStatusesOperation> NextTerminalStatusesAsync(Eval state)
     {
-        var operation = await NextStepAsync(state);
-        Assert.NotNull(operation);
-
-        return Assert.IsType<TerminalStatusesOperation>(operation);
+        return Assert.IsType<TerminalStatusesOperation>(await NextStepAsync(state));
     }
 
     /// <summary>
@@ -4545,10 +4471,7 @@ public partial class EvaluationTests
     /// </summary>
     private static async Task<WriteOperation> NextWriteAsync(Eval state)
     {
-        var operation = await NextStepAsync(state);
-        Assert.NotNull(operation);
-
-        return Assert.IsType<WriteOperation>(operation);
+        return Assert.IsType<WriteOperation>(await NextStepAsync(state));
     }
 
     /// <summary>
@@ -4556,10 +4479,7 @@ public partial class EvaluationTests
     /// </summary>
     private static async Task<OpenFileOperation> NextOpenFileAsync(Eval state)
     {
-        var operation = await NextStepAsync(state);
-        Assert.NotNull(operation);
-
-        return Assert.IsType<OpenFileOperation>(operation);
+        return Assert.IsType<OpenFileOperation>(await NextStepAsync(state));
     }
 
     /// <summary>
@@ -4567,10 +4487,7 @@ public partial class EvaluationTests
     /// </summary>
     private static async Task<ReadLineOperation> NextReadAsync(Eval state)
     {
-        var operation = await NextStepAsync(state);
-        Assert.NotNull(operation);
-
-        return Assert.IsType<ReadLineOperation>(operation);
+        return Assert.IsType<ReadLineOperation>(await NextStepAsync(state));
     }
 
     /// <summary>
@@ -4578,10 +4495,7 @@ public partial class EvaluationTests
     /// </summary>
     private static async Task<CloseDescriptorOperation> NextCloseDescriptorAsync(Eval state)
     {
-        var operation = await NextStepAsync(state);
-        Assert.NotNull(operation);
-
-        return Assert.IsType<CloseDescriptorOperation>(operation);
+        return Assert.IsType<CloseDescriptorOperation>(await NextStepAsync(state));
     }
 
     /// <summary>

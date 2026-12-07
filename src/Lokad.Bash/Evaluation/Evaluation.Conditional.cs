@@ -77,7 +77,7 @@ public sealed partial class Evaluation
                 work.Add((expression, complete, traceNegated));
             }
         }
-        return await FinalizeResultAsync(EvaluationResult.FromExitCode(status), negated).ConfigureAwait(false);
+        return FinalizeResult(EvaluationResult.FromExitCode(status), negated);
 
         Task<IReadOnlyList<ExpandedWord>> ExpandAsync(Word word, ExpansionPurpose purpose) =>
             WordExpansion.ExpandWithoutBraceAsync(word, scope with { SelectorParameterDiagnostics = true },
@@ -90,8 +90,12 @@ public sealed partial class Evaluation
                 case ConditionalExpression.NonEmpty nonempty:
                     var expanded = await ExpandAsync(nonempty.Operand, ExpansionPurpose.ConditionalScalar).ConfigureAwait(false);
                     if (Tracing && !_state.HasPendingExpansionError)
-                        await TraceUnaryConditionAsync(NonEmptyTraceOperator, ExpandedWord.JoinValuesWithSpaces(expanded, Memory),
-                            scope, traceNegated).ConfigureAwait(false);
+                    {
+                        var joined = ExpandedWord.JoinValuesWithSpaces(expanded, Memory);
+                        var empty = joined.IsEmpty;
+                        await TraceUnaryConditionAsync(NonEmptyTraceOperator, joined, scope, traceNegated).ConfigureAwait(false);
+                        return empty ? 1 : 0;
+                    }
                     return ExpandedWord.IsJoinedValueEmpty(expanded) ? 1 : 0;
                 case ConditionalExpression.Unary unary:
                     var fields = await ExpandAsync(unary.Operand, ExpansionPurpose.ConditionalScalar).ConfigureAwait(false);
@@ -107,7 +111,10 @@ public sealed partial class Evaluation
                     }
                     var kind = unary.Predicate.Operator;
                     if (kind is UnaryPredicateKind.StringLengthZero or UnaryPredicateKind.StringLengthNonZero)
-                        return ExpandedWord.IsJoinedValueEmpty(fields) == (kind == UnaryPredicateKind.StringLengthZero) ? 0 : 1;
+                    {
+                        var empty = traced ? traceOperand.IsEmpty : ExpandedWord.IsJoinedValueEmpty(fields);
+                        return empty == (kind == UnaryPredicateKind.StringLengthZero) ? 0 : 1;
+                    }
 
                     var operand = traced ? traceOperand : ExpandedWord.JoinValuesWithSpaces(fields, Memory);
                     if (unary.Predicate.IsFilePredicate)
@@ -185,16 +192,8 @@ public sealed partial class Evaluation
                     || !UnresolvedFileTest.TryCreateTerminal(number, out test))
                     return 1;
             }
-            else
-            {
-                Memory.Charge(checked(4L * (left.Bytes.Length + (long)(right?.Bytes.Length ?? 0))));
-                if (!left.TryGetUtf8Text(out var path))
-                    return await ErrorAsync("file operand is not valid UTF-8").ConfigureAwait(false);
-                string? other = null;
-                if (right.HasValue && !right.Value.TryGetUtf8Text(out other))
-                    return await ErrorAsync("file operand is not valid UTF-8").ConfigureAwait(false);
-                test = new(kind, path, other);
-            }
+            else if (!UnresolvedFileTest.TryCreatePaths(kind, left, right, Memory, out test, out _))
+                return await ErrorAsync("file operand is not valid UTF-8").ConfigureAwait(false);
             return await ExecuteFileTestsForEvaluationAsync([test], results => results[0]).ConfigureAwait(false);
         }
 

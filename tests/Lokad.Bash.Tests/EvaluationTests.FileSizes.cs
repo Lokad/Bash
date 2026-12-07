@@ -8,6 +8,21 @@ namespace Lokad.Bash.Tests;
 public partial class EvaluationTests
 {
     [Theory]
+    [InlineData(null)]
+    [InlineData(0L)]
+    [InlineData(1L)]
+    public void FileMetadataPreservesUnknownAndNonnegativeSizes(long? size)
+    {
+        var metadata = SizeInfo(FilePathKind.File, size).Info.Metadata;
+        Assert.Equal(size, metadata.Size);
+        if (size is { } known)
+            Assert.Equal(known, metadata.GetRequiredSize());
+        else
+            Assert.Throws<InvalidOperationException>(() => metadata.GetRequiredSize());
+        Assert.Null(default(FileMetadata).Size);
+    }
+
+    [Theory]
     [InlineData("test -s same -a -f same -a -r same -a -s same -a ! -s empty -a ! -s missing -a ! -s '\r' -a -w same")]
     [InlineData("[ -s same -a -f same -a -r same -a -s same -a ! -s empty -a ! -s missing -a ! -s '\r' -a -w same ]")]
     public async Task NonEmptyPredicates_BatchDistinctPathsAndKeepResultPositions(string script)
@@ -46,6 +61,19 @@ public partial class EvaluationTests
         operation.SetResult([SizeInfo(kind, size)]);
         Assert.Null(await NextStepAsync(state));
         Assert.Equal(exitCode, state.LastExitCode);
+    }
+
+    [Fact]
+    public async Task NonEmptyPredicates_NegativeSizeCannotBeSubmittedAsAnEmptyFile()
+    {
+        var state = new Eval(Parser.Parse("test -s entry"));
+        var operation = Assert.IsType<PathInfosOperation>(await NextStepAsync(state));
+        Assert.Equal(FilePathInfoRequest.MetadataWithExactSize, operation.Request);
+        Assert.Throws<ArgumentOutOfRangeException>("size", () => SizeInfo(FilePathKind.File, -1));
+
+        operation.SetResult([SizeInfo(FilePathKind.File, 1)]);
+        Assert.Null(await NextStepAsync(state));
+        Assert.Equal(0, state.LastExitCode);
     }
 
     [Fact]
@@ -169,6 +197,6 @@ public partial class EvaluationTests
         Assert.Equal(supported ? 0 : 1, state.LastExitCode);
     }
 
-    private static FilePathResolutionResult SizeInfo(FilePathKind kind, long size) => FilePathResolutionResult.Success(
+    private static FilePathResolutionResult SizeInfo(FilePathKind kind, long? size) => FilePathResolutionResult.Success(
         new FilePathInfo(kind, new FileMetadata(size, DateTimeOffset.UnixEpoch, FileAccessRights.Read | FileAccessRights.Write | FileAccessRights.Execute, null, null, null, null, identity: null)));
 }

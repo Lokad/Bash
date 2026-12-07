@@ -20,14 +20,14 @@ public sealed partial class Evaluation
             {
                 await TraceCaseAsync(caseCommand.Subject, scope).ConfigureAwait(false);
                 if (_state.HasPendingExpansionError)
-                    return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+                    return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
             }
             _state.SelectBashCommand(caseCommand, scope.Context.SourceMemory);
             var fields = await AwaitWordExpansionAsync(WordExpansion.ExpandWithoutBraceAsync(
                 caseCommand.Subject, scope, allowWordSplitting: false, ExpansionPurpose.CaseSubject, TildeExpansion.Argument))
                 .ConfigureAwait(false);
             if (_state.HasPendingExpansionError)
-                return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+                return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
             var subject = ExpandedWord.JoinValuesWithSpaces(fields, Memory);
 
             // Joining multiple fields allocates an exact array. Pattern expansion only needs that array.
@@ -41,7 +41,7 @@ public sealed partial class Evaluation
             {
                 index = await FindMatchAsync(subject, index).ConfigureAwait(false);
                 if (_state.HasPendingExpansionError)
-                    return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+                    return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
                 if (index == items.Count)
                     break;
 
@@ -80,7 +80,7 @@ public sealed partial class Evaluation
                     if (result.Flow != FlowControlKind.None)
                         return ApplyNegation(result, negated);
                     if (_state.HasPendingExpansionError)
-                        return await FinalizeResultAsync(result, negated).ConfigureAwait(false);
+                        return FinalizeResult(result, negated);
                 }
                 if (!retest)
                     break;

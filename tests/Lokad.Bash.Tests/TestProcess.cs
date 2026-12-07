@@ -13,6 +13,12 @@ internal static class TestProcess
     {
         if (arguments is not ["--run-shell", var entry, var source, var allowance, var cancellation])
             throw new ArgumentException("Expected a shell containment request.");
+        var mode = entry switch
+        {
+            nameof(TestShellEntry.Public) => TestShellEntry.Public,
+            nameof(TestShellEntry.Prepared) => TestShellEntry.Prepared,
+            _ => throw new ArgumentException("Unknown shell containment entry point.", nameof(arguments))
+        };
 
         var memory = new MemoryGovernor(long.Parse(allowance));
         var counted = new CountingMemoryBudget(memory);
@@ -20,19 +26,23 @@ internal static class TestProcess
         host.AddFile("/depth.sh", "if ((n-- > 0)); then source /depth.sh; fi");
         using var cancellationSource = new CancellationTokenSource();
         if (Enum.Parse<TestCancellation>(cancellation) == TestCancellation.Admission)
-            counted.AdmissionSucceeded += () =>
+            counted.ReservationUpdated += () =>
             {
                 if (memory.ReservedBytes >= ExecutionDepthTests.CancellationAdmissionBytes)
                     cancellationSource.Cancel();
             };
         int? status = null;
         var canceled = false;
-        using (var owner = counted.CreateScope())
+        var prepared = mode == TestShellEntry.Prepared
+            ? new Evaluation.Evaluation(Parser.Parse(source)) : null;
+        long reservedAtCompletion;
+        bool? preparedCommandActive;
+        using (var owner = prepared == null ? null : counted.CreateScope())
         {
             try
             {
-                var result = entry == "prepared"
-                    ? await new Engine().RunAsync(new Evaluation.Evaluation(Parser.Parse(source)), host, owner, cancellationSource.Token)
+                var result = prepared != null && owner != null
+                    ? await new Engine().RunAsync(prepared, host, owner, cancellationSource.Token)
                     : await host.RunAsync(source, cancellationSource.Token);
                 status = result.ExitCode;
             }
@@ -40,18 +50,23 @@ internal static class TestProcess
             {
                 canceled = true;
             }
+            reservedAtCompletion = memory.ReservedBytes;
+            preparedCommandActive = prepared?.Memory.HasCommand;
         }
 
         Console.WriteLine(JsonSerializer.Serialize(new TestProcessResult(
-            Environment.Version.Major, status, canceled,
+            Environment.Version.Major, mode, status, canceled,
             Convert.ToHexString(host.StandardOutput.Content.Span), Convert.ToHexString(host.StandardError.Content.Span),
-            host.OpenFileCount, memory.ReservedBytes, memory.PeakBytes)));
+            host.OpenFileCount, host.OpenPipeCount, reservedAtCompletion, preparedCommandActive,
+            memory.ReservedBytes, memory.PeakBytes)));
         return 0;
     }
 }
 
 internal sealed record TestProcessResult(
-    int RuntimeMajor, int? Status, bool Canceled, string OutputHex, string ErrorHex,
-    int OpenFileCount, long ReservedBytes, long PeakBytes);
+    int RuntimeMajor, TestShellEntry Entry, int? Status, bool Canceled, string OutputHex, string ErrorHex,
+    int OpenFileCount, int OpenPipeCount, long ReservedAtCompletion, bool? PreparedCommandActive,
+    long ReservedAfterScopeRetirement, long PeakBytes);
 
+internal enum TestShellEntry { Public, Prepared }
 internal enum TestCancellation { None, Admission }

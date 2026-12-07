@@ -380,7 +380,7 @@ public sealed class SourceMemoryLifetimeTests
         var admitted = syntax.Bytes;
         MemoryCapacity? workspace = null;
 
-        var spelling = FunctionDefinitionFormatter.RenderReadAheadCaptures(view, scan, retained ? syntax : null, ref workspace);
+        var spelling = SyntaxRenderer.RenderReadAheadCaptures(view, scan, retained ? syntax : null, ref workspace);
         using (workspace)
         {
             Assert.Equal(expected, spelling.ToUtf8String());
@@ -415,13 +415,13 @@ public sealed class SourceMemoryLifetimeTests
         {
             var before = governor.ReservedBytes;
             Assert.Throws<MemoryBudgetExceededException>(() =>
-                FunctionDefinitionFormatter.RenderReadAheadCaptures(view, scan, resultMemory: null, ref workspace));
+                SyntaxRenderer.RenderReadAheadCaptures(view, scan, resultMemory: null, ref workspace));
             Assert.True(governor.PeakBytes - before >= prefixWidth);
             Assert.Equal(existingScratch, scratch.Bytes);
             scratch.ReleaseUnusedCapacity();
             Assert.Equal(before, governor.ReservedBytes);
         }
-        var spelling = FunctionDefinitionFormatter.RenderReadAheadCaptures(view, scan, resultMemory: null, ref workspace);
+        var spelling = SyntaxRenderer.RenderReadAheadCaptures(view, scan, resultMemory: null, ref workspace);
         Assert.Equal(expected, spelling.ToUtf8String());
         Assert.Equal(existingScratch + SpellingBackingBytes(spelling), scratch.Bytes);
         scratch.Dispose();
@@ -510,7 +510,7 @@ public sealed class SourceMemoryLifetimeTests
         var view = source[..(end + 1)];
 
         var admitted = syntax.Bytes;
-        var visible = FunctionDefinitionFormatter.RenderReadAheadCaptures(view, scan);
+        var visible = SyntaxRenderer.RenderReadAheadCaptures(view, scan);
         Assert.Equal(rendered, visible.ToUtf8String());
         var projectionCharge = syntax.Bytes - admitted;
         var delimiter = Assert.IsType<HereDocumentDelimiterSyntax>(HereDocumentDelimiterSyntax.Prepare(word, view, scan));
@@ -1147,15 +1147,14 @@ public sealed class SourceMemoryLifetimeTests
         using var owner = governor.CreateScope();
         using var syntax = new MemoryCapacity(owner, 0);
         var scan = new ShellScanContext { SyntaxMemory = syntax };
-        var status = ArithmeticExpansionScanner.ScanShape(scan, source, 0, out var end,
-            out var containsCapture, out _, out _, out var error);
+        var status = ArithmeticExpansionScanner.ScanShape(scan, source, 0, out var shape);
         Assert.Equal(ShellScanStatus.Complete, status);
-        Assert.True(containsCapture);
-        Assert.Null(error);
+        Assert.True(shape.ContainsCommandSubstitution);
+        Assert.Null(shape.Failure);
         var before = syntax.Bytes;
 
-        var result = ArithmeticExpansionScanner.ReadReachedArithmeticParentheses(scan, source, 0, end,
-            containsCapture, authored);
+        var result = ArithmeticExpansionScanner.ReadReachedArithmeticParentheses(scan, source, 0, shape.EndIndex,
+            shape.ContainsCommandSubstitution, authored);
 
         Assert.False(result.Missing);
         var subshell = Assert.IsType<CommandSubstitutionSyntax.AdjacentSubshell>(result.Subshell);
@@ -1309,6 +1308,82 @@ public sealed class SourceMemoryLifetimeTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void RenderedCaptureNormalizesQuietRangesAroundPhysicalDocumentLines(bool document, bool empty)
+    {
+        var governor = new MemoryGovernor(64 * 1024);
+        using var owner = governor.CreateScope();
+        using var input = new RenderedCaptureInput(owner, RenderedCaptureInput.Tracking.Verbose);
+        var writer = (ISubstitutionSpellingWriter)input;
+        var start = writer.EnterSubstitution();
+        Assert.True(input.TryAppend("$(first\n"u8));
+        if (document)
+        {
+            var documentStart = input.Length;
+            Assert.True(input.TryAppend("payload\r\nEOF\n"u8));
+            input.RecordDocumentLines(documentStart);
+        }
+        var quietStart = input.Length;
+        if (!empty)
+            Assert.True(input.TryAppend("last)"u8));
+        writer.LeaveSubstitution(start);
+        Assert.True(input.TryAppend(" tail\r\n"u8));
+        var quietEnd = input.Length;
+        Assert.True(input.TryAppend("next\n"u8));
+
+        input.Render(new ParsedScript([]), CancellationToken.None);
+
+        Assert.False(input.Spelling.EscapedEof);
+        if (empty)
+            Assert.Null(input.Spelling.Omissions);
+        else
+        {
+            var omissions = Assert.IsAssignableFrom<IReadOnlyList<Range>>(input.Spelling.Omissions);
+            Assert.Equal(quietStart..quietEnd, Assert.Single(omissions));
+            Assert.Equal("last) tail\r\n", input.Source[quietStart..quietEnd].ToUtf8String());
+        }
+        var retained = input.Source.Bytes;
+        Assert.Equal(retained, input.DetachSource(owner).Bytes);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void CopyingASmallWordSliceStillRebasesBorrowedCaptureCoordinates()
+    {
+        var syntax = new CommandSubstitutionSyntax.Deferred(ShellSource.FromText(":"));
+        SpellingCapture[] captures =
+        [
+            new(0, 1, syntax),
+            new(3, 2, syntax),
+            new(4, 2, syntax) { DocumentRead = CaptureDocumentRead.Selector },
+            new(6, 2, syntax),
+            new(7, 0, syntax) { DocumentRead = CaptureDocumentRead.QuotedSelector },
+            new(8, 0, syntax),
+        ];
+        var original = new SourceWordPart(WordPartKind.Unquoted, ShellSource.FromText("0123456789ab"), memory: null)
+        {
+            SpellingCaptures = captures
+        };
+
+        var copy = original.Slice(3, 8, memory: null).Slice(1, 3, memory: null);
+
+        Assert.Equal("456", copy.Source.ToUtf8String());
+        Assert.False(original.Source.TryGetViewOffset(copy.Source, out _));
+        Assert.Same(captures, copy.SpellingCaptures);
+        Assert.False(copy.TryGetCaptureOffset(captures[0], out _));
+        Assert.False(copy.TryGetCaptureOffset(captures[1], out _));
+        Assert.True(copy.TryGetCaptureOffset(captures[2], out var first));
+        Assert.Equal(0, first);
+        Assert.False(copy.TryGetCaptureOffset(captures[3], out _));
+        Assert.True(copy.TryGetCaptureOffset(captures[4], out var end));
+        Assert.Equal(copy.Source.Length, end);
+        Assert.False(copy.TryGetCaptureOffset(captures[5], out _));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task PreparedQuoteModeChangeReusesSyntaxPastTheLastPossibleMarker(bool markerInSuffix)
@@ -1377,7 +1452,7 @@ public sealed class SourceMemoryLifetimeTests
         };
         var evaluation = new Eval(Parser.Parse(invocation + "printf loaded; probe; unset -f probe"));
         if (reader == "import")
-            evaluation.SetInheritedFunctions("bash", [new ExportedFunction(input)]);
+            evaluation.SetInheritedFunctions("bash", [new ExportedFunction(input)], imports: null);
 
         IMemoryReservation? retained = null;
         host.BeforeAppend = (_, content, _) =>
@@ -1495,7 +1570,7 @@ public sealed class SourceMemoryLifetimeTests
             var canceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion.WaitAsync(token));
             Assert.Equal(cancellation.Token, canceled.CancellationToken);
             Assert.False(state.Variables.ContainsKey("value"));
-            Assert.Empty(host.StandardOutput.Content.ToArray());
+            ByteCaptureAssert.Empty(host.StandardOutput.Content);
         }
         else
         {
@@ -1675,7 +1750,7 @@ public sealed class SourceMemoryLifetimeTests
             : await BashScript.RunAsync(host, script, Evaluation.EvaluationOptions.Default, cancel.Token);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(marks.Length, snapshots.Count);
         for (var index = 0; index < marks.Length; index++)
         {
@@ -1730,7 +1805,7 @@ public sealed class SourceMemoryLifetimeTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("loadedactiveretired", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         Assert.Equal(new long[] { sourceLength, sourceLength, 0 }, observed);
         owner.Dispose();
@@ -1775,7 +1850,7 @@ public sealed class SourceMemoryLifetimeTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("128", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
@@ -2032,7 +2107,7 @@ public sealed class SourceMemoryLifetimeTests
             host, owner, cancel.Token);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(trap ? 0 : 1, scopes.Count(s => s.Depth > 1 && s.OwnBytes >= PaddingBytes));
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
@@ -2120,7 +2195,7 @@ public sealed class SourceMemoryLifetimeTests
         Assert.Equal(0, result.ExitCode);
         Assert.True(updated);
         Assert.Equal(expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);

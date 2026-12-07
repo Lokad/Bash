@@ -12,6 +12,37 @@ namespace Lokad.Bash.Tests;
 
 public sealed class ByteDeclarationInspectionTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RejectedExportPublishesTheFinalOperandBeforeItsDiagnosticSettles(bool refuseDiagnostic)
+    {
+        var state = new Eval(Parser.Parse("arr=(old); export arr[0]=new; printf '<%s>:<%s>:<%s>' \"$?\" \"${arr[0]}\" \"$_\""));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        var diagnostic = Assert.IsType<WriteOperation>(await state.GetNextStep(token));
+        Assert.Equal(FileDescriptor.StdErr, diagnostic.FileDescriptor);
+        Assert.Equal("line 1: export: `arr[0]': not a valid identifier\n"u8.ToArray(), diagnostic.Content.ToArray());
+        if (refuseDiagnostic)
+        {
+            Assert.True(diagnostic.TrySetException(new MemoryBudgetExceededException()));
+            var refusal = Assert.IsType<WriteOperation>(await state.GetNextStep(token));
+            Assert.Equal(FileDescriptor.StdErr, refusal.FileDescriptor);
+            Assert.Equal("export: shared memory budget exhausted\n"u8.ToArray(), refusal.Content.ToArray());
+            refusal.SetResult(DescriptorWriteResult.Open);
+        }
+        else
+            diagnostic.SetResult(DescriptorWriteResult.Open);
+
+        var output = Assert.IsType<WriteOperation>(await state.GetNextStep(token));
+        Assert.Equal(FileDescriptor.StdOut, output.FileDescriptor);
+        Assert.Equal("<1>:<old>:<arr[0]>"u8.ToArray(), output.Content.ToArray());
+        output.SetResult(DescriptorWriteResult.Open);
+        Assert.Null(await state.GetNextStep(token));
+        await state.Completion.WaitAsync(token);
+        Assert.Equal(0, state.LastExitCode);
+    }
+
     // Bash 5.2.21/UTF-8; only executable/function/line prefixes are omitted from diagnostics.
     [Theory]
     [InlineData("x=$'\\377\\376\\r\\n'; declare -p x; printf '%s' \"$x\"", "6465636C617265202D2D20783D24275C3337375C3337365C725C6E270AFFFE0D0A", "")]
@@ -30,11 +61,11 @@ public sealed class ByteDeclarationInspectionTests
     public async Task InspectionPreservesValueBytesAndBindingState(
         string script, string outputHex, string errorHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(errorHex), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
     }
 
     [Theory]
@@ -46,11 +77,11 @@ public sealed class ByteDeclarationInspectionTests
         var source = ByteMemoryBuilder.CreateUnaccounted(0);
         source.Append(Utf8Text.Encode(prefix)).Append(0xff).Append(Utf8Text.Encode(suffix));
         var host = EndToEndHarness.WithMemoryBudget(EndToEndHarness.BuildTree([]), new Lokad.Bash.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
-        var result = await EndToEndHarness.RunSourceAsync(source.ToMemory(), host, TimeSpan.FromSeconds(5));
+        var result = await EndToEndHarness.RunSourceBytesAsync(source.ToMemory(), host, TimeSpan.FromSeconds(5));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(errorHex), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
     }
 
     [Fact]
@@ -88,7 +119,8 @@ public sealed class ByteDeclarationInspectionTests
         void Render()
         {
             output.Truncate(0);
-            Assert.True(variables.TryAppendArrayAssignment("vector", output, CancellationToken.None));
+            var declaration = Variables.VariableDeclaration.SelectForInspection(variables, "vector");
+            Assert.True(declaration.TryAppendArrayAssignment(output, CancellationToken.None));
         }
     }
 
@@ -105,7 +137,8 @@ public sealed class ByteDeclarationInspectionTests
         array.Set(default, ShellValue.Empty);
         using var output = ByteMemoryBuilder.CreateUnaccounted(0);
 
-        Assert.True(variables.TryAppendArrayAssignment("vector", output, CancellationToken.None));
+        var declaration = Variables.VariableDeclaration.SelectForInspection(variables, "vector");
+        Assert.True(declaration.TryAppendArrayAssignment(output, CancellationToken.None));
 
         Assert.Equal("=([0]=\"\" [17]= [9223372036854775807]=$'\\377')"u8.ToArray(), output.ToMemory().ToArray());
     }
@@ -119,7 +152,9 @@ public sealed class ByteDeclarationInspectionTests
         input.AsSpan().Fill(1); // Display expands each control byte to a four-byte escape.
         input[^1] = (byte)'\n';
         var governor = new MemoryGovernor(MemoryBudgetBytes);
-        await using var host = EndToEndHarness.WithMemoryBudget(EndToEndHarness.ConfigureHost(host => { host.AddFile("/input", input); }), governor);
+        await using var host = new TestHost();
+        host.AddFile("/input", input);
+        host.MemoryBudget = governor;
         var state = new Eval(Parser.Parse(
             "read -r saved </input; declare -p saved >/dev/null; printf '%s' \"$?\""));
 
@@ -173,7 +208,7 @@ public sealed class ByteDeclarationInspectionTests
         Assert.StartsWith($"declare {kind} vector=({firstEntry}=\"outer\"", output);
         Assert.Contains($"{lastEntry}=\"outer\"", output, StringComparison.Ordinal);
         Assert.EndsWith(")\n0:4096:outer:missing", output);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, governor.ReservedBytes);
     }
 
@@ -197,7 +232,7 @@ public sealed class ByteDeclarationInspectionTests
                 Assert.Equal(FileDescriptor.StdErr, diagnostic.Descriptor);
                 Assert.Equal("line 1: declare: write error: Write failed\n"u8.ToArray(), diagnostic.Content);
             });
-        Assert.Empty(host.ClosedDescriptors);
+        Assert.Empty(host.CloseRequests);
     }
 
     [Theory]
@@ -269,7 +304,7 @@ public sealed class ByteDeclarationInspectionTests
                 Assert.Equal(FileDescriptor.StdErr, failure.Descriptor);
                 Assert.Equal("line 1: declare: write error: Output closed\n"u8.ToArray(), failure.Content);
             });
-        Assert.Empty(host.ClosedDescriptors);
+        Assert.Empty(host.CloseRequests);
     }
 
     [Theory]
@@ -294,17 +329,17 @@ public sealed class ByteDeclarationInspectionTests
                 Assert.Equal(FileDescriptor.StdErr, diagnostic.Descriptor);
                 Assert.Equal("line 1: declare: write error: Bad file descriptor\n"u8.ToArray(), diagnostic.Content);
             });
-        Assert.Empty(host.ClosedDescriptors);
+        Assert.Empty(host.CloseRequests);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
-    [InlineData("delivered")]
-    [InlineData("reported")]
-    [InlineData("refused")]
-    [InlineData("cancelled")]
-    public async Task FunctionListingRetiresTheRowAndNameSnapshotBeforeItsWriteError(string settlement)
+    [InlineData(null)]
+    [InlineData(DiagnosticWriteSettlement.Written)]
+    [InlineData(DiagnosticWriteSettlement.Refused)]
+    [InlineData(DiagnosticWriteSettlement.Canceled)]
+    public async Task FunctionListingRetiresTheRowAndNameSnapshotBeforeItsWriteError(DiagnosticWriteSettlement? diagnosticSettlement)
     {
         var narrow = await ObserveAsync(16, 67);
         var wide = await ObserveAsync(8192, 67);
@@ -337,36 +372,28 @@ public sealed class ByteDeclarationInspectionTests
             var outputSnapshotBytes = snapshot.Bytes;
             Assert.True(outputSnapshotBytes > 0);
             var outputBytes = governor.ReservedBytes;
-            var delivered = settlement == "delivered";
+            var delivered = diagnosticSettlement is null;
             first.SetResult(delivered ? DescriptorWriteResult.Open : DescriptorWriteResult.WriteFailure);
             long? reportBytes = null;
             var snapshotBytes = 0L;
-            if (delivered)
+            if (diagnosticSettlement is { } settlement)
+            {
+                var report = await NextWriteAsync(FileDescriptor.StdErr, "line 1: declare: write error: Bad file descriptor\n");
+                var pendingReportBytes = governor.ReservedBytes;
+                reportBytes = pendingReportBytes;
+                snapshotBytes = snapshot.Bytes;
+                await SteppedDiagnosticWrite.SettleAsync(report, settlement, completion, cancellation,
+                    pendingReportBytes, () => governor.ReservedBytes);
+                if (settlement == DiagnosticWriteSettlement.Canceled)
+                    Assert.False(state.Variables.ContainsKey("status"));
+            }
+            else
             {
                 var second = await NextWriteAsync(FileDescriptor.StdOut, "g00 () \n{ \n    :\n}\n");
                 Assert.True(snapshot.Bytes > 0);
                 second.SetResult(DescriptorWriteResult.Closed);
             }
-            else
-            {
-                var report = await NextWriteAsync(FileDescriptor.StdErr, "line 1: declare: write error: Bad file descriptor\n");
-                reportBytes = governor.ReservedBytes;
-                snapshotBytes = snapshot.Bytes;
-                if (settlement == "cancelled")
-                {
-                    cancellation.Cancel();
-                    var endedEarly = await Task.WhenAny(completion, Task.Delay(50)) == completion;
-                    var pending = governor.ReservedBytes;
-                    report.SetResult(DescriptorWriteResult.Open);
-                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion);
-                    Assert.False(endedEarly);
-                    Assert.Equal(reportBytes.Value, pending);
-                    Assert.False(state.Variables.ContainsKey("status"));
-                }
-                else
-                    report.SetResult(settlement == "refused" ? DescriptorWriteResult.WriteFailure : DescriptorWriteResult.Open);
-            }
-            if (settlement != "cancelled")
+            if (diagnosticSettlement != DiagnosticWriteSettlement.Canceled)
             {
                 Assert.Null(await state.GetNextStep(deadline.Token));
                 await completion;
@@ -660,8 +687,8 @@ public sealed class ByteDeclarationInspectionTests
             declare -x probe_z="right"
             declare -x probe_a="original"
 
-            """, result.Host.StandardOutput.TextContent);
-        Assert.Empty(result.Host.StandardError.TextContent);
+            """, result.StdOut);
+        Assert.Empty(result.StdErr);
         Assert.Equal(0, result.Host.OpenFileCount);
     }
 

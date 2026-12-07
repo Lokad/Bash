@@ -1,11 +1,31 @@
 using Lokad.Bash.Tests.EndToEnd;
 using Lokad.Bash.Files;
 using Lokad.Bash.Helpers;
+using Lokad.Bash.Syntax;
 using Lokad.Bash.Tree;
 namespace Lokad.Bash.Tests.EndToEnd;
 
 public sealed class DeclarationOperandTestsEndToEnd
 {
+    [Fact]
+    public async Task RebuiltDeclarationWordUsesTheAuthoredAlias()
+    {
+        var parsed = Parser.Parse("typeset -a values=(one two)");
+        var declaration = Assert.IsType<SimpleCommand>(Assert.Single(parsed.Commands));
+        var authored = new Word(declaration.Words[0].Parts);
+        Assert.Null(authored.PreparedBuiltin);
+        var rebuilt = declaration with { Words = [authored, .. declaration.Words.Skip(1)] };
+        var listing = Assert.Single(Parser.Parse("declare -p values").Commands);
+        var evaluation = new Evaluation.Evaluation(new ParsedScript([rebuilt, listing]));
+        await using var host = new TestHost();
+
+        var result = await new Engine().RunAsync(evaluation, host);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("declare -a values=([0]=\"one\" [1]=\"two\")\n", host.StandardOutput.TextContent);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
+    }
+
     [Theory]
     [InlineData("name='typeset -i'; $name")]
     [InlineData("name=declare; builtin \"$name\" -i")]
@@ -604,7 +624,7 @@ public sealed class DeclarationOperandTestsEndToEnd
     [InlineData("declare() { printf '<%s>\\n' \"${arr[@]}\"; }; arr=(outer); f() { declare arr=(inner); }; f; printf 'after=<%s>\\n' \"${arr[@]}\"", "<inner>\nafter=<outer>\n", "", 0)]
     [InlineData("arr=(old); declare -n ref=arr; declare ref[0]; printf '<%s>:<%s>\\n' \"${arr[0]}\" \"${ref[0]-unset}\"", "<old>:<old>\n", "", 0)]
     [InlineData("arr=(old); declare -n ref=arr; declare ref=(new); printf '<%s>:<%s>\\n' \"${arr[0]}\" \"${ref[0]}\"", "<new>:<new>\n", "", 0)]
-    [InlineData("arr=(old); export arr[0]=new; printf '<%s>:<%s>\\n' \"$?\" \"${arr[0]}\"", "<1>:<old>\n", "line 1: export: `arr[0]': not a valid identifier\n", 0)]
+    [InlineData("arr=(old); export arr[0]=new; printf '<%s>:<%s>:<%s>\\n' \"$?\" \"${arr[0]}\" \"$_\"", "<1>:<old>:<arr[0]>\n", "line 1: export: `arr[0]': not a valid identifier\n", 0)]
     [InlineData("x=old; declare -a x; printf '<%s>\\n' \"${x[@]}\"", "<old>\n", "", 0)]
     [InlineData("declare -Z -A map=([key]=value); printf '<%s>:<%s>:<%s>\\n' \"$?\" \"${!map[@]}\" \"${map[key]}\"", "<2>:<key>:<value>\n", "line 1: declare: -Z: invalid option\n" + EvaluationTestHelper.DeclareUsage, 0)]
     [InlineData("arr=(old); f() { local -a arr; printf '<%s>:<%s>\\n' \"${arr+set}\" \"${#arr[@]}\"; }; f; printf '<%s>\\n' \"${arr[0]}\"", "<>:<0>\n<old>\n", "", 0)]

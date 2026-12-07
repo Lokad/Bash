@@ -10,6 +10,19 @@ namespace Lokad.Bash.Tests;
 
 public sealed class ByteFunctionLifecycleTests
 {
+    [Fact]
+    public async Task InvocationSelectsByteValuedFunctionDirectly()
+    {
+        byte[] source = [0xff, .. "() { printf '%s' selected; }\n$'\\377'\n"u8];
+        await using var host = new TestHost();
+
+        var result = await EndToEndHarness.RunSourceBytesAsync(source, host, TimeSpan.FromSeconds(5));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("selected"u8.ToArray(), result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
     [Theory]
     [InlineData(128)]
     [InlineData(512)]
@@ -47,11 +60,11 @@ public sealed class ByteFunctionLifecycleTests
     public async Task FunctionQueriesRetainBytesAndCanonicalNameDiagnostics(
         string script, string outputHex, string errorHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(errorHex), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
     }
 
     [Theory]
@@ -62,11 +75,11 @@ public sealed class ByteFunctionLifecycleTests
         string sourceHex, string outputHex, string errorHex)
     {
         var host = EndToEndHarness.WithMemoryBudget(EndToEndHarness.BuildTree([]), new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes));
-        var result = await EndToEndHarness.RunSourceAsync(Convert.FromHexString(sourceHex), host, TimeSpan.FromSeconds(5));
+        var result = await EndToEndHarness.RunSourceBytesAsync(Convert.FromHexString(sourceHex), host, TimeSpan.FromSeconds(5));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(errorHex), host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
     }
 
     [Theory]
@@ -84,15 +97,15 @@ public sealed class ByteFunctionLifecycleTests
         var definitionBytes = Convert.FromHexString(definitionHex);
         var function = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse(definitionBytes).Commands));
         using var output = new ByteMemoryBuilder(0, new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes));
-        Assert.True(FunctionDefinitionFormatter.TryAppend(function, output));
+        Assert.True(SyntaxRenderer.TryAppend(function, output));
         using var replay = new ByteMemoryBuilder(0, new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes));
         replay.Append(output.ToMemory()).Append(Utf8Text.Encode(invocation));
         var host = EndToEndHarness.WithMemoryBudget(EndToEndHarness.BuildTree([]), new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes));
 
-        var result = await EndToEndHarness.RunSourceAsync(replay.ToMemory(), host, TimeSpan.FromSeconds(5));
+        var result = await EndToEndHarness.RunSourceBytesAsync(replay.ToMemory(), host, TimeSpan.FromSeconds(5));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(errorHex), host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
     }
 }

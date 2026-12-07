@@ -33,7 +33,7 @@ public sealed class ExportLifetimeTests
         Assert.Equal(admitted ? 1 : 0, host.Calls);
         if (admitted)
         {
-            Assert.Empty(host.StandardError.Content.ToArray());
+            ByteCaptureAssert.Empty(host.StandardError.Content);
             Assert.True(governor.ReservedBytes >= BodyBytes);
         }
         else
@@ -63,18 +63,28 @@ public sealed class ExportLifetimeTests
         await using var host = new ExportTestHost { MemoryBudget = owner };
         var body = kind switch
         {
-            "replace" => "f(){ :; }; export -f f; /usr/bin/true",
-            "unset" => "f(){ :; }; export -f f; /usr/bin/true; unset -f f",
+            "replace" => "if ((i&1)); then f(){ : odd; }; else f(){ : even; }; fi; export -f f; /usr/bin/true",
+            "unset" => "f(){ : rebuilt; }; export -f f; /usr/bin/true; unset -f f",
             "unchanged" => "/usr/bin/true",
             "attributes" => "export -fn f; export -f f; /usr/bin/true",
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
-        var source = $"f(){{ :; }}; export -f f; i=0; while ((i<{Count})); do {body} || break; ((i+=1)); done; unset -f f; printf '%s' \"$i\"";
+        var source = $"f(){{ : original; }}; export -f f; i=0; while ((i<{Count})); do {body} || break; ((i+=1)); done; unset -f f; printf '%s' \"$i\"";
         var idleLimit = TimeSpan.FromSeconds(10);
         using var cancellation = new CancellationTokenSource(idleLimit);
-        host.BeforeCommand = _ =>
+        host.BeforeCommand = command =>
         {
             Assert.True(host.Calls < Count, "The export loop dispatched more commands than expected.");
+            var expected = kind switch
+            {
+                "replace" when host.Calls % 2 == 0 => "f ()  {  : even\n} "u8,
+                "replace" => "f ()  {  : odd\n} "u8,
+                "unset" => "f ()  {  : rebuilt\n} "u8,
+                _ => "f ()  {  : original\n} "u8
+            };
+            var exported = Assert.Single(command.Functions);
+            if (!exported.Source.Span.SequenceEqual(expected))
+                Assert.Equal(Convert.ToHexString(expected), Convert.ToHexString(exported.Source.Span));
             cancellation.CancelAfter(idleLimit);
         };
         var result = prepared
@@ -83,8 +93,9 @@ public sealed class ExportLifetimeTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(Count.ToString(System.Globalization.CultureInfo.InvariantCulture), host.StandardOutput.TextContent);
         Assert.Equal(Count, host.Calls);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
+        Assert.Equal(0, host.OpenPipeCount);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
     }
@@ -115,7 +126,7 @@ public sealed class ExportLifetimeTests
             ? await new Engine().RunAsync(new Eval(Parser.Parse(source)), host, owner, cancellation.Token)
             : await BashScript.RunAsync(host, source, EvaluationOptions.Default, cancellation.Token);
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.True(snapshots["@published"] >= BodyBytes);
         Assert.True(snapshots["@reused"] >= BodyBytes);
         Assert.True(snapshots["@retired"] + BodyBytes <= snapshots["@published"]);

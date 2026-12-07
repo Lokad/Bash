@@ -121,8 +121,11 @@ public sealed partial class Evaluation
         internal bool IsEmpty => ReadonlyName.IsEmpty && ExcessiveLevel == 0;
     }
 
+    // Both actions export the target. An absent value preserves the existing readonly binding.
+    private readonly record struct ShellLevelRedirection(VariableReference Target, ShellValue? ReplacementValue);
+
     private readonly record struct ShellLevelReplacement(EnvironmentVariable? Export, ShellLevelDiagnostic Diagnostic,
-        VariableReference? RedirectionTarget, ShellValue Value);
+        ShellLevelRedirection? Redirection);
 
     private ShellLevelReplacement PrepareReplacementShellLevel(Variables variables, IReadOnlySet<BindingName>? prefixes,
         bool beforeRedirections)
@@ -147,13 +150,15 @@ public sealed partial class Evaluation
         VariableReference? redirectionTarget = beforeRedirections && !unresolvedReference
             && (!hasPrefix || name == ShellLevelName) ? reference : null;
         if (isReadonly)
-            return new(exportsValue && hasValue ? new EnvironmentVariable(name, previous) : null, diagnostic, redirectionTarget, default);
+            return new(exportsValue && hasValue ? new EnvironmentVariable(name, previous) : null, diagnostic,
+                redirectionTarget is { } readonlyTarget ? new ShellLevelRedirection(readonlyTarget, null) : null);
         if (!exportsValue && redirectionTarget == null)
-            return new(null, diagnostic, null, default);
+            return new(null, diagnostic, null);
         if (level > 9)
             Memory.Charge(MemoryCapacity.ArrayBackingBytes<byte>(level < 100 ? 2 : 3));
         var value = level == 0 ? ShellValue.FromByte((byte)'0') : ShellValue.FromInteger(level);
-        return new(exportsValue ? new EnvironmentVariable(name, value) : null, diagnostic, redirectionTarget, value);
+        return new(exportsValue ? new EnvironmentVariable(name, value) : null, diagnostic,
+            redirectionTarget is { } target ? new ShellLevelRedirection(target, value) : null);
     }
 
     private Task ReportStartupShellLevelAsync()
@@ -181,9 +186,6 @@ public sealed partial class Evaluation
         _vars.SetScalarIgnoringReadonly(ExecutionStringName, commandString);
     }
 
-    internal void SetInheritedFunctions(string commandName, IReadOnlyList<ExportedFunction> functions) =>
-        SetInheritedFunctions(commandName, functions, null);
-
     internal void SetInheritedFunctions(string commandName, IReadOnlyList<ExportedFunction> functions,
         BashCommandInheritance.FunctionImports? imports)
     {
@@ -192,10 +194,27 @@ public sealed partial class Evaluation
                 imports != null && ReferenceEquals(imports.Functions, functions) ? imports.Entries : null);
     }
 
-    private async Task<(bool Ready, ShellValue? DiagnosticName)> TryImportInheritedFunctionsAsync(ScopedEvaluation scope)
+    private enum FunctionImportOutcome { Ready, Recovered, Rejected }
+
+    private readonly struct FunctionImportResult
+    {
+        private FunctionImportResult(FunctionImportOutcome outcome, ShellValue? fallbackReaderName)
+        {
+            Outcome = outcome;
+            FallbackReaderName = fallbackReaderName;
+        }
+
+        public FunctionImportOutcome Outcome { get; }
+        public ShellValue? FallbackReaderName { get; }
+        public static FunctionImportResult Ready => default;
+        public static FunctionImportResult Rejected => new(FunctionImportOutcome.Rejected, null);
+        public static FunctionImportResult Recovered(ShellValue fallbackReaderName) => new(FunctionImportOutcome.Recovered, fallbackReaderName);
+    }
+
+    private async Task<FunctionImportResult> TryImportInheritedFunctionsAsync(ScopedEvaluation scope)
     {
         if (_inheritedFunctions is not { } inherited)
-            return (true, null);
+            return FunctionImportResult.Ready;
         _inheritedFunctions = null;
 
         using var command = Memory.BeginCommand(scope);
@@ -227,17 +246,17 @@ public sealed partial class Evaluation
                             continue;
                         }
                         await ReportSyntaxErrorAsync(failure.Error).ConfigureAwait(false);
-                        return (false, null);
+                        return FunctionImportResult.Rejected;
                     }
                     if (parsed.Commands is not [FunctionDefinition definition] || !definition.Name.CanExport)
                     {
                         await ReportSyntaxErrorAsync(new SyntaxError("Expected a single exported function definition.", 0))
                             .ConfigureAwait(false);
-                        return (false, null);
+                        return FunctionImportResult.Rejected;
                     }
                     owner.SyntaxMemory.ReleaseUnusedCapacityOnPublication();
                     if (parser.RejectedCaptureReads != 0 && !await ValidateImportSpellingAsync(definition).ConfigureAwait(false))
-                        return (false, null);
+                        return FunctionImportResult.Rejected;
                     if (_state.TryGetFunction(definition.Name.Value, out _))
                         continue;
                     Memory.PrepareListCapacity(bindings, 1);
@@ -246,7 +265,7 @@ public sealed partial class Evaluation
                     // retains the most recent function brace read, including nested braces.
                     const int importLineOffset = -1;
                     var braceLine = parsed.Locations is { } locations
-                        ? importLineOffset + FunctionDefinitionFormatter.ProjectImportLocations(definition, locations,
+                        ? importLineOffset + SyntaxRenderer.ProjectImportLocations(definition, locations,
                             owner.Budget, _cancellationToken) : 0;
                     var binding = new FunctionBinding(definition, FunctionAttributes.Exported, owner, Memory)
                     {
@@ -259,7 +278,7 @@ public sealed partial class Evaluation
             }
 
             _state.PublishFunctionImports(bindings, inherited.ImportOrder is { Length: > 1 });
-            return (true, skippedExport ? _vars.ArgumentZero : null);
+            return skippedExport ? FunctionImportResult.Recovered(_vars.ArgumentZero) : FunctionImportResult.Ready;
         }
         finally
         {
@@ -286,7 +305,7 @@ public sealed partial class Evaluation
         {
             using var validation = Memory.Budget.CreateScope();
             using var source = new BoundedByteMemoryBuilder(0, Parser.MaximumScriptBytes, validation);
-            if (!FunctionDefinitionFormatter.TryAppendImportValidation(definition, source, _cancellationToken))
+            if (!SyntaxRenderer.TryAppendImportValidation(definition, source, _cancellationToken))
                 throw new ByteMemoryBuilder.LimitExceededException();
             using var syntax = new MemoryCapacity(validation, 0);
             var unit = Parser.TryParseCommandUnits(source.ToMemory(), new ShellScanContext { SyntaxMemory = syntax }).First();

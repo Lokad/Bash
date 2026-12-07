@@ -103,7 +103,13 @@ public sealed partial class Variables
         protected override VariableSlot CloneValue() => new ScalarSlot(Value);
     }
 
-    private sealed class LineNumberSlot(int line) : ScalarSlot(ShellValue.Empty)
+    internal interface ILineNumberExportSlot
+    {
+        bool IsExportCurrent(long revision);
+        void StoreExport(long revision, int line, ShellValue value);
+    }
+
+    private sealed class LineNumberSlot(int line) : ScalarSlot(ShellValue.Empty), ILineNumberExportSlot
     {
         private (int Line, ShellValue Value) _cached;
         private long? _exportRevision;
@@ -197,7 +203,7 @@ public sealed partial class Variables
         public override ShellStateSlot CloneForShell(Variables owner) => new CurrentShellIdentitySlot(owner) { _cached = _cached };
     }
 
-    private interface IBashCommandSlot
+    internal interface IBashCommandSlot
     {
         ShellValue? StoredValue { get; }
         ShellValue? CachedExport { get; set; }
@@ -328,9 +334,13 @@ public sealed partial class Variables
     private void ReplaceValue(BindingName name, VariableSlot replacement) =>
         ReplaceValue(name, replacement, retainArrayNameref: false);
 
-    private void ReplaceValue(BindingName name, VariableSlot replacement, bool retainArrayNameref)
+    private void ReplaceValue(BindingName name, VariableSlot replacement, bool retainArrayNameref) =>
+        ReplaceValue(name, replacement, TryGetBinding(name, detachBorrowed: false, out var previous) ? previous : null,
+            retainArrayNameref);
+
+    private void ReplaceValue(BindingName name, VariableSlot replacement, VariableSlot? previous, bool retainArrayNameref = false)
     {
-        if (TryGetBinding(name, detachBorrowed: false, out var previous))
+        if (previous is not (null or MissingSlot))
         {
             if (previous is IndexedSlot indexed && (indexed.Value.IsRecoveryPipelineStatus || indexed.Value.IsCallerArray))
                 return;
@@ -487,13 +497,17 @@ public sealed partial class Variables
     internal ArrayMetadata? GetArrayMetadata(BindingName name)
     {
         RefreshDirectoryStackListing(name);
-        return TryGetBinding(name, detachBorrowed: false, out var slot) ? slot switch
+        return GetStoredArrayMetadata(name);
+    }
+
+    /// <summary>Reads the stored slot without refreshing a directory-stack listing or detaching a borrow.</summary>
+    internal ArrayMetadata? GetStoredArrayMetadata(BindingName name) =>
+        TryGetBinding(name, detachBorrowed: false, out var slot) ? slot switch
         {
             IndexedSlot indexed => new(ArrayKind.Indexed, indexed.Value.Count, indexed.Value.IsInitialized, indexed.Value.MaxIndex),
             AssociativeSlot map => new(ArrayKind.Associative, map.Value.Count, map.Value.IsInitialized, null),
             _ => null
         } : null;
-    }
 
     /// <summary>Selects an array for expansion under the active command scope.</summary>
     /// <remarks>Immediate consumers can enumerate the borrowed source before running another operand.</remarks>
@@ -801,7 +815,7 @@ public sealed partial class Variables
 
         public bool TryGetValue(BindingName key, [MaybeNullWhen(false)] out TValue value)
         {
-            if (owner.TryGetBinding(key, detachBorrowedValues, out var slot) && slot is TSlot typed)
+            if (owner.TryGetBinding<TSlot>(key, detachBorrowedValues, out var slot, out _) && slot is TSlot typed)
             {
                 value = select(owner, typed);
                 return true;
@@ -812,6 +826,14 @@ public sealed partial class Variables
 
         public IEnumerator<KeyValuePair<BindingName, TValue>> GetEnumerator()
         {
+            if (owner._commandSource == null)
+            {
+                foreach (var entry in owner._bindings)
+                    if (entry.Value is TSlot typed)
+                        yield return new(entry.Key, select(owner, typed));
+                yield break;
+            }
+
             foreach (var entry in owner.EnumerateBindings())
                 if (entry.Value is TSlot && TryGetValue(entry.Key, out var value))
                     yield return new(entry.Key, value);

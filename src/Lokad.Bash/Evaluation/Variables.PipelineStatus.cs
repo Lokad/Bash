@@ -47,8 +47,8 @@ public sealed partial class Variables
         var slot = _ownedPipelineStatus;
         if (_commandSource != null)
         {
-            TryGetBinding(name, detachBorrowed: false, out slot);
-            if (statuses.SingleStatus is int status && IsUnchangedCompactStatus(slot, status) && !IsBorrowedBinding(name))
+            TryGetBinding(name, detachBorrowed: false, out slot, out var borrow);
+            if (borrow == null && statuses.SingleStatus is int status && IsUnchangedCompactStatus(slot, status))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 return;

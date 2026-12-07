@@ -28,51 +28,76 @@ public sealed partial class Variables
     // The first cell holds the count, followed by immutable arguments in reverse order.
     private ShellValue[]? _callerArguments;
     private long _callerArgumentBytes;
-    private ShellValue[]? VisibleCallerArguments => _callerArguments ?? _commandSource?.Variables.VisibleCallerArguments;
-    private long VisibleCallerArgumentBytes => _callerArguments != null
-        ? _callerArgumentBytes : _commandSource?.Variables.VisibleCallerArgumentBytes ?? 0;
+    private ShellValue[]? VisibleCallerArguments => FindCallerArgumentOwner()?._callerArguments;
 
     private readonly record struct CallerEntry(ShellValue Source, ShellValue Line, ShellValue Name);
 
-    // The indexed views read the same frames in reverse order.
-    private List<CallerEntry>? VisibleCallers => _callerFrames ?? _commandSource?.Variables.VisibleCallers;
-    private long VisibleCallerLineBytes => _callerFrames != null
-        ? _callerLineBytes : _commandSource?.Variables.VisibleCallerLineBytes ?? 0;
-    private int VisibleCallerFunctionDepth => _callerFrames != null
-        ? _callerFunctionDepth : _commandSource?.Variables.VisibleCallerFunctionDepth ?? 0;
-    private bool KeepCallerNamesVisible => _callerFrames != null
-        ? _keepCallerNamesVisible : _commandSource?.Variables.KeepCallerNamesVisible == true;
     private long OwnedCallerMemoryBytes => _callerFrames == null
         ? 0 : MemoryCapacity.ArrayBackingBytes<CallerEntry>(_callerFrames.Capacity) + _callerLineBytes;
 
-    internal int CallerCount => VisibleCallers?.Count ?? 0;
-    internal bool HasActiveCallerFunction => VisibleCallerFunctionDepth != 0;
-    internal bool CallerNamesVisible => HasActiveCallerFunction || KeepCallerNamesVisible;
+    internal int CallerCount => FindCallerFrameOwner()?._callerFrames?.Count ?? 0;
+    internal bool HasActiveCallerFunction => FindCallerFrameOwner() is { } owner && owner._callerFunctionDepth != 0;
+    internal bool CallerNamesVisible => FindCallerFrameOwner()?.OwnCallerNamesVisible == true;
+    private bool OwnCallerNamesVisible => _callerFunctionDepth != 0 || _keepCallerNamesVisible;
+
+    private Variables? FindCallerFrameOwner()
+    {
+        for (Variables? owner = this; owner != null; owner = owner._commandSource?.Variables)
+            if (owner._callerFrames != null)
+                return owner;
+        return null;
+    }
+
+    private Variables? FindCallerArgumentOwner()
+    {
+        for (Variables? owner = this; owner != null; owner = owner._commandSource?.Variables)
+            if (owner._callerArguments != null)
+                return owner;
+        return null;
+    }
 
     internal void RetainCallerNameVisibilityOnDiscard() => _keepCallerNamesVisible = true;
 
-    internal int GetCallerArrayCount(CallerArrayKind kind) => kind switch
-    {
-        CallerArrayKind.ArgumentCount => VisibleCallerArguments == null ? 0 : 1,
-        CallerArrayKind.ArgumentValues => (VisibleCallerArguments?.Length ?? 1) - 1,
-        _ => CallerCount
-    };
+    internal int GetCallerArrayCount(CallerArrayKind kind) => ReadCallerArray(kind).Count;
 
-    internal ShellValue GetCallerEntry(int index, CallerArrayKind kind)
+    internal ShellValue GetCallerEntry(int index, CallerArrayKind kind) => ReadCallerArray(kind)[index];
+
+    internal CallerArrayRead ReadCallerArray(CallerArrayKind kind) =>
+        new(kind is CallerArrayKind.ArgumentCount or CallerArrayKind.ArgumentValues
+            ? FindCallerArgumentOwner() : FindCallerFrameOwner(), kind);
+
+    /// <summary>Borrows one selected owner for a synchronous caller-array read.</summary>
+    internal readonly ref struct CallerArrayRead(Variables? owner, CallerArrayKind kind)
     {
-        if (kind is CallerArrayKind.ArgumentCount or CallerArrayKind.ArgumentValues)
+        internal int Count => kind switch
         {
-            var arguments = VisibleCallerArguments ?? throw new InvalidOperationException("Expected an argument snapshot.");
-            return arguments[kind == CallerArrayKind.ArgumentCount ? 0 : index + 1];
-        }
-        var frames = VisibleCallers ?? throw new InvalidOperationException("Expected an active caller frame.");
-        var frame = frames[frames.Count - 1 - index];
-        return kind switch
-        {
-            CallerArrayKind.Line => frame.Line,
-            CallerArrayKind.FunctionName => frame.Name,
-            _ => frame.Source
+            CallerArrayKind.ArgumentCount => owner?._callerArguments == null ? 0 : 1,
+            CallerArrayKind.ArgumentValues => (owner?._callerArguments?.Length ?? 1) - 1,
+            _ => owner?._callerFrames?.Count ?? 0
         };
+
+        internal bool NamesVisible => owner?.OwnCallerNamesVisible == true;
+
+        internal ShellValue this[int index]
+        {
+            get
+            {
+                if (kind is CallerArrayKind.ArgumentCount or CallerArrayKind.ArgumentValues)
+                {
+                    var arguments = owner?._callerArguments ?? throw new InvalidOperationException("Expected an argument snapshot.");
+                    return arguments[kind == CallerArrayKind.ArgumentCount ? 0 : index + 1];
+                }
+                var frames = owner?._callerFrames ?? throw new InvalidOperationException("Expected an active caller frame.");
+                // Caller arrays expose the most recent frame first.
+                var frame = frames[frames.Count - 1 - index];
+                return kind switch
+                {
+                    CallerArrayKind.Line => frame.Line,
+                    CallerArrayKind.FunctionName => frame.Name,
+                    _ => frame.Source
+                };
+            }
+        }
     }
 
     internal void InitializeCallerArrays()
@@ -151,16 +176,17 @@ public sealed partial class Variables
     {
         if (_callerFrames == null)
         {
-            var borrowed = VisibleCallers;
+            var borrowedOwner = FindCallerFrameOwner();
+            var borrowed = borrowedOwner?._callerFrames;
             var count = borrowed?.Count ?? 0;
             var capacity = Math.Max(4, checked(count + 1));
             memory.Charge(MemoryCapacity.ArrayBackingBytes<CallerEntry>(capacity));
             var frames = new List<CallerEntry>(capacity);
             if (borrowed != null)
                 frames.AddRange(borrowed);
-            _callerLineBytes = VisibleCallerLineBytes;
-            _callerFunctionDepth = VisibleCallerFunctionDepth;
-            _keepCallerNamesVisible = KeepCallerNamesVisible;
+            _callerLineBytes = borrowedOwner?._callerLineBytes ?? 0;
+            _callerFunctionDepth = borrowedOwner?._callerFunctionDepth ?? 0;
+            _keepCallerNamesVisible = borrowedOwner?._keepCallerNamesVisible ?? false;
             _callerFrames = frames;
         }
         else

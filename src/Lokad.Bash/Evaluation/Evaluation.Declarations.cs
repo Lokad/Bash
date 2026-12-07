@@ -49,6 +49,8 @@ public sealed partial class Evaluation
                     if (!TryParseDeclarationReference(declaredSource, out var declaredReference))
                         throw new InvalidOperationException("A compound declaration requires a variable name.");
                     var declaredName = declaredReference.Name;
+                    var parsedName = declaredName.CachedText
+                        ?? throw new InvalidOperationException("A compound declaration requires a text identifier.");
                     var declaredValue = declaredSource.ToValue();
                     var local = options.IsLocal(scope, compoundGlobal);
                     var globalInFunction = compoundGlobal && scope.Context.FunctionContext != null;
@@ -142,7 +144,7 @@ public sealed partial class Evaluation
                         if (globalInFunction)
                         {
                             await ReportCommandDiagnosticAsync(diagnosticSubject, diagnosticMessage, scope).ConfigureAwait(false);
-                            AddAssignment(new PreparedDeclarationOperand(declaredValue, null, assignment.Operator, CompoundApplied: false));
+                            AddCompoundOperand(DeclarationInitializerOutcome.NeedsDispatch);
                             continue;
                         }
                         await ReportFatalExpansionAsync(diagnosticSubject, diagnosticMessage, ExpansionFailureKind.AssignmentTarget, scope,
@@ -152,11 +154,10 @@ public sealed partial class Evaluation
                     targetVariables.InitializeCallerArgumentSnapshot(name, Memory);
                     if (targetVariables.IsCallerArray(name))
                     {
-                        var operand = new PreparedDeclarationOperand(declaredValue, null, assignment.Operator, CompoundApplied: false);
                         if (local && scope.Context.FunctionContext is { } active)
                             await ReportCommandDiagnosticAsync([active.FunctionName, ShellValue.FromText(": "), declaredValue],
                                 [ShellValue.FromText("variable may not be assigned value")], scope).ConfigureAwait(false);
-                        AddAssignment(operand with { RejectedInitializer = !local });
+                        AddCompoundOperand(local ? DeclarationInitializerOutcome.NeedsDispatch : DeclarationInitializerOutcome.Rejected);
                         continue;
                     }
                     var rejectsElementReference = !local && referencedElement && !globalInFunction;
@@ -228,7 +229,7 @@ public sealed partial class Evaluation
                                 ? "readonly variable" : ArrayConversionMessage(kind);
                             await ReportCommandDiagnosticAsync(diagnosticSubject, [ShellValue.FromText(message)], scope).ConfigureAwait(false);
                             // Dispatch still visits this name and later operands; a shadowing function can also run.
-                            AddAssignment(new PreparedDeclarationOperand(declaredValue, null, assignment.Operator, CompoundApplied: false));
+                            AddCompoundOperand(DeclarationInitializerOutcome.NeedsDispatch);
                             continue;
                         }
                         if (inherit && !targetLocal && targetVariables.IsReadonlyBinding(name))
@@ -310,8 +311,15 @@ public sealed partial class Evaluation
 
                     // Dispatch still sees a name. When expanded options select another scope or type,
                     // apply the ordinary named declaration there without repeating the initializer.
-                    var applied = compoundGlobal == options.Global && compoundArrayKind == options.ArrayKind;
-                    AddAssignment(new PreparedDeclarationOperand(declaredValue, null, assignment.Operator, CompoundApplied: applied));
+                    AddCompoundOperand(compoundGlobal == options.Global && compoundArrayKind == options.ArrayKind
+                        ? DeclarationInitializerOutcome.SatisfiesDeclaration : DeclarationInitializerOutcome.NeedsDispatch);
+
+                    void AddCompoundOperand(DeclarationInitializerOutcome outcome) =>
+                        AddAssignment(new PreparedDeclarationOperand(declaredValue, null, assignment.Operator)
+                        {
+                            ParsedCompoundName = parsedName,
+                            InitializerOutcome = outcome
+                        });
 
                     async ValueTask<bool> TraceInitializerAsync()
                     {
@@ -407,7 +415,7 @@ public sealed partial class Evaluation
                         .ConfigureAwait(false);
                     if (HasPendingExpansionError)
                         break;
-                    AddAssignment(new PreparedDeclarationOperand(name, value, assignment.Operator, CompoundApplied: false));
+                    AddAssignment(new PreparedDeclarationOperand(name, value, assignment.Operator));
                 }
                 continue;
             }
@@ -447,8 +455,8 @@ public sealed partial class Evaluation
         PreparedDeclarationOperand PrepareVariableOperand(ShellValue input) =>
             !options.UsesCompleteOperands
             && AssignmentWord.TrySplitOperand(ShellSource.FromBytes(input.Bytes), Memory.Workspace, out var name, out var value, out var operation)
-                ? new PreparedDeclarationOperand(name.ToValue(), value.ToValue(), operation, CompoundApplied: false)
-                : new PreparedDeclarationOperand(input, null, AssignmentOperator.Replace, CompoundApplied: false);
+                ? new PreparedDeclarationOperand(name.ToValue(), value.ToValue(), operation)
+                : new PreparedDeclarationOperand(input, null, AssignmentOperator.Replace);
 
         void AddField(ShellValue field, Word? sourceWord, int remainingFields)
         {
@@ -460,7 +468,7 @@ public sealed partial class Evaluation
                 if (sourceWord != null)
                     AddOperand(words, sourceWord);
                 else
-                    CaptureArgument(new PreparedDeclarationOperand(field, null, AssignmentOperator.Replace, CompoundApplied: false));
+                    CaptureArgument(new PreparedDeclarationOperand(field, null, AssignmentOperator.Replace));
             }
             if (options.TryConsume(field))
                 return;
@@ -507,26 +515,27 @@ public sealed partial class Evaluation
             for (var index = 0; index < word.Parts.Count; index++)
             {
                 var bytes = word.Parts[index].GetUnexpandedValue().Bytes.Span;
-                foreach (var flag in index == 0 ? bytes[1..] : bytes)
+                foreach (var spelling in index == 0 ? bytes[1..] : bytes)
                 {
+                    var flag = (DeclarationFlag)spelling;
                     if (sign == (byte)'-')
                     {
-                        if (flag == (byte)'g' && builtin is BuiltinKind.Declare or BuiltinKind.Local)
+                        if (flag == DeclarationFlag.Global && builtin is BuiltinKind.Declare or BuiltinKind.Local)
                             compoundGlobal = true;
-                        if (flag == (byte)'A')
+                        if (flag == DeclarationFlag.Associative)
                             compoundArrayKind = ArrayAssignmentKind.Associative;
-                        else if (flag == (byte)'a' && compoundArrayKind == ArrayAssignmentKind.Auto)
+                        else if (flag == DeclarationFlag.Indexed && compoundArrayKind == ArrayAssignmentKind.Auto)
                             compoundArrayKind = ArrayAssignmentKind.Indexed;
                     }
                     if (!readCompoundTransforms)
                         continue;
                     var attribute = ReadCaseAttribute(flag);
-                    if (attribute == BindingAttributes.None && flag is not ((byte)'i' or (byte)'I'))
+                    if (attribute == BindingAttributes.None && flag is not (DeclarationFlag.Integer or DeclarationFlag.Inherit))
                         continue;
                     if (compoundAttributeSign == 0)
                         compoundAttributeSign = sign;
-                    compoundInteger |= flag == (byte)'i';
-                    compoundInherit |= flag == (byte)'I';
+                    compoundInteger |= flag == DeclarationFlag.Integer;
+                    compoundInherit |= flag == DeclarationFlag.Inherit;
                     compoundCase |= attribute;
                 }
             }
@@ -617,10 +626,14 @@ public sealed partial class Evaluation
         }
     }
 
+    private enum DeclarationInitializerOutcome { NeedsDispatch, SatisfiesDeclaration, Rejected }
+
     /// <summary>Null Value means a name without an explicit value, not an assigned empty value.</summary>
-    private readonly record struct PreparedDeclarationOperand(ShellValue Name, ShellValue? Value, AssignmentOperator Operator, bool CompoundApplied)
+    private readonly record struct PreparedDeclarationOperand(ShellValue Name, ShellValue? Value, AssignmentOperator Operator)
     {
-        internal bool RejectedInitializer { get; init; }
+        internal string? ParsedCompoundName { get; init; }
+        internal DeclarationInitializerOutcome InitializerOutcome { get; init; }
+        internal bool InitializerSatisfiesDeclaration => InitializerOutcome == DeclarationInitializerOutcome.SatisfiesDeclaration;
         private static readonly ShellValue Replacement = ShellValue.FromText("=");
         private static readonly ShellValue Append = ShellValue.FromText("+=");
 
@@ -634,19 +647,44 @@ public sealed partial class Evaluation
             : [WordPart.FromValue(WordPartKind.SingleQuoted, Name)]);
     }
 
-    private sealed record PreparedDeclaration(
-        SimpleCommand Command, DeclarationOptions Options, IReadOnlyList<PreparedDeclarationOperand> Operands, ShellValue? LastArgument);
+    private sealed class PreparedDeclaration(SimpleCommand command, DeclarationOptions options,
+        IReadOnlyList<PreparedDeclarationOperand> operands, ShellValue? lastArgument)
+    {
+        public SimpleCommand Command { get; } = command;
+        public DeclarationOptions Options { get; } = options;
+        public IReadOnlyList<PreparedDeclarationOperand> Operands { get; } = operands;
+        public ShellValue? LastArgument { get; } = lastArgument;
+    }
 
     private enum DeclarationAttributeChange { Unchanged, Set, Clear }
     private enum DeclarationPrefixPromotion { Element, Nameref, Integer }
 
     private enum DeclarationHelp { None, FirstField, AfterOptions }
 
-    private static BindingAttributes ReadCaseAttribute(byte flag) => flag switch
+    // Both phases recognize the same bytes and apply their own operand and attribute rules.
+    private enum DeclarationFlag : byte
     {
-        (byte)'c' => BindingAttributes.Capitalize,
-        (byte)'l' => BindingAttributes.Lowercase,
-        (byte)'u' => BindingAttributes.Uppercase,
+        Indexed = (byte)'a',
+        Associative = (byte)'A',
+        Nameref = (byte)'n',
+        Readonly = (byte)'r',
+        Export = (byte)'x',
+        Integer = (byte)'i',
+        Capitalize = (byte)'c',
+        Lowercase = (byte)'l',
+        Uppercase = (byte)'u',
+        Inherit = (byte)'I',
+        Global = (byte)'g',
+        Print = (byte)'p',
+        Functions = (byte)'f',
+        FunctionNames = (byte)'F',
+    }
+
+    private static BindingAttributes ReadCaseAttribute(DeclarationFlag flag) => flag switch
+    {
+        DeclarationFlag.Capitalize => BindingAttributes.Capitalize,
+        DeclarationFlag.Lowercase => BindingAttributes.Lowercase,
+        DeclarationFlag.Uppercase => BindingAttributes.Uppercase,
         _ => BindingAttributes.None
     };
 
@@ -689,7 +727,7 @@ public sealed partial class Evaluation
         public bool UsesCompleteOperands => Functions || PrintNamedVariables;
         public bool FunctionNamesOnly { get; private set; }
         public bool RemoveFunctions { get; private set; }
-        public string InvalidFunctionAttribute { get; private set; } = string.Empty;
+        public DeclarationFlag? FirstFunctionIncompatibleFlag { get; private set; }
         public DeclarationListingAttributes ListingAttributes { get; private set; } = builtin switch
         {
             BuiltinKind.Export => DeclarationListingAttributes.Exported,
@@ -721,7 +759,8 @@ public sealed partial class Evaluation
                 _seenOption = true;
                 return true;
             }
-            var remove = bytes.Length > 0 && bytes[0] == (byte)'+' && Builtin is BuiltinKind.Declare or BuiltinKind.Local;
+            var isDeclareOrLocal = Builtin is BuiltinKind.Declare or BuiltinKind.Local;
+            var remove = bytes.Length > 0 && bytes[0] == (byte)'+' && isDeclareOrLocal;
             if (bytes.Length < 2 || bytes[0] != (byte)'-' && !remove)
             {
                 EndOptions();
@@ -736,38 +775,40 @@ public sealed partial class Evaluation
                     InvalidOption = ShellValue.FromBytes(field.Bytes[..2]);
                 return true;
             }
-            foreach (var flag in bytes[1..])
+            foreach (var spelling in bytes[1..])
             {
-                if (!remove && InvalidFunctionAttribute.Length == 0
-                    && (flag is (byte)'a' or (byte)'A' or (byte)'i' || flag == (byte)'n' && Builtin != BuiltinKind.Export))
-                    InvalidFunctionAttribute = "-" + (char)flag;
+                var flag = (DeclarationFlag)spelling;
+                if (!remove && FirstFunctionIncompatibleFlag == null
+                    && (flag is DeclarationFlag.Indexed or DeclarationFlag.Associative or DeclarationFlag.Integer
+                        || flag == DeclarationFlag.Nameref && Builtin != BuiltinKind.Export))
+                    FirstFunctionIncompatibleFlag = flag;
                 switch (flag)
                 {
-                    case (byte)'a': IndexedChange = ReadChange(IndexedChange, DeclarationListingAttributes.Indexed); break;
-                    case (byte)'A': AssociativeChange = ReadChange(AssociativeChange, DeclarationListingAttributes.Associative); break;
-                    case (byte)'n' when Builtin == BuiltinKind.Export: ExportChange = DeclarationAttributeChange.Clear; break;
-                    case (byte)'n' when Builtin == BuiltinKind.Readonly:
+                    case DeclarationFlag.Indexed: IndexedChange = ReadChange(IndexedChange, DeclarationListingAttributes.Indexed); break;
+                    case DeclarationFlag.Associative: AssociativeChange = ReadChange(AssociativeChange, DeclarationListingAttributes.Associative); break;
+                    case DeclarationFlag.Nameref when Builtin == BuiltinKind.Export: ExportChange = DeclarationAttributeChange.Clear; break;
+                    case DeclarationFlag.Nameref when Builtin == BuiltinKind.Readonly:
                         // Preserve existing attributes and the readonly filter for listings without operands.
                         ReadonlyChange = DeclarationAttributeChange.Unchanged;
                         break;
-                    case (byte)'n' when Builtin is BuiltinKind.Declare or BuiltinKind.Local: NamerefChange = ReadChange(NamerefChange, DeclarationListingAttributes.Nameref); break;
-                    case (byte)'r' when Builtin is BuiltinKind.Declare or BuiltinKind.Local: ReadonlyChange = ReadChange(ReadonlyChange, DeclarationListingAttributes.Readonly); break;
-                    case (byte)'x' when Builtin is BuiltinKind.Declare or BuiltinKind.Local: ExportChange = ReadChange(ExportChange, DeclarationListingAttributes.Exported); break;
-                    case (byte)'i' when Builtin is BuiltinKind.Declare or BuiltinKind.Local: IntegerChange = ReadChange(IntegerChange, DeclarationListingAttributes.Integer); break;
-                    case (byte)'c' or (byte)'l' or (byte)'u' when Builtin is BuiltinKind.Declare or BuiltinKind.Local:
+                    case DeclarationFlag.Nameref when isDeclareOrLocal: NamerefChange = ReadChange(NamerefChange, DeclarationListingAttributes.Nameref); break;
+                    case DeclarationFlag.Readonly when isDeclareOrLocal: ReadonlyChange = ReadChange(ReadonlyChange, DeclarationListingAttributes.Readonly); break;
+                    case DeclarationFlag.Export when isDeclareOrLocal: ExportChange = ReadChange(ExportChange, DeclarationListingAttributes.Exported); break;
+                    case DeclarationFlag.Integer when isDeclareOrLocal: IntegerChange = ReadChange(IntegerChange, DeclarationListingAttributes.Integer); break;
+                    case DeclarationFlag.Capitalize or DeclarationFlag.Lowercase or DeclarationFlag.Uppercase when isDeclareOrLocal:
                         CaseChange = CaseChange.Include(ReadCaseAttribute(flag), remove);
                         break;
-                    case (byte)'I' when Builtin is BuiltinKind.Declare or BuiltinKind.Local: Inherit = !remove; break;
-                    case (byte)'g' when Builtin is BuiltinKind.Declare or BuiltinKind.Local: Global |= !remove; break;
-                    case (byte)'p': Print = true; break;
-                    case (byte)'f':
-                    case (byte)'F' when Builtin is BuiltinKind.Declare or BuiltinKind.Local:
-                        FunctionNamesOnly |= flag == (byte)'F';
+                    case DeclarationFlag.Inherit when isDeclareOrLocal: Inherit = !remove; break;
+                    case DeclarationFlag.Global when isDeclareOrLocal: Global |= !remove; break;
+                    case DeclarationFlag.Print: Print = true; break;
+                    case DeclarationFlag.Functions:
+                    case DeclarationFlag.FunctionNames when isDeclareOrLocal:
+                        FunctionNamesOnly |= flag == DeclarationFlag.FunctionNames;
                         Functions |= !remove;
                         RemoveFunctions |= remove;
                         break;
                     default:
-                        if (InvalidOption.IsEmpty) InvalidOption = ShellValue.FromBytes(new byte[] { bytes[0], flag });
+                        if (InvalidOption.IsEmpty) InvalidOption = ShellValue.FromBytes(new byte[] { bytes[0], spelling });
                         break;
                 }
             }

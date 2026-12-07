@@ -567,7 +567,7 @@ public sealed class NamerefArrayInvariantTestsEndToEnd
     public async Task DirectCompoundAssignmentRejectsAnInvalidProjectedNameBeforeExpansion(
         string initializer, string listing, string diagnosticBytes)
     {
-        var result = await EvaluationTestHelper.RunAsync($$"""
+        var result = await EvaluationTestHelper.RunBytesAsync($$"""
             i=0; j=0
             f() {
                 local -n slot; local -a slot={{initializer}}
@@ -578,10 +578,10 @@ public sealed class NamerefArrayInvariantTestsEndToEnd
             f
             """);
 
-        Assert.Equal($"<1:0:0>\ndeclare -an slot={listing}\n", result.StdOut);
+        Assert.Equal($"<1:0:0>\ndeclare -an slot={listing}\n", System.Text.Encoding.UTF8.GetString(result.StdOut));
         Assert.Equal<byte>([
             .. "line 4: `"u8, .. Convert.FromHexString(diagnosticBytes), .. "': not a valid identifier\n"u8
-        ], result.Host.StandardError.Content.ToArray());
+        ], result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }
 
@@ -674,6 +674,29 @@ public sealed class NamerefArrayInvariantTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
     }
 
+    [Theory]
+    [InlineData(2)]
+    [InlineData(120)]
+    public async Task RemovingArrayKindPrecedesSubscriptValidationForAnArrayNameref(int index)
+    {
+        var result = await EvaluationTestHelper.RunAsync($$"""
+            f() {
+                local -n slot; local -a slot=([{{index}}]=prior)
+                local +a +n 'slot[]=fresh'
+                printf '<%s>\n' "$?"
+                local +n 'slot[]=fresh'
+                printf '<%s>\n' "$?"
+                declare -p slot
+            }
+            f
+            """);
+
+        Assert.Equal($"<1>\n<1>\ndeclare -an slot=([{index}]=\"prior\")\n", result.StdOut);
+        Assert.Equal("line 3: local: slot: cannot destroy array variables in this way\n"
+            + "line 5: slot[]: bad array subscript\n", result.StdErr);
+        Assert.Equal(0, result.ExitCode);
+    }
+
     [Fact]
     public async Task LocalArrayNamerefValidatesTheValueBeforeReadonlyOrSelectorEffects()
     {
@@ -699,7 +722,7 @@ public sealed class NamerefArrayInvariantTestsEndToEnd
     public async Task TypedLocalArrayInitializerCanPrepareTheAuthoredAlias(
         string kind, string aliasListing, string diagnosticBytes)
     {
-        var result = await EvaluationTestHelper.RunAsync($$"""
+        var result = await EvaluationTestHelper.RunBytesAsync($$"""
             f() {
                 local -n slot; local -a slot=([2]=prior)
                 local -n alias=slot
@@ -710,10 +733,10 @@ public sealed class NamerefArrayInvariantTestsEndToEnd
             f
             """);
 
-        Assert.Equal($"<0>\ndeclare -an slot=([2]=\"prior\")\ndeclare -{aliasListing}\n", result.StdOut);
+        Assert.Equal($"<0>\ndeclare -an slot=([2]=\"prior\")\ndeclare -{aliasListing}\n", System.Text.Encoding.UTF8.GetString(result.StdOut));
         Assert.Equal<byte>(diagnosticBytes.Length == 0 ? [] : [
             .. "line 4: local: `"u8, .. Convert.FromHexString(diagnosticBytes), .. "': not a valid identifier\n"u8
-        ], result.Host.StandardError.Content.ToArray());
+        ], result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }
 
@@ -1124,6 +1147,36 @@ public sealed class NamerefArrayInvariantTestsEndToEnd
         Assert.Equal($"declare -a slot=({elements})\ndeclare -n alias=\"slot\"\ndeclare -a slot=([0]=\"outer\" [1]=\"keep\")\n", result.StdOut);
         Assert.Equal("line 4: warning: alias: removing nameref attribute\n", result.StdErr);
         Assert.Equal(0, result.ExitCode);
+    }
+
+    [Theory]
+    [BothExecutionModes("read -a slot", "read", "second")]
+    [BothExecutionModes("mapfile -t slot", "mapfile", "first")]
+    public async Task IndexedInputRejectsTheProjectedSpellingAtItsOwnReadBoundary(
+        bool prepared, string command, string builtin, string next)
+    {
+        var source = $$"""
+            printf 'first\nsecond\n' >input
+            exec 3<input
+            f() {
+                local -n slot; local -a slot=([2]=prior)
+                {{command}} <&3
+                printf '<%s>' "$?"
+                declare -p slot
+            }
+            f
+            IFS= read -r next <&3; exec 3<&-
+            printf '<%s>' "$next"
+            """;
+        await using var host = new TestHost();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(source, host)).ExitCode
+            : (await host.RunAsync(source, deadline.Token)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal($"<1>declare -an slot=([2]=\"prior\")\n<{next}>", host.StandardOutput.TextContent);
+        Assert.Equal($"line 5: {builtin}: `\u0002': not a valid identifier\n", host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]
@@ -1537,7 +1590,7 @@ public sealed class NamerefArrayInvariantTestsEndToEnd
     [Fact]
     public async Task IndexedArrayNamerefUsesTheProjectedMaximumIndex()
     {
-        var result = await EvaluationTestHelper.RunAsync("""
+        var result = await EvaluationTestHelper.RunBytesAsync("""
             f() {
                 local -n slot
                 local -a slot=([257]=cell)
@@ -1549,10 +1602,10 @@ public sealed class NamerefArrayInvariantTestsEndToEnd
             printf '<status:%s>\n' "$?"
             """);
 
-        Assert.Equal<byte>([.. "<"u8, 0x01, .. ">\n<status:1>\n"u8], result.Host.StandardOutput.Content.ToArray());
+        Assert.Equal<byte>([.. "<"u8, 0x01, .. ">\n<status:1>\n"u8], result.StdOut);
         Assert.Equal<byte>([
             .. "line 5: "u8, 0x01, 0x01, .. ": invalid variable name for name reference\n"u8
-        ], result.Host.StandardError.Content.ToArray());
+        ], result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }
 
@@ -1610,20 +1663,21 @@ public sealed class NamerefArrayInvariantTestsEndToEnd
     [InlineData("printf '%s' \"${slot[i++]:=value$((j++))}\"", "<2:2:outer:target:2:1>")]
     public async Task MixedIndexedNamerefElementWritesRejectAfterSelectingTheIndex(string command, string output)
     {
-        var result = await EvaluationTestHelper.RunAsync("slot=outer; dest=target; i=0; j=0\nf() {\n"
+        await using var host = EvaluationTestHelper.BuildDefaultTree();
+        var result = await EvaluationTestHelper.RunBytesAsync("slot=outer; dest=target; i=0; j=0\nf() {\n"
             + "  local -n slot=dest\n  local -n 'slot[]='\n"
             + $"  {command}\n"
             + "  printf inside\n}\nf; printf same\n"
-            + "printf '<%s:%s:%s:%s:%s:%s>' \"$?\" \"${PIPESTATUS[*]}\" \"$slot\" \"$dest\" \"$i\" \"$j\"\n");
+            + "printf '<%s:%s:%s:%s:%s:%s>' \"$?\" \"${PIPESTATUS[*]}\" \"$slot\" \"$dest\" \"$i\" \"$j\"\n", host);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(output, result.StdOut);
+        Assert.Equal(output, System.Text.Encoding.UTF8.GetString(result.StdOut));
         Assert.Equal<byte>([
             .. "line 4: local: slot: reference variable cannot be an array\nline 5: `"u8,
             0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
             .. "': not a valid identifier\n"u8
-        ], result.Host.StandardError.Content.ToArray());
-        Assert.Equal(0, result.Host.OpenFileCount);
+        ], result.StdErr);
+        Assert.Equal(0, host.OpenFileCount);
     }
 
     [Fact]
@@ -1643,7 +1697,7 @@ public sealed class NamerefArrayInvariantTestsEndToEnd
     [Fact]
     public async Task MixedIndexedNamerefIndirectionKeepsTheReachedSpellingBytes()
     {
-        var result = await EvaluationTestHelper.RunAsync("dest=target\nf() {\n"
+        var result = await EvaluationTestHelper.RunBytesAsync("dest=target\nf() {\n"
             + "  local -n slot=dest\n  local -n 'slot[]='\n  local -n alias=slot\n"
             + "  printf '<%s><%s><%s>' \"${!alias}\" \"${!slot:0:1}\" \"${!slot@a}\"\n"
             + "}\nf\n");
@@ -1651,8 +1705,8 @@ public sealed class NamerefArrayInvariantTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
         Assert.Equal<byte>([
             .. "<"u8, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, .. "><"u8, 0xff, .. "><>"u8
-        ], result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal("line 4: local: slot: reference variable cannot be an array\n", result.StdErr);
+        ], result.StdOut);
+        Assert.Equal("line 4: local: slot: reference variable cannot be an array\n", System.Text.Encoding.UTF8.GetString(result.StdErr));
     }
 
     [Fact]
@@ -1671,18 +1725,18 @@ public sealed class NamerefArrayInvariantTestsEndToEnd
     [Fact]
     public async Task UnbracedReadOfUninitializedArrayNamerefExpandsToEmptyBeforeABracedReadFails()
     {
-        var result = await EvaluationTestHelper.RunAsync("f() {\n"
+        var result = await EvaluationTestHelper.RunBytesAsync("f() {\n"
             + "  local -n slot\n  local -n 'slot[]='\n"
             + "  (printf '<%s>' \"$slot\")\n"
             + "  printf 'braced:%s' \"${slot}\"\n  printf inside\n"
             + "}\nf\nprintf 'after:%s' \"$?\"\n");
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("<>after:1", result.StdOut);
+        Assert.Equal("<>after:1", System.Text.Encoding.UTF8.GetString(result.StdOut));
         Assert.Equal<byte>([
             .. "line 3: local: slot: reference variable cannot be an array\nline 5: "u8,
             0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
             .. ": invalid variable name for name reference\n"u8
-        ], result.Host.StandardError.Content.ToArray());
+        ], result.StdErr);
     }
 }

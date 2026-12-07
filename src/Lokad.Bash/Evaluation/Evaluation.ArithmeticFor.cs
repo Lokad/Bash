@@ -23,7 +23,7 @@ public sealed partial class Evaluation
 
         _state.PreparationDiagnosticName = ArithmeticDiagnosticName;
         if (await EvaluateArithmeticForOperandAsync(initExpression, scope).ConfigureAwait(false) == null)
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated);
+            return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
 
         var bodyScope = scope with { Context = scope.Context.WithLoopDepth(scope.Context.LoopDepth + 1) };
         var lastBodyResult = EvaluationResult.FromExitCode(0);
@@ -37,25 +37,21 @@ public sealed partial class Evaluation
                 var condition = await EvaluateArithmeticForOperandAsync(conditionExpression, scope)
                     .ConfigureAwait(false);
                 if (condition == null)
-                    return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated);
+                    return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
                 if (condition == 0)
                     break;
             }
 
             var bodyResult = await EvaluateCommandAsync(arithmeticForCommand.Body, bodyScope, negated: false)
                 .ConfigureAwait(false);
-            if (bodyResult.TryPropagateLoopFlow(out var outward))
-                return ApplyNegation(outward, negated);
-
-            lastBodyResult = bodyResult.ConsumeLoopFlow();
-            if (bodyResult.Flow == FlowControlKind.Break)
-                return await FinalizeResultAsync(lastBodyResult, negated).ConfigureAwait(false);
+            if (TryFinishLoopBody(bodyResult, negated, out lastBodyResult))
+                return lastBodyResult;
 
             if (await EvaluateArithmeticForOperandAsync(updateExpression, scope).ConfigureAwait(false) == null)
-                return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated);
+                return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
         }
 
-        return await FinalizeResultAsync(lastBodyResult, negated);
+        return FinalizeResult(lastBodyResult, negated);
     }
 
     private ValueTask<long?> EvaluateArithmeticForOperandAsync(ArithmeticSource expression, in ScopedEvaluation scope)

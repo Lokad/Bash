@@ -208,9 +208,17 @@ public sealed class ArithmeticEvaluationTests
     {
         Assert.Equal(3, Eval("x = 1, x += 2, x"));
         Assert.Equal(1, Eval("x = 1, x"));
-        Assert.Equal(
-            1,
-            ArithmeticEvaluation.Evaluate("x = 1, x".AsSpan(), static _ => 9));
+        Assert.Equal(3, ArithmeticEvaluation.Evaluate("x = 1, x += 2, x"u8));
+
+        var resolved = new List<string>();
+        var result = ArithmeticEvaluation.Evaluate("x += y, x++, x + y".AsSpan(), name =>
+        {
+            resolved.Add(name);
+            return name == "x" ? 7 : 2;
+        });
+
+        Assert.Equal(12, result);
+        Assert.Equal(["x", "y", "y"], resolved);
     }
 
     [Fact]
@@ -293,8 +301,8 @@ public sealed class ArithmeticEvaluationTests
     public void Evaluate_WrapsDecimalLiterals(string expression, long expected)
     {
         Assert.Equal(expected, Eval(expression));
-        Assert.True(ArithmeticEvaluation.TryParseIntegerLiteral(expression.AsSpan(), out var textValue));
-        Assert.True(ArithmeticEvaluation.TryParseIntegerLiteral(ShellValue.FromText(expression).Bytes.Span, out var byteValue));
+        Assert.True(ArithmeticEvaluation.TryParseIntegerLiteral(expression.AsSpan(), CancellationToken.None, out var textValue));
+        Assert.True(ArithmeticEvaluation.TryParseIntegerLiteral(ShellValue.FromText(expression).Bytes.Span, CancellationToken.None, out var byteValue));
         Assert.Equal(expected, textValue);
         Assert.Equal(expected, byteValue);
     }
@@ -306,8 +314,8 @@ public sealed class ArithmeticEvaluationTests
     [InlineData("-0X")]
     public void ArithmeticTreatsABareHexadecimalPrefixAsZero(string literal)
     {
-        Assert.True(ArithmeticEvaluation.TryParseIntegerLiteral(literal.AsSpan(), out var textValue));
-        Assert.True(ArithmeticEvaluation.TryParseIntegerLiteral(ShellValue.FromText(literal).Bytes.Span, out var byteValue));
+        Assert.True(ArithmeticEvaluation.TryParseIntegerLiteral(literal.AsSpan(), CancellationToken.None, out var textValue));
+        Assert.True(ArithmeticEvaluation.TryParseIntegerLiteral(ShellValue.FromText(literal).Bytes.Span, CancellationToken.None, out var byteValue));
         Assert.Equal(0, textValue);
         Assert.Equal(0, byteValue);
         Assert.Equal(2, Eval(literal + " + 2"));
@@ -320,8 +328,8 @@ public sealed class ArithmeticEvaluationTests
     [InlineData("+16#0000000000000000000000000002a", 42L)]
     public void PaddedLiteralsSelectTheSameRadixFromTextAndBytes(string literal, long expected)
     {
-        Assert.True(ArithmeticEvaluation.TryParseIntegerLiteral(literal.AsSpan(), out var textValue));
-        Assert.True(ArithmeticEvaluation.TryParseIntegerLiteral(ShellValue.FromText(literal).Bytes.Span, out var byteValue));
+        Assert.True(ArithmeticEvaluation.TryParseIntegerLiteral(literal.AsSpan(), CancellationToken.None, out var textValue));
+        Assert.True(ArithmeticEvaluation.TryParseIntegerLiteral(ShellValue.FromText(literal).Bytes.Span, CancellationToken.None, out var byteValue));
         Assert.Equal(expected, textValue);
         Assert.Equal(expected, byteValue);
     }
@@ -339,8 +347,8 @@ public sealed class ArithmeticEvaluationTests
     [InlineData("é")]
     public void LiteralParsingRejectsInvalidAsciiNumbers(string text)
     {
-        Assert.False(ArithmeticEvaluation.TryParseIntegerLiteral(text.AsSpan(), out _));
-        Assert.False(ArithmeticEvaluation.TryParseIntegerLiteral(ShellValue.FromText(text).Bytes.Span, out _));
+        Assert.False(ArithmeticEvaluation.TryParseIntegerLiteral(text.AsSpan(), CancellationToken.None, out _));
+        Assert.False(ArithmeticEvaluation.TryParseIntegerLiteral(ShellValue.FromText(text).Bytes.Span, CancellationToken.None, out _));
     }
 
     [Fact]
@@ -405,7 +413,7 @@ public sealed class ArithmeticEvaluationTests
         long ParseStored()
         {
             Assert.True(variables.TryGetScalar("p", out var stored));
-            return ArithmeticEvaluation.TryParseIntegerLiteral(stored.Bytes.Span, out var number) ? number : 0;
+            return ArithmeticEvaluation.TryParseIntegerLiteral(stored.Bytes.Span, CancellationToken.None, out var number) ? number : 0;
         }
     }
 

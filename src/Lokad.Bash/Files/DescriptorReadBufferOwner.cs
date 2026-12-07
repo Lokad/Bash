@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using Lokad.Bash.Memory;
 
@@ -27,16 +28,17 @@ public sealed class DescriptorReadBufferOwner(Action<int> commit, IMemoryBudget 
     /// <param name="result">The outcome describing the supplied byte buffer.</param>
     public DescriptorReadBuffer Borrow(ReadOnlyMemory<byte> content, ByteReadResult result, bool canRetain)
     {
-        if (content.Length != result.BytesRead)
-            throw new ArgumentException("The read outcome must describe the offered bytes.", nameof(result));
         lock (_gate)
         {
+            var generation = unchecked(_generation + 1);
+            var buffer = new DescriptorReadBuffer(this, generation, content, result, canRetain);
             if (!_released)
                 throw new InvalidOperationException("The preceding read buffer is still borrowed.");
+            _generation = generation;
             _released = false;
             _consumed = 0;
             WasRetained = false;
-            return new DescriptorReadBuffer(this, ++_generation, content, result, canRetain);
+            return buffer;
         }
     }
 
@@ -49,10 +51,24 @@ public sealed class DescriptorReadBufferOwner(Action<int> commit, IMemoryBudget 
             throw new ObjectDisposedException(nameof(DescriptorReadBuffer));
     }
 
+    /// <summary>Marks an active borrow as retained in the provider's bookkeeping.</summary>
+    /// <remarks>
+    /// This method only updates <see cref="WasRetained"/>. Use <see cref="DescriptorReadBuffer.Retain"/>
+    /// to obtain an immutable prefix that stays valid after the borrow ends.
+    /// </remarks>
+    /// <exception cref="ObjectDisposedException">The generation does not identify an active borrow.</exception>
     public void MarkRetained(long generation)
     {
         Validate(generation);
         WasRetained = true;
+    }
+
+    internal ReadOnlyMemory<byte> RetainPrefix(long generation, ReadOnlyMemory<byte> content, int length)
+    {
+        Validate(generation);
+        var prefix = content[..length];
+        WasRetained = true;
+        return prefix;
     }
 
     public void Consume(long generation, int byteCount)
@@ -88,14 +104,24 @@ public sealed class DescriptorReadBufferOwner(Action<int> commit, IMemoryBudget 
             release = _release;
             _release = null;
         }
+        Exception? failure = null;
         try
         {
             commit(consumed);
             AdvancePosition(consumed);
         }
-        finally
+        catch (Exception exception)
         {
-            release?.Invoke();
+            failure = exception;
         }
+
+        foreach (var callback in Delegate.EnumerateInvocationList(release))
+        {
+            try { callback(); }
+            catch (Exception exception) { failure ??= exception; }
+        }
+
+        if (failure != null)
+            ExceptionDispatchInfo.Capture(failure).Throw();
     }
 }

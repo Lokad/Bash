@@ -15,13 +15,14 @@ internal sealed class ShellPattern
     private ReadOnlyMemory<int>? _scalarAtoms;
     private ReadOnlyMemory<int>? _byteAtoms;
 
-    private ShellPattern(ShellValue value, GlobMask? mask, bool literal, bool ignoreAsciiCase, EvaluationMemory memory)
+    private ShellPattern(ShellValue value, GlobMask? mask, bool literal, bool ignoreAsciiCase, EvaluationMemory memory,
+        bool patternIsValidUtf8)
     {
         _value = value;
         _mask = mask;
         _literal = literal;
         _ignoreAsciiCase = ignoreAsciiCase;
-        RequiresByteCharacters = !literal && !System.Text.Unicode.Utf8.IsValid(value.Bytes.Span);
+        RequiresByteCharacters = !literal && !patternIsValidUtf8 && !System.Text.Unicode.Utf8.IsValid(value.Bytes.Span);
         _memory = memory;
     }
 
@@ -33,28 +34,34 @@ internal sealed class ShellPattern
     public static ShellPattern? FromWords(
         IReadOnlyList<ExpandedWord> words, EvaluationMemory memory, CancellationToken cancellationToken)
         => TryPrepareWords(words, memory, cancellationToken, out var value, out var mask, out var literal)
-            ? Retain(value, mask, literal, ignoreAsciiCase: false, memory, cancellationToken) : null;
+            ? RetainClassified(value, mask, literal, ignoreAsciiCase: false, memory, cancellationToken) : null;
 
     /// <summary>Retains an already unescaped value and its quoting metadata for this command's matching.</summary>
     public static ShellPattern FromUnescaped(ShellValue value, GlobMask? mask, EvaluationMemory memory, CancellationToken cancellationToken)
         => FromUnescaped(value, mask, memory, cancellationToken, ignoreAsciiCase: false);
 
+    /// <summary>Retains an unchanged, validated UTF-8 operand with every pattern byte active.</summary>
+    internal static ShellPattern FromValidatedUtf8(ShellValue value, EvaluationMemory memory,
+        CancellationToken cancellationToken, bool ignoreAsciiCase = false) =>
+        FromUnescaped(value, GlobMask.AllActive, memory, cancellationToken, ignoreAsciiCase, patternIsValidUtf8: true);
+
     internal static ShellPattern FromUnescaped(ShellValue value, GlobMask? mask, EvaluationMemory memory,
-        CancellationToken cancellationToken, bool ignoreAsciiCase)
+        CancellationToken cancellationToken, bool ignoreAsciiCase, bool patternIsValidUtf8 = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var literal = mask == null || mask.AsSpan().IsLiteral(value.Bytes.Span, cancellationToken);
-        return Retain(value, mask, literal, ignoreAsciiCase, memory, cancellationToken);
+        return RetainClassified(value, mask, literal, ignoreAsciiCase, memory, cancellationToken, patternIsValidUtf8);
     }
 
-    private static ShellPattern Retain(ShellValue value, GlobMask? mask, bool literal, bool ignoreAsciiCase,
-        EvaluationMemory memory, CancellationToken cancellationToken)
+    /// <summary>Retains decoded spelling and its existing literal classification.</summary>
+    internal static ShellPattern RetainClassified(ShellValue value, GlobMask? mask, bool literal, bool ignoreAsciiCase,
+        EvaluationMemory memory, CancellationToken cancellationToken, bool patternIsValidUtf8 = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (literal && ignoreAsciiCase)
             value = FoldAscii(value, memory.Workspace, cancellationToken);
         memory.Charge(256);
-        return new ShellPattern(value, mask, literal, ignoreAsciiCase, memory);
+        return new ShellPattern(value, mask, literal, ignoreAsciiCase, memory, patternIsValidUtf8);
     }
 
     /// <summary>Compares expanded words once without retaining a prepared matcher.</summary>
@@ -127,8 +134,9 @@ internal sealed class ShellPattern
     public bool UsesByteCharacters(ReadOnlySpan<byte> text) =>
         !_literal && (RequiresByteCharacters || !System.Text.Unicode.Utf8.IsValid(text));
 
-    /// <summary>Normalizes a literal search subject once while preserving its byte offsets.</summary>
-    internal ReadOnlySpan<byte> GetMatchBytes(ShellValue value, MemoryCapacity scratch, CancellationToken cancellationToken) =>
+    /// <summary>Prepares subject bytes once for matching, preserving their offsets in the original value.</summary>
+    /// <remarks>Only a case-insensitive literal needs a folded subject. Its storage belongs to <paramref name="scratch"/>.</remarks>
+    internal ReadOnlySpan<byte> PrepareSubjectBytes(ShellValue value, MemoryCapacity scratch, CancellationToken cancellationToken) =>
         (_literal && _ignoreAsciiCase ? FoldAscii(value, scratch, cancellationToken) : value).Bytes.Span;
 
     internal bool TryGetCaseSensitiveLiteralByte(out byte value)
@@ -168,53 +176,53 @@ internal sealed class ShellPattern
         return ShellValue.FromBytes(folded);
     }
 
-    public bool TryMatchPrefix(ReadOnlySpan<byte> text, bool shortest, CancellationToken cancellationToken, out int length) =>
-        TryMatchPrefix(text, shortest, UsesByteCharacters(text), cancellationToken, out length);
+    public bool TryMatchPreparedPrefix(ReadOnlySpan<byte> preparedSubject, bool shortest, CancellationToken cancellationToken, out int length) =>
+        TryMatchPreparedPrefix(preparedSubject, shortest, UsesByteCharacters(preparedSubject), cancellationToken, out length);
 
-    public bool TryMatchPrefix(ReadOnlySpan<byte> text, bool shortest, bool byteCharacters, CancellationToken cancellationToken, out int length)
+    public bool TryMatchPreparedPrefix(ReadOnlySpan<byte> preparedSubject, bool shortest, bool byteCharacters, CancellationToken cancellationToken, out int length)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (_literal)
         {
             length = _value.Bytes.Length;
-            return text.StartsWith(_value.Bytes.Span);
+            return preparedSubject.StartsWith(_value.Bytes.Span);
         }
         var mask = Mask;
-        return TextGlobMatcher.MatchUtf8Prefix(_value.Bytes.Span, in mask, text,
+        return TextGlobMatcher.MatchUtf8Prefix(_value.Bytes.Span, in mask, preparedSubject,
             shortest, byteCharacters, _ignoreAsciiCase, _memory.Workspace, cancellationToken, out length) == GlobMatchResult.Match;
     }
 
-    public bool TryFind(ReadOnlySpan<byte> text, bool byteCharacters, CancellationToken cancellationToken, out int start, out int length)
+    public bool TryFindInPreparedSubject(ReadOnlySpan<byte> preparedSubject, bool byteCharacters, CancellationToken cancellationToken, out int start, out int length)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (_literal)
-            return TextGlobMatcher.TryFindLiteral(_value.Bytes.Span, text, out start, out length);
+            return TextGlobMatcher.TryFindLiteral(_value.Bytes.Span, preparedSubject, out start, out length);
 
         var mask = Mask;
-        return TextGlobMatcher.FindUtf8(_value.Bytes.Span, in mask, text,
+        return TextGlobMatcher.FindUtf8(_value.Bytes.Span, in mask, preparedSubject,
             byteCharacters, _ignoreAsciiCase, _memory.Workspace, cancellationToken, out start, out length) == GlobMatchResult.Match;
     }
 
     public TextGlobMatcher.Utf8Search CreateSearch(MemoryCapacity scratch) =>
         new(_value.Bytes.Span, Mask, _literal, _ignoreAsciiCase, scratch);
 
-    public bool TryMatchSuffix(ReadOnlySpan<byte> text, bool shortest, CancellationToken cancellationToken, out int start) =>
-        TryMatchSuffix(text, shortest, UsesByteCharacters(text), cancellationToken, out start);
+    public bool TryMatchPreparedSuffix(ReadOnlySpan<byte> preparedSubject, bool shortest, CancellationToken cancellationToken, out int start) =>
+        TryMatchPreparedSuffix(preparedSubject, shortest, UsesByteCharacters(preparedSubject), cancellationToken, out start);
 
-    public bool TryMatchSuffix(ReadOnlySpan<byte> text, bool shortest, bool byteCharacters, CancellationToken cancellationToken, out int start)
+    public bool TryMatchPreparedSuffix(ReadOnlySpan<byte> preparedSubject, bool shortest, bool byteCharacters, CancellationToken cancellationToken, out int start)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (_literal)
         {
-            start = text.Length - _value.Bytes.Length;
-            return start >= 0 && text.EndsWith(_value.Bytes.Span);
+            start = preparedSubject.Length - _value.Bytes.Length;
+            return start >= 0 && preparedSubject.EndsWith(_value.Bytes.Span);
         }
         ref var prepared = ref (byteCharacters ? ref _byteAtoms : ref _scalarAtoms);
         var mask = Mask;
         prepared ??= TextGlobMatcher.PrepareUtf8Atoms(_value.Bytes.Span, in mask, byteCharacters, _memory, cancellationToken);
-        var matched = TextGlobMatcher.MatchUtf8Suffix(_value.Bytes.Span, in mask, prepared.Value.Span, text,
+        var matched = TextGlobMatcher.MatchUtf8Suffix(_value.Bytes.Span, in mask, prepared.Value.Span, preparedSubject,
             shortest, byteCharacters, _ignoreAsciiCase, _memory.Workspace, cancellationToken, out var length) == GlobMatchResult.Match;
-        start = matched ? text.Length - length : -1;
+        start = matched ? preparedSubject.Length - length : -1;
         return matched;
     }
 }

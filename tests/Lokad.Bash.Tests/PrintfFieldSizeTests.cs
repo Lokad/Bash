@@ -872,7 +872,7 @@ public sealed class PrintfFieldSizeTests
         var memory = new MemoryGovernor(8 * 1024 * 1024);
         var budget = new CountingMemoryBudget(memory);
         using var owner = budget.CreateScope();
-        budget.AdmissionSucceeded += () =>
+        budget.ReservationUpdated += () =>
         {
             if (memory.ReservedBytes >= 128 * 1024) cancellation.Cancel();
         };

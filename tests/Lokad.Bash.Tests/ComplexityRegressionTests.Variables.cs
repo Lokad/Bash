@@ -64,7 +64,7 @@ public sealed partial class ComplexityRegressionTests
     }
 
     [Fact]
-    public void WholeVariableUnsetAllocatesOnlyOneReferenceWalk()
+    public void WholeVariableUnsetAllocationStaysCloseToBindingResolution()
     {
         const int repetitions = 64;
         var variables = Variables.CreateEmpty();
@@ -89,7 +89,7 @@ public sealed partial class ComplexityRegressionTests
         Assert.True(unset);
         Assert.True(variables.TryGetNameref("first", out _));
         Assert.True(unsetBytes <= lookupBytes + 1_024,
-            $"Unset allocated {unsetBytes:N0} bytes for the same reference walks that used {lookupBytes:N0} bytes.");
+            $"Unset allocated {unsetBytes:N0} bytes. Resolving the same binding allocated {lookupBytes:N0} bytes.");
     }
 
     [Fact]
@@ -208,7 +208,7 @@ public sealed partial class ComplexityRegressionTests
     }
 
     [Fact]
-    public void ScalarVariableCloneAllocationIsLinearInVisibleBindings()
+    public void CloningTwoThousandScalarsStaysWithinAllocationBudget()
     {
         var variables = Variables.CreateEmpty();
         for (var index = 0; index < 2_000; index++)
@@ -222,7 +222,7 @@ public sealed partial class ComplexityRegressionTests
         Assert.Equal(2_000, snapshot.Scalars.Count);
         Assert.True(
             allocated < 8 * 1024 * 1024,
-            $"A 2,000-binding clone allocated {allocated:N0} bytes; expected linear detached storage.");
+            $"A 2,000-binding clone allocated {allocated:N0} bytes. Expected fewer than 8 MiB.");
     }
 
     [Fact]

@@ -478,7 +478,7 @@ internal sealed class ShellSourceCursor
     private static ShellSource RenderExpansionDocuments(ShellScanContext context, ShellSource source,
         ref int renderedLineAdjustment, MemoryCapacity? resultMemory, ref MemoryCapacity? workspace, out bool projected)
     {
-        var expanded = FunctionDefinitionFormatter.RenderReadAheadCaptures(source, context, resultMemory, ref workspace);
+        var expanded = SyntaxRenderer.RenderReadAheadCaptures(source, context, resultMemory, ref workspace);
         projected = !expanded.Bytes.Equals(source.Bytes);
         if (projected)
             renderedLineAdjustment += source.AsSpan().Count((byte)'\n') - expanded.AsSpan().Count((byte)'\n');
@@ -497,20 +497,22 @@ internal sealed class ShellSourceCursor
     }
 
     /// <summary>Preserves the matched-pair spelling of an adjacent capture, including its final connector.</summary>
+    /// <remarks>Computes rendered lines and replay offsets when replay is requested.</remarks>
     internal static SourceSpelling ReadAdjacentCaptureSpelling(ShellScanContext context, ShellSource input,
         int start, int end, MemoryCapacity? workspace, bool prepareReplay, out ShellSource projectedInput,
         out IReadOnlyList<SourceLineAdjustment>? lineAdjustments, out int renderedLines) =>
         ReadMatchedPairSpelling(context, input, start, end, workspace, context.SyntaxMemory, prepareReplay,
-            normalizeLegacyCaptures: prepareReplay, ShellQuoteKind.None,
+            trackRenderedLines: prepareReplay, normalizeLegacyCaptures: prepareReplay, ShellQuoteKind.None,
             out projectedInput, out lineAdjustments, out renderedLines);
 
     internal static SourceSpelling ReadNameWordSpelling(ShellScanContext context, ShellSource source, bool doubleQuoted) =>
-        ReadMatchedPairSpelling(context, source, 0, source.Length, context.SyntaxMemory, context.SyntaxMemory, prepareReplay: false, normalizeLegacyCaptures: false,
+        ReadMatchedPairSpelling(context, source, 0, source.Length, context.SyntaxMemory, context.SyntaxMemory,
+            prepareReplay: false, trackRenderedLines: false, normalizeLegacyCaptures: false,
             doubleQuoted ? ShellQuoteKind.Double : ShellQuoteKind.None, out _, out _, out _);
 
     private static SourceSpelling ReadMatchedPairSpelling(ShellScanContext context, ShellSource input,
-        int start, int end, MemoryCapacity? workspace, MemoryCapacity? resultMemory, bool prepareReplay, bool normalizeLegacyCaptures,
-        ShellQuoteKind initialQuote,
+        int start, int end, MemoryCapacity? workspace, MemoryCapacity? resultMemory, bool prepareReplay, bool trackRenderedLines,
+        bool normalizeLegacyCaptures, ShellQuoteKind initialQuote,
         out ShellSource projectedInput, out IReadOnlyList<SourceLineAdjustment>? lineAdjustments, out int renderedLines)
     {
         var source = input.Slice(start, end - start);
@@ -542,7 +544,7 @@ internal sealed class ShellSourceCursor
                     {
                         if (!cursor.TryReadQuotedLiteralSource(out var value, out _))
                             break;
-                        var lines = cursor.AppendAnsiCLiteralSpelling(AppendBefore(first), value, workspace, countLines: true);
+                        var lines = cursor.AppendAnsiCLiteralSpelling(AppendBefore(first), value, workspace, trackRenderedLines);
                         RecordLineChange(first, cursor.Position, lines);
                         written = cursor.Position;
                         continue;
@@ -568,11 +570,12 @@ internal sealed class ShellSourceCursor
                             cursor.IsDoubleQuoted ? BracedParameterScanner.LexicalQuotes.DoubleQuoted
                                 : BracedParameterScanner.LexicalQuotes.Unquoted,
                             resolveLateSubscripts: false, context.ProjectNameArithmetic, normalizeLegacyCaptures, out _, out _,
-                            out var payloadWorkspace) == BracedParameterScanStatus.Found)
+                            out var payloadWorkspace, openerEnd: payloadStart) == BracedParameterScanStatus.Found)
                     {
                         using var workspaceForPayload = payloadWorkspace;
                         cursor.Position = close + 1;
-                        ProjectNested(first, payloadStart, close, cursor.Position, "${"u8, "}"u8, payload, CountLines(payload));
+                        ProjectNested(first, payloadStart, close, cursor.Position, "${"u8, "}"u8, payload,
+                            trackRenderedLines ? CountLines(payload) : 0);
                         if (payload.EndsAtDecodedNul)
                         {
                             endsAtDecodedNul = true;
@@ -581,12 +584,12 @@ internal sealed class ShellSourceCursor
                         continue;
                     }
 
-                    if (cursor.SkipNestedExpansion(BracedParameterRecognition.All) is ShellNestedExpansionScan.Complete expansion)
+                    if (cursor.SkipNestedExpansion(BracedParameterRecognition.All, trackRenderedLines: false,
+                            resolveLateSubscripts: false, out var selectedCapture) is ShellNestedExpansionScan.Complete expansion)
                     {
-                        if (expansion.Kind == ShellNestedExpansionKind.Command
-                            && context.TryGetCommandSubstitution(source, first, out var cached))
+                        if (selectedCapture != null)
                         {
-                            if (cached.Substitution is CommandSubstitutionSyntax.Parsed capture
+                            if (selectedCapture is CommandSubstitutionSyntax.Parsed capture
                                 && (capture.CanRenderBody || !prepareReplay && (capture.HasDiagnosticSpelling || capture.AdjacentSpelling != null)))
                             {
                                 if (captures == null)
@@ -596,10 +599,10 @@ internal sealed class ShellSourceCursor
                                 }
                                 resultMemory?.PrepareListCapacity(captures, 1);
                                 captures.Add(new SpellingCapture(ProjectOffset(first), cursor.Position - first, capture));
-                                if (capture.Script.RenderedLineBreaks is { } lines)
+                                if (trackRenderedLines && capture.Script.RenderedLineBreaks is { } lines)
                                     RecordLineChange(first, cursor.Position, lines);
                             }
-                            else if (cached.Substitution is CommandSubstitutionSyntax.Legacy { RemovedLineContinuations: > 0 } legacy)
+                            else if (selectedCapture is CommandSubstitutionSyntax.Legacy { RemovedLineContinuations: > 0 } legacy)
                             {
                                 var body = source.Slice(first + 1, cursor.Position - first - 2);
                                 if (normalizeLegacyCaptures && source.TryGetViewOffset(legacy.Spelling, out _))
@@ -610,14 +613,15 @@ internal sealed class ShellSourceCursor
                                     if (!CommandSubstitutionScanner.TryAppendLegacyWordSpelling(legacy, target, CancellationToken.None))
                                         throw new ByteMemoryBuilder.LimitExceededException();
                                     written = cursor.Position;
-                                    RecordLineChange(first, written, target.WrittenSpan[openingOffset..].Count((byte)'\n'));
+                                    if (trackRenderedLines)
+                                        RecordLineChange(first, written, target.WrittenSpan[openingOffset..].Count((byte)'\n'));
                                 }
                                 else if (HasLineContinuationPair(body))
                                 {
                                     var target = AppendBefore(first).Append((byte)'`');
                                     var bodyOffset = target.Length;
                                     ScanLexicalLayer(context, body, target, SeparatorScan.None, out _);
-                                    var lines = target.ToMemory().Span[bodyOffset..].Count((byte)'\n');
+                                    var lines = trackRenderedLines ? target.WrittenSpan[bodyOffset..].Count((byte)'\n') : 0;
                                     target.Append((byte)'`');
                                     written = cursor.Position;
                                     RecordLineChange(first, cursor.Position, lines);
@@ -627,7 +631,7 @@ internal sealed class ShellSourceCursor
                         else if (expansion.Kind == ShellNestedExpansionKind.Arithmetic)
                         {
                             var arithmetic = ReadArithmeticSpelling(context, source, first, cursor.Position, ref arithmeticWorkspace, workspace?.Budget,
-                                expansion.ContainsCommandSubstitution, normalizeLegacyCaptures);
+                                expansion.ContainsCommandSubstitution, normalizeLegacyCaptures, trackRenderedLines);
                             ProjectNested(first, arithmetic.OperandStart, arithmetic.OperandEnd, cursor.Position,
                                 arithmetic.Opening, arithmetic.Closing, arithmetic.Operand, arithmetic.Lines);
                             if (arithmeticWorkspace is { Bytes: > 0 })
@@ -649,7 +653,7 @@ internal sealed class ShellSourceCursor
             }
 
             lineAdjustments = changes;
-            renderedLines = endsAtDecodedNul ? 0 : source.AsSpan().Count((byte)'\n') + delta;
+            renderedLines = trackRenderedLines && !endsAtDecodedNul ? source.AsSpan().Count((byte)'\n') + delta : 0;
             projectedInput = ShellSource.Empty;
             if (output == null)
                 return new SourceSpelling(source, captures);
@@ -663,9 +667,9 @@ internal sealed class ShellSourceCursor
                 ? output.TakeCompactMemory() : output.ToCompactMemory(resultMemory);
             var normalized = ShellSource.FromBytes(bytes);
             var spelling = new SourceSpelling(normalized.Slice(0, length), captures) { EndsAtDecodedNul = endsAtDecodedNul };
-            if (endsAtDecodedNul)
+            if (endsAtDecodedNul && trackRenderedLines)
                 renderedLines = CountLines(spelling);
-            else if (prepareReplay)
+            if (!endsAtDecodedNul && prepareReplay)
                 projectedInput = normalized;
             return spelling;
         }
@@ -715,6 +719,8 @@ internal sealed class ShellSourceCursor
 
         void RecordLineChange(int first, int after, int replacementLines)
         {
+            if (!trackRenderedLines)
+                return;
             var difference = replacementLines - source.AsSpan(first, after - first).Count((byte)'\n');
             if (difference == 0)
                 return;
@@ -732,8 +738,10 @@ internal sealed class ShellSourceCursor
     }
 
     /// <summary>Projects the operand of an arithmetic expansion whose delimiters have been matched.</summary>
+    /// <remarks>An enclosing projection can request the rendered line count without building a replay.</remarks>
     internal static ArithmeticSpelling ReadArithmeticSpelling(ShellScanContext context, ShellSource source,
-        int start, int after, ref MemoryCapacity? workspace, IMemoryBudget? budget, bool containsCommandSubstitution, bool normalizeLegacyCaptures)
+        int start, int after, ref MemoryCapacity? workspace, IMemoryBudget? budget, bool containsCommandSubstitution,
+        bool normalizeLegacyCaptures, bool trackRenderedLines = false)
     {
         var bracketed = TryMatchLogicalText(source.AsSpan(), start, "$[", out var operandStart);
         var operandEnd = after - 1;
@@ -754,10 +762,11 @@ internal sealed class ShellSourceCursor
             if (workspace == null && budget != null)
                 workspace = new MemoryCapacity(budget, 0);
             var spelling = ReadMatchedPairSpelling(context, source, operandStart, operandEnd, workspace, workspace,
-                prepareReplay: false, normalizeLegacyCaptures, ShellQuoteKind.None, out _, out _, out var lines);
+                prepareReplay: false, trackRenderedLines, normalizeLegacyCaptures, ShellQuoteKind.None, out _, out _, out var lines);
             return new ArithmeticSpelling(operandStart, operandEnd, bracketed, spelling, lines);
         }
-        return new ArithmeticSpelling(operandStart, operandEnd, bracketed, new SourceSpelling(body, null), bytes.Count((byte)'\n'));
+        return new ArithmeticSpelling(operandStart, operandEnd, bracketed, new SourceSpelling(body, null),
+            trackRenderedLines ? bytes.Count((byte)'\n') : 0);
     }
 
     internal readonly record struct ArithmeticSpelling(int OperandStart, int OperandEnd, bool Bracketed,
@@ -1033,11 +1042,16 @@ internal sealed class ShellSourceCursor
         SkipNestedExpansion(parameters, trackRenderedLines, resolveLateSubscripts: false);
 
     internal ShellNestedExpansionScan SkipNestedExpansion(BracedParameterRecognition parameters, bool trackRenderedLines,
-        bool resolveLateSubscripts)
+        bool resolveLateSubscripts) =>
+        SkipNestedExpansion(parameters, trackRenderedLines, resolveLateSubscripts, out _);
+
+    private ShellNestedExpansionScan SkipNestedExpansion(BracedParameterRecognition parameters, bool trackRenderedLines,
+        bool resolveLateSubscripts, out CommandSubstitutionSyntax? selectedCapture)
     {
         var edits = new BracedParameterScanner.ParameterSpellingEdits();
+        var selector = default(SubscriptDelimiterSpans);
         return SkipNestedExpansion(parameters, trackRenderedLines, resolveLateSubscripts,
-            BracedParameterScanner.LexicalQuotes.Preserve, ref edits);
+            BracedParameterScanner.LexicalQuotes.Preserve, ref edits, ref selector, out selectedCapture);
     }
 
     internal ShellNestedExpansionScan SkipNestedExpansion(BracedParameterRecognition parameters, bool trackRenderedLines,
@@ -1049,8 +1063,14 @@ internal sealed class ShellSourceCursor
 
     internal ShellNestedExpansionScan SkipNestedExpansion(BracedParameterRecognition parameters, bool trackRenderedLines,
         bool resolveLateSubscripts, BracedParameterScanner.LexicalQuotes quotes, ref BracedParameterScanner.ParameterSpellingEdits edits,
-        ref SubscriptDelimiterSpans selector)
+        ref SubscriptDelimiterSpans selector) =>
+        SkipNestedExpansion(parameters, trackRenderedLines, resolveLateSubscripts, quotes, ref edits, ref selector, out _);
+
+    private ShellNestedExpansionScan SkipNestedExpansion(BracedParameterRecognition parameters, bool trackRenderedLines,
+        bool resolveLateSubscripts, BracedParameterScanner.LexicalQuotes quotes, ref BracedParameterScanner.ParameterSpellingEdits edits,
+        ref SubscriptDelimiterSpans selector, out CommandSubstitutionSyntax? selectedCapture)
     {
+        selectedCapture = null;
         if (IsAtEnd || _quote is ShellQuoteKind.Single or ShellQuoteKind.AnsiC)
             return ShellNestedExpansionScan.NotFound.Instance;
 
@@ -1065,42 +1085,41 @@ internal sealed class ShellSourceCursor
         }
 
         UnclosedDelimiter? arithmeticOpening = null;
+        var arithmeticOpener = ArithmeticExpansionScanner.ReadExpansionOpener(_text, start);
         // The here-document brace reader leaves bracketed expressions to the selected operand.
-        if (ArithmeticExpansionScanner.HasPrefix(_text, start)
-            && !(_context.ReadHereDocumentArithmeticDelimiters && TryMatchLogicalText(_text.AsSpan(), start, "$[", out _))
+        if (arithmeticOpener.IsArithmetic
+            && !(_context.ReadHereDocumentArithmeticDelimiters && arithmeticOpener.Bracketed)
             && !_context.TryGetCommandSubstitution(_text, start, out _))
         {
             // Within a selector, bracketed arithmetic leaves capture discovery to its contents.
-            var transparent = selector.Enabled && !IsDoubleQuoted && TryMatchLogicalText(_text.AsSpan(), start, "$[", out _);
+            var transparent = selector.Enabled && !IsDoubleQuoted && arithmeticOpener.Bracketed;
             var ignored = default(SubscriptDelimiterSpans);
             ref var arithmeticSelector = ref (transparent ? ref selector : ref ignored);
-            var status = _context.ReadArithmeticExpansionComments && TryMatchLogicalText(_text.AsSpan(), start, "$((", out _)
-                ? ArithmeticExpansionScanner.ScanReachedParentheses(_context, _text, start, out var endIndex,
-                    out var containsCommandSubstitution, out var documentReads, out var renderedLineAdjustment, out var error)
-                : ArithmeticExpansionScanner.ScanShape(_context, _text, start, out endIndex,
-                    out containsCommandSubstitution, out documentReads, out renderedLineAdjustment, out error, trackRenderedLines,
-                    ref arithmeticSelector);
+            var status = _context.ReadArithmeticExpansionComments && arithmeticOpener.CommandEnd is { } commandEnd
+                ? ArithmeticExpansionScanner.ScanReachedParentheses(_context, _text, start, out var arithmetic, commandEnd)
+                : ArithmeticExpansionScanner.ScanShape(_context, _text, start, out arithmetic, trackRenderedLines, ref arithmeticSelector, arithmeticOpener);
             if (status == ShellScanStatus.Complete)
             {
-                Position = endIndex + 1;
+                Position = arithmetic.EndIndex + 1;
+                var documentReads = arithmetic.DocumentReads;
                 if (!transparent && documentReads != SubscriptDocumentReads.None)
                     selector.Add(start..Position);
                 return new ShellNestedExpansionScan.Complete(
                     ShellNestedExpansionKind.Arithmetic,
-                    containsCommandSubstitution,
-                    renderedLineAdjustment)
+                    arithmetic.ContainsCommandSubstitution,
+                    arithmetic.RenderedLineAdjustment)
                 {
                     DocumentReads = IsDoubleQuoted && documentReads != SubscriptDocumentReads.None
                         ? SubscriptDocumentReads.Delimiter : documentReads,
                 };
             }
             if (status != ShellScanStatus.NotFound)
-                return ToFailure(status, ShellNestedExpansionKind.Arithmetic, error);
-            arithmeticOpening = error?.UnclosedDelimiter;
+                return ToFailure(status, ShellNestedExpansionKind.Arithmetic, arithmetic.Failure);
+            arithmeticOpening = arithmetic.Failure?.UnclosedDelimiter;
         }
 
         if ((parameters == BracedParameterRecognition.All || IsDoubleQuoted)
-            && BracedParameterScanner.HasPrefix(_text, start))
+            && BracedParameterScanner.TryReadOpener(_text, start, out var parameterOpenerEnd))
         {
             var nestedQuotes = quotes == BracedParameterScanner.LexicalQuotes.Unquoted && IsDoubleQuoted
                 ? BracedParameterScanner.LexicalQuotes.DoubleQuoted : quotes;
@@ -1116,7 +1135,7 @@ internal sealed class ShellSourceCursor
                 out var error,
                 out var subscriptFailure,
                 out var hasLateSubscript,
-                trackRenderedLines, resolveLateSubscripts, nestedQuotes, ref edits);
+                trackRenderedLines, resolveLateSubscripts, nestedQuotes, ref edits, parameterOpenerEnd);
             if (status != BracedParameterScanStatus.Found)
             {
                 return status is BracedParameterScanStatus.Unterminated
@@ -1140,7 +1159,7 @@ internal sealed class ShellSourceCursor
             };
         }
 
-        if (CommandSubstitutionScanner.HasPrefix(_text, start))
+        if (arithmeticOpener.CommandEnd != null || _text[start] == (byte)'`')
         {
             var status = CommandSubstitutionScanner.ScanParsedForLaterReuse(
                 _context,
@@ -1149,11 +1168,12 @@ internal sealed class ShellSourceCursor
                 IsDoubleQuoted,
                 out var endIndex,
                 out var substitution,
-                out var error);
+                out var error, arithmeticOpener.CommandEnd ?? start + 1);
             if (status != ShellScanStatus.Complete)
                 return ToFailure(status, ShellNestedExpansionKind.Command,
                     CommandSubstitutionScanner.KeepArithmeticOpeningAtEof(status, error, arithmeticOpening));
 
+            selectedCapture = substitution;
             Position = endIndex + 1;
             var hasHereDocuments = substitution is CommandSubstitutionSyntax.Parsed { Script.HasHereDocuments: true };
             if (hasHereDocuments && (IsDoubleQuoted || selector.IncludeBareCaptures))
@@ -1241,6 +1261,7 @@ internal sealed class ShellScanContext
     internal bool ReadEmptyCommandUnit { get; set; }
     internal bool ExtendedQuotesDisabled { get; set; }
     internal bool RetainAuthoredReader { get; init; }
+    internal bool DisplayOnly { get; init; }
     internal bool TrackReaderSpelling { get; set; }
     internal int ReaderEnd { get; set; }
     // Detached captures record physical echo bytes without becoming script input for grammar lookahead.
@@ -1271,7 +1292,10 @@ internal sealed class ShellScanContext
     internal HereDocumentReadAhead? HereDocumentReadAhead { get; private set; }
     private List<HereDocumentWarning>? _captureWarnings;
     private SourceLineCursor _scriptDiagnosticLines;
-    private (HashSet<int> Starts, List<CompoundItemReadDiagnostic> Items)? _compoundItemDiagnostics;
+    private const int CompoundDiagnosticListBytes = 32;
+    private const int CompoundDiagnosticIndexBytes = 128;
+    private const int CompoundDiagnosticEntryBytes = 48;
+    private (HashSet<int> Starts, List<CompoundItemReadDiagnostic> Items, MemoryCapacity? Owner)? _compoundItemDiagnostics;
 
     internal ByteMemoryBuilder CreateByteBuilder(int capacity) => CreateByteBuilder(capacity, SyntaxMemory);
 
@@ -1329,12 +1353,15 @@ internal sealed class ShellScanContext
     {
         if (end <= start)
             return;
-        end = HereDocumentReadAhead.FindNextLineStart(ReaderInput, end);
+        var range = ExtendQuietCaptureContinuation(ReaderInput, start, end);
 
         _readerSilences ??= [];
         SyntaxMemory?.PrepareListCapacity(_readerSilences, 1);
-        _readerSilences.Add(start..end);
+        _readerSilences.Add(range);
     }
+
+    internal static Range ExtendQuietCaptureContinuation(ShellSource source, int start, int end) =>
+        start..source.FindNextPhysicalLineStart(end);
 
     internal void RecordEchoedCaptureDocument(ShellSource source, int start, int end)
     {
@@ -1363,16 +1390,53 @@ internal sealed class ShellScanContext
             _readerEscapedEof = true;
     }
 
-    internal ReaderSpelling TakeReaderSpelling() => TakeReaderSpelling(out _);
+    internal ReaderSpelling TakeReaderSpelling() => TakeReaderSpelling(retainDocuments: false, out _);
 
-    internal ReaderSpelling TakeReaderSpelling(out IReadOnlyList<Range>? documentReads)
+    internal ReaderSpelling TakeReaderSpelling(out IReadOnlyList<Range>? documentReads) =>
+        TakeReaderSpelling(retainDocuments: true, out documentReads);
+
+    private ReaderSpelling TakeReaderSpelling(bool retainDocuments, out IReadOnlyList<Range>? documentReads)
     {
         var ranges = _readerSilences;
         var documents = _readerDocuments;
         var splices = _readerSplices;
         var escapedEof = _readerEscapedEof;
-        documentReads = documents;
         ClearReaderSpelling();
+        var memory = SyntaxMemory;
+        var unstaged = memory == null ? 0
+            : memory.Bytes - BackingBytes(ranges) - BackingBytes(documents) - BackingBytes(splices);
+
+        ReaderSpelling spelling;
+        try
+        {
+            spelling = NormalizeReaderSpelling(ranges, documents, splices, escapedEof, memory);
+        }
+        catch (MemoryBudgetExceededException)
+        {
+            // Neither the staged ranges nor a partly constructed replacement survives refusal.
+            memory?.Resize(unstaged);
+            throw;
+        }
+
+        if (memory != null)
+        {
+            var released = retainDocuments ? 0 : BackingBytes(documents);
+            if (!ReferenceEquals(spelling.Omissions, ranges))
+                released += BackingBytes(ranges);
+            if (!ReferenceEquals(spelling.Omissions, splices))
+                released += BackingBytes(splices);
+            if (released != 0)
+                memory.Resize(memory.Bytes - released);
+        }
+        documentReads = retainDocuments ? documents : null;
+        return spelling;
+
+        static long BackingBytes(List<Range>? list) => MemoryCapacity.ArrayBackingBytes<Range>(list?.Capacity ?? 0);
+    }
+
+    internal static ReaderSpelling NormalizeReaderSpelling(List<Range>? ranges, List<Range>? documents,
+        List<Range>? splices, bool escapedEof, MemoryCapacity? memory)
+    {
         if (ranges != null && documents != null)
             ranges = ExcludeDocuments(ranges, documents);
         else if (ranges != null && splices == null)
@@ -1383,7 +1447,7 @@ internal sealed class ShellScanContext
                 ranges = splices;
             else
             {
-                SyntaxMemory?.PrepareListCapacity(ranges, splices.Count);
+                memory?.PrepareListCapacity(ranges, splices.Count);
                 ranges.AddRange(splices);
             }
             CombineOverlapping(ranges);
@@ -1420,7 +1484,7 @@ internal sealed class ShellScanContext
             {
                 if (end <= start)
                     return;
-                SyntaxMemory?.PrepareListCapacity(silences, 1);
+                memory?.PrepareListCapacity(silences, 1);
                 silences.Add(start..end);
             }
         }
@@ -1465,24 +1529,38 @@ internal sealed class ShellScanContext
     {
         if (_compoundItemDiagnostics is not { } pending)
         {
-            SyntaxMemory?.Grow(160);
-            pending = ([], []);
+            var memory = SyntaxMemory;
+            memory?.Grow(CompoundDiagnosticListBytes + CompoundDiagnosticIndexBytes);
+            pending = ([], [], memory);
             _compoundItemDiagnostics = pending;
         }
         if (pending.Starts.Contains(start))
             return;
         // Covers the entry and growth of the temporary set until the command unit completes.
-        SyntaxMemory?.Grow(48);
+        var owner = pending.Owner;
+        owner?.Grow(CompoundDiagnosticEntryBytes);
+        try
+        {
+            owner?.PrepareListCapacity(pending.Items, 1);
+        }
+        catch (MemoryBudgetExceededException)
+        {
+            if (owner != null)
+                owner.Resize(owner.Bytes - CompoundDiagnosticEntryBytes);
+            throw;
+        }
         pending.Starts.Add(start);
-        SyntaxMemory?.PrepareListCapacity(pending.Items, 1);
         pending.Items.Add(diagnostic);
     }
 
     internal IReadOnlyList<CompoundItemReadDiagnostic>? TakeCompoundItemDiagnostics()
     {
-        var diagnostics = _compoundItemDiagnostics?.Items;
+        if (_compoundItemDiagnostics is not { } pending)
+            return null;
         _compoundItemDiagnostics = null;
-        return diagnostics;
+        if (pending.Owner is { } owner)
+            owner.Resize(owner.Bytes - CompoundDiagnosticIndexBytes - (long)CompoundDiagnosticEntryBytes * pending.Starts.Count);
+        return pending.Items;
     }
 
     internal HereDocumentReadAhead BeginHereDocumentReadAhead()
@@ -1670,14 +1748,16 @@ internal sealed class ShellScanContext
 
     internal void RecordLimitError(SyntaxError error) => LimitError ??= error;
 
-    internal bool TryReserveSyntax()
+    internal bool TryReserveSyntax() => TryReserveSyntax(SyntaxMemory);
+
+    internal bool TryReserveSyntax(MemoryCapacity? owner)
     {
         if (_remainingSyntaxUnits == 0)
         {
             ParsingLimitExceeded = true;
             return false;
         }
-        SyntaxMemory?.Grow(256); // Tokens/parts, command nodes, collections and prepared navigation.
+        owner?.Grow(256); // Tokens/parts, command nodes, collections and prepared navigation.
         _remainingSyntaxUnits--;
         return true;
     }

@@ -34,7 +34,7 @@ public sealed partial class Evaluation
                     await WriteInvalidShortOptionUnlessStderrClosedAsync(command, ShellValue.FromText("-"),
                         option, BuiltinKind.Help, "help", sourcePrefix)
                         .ConfigureAwait(false);
-                    return await FinalizeResultAsync(EvaluationResult.FromExitCode(2), negated).ConfigureAwait(false);
+                    return FinalizeResult(EvaluationResult.FromExitCode(2), negated);
             }
         }
         if (options.RequestedHelp)
@@ -127,7 +127,7 @@ public sealed partial class Evaluation
                 topic, ShellValue.FromText("'.  Try `help help' or `man -k "),
                 topic, ShellValue.FromText("' or `info "), topic, ShellValue.FromText("'.")], scope: null, sourcePrefix)
                 .ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
         }
         var status = 0;
         if (output == null)
@@ -152,7 +152,7 @@ public sealed partial class Evaluation
             await ReportBuiltinWriteFailureAsync(command, result, sourcePrefix).ConfigureAwait(false);
             status = result.IsError ? 1 : 0;
         }
-        return await FinalizeResultAsync(EvaluationResult.FromExitCode(status), negated).ConfigureAwait(false);
+        return FinalizeResult(EvaluationResult.FromExitCode(status), negated);
 
         bool AppendUnescapedTopics(ShellValue pattern, GlobMask mask, MemoryCapacity scratch)
         {
@@ -164,10 +164,10 @@ public sealed partial class Evaluation
 
             var found = false;
             var byteCharacters = !Utf8.IsValid(bytes);
+            var matcher = new TextGlobMatcher.Utf8AsciiNameMatcher(bytes, activity, byteCharacters, scratch);
             foreach (var registration in BuiltinClassification.Entries)
             {
-                if (TextGlobMatcher.MatchUtf8(bytes, in activity, registration.NameBytes.Span,
-                        requireEnd: true, byteCharacters, ignoreAsciiCase: false, scratch, _cancellationToken, out _) != GlobMatchResult.Match)
+                if (!matcher.Matches(registration.NameBytes.Span, _cancellationToken))
                     continue;
                 if (output == null)
                     return true;

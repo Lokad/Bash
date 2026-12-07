@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -25,6 +24,8 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
             await CloseDescriptorAsync(descriptor).ConfigureAwait(false);
     }
     public Lokad.Bash.Memory.IMemoryBudget MemoryBudget { get; set; } = new Lokad.Bash.Memory.MemoryGovernor(TestMemoryBudget.EvaluationBytes);
+    // Accounting fixtures can supply the owner for descriptor-retained results.
+    internal Lokad.Bash.Memory.IMemoryBudget? DescriptorReadBudget { get; init; }
 
     public IShellTiming Timing { get; init; } = TestTiming.Instance;
     public ShellExecutionContext? Execution => null;
@@ -39,14 +40,16 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
     /// <summary> Stores output buffers for descriptors written via WriteAsync. </summary>
     private readonly Dictionary<FileDescriptor, ByteMemoryBuilder> _outputs = new();
     private readonly Lock _outputLock = new();
-    /// <summary> Stores read-open failures keyed by absolute path. </summary>
-    private readonly ConcurrentDictionary<string, OperationError> _readOpenErrors = new(StringComparer.Ordinal);
     /// <summary> Stores the stdin read state when configured. </summary>
     private OpenFileState? _stdinState;
     /// <summary> Tracks the next file descriptor to allocate for opened files. </summary>
     private int _nextDescriptor = 3;
 
-    public List<CommandInvocation> CommandInvocations { get; } = [];
+    private int _commandCount;
+    public int CommandCount => Volatile.Read(ref _commandCount);
+
+    /// <summary>Observes the borrowed invocation and its zero-based index during the host call.</summary>
+    public Action<CommandInvocation, int>? ObserveCommand { get; set; }
 
     public int CommandExitCode { get; set; }
 
@@ -91,21 +94,11 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
 
     public Action<ShellPath>? BeforeDeleteDirectory { get; set; }
 
-    public Action<ShellPath>? BeforeDeleteFile { get; set; }
-
-    public Action<ShellPath>? BeforeFileTransfer { get; set; }
-
     public Action<ShellPath>? BeforeWritableOpen { get; set; }
 
     public Action<FileDescriptor, ReadOnlyMemory<byte>, CancellationToken>? BeforeAppend { get; set; }
 
-    public Func<FileEntryPath, FileEntryPath, CancellationToken, FileTransferError?>? RenameEntryError { get; set; }
-
     public Func<ShellPath, CancellationToken, OperationError?>? DeleteDirectoryError { get; set; }
-
-    public OperationError? DeleteFileError { get; init; }
-
-    public Func<FilePathLookup, DirectoryCreationResult?>? CreateDirectoryOverride { get; set; }
 
     public int MaximumReadWindowBytes { get; init; } = int.MaxValue;
     private int _readCallCount;
@@ -121,9 +114,12 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
     }
 
     public void AddFile(string path, string content, DateTimeOffset? modifiedAt = null, FileTreePermission permission = FileTreePermission.ReadWrite) =>
-        AddFile(path, Encoding.UTF8.GetBytes(content), modifiedAt, permission);
+        AddOwnedFile(path, Encoding.UTF8.GetBytes(content), modifiedAt, permission);
 
-    public void AddFile(string path, byte[] content, DateTimeOffset? modifiedAt = null, FileTreePermission permission = FileTreePermission.ReadWrite)
+    public void AddFile(string path, byte[] content, DateTimeOffset? modifiedAt = null, FileTreePermission permission = FileTreePermission.ReadWrite) =>
+        AddOwnedFile(path, content.AsSpan().ToArray(), modifiedAt, permission);
+
+    private void AddOwnedFile(string path, byte[] content, DateTimeOffset? modifiedAt, FileTreePermission permission)
     {
         var (parent, name) = GetParentAndName(path);
         lock (_treeLock)
@@ -131,12 +127,6 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
             var directory = EnsureDirectory(parent, modifiedAt);
             directory.Children[name] = new FileNode(content, modifiedAt ?? DateTimeOffset.UtcNow, permission);
         }
-    }
-
-    public void AddReadOpenError(string path, string message)
-    {
-        EnsureAbsolutePath(path);
-        _readOpenErrors[path] = new OperationError(message);
     }
 
     public bool FileExists(string path)
@@ -219,7 +209,8 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        CommandInvocations.Add(command);
+        var index = Interlocked.Increment(ref _commandCount) - 1;
+        ObserveCommand?.Invoke(command, index);
         return Task.FromResult<CommandExecutionResult>(
             new CommandExecutionResult.Completed(CommandExitCode));
     }
@@ -268,12 +259,7 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
         FilePathLookup path, WritableFileOpenMode mode, FileCreationMode creationMode, FileWriteRetention retention,
         CancellationToken cancellationToken)
     {
-        if (mode is not (WritableFileOpenMode.WriteTruncate or WritableFileOpenMode.WriteAppend or WritableFileOpenMode.ReadWrite))
-            throw new ArgumentOutOfRangeException(nameof(mode));
-        if (creationMode is not (FileCreationMode.OpenOrCreate or FileCreationMode.CreateNew or FileCreationMode.OpenExisting))
-            throw new ArgumentOutOfRangeException(nameof(creationMode));
-        if (retention is not (FileWriteRetention.AllowInMemory or FileWriteRetention.ReleaseOnClose))
-            throw new ArgumentOutOfRangeException(nameof(retention));
+        WritableOpenFixture.ValidateModes(mode, creationMode, retention);
         cancellationToken.ThrowIfCancellationRequested();
         // This fixture retains its test file content until the fixture is discarded.
         BeforeWritableOpen?.Invoke(new ShellPath(path.Path));
@@ -287,11 +273,7 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
             if (CheckTraversal(resolved, directories, nullDeviceIsFile: true, cancellationToken) is { } traversalError)
                 return FileOpenResult.Failed(traversalError);
             if (resolved.Equals(FileDescriptor.DevNullPath))
-            {
-                return creationMode == FileCreationMode.CreateNew
-                    ? FileOpenResult.Failed(new OperationError("File exists\n") { Kind = OperationErrorKind.AlreadyExists })
-                    : FileOpenResult.Opened(FileDescriptor.ForWritableDevNull(mode), readSize: null);
-            }
+                return WritableOpenFixture.OpenNullDevice(mode, creationMode);
 
             var (parentPath, name) = GetParentAndName(resolved.Path);
             if (string.IsNullOrEmpty(name))
@@ -327,7 +309,6 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
     }
 
     public List<IReadOnlyList<FilePathLookup>> ResolutionBatches { get; } = [];
-    public Action? AfterResolveFiles { get; set; }
     public bool IncludeListingSnapshots { get; init; } = true;
     public bool IncludeListingMetadata { get; init; } = true;
 
@@ -357,8 +338,6 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
             throw new ArgumentException("The read was prepared by another host.", nameof(file));
         if (Equals(read.Path, FileDescriptor.DevNullPath))
             return FileOpenResult.Opened(FileDescriptor.ForDevNull(FileOpenMode.Read), readSize: 0);
-        if (_readOpenErrors.TryGetValue(read.Path.Path, out var error))
-            return FileOpenResult.Failed(error);
         var descriptor = AddOpenFile(OpenFileState.ForRead(read.Content, RecordConsumption));
         try
         {
@@ -391,8 +370,6 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
     }
 
     public List<IReadOnlyList<FilePathLookup>> DirectoryListingBatches { get; } = [];
-    public List<DirectoryMetadataRequest> DirectoryMetadataRequests { get; } = [];
-    public List<DirectorySnapshotRequest> DirectorySnapshotRequests { get; } = [];
 
     public async Task<IReadOnlyList<DirectoryListingResult>> ListDirectoriesAsync(
         IReadOnlyList<FilePathLookup> paths, DirectoryMetadataRequest metadata, DirectorySnapshotRequest snapshots,
@@ -400,11 +377,7 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_treeLock)
-        {
             DirectoryListingBatches.Add(paths.ToArray());
-            DirectoryMetadataRequests.Add(metadata);
-            DirectorySnapshotRequests.Add(snapshots);
-        }
         var results = new DirectoryListingResult[paths.Count];
         for (var i = 0; i < paths.Count; i++)
             results[i] = await ListDirectoryAsync(paths[i]).ConfigureAwait(false);
@@ -471,7 +444,8 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
         if (descriptor.IsDevNull)
             return ValueTask.FromResult(descriptor.IsWriteOnlyDevNull
                 ? DescriptorReadBuffer.Failure(ByteReadResult.ReadFailure) : DescriptorReadBuffer.EndOfFile);
-        return ValueTask.FromResult(GetStateForDescriptor(descriptor)?.Read(Math.Min(request.MaximumBytes, Math.Max(request.MinimumBytes, MaximumReadWindowBytes)))
+        return ValueTask.FromResult(GetStateForDescriptor(descriptor)?.Read(
+                Math.Min(request.MaximumBytes, Math.Max(request.MinimumBytes, MaximumReadWindowBytes)), DescriptorReadBudget)
             ?? DescriptorReadBuffer.Failure(ByteReadResult.ReadFailure));
     }
 
@@ -504,8 +478,6 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
         var results = new FilePathResolutionResult[paths.Count];
         for (var i = 0; i < paths.Count; i++)
             results[i] = await GetInfoAsync(paths[i]);
-        if (snapshots == FileSnapshotRequest.Capture)
-            AfterResolveFiles?.Invoke();
         return results;
 
         FilePathResolutionResult TraversalFailure(OperationError error) =>
@@ -538,9 +510,8 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
 
                     var node = ResolveNode(path.Path, out var missingKind);
                     var isNullDevice = path.Equals(FileDescriptor.DevNullPath);
-                    var injectedFailure = _readOpenErrors.ContainsKey(path.Path);
                     var kind = isNullDevice ? FilePathKind.CharacterDevice : node is DirectoryNode ? FilePathKind.Directory
-                        : node is FileNode || injectedFailure ? FilePathKind.File : FilePathKind.Missing;
+                        : node is FileNode ? FilePathKind.File : FilePathKind.Missing;
                     if (kind == FilePathKind.Missing && missingKind != OperationErrorKind.NotFound)
                     {
                         var missing = MissingPathError(missingKind);
@@ -556,8 +527,7 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
                     {
                         File = snapshots != FileSnapshotRequest.Capture ? null
                             : node is FileNode sourceFile && !isNullDevice ? FileSnapshotResult.Success(new PreparedRead(this, path, sourceFile.Content))
-                            // Injected open failures still need a snapshot without a backing file.
-                            : isNullDevice || injectedFailure ? FileSnapshotResult.Success(new PreparedRead(this, path, []))
+                            : isNullDevice ? FileSnapshotResult.Success(new PreparedRead(this, path, []))
                             : FileSnapshotResult.NotFile(kind)
                     };
                 }
@@ -588,46 +558,6 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
                 accessedAt: null, specialModeBits: FileSpecialModeBits.None, ownershipMatch: null, identity: null),
             _ => default
         };
-    }
-
-    public Task<DirectoryCreationResult> CreateDirectoryAsync(FilePathLookup path, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (CreateDirectoryOverride?.Invoke(path) is { } result)
-            return Task.FromResult(result);
-
-        var resolved = path.ResolveDirectoryCreationWithoutSymbolicLinks();
-        lock (_treeLock)
-            return Task.FromResult(Create());
-
-        DirectoryCreationResult Create()
-        {
-            if (CheckTraversal(resolved.Path, resolved.RequiredDirectories, nullDeviceIsFile: false, cancellationToken) is { } error)
-                return new DirectoryCreationResult.Failed(error);
-            var (parentPath, name) = GetParentAndName(resolved.Path.Path);
-            if (string.IsNullOrEmpty(name))
-                return new DirectoryCreationResult.AlreadyExistsAsDirectory();
-
-            var parentNode = ResolveNode(parentPath, out var missingKind);
-            if (parentNode == null)
-                return new DirectoryCreationResult.Failed(MissingPathError(missingKind));
-            if (parentNode is not DirectoryNode parent)
-                return new DirectoryCreationResult.Failed(MissingPathError(OperationErrorKind.NotDirectory));
-
-            if (parent.Children.TryGetValue(name, out var existing))
-            {
-                return existing is DirectoryNode
-                    ? new DirectoryCreationResult.AlreadyExistsAsDirectory()
-                    : new DirectoryCreationResult.Failed(new OperationError("File exists\n") { Kind = OperationErrorKind.AlreadyExists });
-            }
-
-            if (parentPath != "/" && parent.Permission == FileTreePermission.ReadOnly)
-                return new DirectoryCreationResult.Failed(new OperationError("Permission denied\n") { Kind = OperationErrorKind.PermissionDenied });
-
-            var timestamp = DateTimeOffset.UtcNow;
-            parent.Children[name] = new DirectoryNode(timestamp, FileTreePermission.ReadWrite) { StatusChangedAt = timestamp };
-            return new DirectoryCreationResult.Created();
-        }
     }
 
     public Task<OperationError?> DeleteDirectoryAsync(FileEntryPath lookup, CancellationToken cancellationToken)
@@ -679,192 +609,8 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
         }
     }
 
-    public Task<OperationError?> DeleteFileAsync(FileEntryPath lookup, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var (path, directories) = lookup.ResolveWithoutSymbolicLinks();
-        if (BeforeDeleteFile != null || DeleteFileError != null)
-        {
-            lock (_treeLock)
-                if (CheckTraversal(path, directories, nullDeviceIsFile: false, cancellationToken) is { } traversalError)
-                    return Task.FromResult<OperationError?>(traversalError);
-            BeforeDeleteFile?.Invoke(path);
-            if (DeleteFileError is { } error)
-                return Task.FromResult<OperationError?>(error);
-        }
-
-        lock (_treeLock)
-            return Task.FromResult(Delete());
-
-        OperationError? Delete()
-        {
-            if (CheckTraversal(path, directories, nullDeviceIsFile: false, cancellationToken) is { } traversalError)
-                return traversalError;
-            var (parentPath, name) = GetParentAndName(path.Path);
-            if (string.IsNullOrEmpty(name))
-                return new OperationError("Is a directory\n") { Kind = OperationErrorKind.IsDirectory };
-
-            var parentNode = ResolveNode(parentPath, out var missingKind);
-            if (parentNode == null)
-                return MissingPathError(missingKind);
-            if (parentNode is not DirectoryNode parent)
-                return MissingPathError(OperationErrorKind.NotDirectory);
-            if (!parent.Children.TryGetValue(name, out var node))
-                return MissingPathError(OperationErrorKind.NotFound);
-            if (node is not FileNode file)
-                return new OperationError("Is a directory\n") { Kind = OperationErrorKind.IsDirectory };
-            if (file.Permission == FileTreePermission.ReadOnly
-                || parentPath != "/" && parent.Permission == FileTreePermission.ReadOnly)
-                return new OperationError("Permission denied\n") { Kind = OperationErrorKind.PermissionDenied };
-
-            parent.Children.Remove(name);
-            return null;
-        }
-    }
-
     private static OperationError MissingPathError(OperationErrorKind kind) =>
         new(kind == OperationErrorKind.NotDirectory ? "Not a directory\n" : "No such file or directory\n") { Kind = kind };
-
-    public Task<FileTransferError?> CopyFileAsync(
-        FilePathLookup sourceLookup,
-        FilePathLookup destinationLookup,
-        FileOverwriteMode mode,
-        CancellationToken cancellationToken) =>
-        TransferAsync(sourceLookup.EntryPath, destinationLookup.EntryPath, mode, TransferKind.Copy, cancellationToken);
-
-    public Task<FileTransferError?> RenameEntryAsync(
-        FileEntryPath sourceLookup,
-        FileEntryPath destinationLookup,
-        FileOverwriteMode mode,
-        CancellationToken cancellationToken) =>
-        TransferAsync(sourceLookup, destinationLookup, mode, TransferKind.Rename, cancellationToken);
-
-    private enum TransferKind { Copy, Rename }
-
-    private Task<FileTransferError?> TransferAsync(FileEntryPath sourceLookup, FileEntryPath destinationLookup,
-        FileOverwriteMode mode, TransferKind kind, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (mode is not (FileOverwriteMode.ReplaceExisting or FileOverwriteMode.RequireNewDestination))
-            throw new ArgumentOutOfRangeException(nameof(mode));
-        if (kind == TransferKind.Rename)
-        {
-            if (sourceLookup.HasFinalDotComponent || destinationLookup.HasFinalDotComponent)
-                return Task.FromResult<FileTransferError?>(new FileTransferError(
-                    new OperationError("Cannot rename '.' or '..' directory entries\n"),
-                    sourceLookup.HasFinalDotComponent && destinationLookup.HasFinalDotComponent ? FileTransferOperand.Operation
-                    : sourceLookup.HasFinalDotComponent ? FileTransferOperand.Source : FileTransferOperand.Destination));
-            if (RenameEntryError?.Invoke(sourceLookup, destinationLookup, cancellationToken) is { } failure)
-                return Task.FromResult<FileTransferError?>(failure);
-        }
-
-        var (sourcePath, sourceDirectories) = sourceLookup.ResolveWithoutSymbolicLinks();
-        var (destinationEntryPath, destinationDirectories) = destinationLookup.ResolveWithoutSymbolicLinks();
-        if (BeforeFileTransfer is { } beforeFileTransfer)
-        {
-            ShellPath destination;
-            lock (_treeLock)
-                if (CheckPaths(out destination, out _) is { } error)
-                    return Task.FromResult<FileTransferError?>(error);
-            beforeFileTransfer(destination);
-        }
-
-        lock (_treeLock)
-            return Task.FromResult(Transfer());
-
-        FileTransferError? CheckPaths(out ShellPath destination, out Node? source)
-        {
-            var directories = destinationDirectories;
-            destination = destinationEntryPath;
-            source = null;
-            if (CheckTraversal(sourcePath, sourceDirectories, nullDeviceIsFile: false, cancellationToken) is { } sourceError)
-                return new FileTransferError(sourceError, FileTransferOperand.Source);
-            source = ResolveNode(sourcePath.Path);
-            if (kind == TransferKind.Rename && source is DirectoryNode)
-                (destination, directories) = destinationLookup.ResolveDirectoryCreationWithoutSymbolicLinks();
-            return CheckTraversal(destination, directories, nullDeviceIsFile: false, cancellationToken) is { } destinationError
-                ? new FileTransferError(destinationError, FileTransferOperand.Destination) : null;
-        }
-
-        FileTransferError? Transfer()
-        {
-            if (CheckPaths(out var destinationPath, out var sourceNode) is { } error)
-                return error;
-            if (sourceNode == null || kind == TransferKind.Copy && sourceNode is not FileNode)
-                return new FileTransferError(new OperationError("Operation failed.\n"), FileTransferOperand.Source);
-
-            var (parentPath, name) = GetParentAndName(destinationPath.Path);
-            if (string.IsNullOrEmpty(name))
-            {
-                return new FileTransferError(new OperationError("Operation failed.\n"), FileTransferOperand.Destination);
-            }
-
-            if (ResolveNode(parentPath) is not DirectoryNode parent)
-            {
-                return new FileTransferError(new OperationError("Operation failed.\n"), FileTransferOperand.Destination);
-            }
-
-            var destination = parent.Children.GetValueOrDefault(name);
-            if (destination != null && mode == FileOverwriteMode.RequireNewDestination)
-                return new FileTransferError(new OperationError("File exists\n") { Kind = OperationErrorKind.AlreadyExists }, FileTransferOperand.Destination);
-            if (sourcePath.Equals(destinationPath))
-                return new FileTransferError(new OperationError("Source and destination are the same file\n"), FileTransferOperand.Operation);
-            if (sourceNode is DirectoryNode && sourcePath.IsEqualToOrParentOf(destinationPath))
-                return new FileTransferError(new OperationError("Cannot move a directory to itself or a subdirectory\n"), FileTransferOperand.Operation);
-            if (destination is DirectoryNode && sourceNode is not DirectoryNode)
-                return new FileTransferError(new OperationError("Is a directory\n") { Kind = OperationErrorKind.IsDirectory }, FileTransferOperand.Destination);
-            if (destination != null && destination is not DirectoryNode && sourceNode is DirectoryNode)
-                return new FileTransferError(new OperationError("Not a directory\n") { Kind = OperationErrorKind.NotDirectory }, FileTransferOperand.Destination);
-            if (destination is DirectoryNode { Children.Count: > 0 })
-                return new FileTransferError(new OperationError("Directory not empty\n") { Kind = OperationErrorKind.DirectoryNotEmpty }, FileTransferOperand.Destination);
-            var permission = destination?.Permission ?? parent.Permission;
-            if ((destination != null || parentPath != "/") && permission == FileTreePermission.ReadOnly)
-                return new FileTransferError(new OperationError("Permission denied\n") { Kind = OperationErrorKind.PermissionDenied }, FileTransferOperand.Destination);
-
-            if (kind == TransferKind.Rename)
-            {
-                var (sourceParentPath, sourceName) = GetParentAndName(sourcePath.Path);
-                if (ResolveNode(sourceParentPath) is not DirectoryNode sourceParent)
-                    throw new InvalidOperationException("The resolved source file has no parent directory.");
-                if (sourceNode.Permission == FileTreePermission.ReadOnly
-                    || sourceParentPath != "/" && sourceParent.Permission == FileTreePermission.ReadOnly)
-                    return new FileTransferError(new OperationError("Permission denied\n") { Kind = OperationErrorKind.PermissionDenied }, FileTransferOperand.Source);
-                if (parentPath != "/" && parent.Permission == FileTreePermission.ReadOnly)
-                    return new FileTransferError(new OperationError("Permission denied\n") { Kind = OperationErrorKind.PermissionDenied }, FileTransferOperand.Destination);
-                cancellationToken.ThrowIfCancellationRequested();
-                sourceParent.Children.Remove(sourceName);
-                parent.Children[name] = sourceNode;
-                RecordRename(sourceNode, DateTimeOffset.UtcNow);
-
-                static void RecordRename(Node node, DateTimeOffset statusChangedAt)
-                {
-                    if (node is FileNode file)
-                        file.RecordRename(statusChangedAt);
-                    else if (node is DirectoryNode directory)
-                    {
-                        directory.StatusChangedAt = statusChangedAt;
-                        foreach (var child in directory.Children.Values)
-                            RecordRename(child, statusChangedAt);
-                    }
-                }
-            }
-            else
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var content = ((FileNode)sourceNode).Content.ToArray();
-                if (destination is FileNode target)
-                {
-                    target.ReplaceContent(content, DateTimeOffset.UtcNow);
-                }
-                else
-                {
-                    var timestamp = DateTimeOffset.UtcNow;
-                    parent.Children[name] = new FileNode(content, timestamp, FileTreePermission.ReadWrite) { StatusChangedAt = timestamp };
-                }
-            }
-            return null;
-        }
-    }
 
     /// <summary>
     /// Returns the open-file state for a descriptor, creating stdin state on demand.
@@ -1085,11 +831,6 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
             }
         }
 
-        public void RecordRename(DateTimeOffset statusChangedAt)
-        {
-            lock (_contentLock) StatusChangedAt = statusChangedAt;
-        }
-
         public FileMetadata CaptureMetadata(FileAccessRights access)
         {
             lock (_contentLock)
@@ -1191,7 +932,7 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
 
         private DescriptorReadBufferOwner? _readBuffers;
 
-        public DescriptorReadBuffer Read(int maxBytes)
+        public DescriptorReadBuffer Read(int maxBytes, Lokad.Bash.Memory.IMemoryBudget? descriptorReadBudget)
         {
             if (_mode is not null and not WritableFileOpenMode.ReadWrite)
                 return DescriptorReadBuffer.Failure(ByteReadResult.ReadFailure);
@@ -1199,7 +940,8 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
             if (_offset >= content.Length)
                 return DescriptorReadBuffer.EndOfFile;
             var length = Math.Min(maxBytes, content.Length - _offset);
-            return (_readBuffers ??= new(count => { _offset += count; _onRead(count); }, new Lokad.Bash.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes))).Borrow(content.AsMemory(_offset, length),
+            return (_readBuffers ??= new(count => { _offset += count; _onRead(count); },
+                descriptorReadBudget ?? new Lokad.Bash.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes))).Borrow(content.AsMemory(_offset, length),
                 ByteReadResult.Success(length, _offset + length == content.Length), canRetain: true);
         }
     }

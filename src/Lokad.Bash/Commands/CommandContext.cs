@@ -36,7 +36,7 @@ public class CommandContext
         borrowedDescriptors.Add(parent.StdOut);
         borrowedDescriptors.Add(parent.StdErr);
 
-        var owned = BuildDescriptorsToClose(stdIn, stdOut, stdErr, borrowedDescriptors.Descriptors);
+        var owned = BuildDescriptorsToClose(stdIn, stdOut, stdErr, in borrowedDescriptors);
         borrowedDescriptors.Add(stdIn);
         borrowedDescriptors.Add(stdOut);
         borrowedDescriptors.Add(stdErr);
@@ -54,7 +54,17 @@ public class CommandContext
 
     public static IReadOnlyList<FileDescriptor> BuildDescriptorsToClose(
         FileDescriptor stdIn, FileDescriptor stdOut, FileDescriptor stdErr,
-        IReadOnlyList<FileDescriptor> borrowedDescriptors)
+        IReadOnlyList<FileDescriptor> borrowedDescriptors) =>
+        BuildDescriptorsToClose(stdIn, stdOut, stdErr, borrowedDescriptors, membershipIndex: null);
+
+    internal static IReadOnlyList<FileDescriptor> BuildDescriptorsToClose(
+        FileDescriptor stdIn, FileDescriptor stdOut, FileDescriptor stdErr,
+        in DescriptorHandleCollector borrowedDescriptors) =>
+        BuildDescriptorsToClose(stdIn, stdOut, stdErr, borrowedDescriptors.Descriptors, borrowedDescriptors.MembershipIndex);
+
+    private static IReadOnlyList<FileDescriptor> BuildDescriptorsToClose(
+        FileDescriptor stdIn, FileDescriptor stdOut, FileDescriptor stdErr,
+        IReadOnlyList<FileDescriptor> borrowedDescriptors, IReadOnlySet<FileDescriptor>? membershipIndex)
     {
         Span<FileDescriptor> descriptors = stackalloc FileDescriptor[3];
         var count = 0;
@@ -73,6 +83,8 @@ public class CommandContext
 
         bool IsBorrowed(FileDescriptor descriptor)
         {
+            if (membershipIndex != null)
+                return membershipIndex.Contains(descriptor);
             foreach (var borrowed in borrowedDescriptors)
                 if (borrowed == descriptor)
                     return true;

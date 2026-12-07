@@ -67,7 +67,7 @@ public sealed class EvaluationForTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("tail", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("<a><><b>", host.ReadFile("/out"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -113,7 +113,7 @@ public sealed class EvaluationForTestsEndToEnd
         Assert.Equal(0, status);
         byte[] expected = [.."<left><><"u8, 0xff, ..":tail>"u8];
         Assert.Equal(expected, host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
@@ -284,6 +284,24 @@ public sealed class EvaluationForTestsEndToEnd
     }
 
     [Fact]
+    public async Task ReplacingAnInvalidLoopNameExecutesWithTheNewName()
+    {
+        var parsed = Parser.Parse("for old-name in payload; do printf '%s' \"$item\"; done");
+        var loop = Assert.IsType<ForCommand>(Assert.Single(parsed.Commands));
+        var relatedCopy = loop with { Items = loop.Items.ToArray() };
+        Assert.Equal("old-name", relatedCopy.InvalidName.ToUtf8String());
+
+        var evaluation = new Evaluation.Evaluation(new ParsedScript([relatedCopy with { Name = "item" }]));
+        await using var host = new TestHost();
+
+        var result = await new Engine().RunAsync(evaluation, host);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("payload", host.StandardOutput.TextContent);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
+    }
+
+    [Fact]
     public async Task InvalidLoopNameReportsTheSourcedLineThroughItsRedirection()
     {
         await using var host = new TestHost();
@@ -293,7 +311,7 @@ public sealed class EvaluationForTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<1>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("./loaded: line 2: `'item'': not a valid identifier\n", host.ReadFile("/log"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -337,7 +355,7 @@ public sealed class EvaluationForTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("after", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("line 6: `'x'': not a valid identifier\n", host.ReadFile("/log"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -411,7 +429,7 @@ public sealed class EvaluationForTestsEndToEnd
 
         Assert.Equal(0, status);
         Assert.Equal($"<{loopStatus}:prior>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Empty(host.ReadFile("/output"));
         Assert.Equal(0, host.OpenFileCount);
     }

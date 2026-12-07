@@ -96,35 +96,35 @@ public sealed partial class Evaluation
         ByteMemoryBuilder? trace,
         BuiltinRegistration? preparedBuiltin)
     {
-        var resolution = ResolveCommandName(commandValue, CommandLookupMode.Normal, out var registeredName, preparedBuiltin);
-        return registeredName != null
-            ? PrepareResolvedCommandAsync(sourceWords, commandValue, scope, trace, resolution, registeredName)
-            : DecodeCommandNameAndPrepareAsync(sourceWords, commandValue, scope, trace, resolution);
+        var resolution = ResolveCommandName(commandValue, CommandLookupMode.Normal, preparedBuiltin);
+        return resolution is CommandResolution.Host host
+            ? DecodeHostNameAndPrepareAsync(sourceWords, commandValue, scope, trace, host)
+            : PrepareResolvedCommandAsync(sourceWords, commandValue, scope, trace, resolution);
     }
 
-    private async ValueTask<PreparedCommand> DecodeCommandNameAndPrepareAsync(
+    private async ValueTask<PreparedCommand> DecodeHostNameAndPrepareAsync(
         CommandWords sourceWords, ShellValue commandValue, ScopedEvaluation scope, ByteMemoryBuilder? trace,
-        CommandResolution resolution)
+        CommandResolution.Host host)
     {
-        var commandName = await DecodeExpandedValueAsync(commandValue).ConfigureAwait(false);
-        return await PrepareResolvedCommandAsync(sourceWords, commandValue, scope, trace, resolution, commandName)
+        var name = await DecodeExpandedValueAsync(commandValue).ConfigureAwait(false);
+        return await PrepareResolvedCommandAsync(sourceWords, commandValue, scope, trace, host, name)
             .ConfigureAwait(false);
     }
 
     private ValueTask<PreparedCommand> PrepareResolvedCommandAsync(
         CommandWords sourceWords, ShellValue commandValue, in ScopedEvaluation scope, ByteMemoryBuilder? trace,
-        CommandResolution resolution, string commandName)
+        CommandResolution resolution, string? hostName = null)
     {
         if (resolution is CommandResolution.EvaluatorBuiltin
-            { Kind: BuiltinKind.Builtin or BuiltinKind.Command or BuiltinKind.Exec })
-            return PrepareCommandWrapperAsync(sourceWords, commandValue, scope, trace, resolution, commandName);
+            { Kind: BuiltinKind.Builtin or BuiltinKind.Command or BuiltinKind.Exec } wrapper)
+            return PrepareCommandWrapperAsync(sourceWords, commandValue, scope, trace, wrapper);
 
         var executable = Interlocked.Exchange(ref _settledExecutableCommand, null);
         if (executable == null)
-            executable = new PreparedCommand.Executable(sourceWords, commandValue, commandName, resolution,
+            executable = new PreparedCommand.Executable(sourceWords, commandValue, resolution, hostName,
                 executionOptions: null, CommandCompletion.Continue, RedirectionLifetime.Command) { IsReusable = true };
         else
-            executable.SelectTarget(sourceWords, commandValue, commandName, resolution);
+            executable.SelectTarget(sourceWords, commandValue, resolution, hostName);
 
         return ValueTask.FromResult<PreparedCommand>(executable);
     }
@@ -134,10 +134,10 @@ public sealed partial class Evaluation
         ShellValue commandValue,
         ScopedEvaluation scope,
         ByteMemoryBuilder? trace,
-        CommandResolution resolution,
-        string commandName)
+        CommandResolution resolution)
     {
-        var lookupMode = CommandLookupMode.Normal;
+        string? hostName = null;
+        var invokedByBuiltinWrapper = false;
         ExecOptions? executionOptions = null;
         var completion = CommandCompletion.Continue;
         var allowsPersistentRedirections = true;
@@ -164,24 +164,23 @@ public sealed partial class Evaluation
                         return Terminal(0, diagnostic: null, help: null, builtinKind);
                     var field = ClassifyShortOptionField(first.Bytes.Span);
                     if (field == ShortOptionField.Help)
-                        return Help(builtinKind);
+                        return Help(wrapper);
                     if (field == ShortOptionField.Terminator)
                         next = await ReadFieldAsync().ConfigureAwait(false);
                     else if (field == ShortOptionField.Flags)
-                        return InvalidOption(builtinKind, first.Bytes.Span[1]);
+                        return InvalidOption(wrapper, first.Bytes.Span[1]);
 
                     if (next is not { } name)
                         return Terminal(0, diagnostic: null, help: null, builtinKind);
-                    if (!BuiltinClassification.TryResolve(name.Bytes.Span, out var targetName, out var targetKind))
+                    if (BuiltinClassification.FindRegistration(name.Bytes.Span) is not { } targetBuiltin)
                     {
                         return Terminal(1, new PreparedWrapperDiagnostic(commandValue, name, "not a shell builtin",
-                            UsageKind: null, commandName), help: null, builtinKind);
+                            UsageKind: null, wrapper.Name), help: null, builtinKind);
                     }
 
-                    resolution = CommandResolution.ForBuiltin(targetKind);
-                    commandName = targetName;
+                    resolution = targetBuiltin.Resolution;
                     commandValue = name;
-                    lookupMode = CommandLookupMode.BuiltinOnly;
+                    invokedByBuiltinWrapper = true;
                     continue;
                 }
 
@@ -193,7 +192,7 @@ public sealed partial class Evaluation
                 {
                     var field = ClassifyShortOptionField(first.Bytes.Span);
                     if (field == ShortOptionField.Help)
-                        return Help(builtinKind);
+                        return Help(wrapper);
                     if (field == ShortOptionField.Terminator)
                     {
                         next = await ReadFieldAsync().ConfigureAwait(false);
@@ -235,10 +234,10 @@ public sealed partial class Evaluation
 
                                 argumentZero = await ReadFieldAsync().ConfigureAwait(false);
                                 if (!argumentZero.HasValue)
-                                    return OptionFailure(builtinKind, ShellValue.FromText("-a"), "option requires an argument");
+                                    return OptionFailure(wrapper, ShellValue.FromText("-a"), "option requires an argument");
                                 break;
                             default:
-                                return InvalidOption(builtinKind, flag);
+                                return InvalidOption(wrapper, flag);
                         }
                     }
 
@@ -304,9 +303,10 @@ public sealed partial class Evaluation
                     return Terminal(0, diagnostic: null, help: null, builtinKind);
 
                 commandValue = target;
-                lookupMode = CommandLookupMode.BypassFunctions;
-                resolution = ResolveCommandName(commandValue, lookupMode, out var registeredName);
-                commandName = registeredName ?? await DecodeExpandedValueAsync(commandValue).ConfigureAwait(false);
+                invokedByBuiltinWrapper = false;
+                resolution = ResolveCommandName(commandValue, CommandLookupMode.BypassFunctions);
+                if (resolution is CommandResolution.Host)
+                    hostName = await DecodeExpandedValueAsync(commandValue).ConfigureAwait(false);
                 if (builtinKind == BuiltinKind.Exec)
                 {
                     // A nested virtual exec selects a new name, but cannot restore already-cleared exports.
@@ -323,25 +323,25 @@ public sealed partial class Evaluation
         PreparedCommand.Executable Executable(CommandWords words, CommandResolution selected) => new(
             words,
             commandValue,
-            commandName,
             selected,
+            hostName,
             executionOptions,
             completion,
             completion == CommandCompletion.ExitEvaluation && allowsPersistentRedirections
                 && selected is CommandResolution.Host && ReturnsFromFailedExec
                 ? RedirectionLifetime.Evaluation : RedirectionLifetime.Command)
         {
-            InvokedByBuiltinWrapper = lookupMode == CommandLookupMode.BuiltinOnly
+            InvokedByBuiltinWrapper = invokedByBuiltinWrapper
         };
 
-        PreparedCommand.Terminal InvalidOption(BuiltinKind kind, byte option) =>
-            OptionFailure(kind, ShellValue.FromBytes(new[] { (byte)'-', option }), "invalid option");
+        PreparedCommand.Terminal InvalidOption(CommandResolution.EvaluatorBuiltin wrapper, byte option) =>
+            OptionFailure(wrapper, ShellValue.FromBytes(new[] { (byte)'-', option }), "invalid option");
 
-        PreparedCommand.Terminal OptionFailure(BuiltinKind kind, ShellValue option, string reason) =>
-            Terminal(2, new PreparedWrapperDiagnostic(commandValue, option, reason, kind, commandName), help: null, kind);
+        PreparedCommand.Terminal OptionFailure(CommandResolution.EvaluatorBuiltin wrapper, ShellValue option, string reason) =>
+            Terminal(2, new PreparedWrapperDiagnostic(commandValue, option, reason, wrapper.Kind, wrapper.Name), help: null, wrapper.Kind);
 
-        PreparedCommand.Terminal Help(BuiltinKind kind) =>
-            Terminal(2, diagnostic: null, new PreparedHelp(commandValue, commandName, kind), kind);
+        PreparedCommand.Terminal Help(CommandResolution.EvaluatorBuiltin wrapper) =>
+            Terminal(2, diagnostic: null, new PreparedHelp(commandValue, wrapper.Name, wrapper.Kind), wrapper.Kind);
 
         PreparedCommand.Terminal Terminal(int exitCode, PreparedWrapperDiagnostic? diagnostic, PreparedHelp? help, BuiltinKind kind) =>
             new(EvaluationResult.FromExitCode(exitCode), diagnostic, help, RemainingWords(null), lastReadArgument, completion,

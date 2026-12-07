@@ -48,7 +48,7 @@ public sealed class RawShellPathTests
         for (var value = 0; value <= char.MaxValue; value++)
         {
             var path = "/a" + (char)value + "z";
-            var valid = value >= 0x20 && value != 0x7f;
+            var valid = value >= 0x20 && value != 0x7f && !char.IsSurrogate((char)value);
             Assert.Equal(valid, RawShellPath.IsValid(path));
             Assert.Equal(valid, ShellPath.IsValid(path));
         }
@@ -98,6 +98,26 @@ public sealed class RawShellPathTests
         Assert.True(RawShellPath.TryParse("../foo", null, out var result));
         Assert.Equal("../foo", result.Raw);
         Assert.Equal(result.Raw, RawShellPath.Parse("../foo").Raw);
+    }
+
+    [Fact]
+    public void TryParsePreservesSupplementaryAndReplacementCharactersWithRawTraversal()
+    {
+        const string text = "./🙂/../\ufffd//🚀/";
+        Assert.True(RawShellPath.TryParse(text, out var path));
+        Assert.Equal(text, path.Raw);
+        Assert.Equal("/base/\ufffd/🚀", path.ToAbsolute(new ShellPath("/base")).Path);
+    }
+
+    [Fact]
+    public void TryParseRejectsMalformedUtf16WithoutNormalizingIt()
+    {
+        foreach (var text in new[] { "\ud800/../ok", "ok/\udfff", "./\ud800//\udc00", "🙂\udc00/" })
+        {
+            Assert.False(RawShellPath.IsValid(text));
+            Assert.False(RawShellPath.TryParse(text, out _));
+            Assert.Throws<FormatException>(() => RawShellPath.Parse(text));
+        }
     }
 
     [Fact]

@@ -7,11 +7,11 @@ namespace Lokad.Bash;
 /// <summary>The outcome of reading a complete text file through a host.</summary>
 public enum TextFileReadOutcome
 {
-    /// <summary>The rejected open refers to an absent path or a directory.</summary>
+    /// <summary>Snapshot capture reported an absent entry or an entry kind it cannot capture.</summary>
     NotFile,
     /// <summary>The entire file was read, including a possibly empty file.</summary>
     Completed,
-    /// <summary>The host rejected the open for a reason other than a known non-file path.</summary>
+    /// <summary>Snapshot capture failed, or the host could not open the captured version.</summary>
     OpenFailed,
     /// <summary>The descriptor reported a read or close failure; text was discarded.</summary>
     ReadFailed,
@@ -38,7 +38,8 @@ public readonly record struct TextFileReadResult
     /// <summary>The open/read/close diagnostic; null for other outcomes.</summary>
     public OperationError? Error { get; }
 
-    /// <summary>The original descriptor failure, or normal EOF when no read failure occurred.</summary>
+    /// <summary>A content-free failure carrying the descriptor's read or close diagnostic.</summary>
+    /// <remarks>Defaults to normal EOF for outcomes other than <see cref="TextFileReadOutcome.ReadFailed"/>.</remarks>
     public ReadResult ReadFailure { get; }
 
     /// <summary>A known non-file path. The default value has this meaning.</summary>

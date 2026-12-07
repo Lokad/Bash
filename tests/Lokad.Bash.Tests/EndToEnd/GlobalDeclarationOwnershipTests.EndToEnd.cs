@@ -82,8 +82,8 @@ public sealed class GlobalDeclarationOwnershipTestsEndToEnd
             EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("<edited>/<" + childValue + ">", result.Host.StandardOutput.TextContent);
-        Assert.Empty(result.Host.StandardError.TextContent);
+        Assert.Equal("<edited>/<" + childValue + ">", result.StdOut);
+        Assert.Empty(result.StdErr);
     }
 
     [Theory]
@@ -198,8 +198,8 @@ public sealed class GlobalDeclarationOwnershipTestsEndToEnd
             "declare -n r=s s; f(){ local s=local; " + prefix + "declare " + flags
             + " r=changed; printf '<%s>/' \"$s\"; sh -c 'printf \"<%s>\" \"${s-unset}\"'; }; f", EndToEndHarness.BuildTree([]));
 
-        Assert.Equal("<changed>/<changed>", result.Host.StandardOutput.TextContent);
-        Assert.Empty(result.Host.StandardError.TextContent);
+        Assert.Equal("<changed>/<changed>", result.StdOut);
+        Assert.Empty(result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }
 
@@ -716,8 +716,8 @@ public sealed class GlobalDeclarationOwnershipTestsEndToEnd
         ]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("inside=temp/after=changed", result.Host.StandardOutput.TextContent);
-        Assert.Empty(result.Host.StandardError.TextContent);
+        Assert.Equal("inside=temp/after=changed", result.StdOut);
+        Assert.Empty(result.StdErr);
     }
 
     // Bash 5.2.21 (Linux) and 5.2.37 (Git Bash); element writes remain active even with -g.

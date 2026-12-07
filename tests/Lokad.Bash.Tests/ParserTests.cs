@@ -501,6 +501,23 @@ public class ParserTests
         Assert.Throws<SyntaxException>(() => Parser.Parse("((1+1)\\\n)"));
     }
 
+    [Theory]
+    [InlineData("declare", "declare", true)]
+    [InlineData("typeset", "typeset", true)]
+    [InlineData("de\\\nclare", "declare", true)]
+    [InlineData("\"declare\"", "declare", false)]
+    [InlineData("de'clare'", null, false)]
+    [InlineData("present", null, false)]
+    public void Parse_SeparatesBuiltinPreparationFromDeclarationGrammar(string name, string? registration, bool stagesAssignment)
+    {
+        var command = AssertSingleCommand(Parser.Parse(name + " value=sample"));
+
+        Assert.Equal(registration, command.Words[0].PreparedBuiltin?.Name);
+        Assert.Empty(command.Assignments);
+        Assert.Equal(stagesAssignment, command.DeclarationAssignments.ContainsKey(command.Words[1]));
+        Assert.Equal("value=sample", WordText(command.Words[1]));
+    }
+
     [Fact]
     public void Parse_DeclareCompoundAssignment_IsCapturedAsArgument()
     {
@@ -626,6 +643,17 @@ public class ParserTests
 
         var conditional = AssertConditionalCommand(Assert.Single(script.Commands));
         Assert.Equal("\rvalue = \rvalue", conditional.Expression.ToUtf8String());
+    }
+
+    [Fact]
+    public void ConditionalExpressionSpellingPreservesDirectInputAndNormalizesParsedInput()
+    {
+        const string expression = " \t x = x # ignored\n ";
+        var direct = new ConditionalCommand(ShellSource.FromText(expression));
+        var parsed = AssertConditionalCommand(Assert.Single(Parser.Parse("[[" + expression + "]]").Commands));
+
+        Assert.Equal(expression, direct.Expression.ToUtf8String());
+        Assert.Equal("x = x", parsed.Expression.ToUtf8String());
     }
 
     [Theory]
@@ -1468,6 +1496,27 @@ public class ParserTests
         Assert.Equal(RedirectionKind.Output, redirection.Kind);
         Assert.Equal(descriptor, redirection.FileDescriptor);
         Assert.Equal("out", WordText(redirection.Target));
+    }
+
+    [Theory]
+    [InlineData(">out", RedirectionKind.Output, null, "")]
+    [InlineData("2\\\n>out", RedirectionKind.Output, 2, "")]
+    [InlineData("{fd}\\\n>out", RedirectionKind.AllocateOutput, null, "fd")]
+    [InlineData("{fd}>>out", RedirectionKind.OutputAppend, null, "fd")]
+    public void Parse_RedirectionPrefixSelectsTheSameShapeInSimpleAndTrailingContexts(
+        string suffix, RedirectionKind kind, int? descriptor, string variableName)
+    {
+        var simple = AssertSingleCommand(Parser.Parse(": " + suffix));
+        var trailing = Assert.IsType<RedirectedCommand>(Assert.Single(Parser.Parse("{ :; } " + suffix).Commands));
+
+        Assert.Single(simple.Words);
+        foreach (var redirection in new[] { Assert.Single(simple.Redirections), Assert.Single(trailing.Redirections) })
+        {
+            Assert.Equal(kind, redirection.Kind);
+            Assert.Equal(descriptor, redirection.FileDescriptor);
+            Assert.Equal(variableName, redirection.VariableName);
+            Assert.Equal("out", WordText(redirection.Target));
+        }
     }
 
     [Theory]

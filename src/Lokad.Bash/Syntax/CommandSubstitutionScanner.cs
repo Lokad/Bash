@@ -48,32 +48,27 @@ internal static class CommandSubstitutionScanner
     private static bool IsLegacyEscape(byte value) => value is (byte)'$' or (byte)'`' or (byte)'\\' or (byte)'\n';
 
     /// <summary>Gets whether a position can begin a command substitution after arithmetic selection.</summary>
-    public static bool HasPrefix(ShellSource text, int startIndex)
+    public static bool HasPrefix(ShellSource text, int startIndex) => TryReadOpener(text, startIndex, out _);
+
+    internal static bool TryReadOpener(ShellSource text, int startIndex, out int end)
     {
+        end = startIndex;
         if (startIndex < 0 || startIndex >= text.Length)
             return false;
 
         if (text[startIndex] == (byte)'`')
+        {
+            end = startIndex + 1;
             return true;
+        }
 
-        return ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), startIndex, "$(", out _);
+        return ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), startIndex, "$(", out end);
     }
 
     /// <summary>
-    /// Scans one complete substitution and returns its inclusive closing delimiter and payload.
-    /// Malformed and incomplete input return false without accepting an earlier candidate.
+    /// Distinguishes absent, complete, incomplete, and malformed substitutions.
+    /// A complete result supplies the inclusive closing delimiter and payload.
     /// </summary>
-    public static bool TryScan(
-        ShellSource text,
-        int startIndex,
-        out int endIndex,
-        out ShellSource payload)
-    {
-        var status = Scan(text, startIndex, out endIndex, out payload);
-        return status == ShellScanStatus.Complete;
-    }
-
-    /// <summary>Distinguishes absent, complete, incomplete, and malformed substitutions.</summary>
     public static ShellScanStatus Scan(
         ShellSource text,
         int startIndex,
@@ -81,7 +76,8 @@ internal static class CommandSubstitutionScanner
         out ShellSource payload)
     {
         var context = new ShellScanContext();
-        var arithmetic = ArithmeticExpansionScanner.ScanShape(context, text, startIndex, out _, out _, out _, out _, out _);
+        var opener = ArithmeticExpansionScanner.ReadExpansionOpener(text, startIndex);
+        var arithmetic = ArithmeticExpansionScanner.ScanShape(context, text, startIndex, out _, opener: opener);
         if (arithmetic != ShellScanStatus.NotFound)
         {
             endIndex = startIndex;
@@ -89,7 +85,7 @@ internal static class CommandSubstitutionScanner
             return ShellScanStatus.NotFound;
         }
 
-        var status = ScanParsedForLaterReuse(context, text, startIndex, doubleQuoted: false, out endIndex, out var substitution, out _);
+        var status = ScanParsedForLaterReuse(context, text, startIndex, doubleQuoted: false, out endIndex, out var substitution, out _, opener.CommandEnd);
         payload = substitution?.Source ?? ShellSource.Empty;
         return status;
     }
@@ -102,9 +98,9 @@ internal static class CommandSubstitutionScanner
         bool doubleQuoted,
         out int endIndex,
         out CommandSubstitutionSyntax? substitution,
-        out ParserFailure? error) =>
+        out ParserFailure? error, int? openerEnd = null) =>
         ScanParsed(context, text, startIndex, doubleQuoted, context.PreserveDelimiterLookahead || context.RetainCaptureLookahead,
-            out endIndex, out substitution, out error);
+            out endIndex, out substitution, out error, openerEnd);
 
     /// <summary>Keeps a structural lookahead result until tokenization reaches the same source position.</summary>
     internal static ShellScanStatus ScanParsedForLaterReuse(
@@ -114,8 +110,8 @@ internal static class CommandSubstitutionScanner
         bool doubleQuoted,
         out int endIndex,
         out CommandSubstitutionSyntax? substitution,
-        out ParserFailure? error) =>
-        ScanParsed(context, text, startIndex, doubleQuoted, keepLookahead: true, out endIndex, out substitution, out error);
+        out ParserFailure? error, int? openerEnd = null) =>
+        ScanParsed(context, text, startIndex, doubleQuoted, keepLookahead: true, out endIndex, out substitution, out error, openerEnd);
 
     /// <summary>Uses the arithmetic opener only when its adjacent-subshell fallback runs out of input.</summary>
     internal static ParserFailure? KeepArithmeticOpeningAtEof(
@@ -125,7 +121,8 @@ internal static class CommandSubstitutionScanner
             ? failure with { UnclosedDelimiter = arithmeticOpening } : failure;
 
     private static ShellScanStatus ScanParsed(ShellScanContext context, ShellSource text, int startIndex,
-        bool doubleQuoted, bool keepLookahead, out int endIndex, out CommandSubstitutionSyntax? substitution, out ParserFailure? error)
+        bool doubleQuoted, bool keepLookahead, out int endIndex, out CommandSubstitutionSyntax? substitution, out ParserFailure? error,
+        int? openerEnd)
     {
         error = null;
         var quoteMode = doubleQuoted ? LegacyQuoteMode.DoubleQuoted : LegacyQuoteMode.Unquoted;
@@ -147,7 +144,7 @@ internal static class CommandSubstitutionScanner
             // A nested command reader locates its syntax before the command's words expand.
             context.ReadArithmeticExpansionComments = false;
             context.ReadHereDocumentArithmeticDelimiters = false;
-            var status = ScanParsedCore(context, text, startIndex, quoteMode, out endIndex, out substitution, out error);
+            var status = ScanParsedCore(context, text, startIndex, quoteMode, out endIndex, out substitution, out error, openerEnd);
             // Reading the same capture again must reuse the bodies already taken from its source.
             if (substitution != null
                 && (keepLookahead || substitution is CommandSubstitutionSyntax.Parsed { Script.HasReadAheadHereDocuments: true }))
@@ -183,12 +180,13 @@ internal static class CommandSubstitutionScanner
         LegacyQuoteMode quoteMode,
         out int endIndex,
         out CommandSubstitutionSyntax? substitution,
-        out ParserFailure? error)
+        out ParserFailure? error,
+        int? openerEnd)
     {
         substitution = null;
         error = null;
         endIndex = startIndex;
-        if (!HasPrefix(text, startIndex))
+        if (openerEnd is not { } payloadStart && !TryReadOpener(text, startIndex, out payloadStart))
             return ShellScanStatus.NotFound;
 
         if (text[startIndex] == (byte)'`')
@@ -200,7 +198,6 @@ internal static class CommandSubstitutionScanner
         context.SubstitutionFailure = SubstitutionSyntaxFailure.None;
         try
         {
-            _ = ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), startIndex, "$(", out var payloadStart);
             var status = Parser.ScanCommandSubstitutionEnd(
                 context,
                 text,
@@ -221,8 +218,7 @@ internal static class CommandSubstitutionScanner
                     null when preserveAdjacentOpening =>
                         new CommandSubstitutionSyntax.AdjacentSubshell(ShellSourceCursor.RemoveLineContinuations(context, payload)),
                     null => new CommandSubstitutionSyntax.Deferred(payload) { ReadWarnings = deferredWarnings },
-                    _ => new CommandSubstitutionSyntax.Parsed(payload, parsed, failure, preserveAdjacentOpening)
-                        { AdjacentSpelling = adjacentSpelling }
+                    _ => new CommandSubstitutionSyntax.Parsed(payload, parsed, failure, preserveAdjacentOpening, adjacentSpelling)
                 };
             }
             else if (status == ShellScanStatus.Incomplete && error is { UnclosedDelimiter: not null })
@@ -231,7 +227,9 @@ internal static class CommandSubstitutionScanner
                 error = error with { Error = error.Error with { Offset = startIndex } };
             }
             else if (status == ShellScanStatus.Invalid && error is { UnclosedDelimiter: null } && context.LimitError == null
-                && ArithmeticExpansionScanner.TryScanAdjacentSubshell(context, text, startIndex, out var adjacentEnd))
+                && ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), payloadStart, "(", out var arithmeticOpenerEnd)
+                && ArithmeticExpansionScanner.TryScanAdjacentSubshell(context, text, startIndex,
+                    new ArithmeticExpansionScanner.Opener(arithmeticOpenerEnd, payloadStart), out var adjacentEnd))
             {
                 endIndex = adjacentEnd;
                 substitution = new CommandSubstitutionSyntax.AdjacentSubshell(text.Slice(payloadStart, endIndex - payloadStart));

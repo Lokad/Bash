@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using Lokad.Bash.Memory;
@@ -12,9 +13,15 @@ public sealed class PathLookupBatch<TPath> where TPath : notnull
 
     public PathLookupBatch() : this(EqualityComparer<TPath>.Default) { }
 
-    internal PathLookupBatch(IEqualityComparer<TPath> comparer) => _indices = new(comparer);
+    internal PathLookupBatch(IEqualityComparer<TPath> comparer)
+    {
+        _indices = new(comparer);
+        Paths = new PathView(_paths);
+    }
 
-    public IReadOnlyList<TPath> Paths => _paths;
+    /// <summary>A live read-only view of the distinct paths in first-seen order.</summary>
+    /// <remarks>Finish using the view before the batch owner modifies the batch.</remarks>
+    public IReadOnlyList<TPath> Paths { get; }
 
     public int this[TPath path] => _indices[path];
 
@@ -42,5 +49,13 @@ public sealed class PathLookupBatch<TPath> where TPath : notnull
         _indices.Add(path, index);
         _paths.Add(path);
         return index;
+    }
+
+    private sealed class PathView(List<TPath> paths) : IReadOnlyList<TPath>
+    {
+        public int Count => paths.Count;
+        public TPath this[int index] => paths[index];
+        public IEnumerator<TPath> GetEnumerator() => ((IEnumerable<TPath>)paths).GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 }

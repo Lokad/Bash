@@ -203,8 +203,6 @@ public sealed class AsyncLineReader : IDisposable
 
         static bool Unwrap((bool ReachedEof, ReadResult Failure) result)
         {
-            if (result.Failure.IsTooLarge)
-                throw new ByteMemoryBuilder.LimitExceededException();
             result.Failure.ThrowIfError();
             return result.ReachedEof;
         }
@@ -219,7 +217,7 @@ public sealed class AsyncLineReader : IDisposable
         if (_lineIndex < BufferedLineCount)
             return ValueTask.FromResult((false, ReadResult.EndOfFile));
 
-        if (_readFailure.HasFailure)
+        if (_readFailure.IsError)
             return ValueTask.FromResult((false, _readFailure));
         if (_reachedEof)
             return ValueTask.FromResult((true, ReadResult.EndOfFile));
@@ -238,7 +236,7 @@ public sealed class AsyncLineReader : IDisposable
                     : ReadBorrowedBatch(reader, budget, token);
             }
             catch { batchMemory?.Dispose(); throw; }
-            if (result.HasFailure)
+            if (result.IsError)
             {
                 batchMemory?.Dispose();
                 reader._readFailure = result;
@@ -267,7 +265,8 @@ public sealed class AsyncLineReader : IDisposable
             var length = ByteLines.FindCompleteRecords(remaining.Span, (byte)'\n', reader._batchSize, examined: 0,
                 reachedEof: true, budget, out var offsets, out _);
             reader._unbufferedContent = remaining[length..];
-            return ReadResult.FromValidatedLines(remaining[..length], offsets, reader._unbufferedContent.IsEmpty);
+            return ReadResult.FromTrustedLineScan(remaining[..length], offsets,
+                ByteReadResult.Success(length, reader._unbufferedContent.IsEmpty));
         }
     }
 
@@ -315,21 +314,21 @@ public sealed class AsyncLineReader : IDisposable
     /// <param name="maximumBytes">The largest accepted payload, below the CLR array length limit.</param>
     /// <remarks>
     /// Consumes remaining buffered input first and releases each owned batch after copying its bytes.
-    /// Rejection does not rewind previously consumed batches.
+    /// With borrowed input, the reader can try to reserve one exactly sized buffer for the remaining bytes.
+    /// If that reservation is refused or the input exceeds the byte limit, the reader proceeds batch by batch.
+    /// Refusal of required batch storage throws <see cref="MemoryBudgetExceededException"/>.
+    /// If a buffered batch would exceed the byte limit or a required reservation to append it is refused,
+    /// its unread bytes remain available to subsequent reads. Earlier consumed batches stay consumed.
     /// </remarks>
-    public ValueTask<BoundedReadResult> TryReadToEndAsync(int maximumBytes) => TryReadToEndAsync(maximumBytes, destination: null);
-
-    /// <summary>Reads remaining bytes, allowing the dispatcher to fill the source buffer before reporting EOF.</summary>
-    /// <remarks>Takes ownership of the supplied builder. Completed bytes remain charged to its enclosing scope.</remarks>
-    internal async ValueTask<BoundedReadResult> TryReadToEndAsync(int maximumBytes, ByteMemoryBuilder? destination)
+    public async ValueTask<BoundedReadResult> TryReadToEndAsync(int maximumBytes)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maximumBytes);
-        using var output = destination ?? new ByteMemoryBuilder(0, _memoryBudget);
+        using var output = new ByteMemoryBuilder(0, _memoryBudget);
         ReleasePreviousBatch();
         if (_lineIndex >= BufferedLineCount)
             ReleaseCurrentBatch();
 
-        if (destination is null && _readLines is null && TryAppendBorrowedRemainder())
+        if (_readLines is null && TryAppendBorrowedRemainder())
             return new BoundedReadResult.Complete(output.DetachSnapshot());
 
         while (true)
@@ -340,8 +339,6 @@ public sealed class AsyncLineReader : IDisposable
             if (failure.Error is { } error)
                 return new BoundedReadResult.Failed(ByteReadResult.Failure(
                     0, error, failure.ReachedEoF));
-            if (failure.IsTooLarge)
-                return new BoundedReadResult.TooLarge();
             if (reachedEof)
             {
                 ReleaseCurrentBatch();
@@ -361,7 +358,7 @@ public sealed class AsyncLineReader : IDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             var buffered = _content[_lineStart..];
             var length = buffered.Length + _unbufferedContent.Length;
-            // A rejected size or reservation keeps the ordinary batch-by-batch consumption boundary.
+            // Declining this optional copy leaves input consumption to the batch loop.
             if (length > Math.Min(maximumBytes, MaximumReadToEndBytes)
                 || !output.TryEnsureCapacity(length, exactCapacity: true))
                 return false;

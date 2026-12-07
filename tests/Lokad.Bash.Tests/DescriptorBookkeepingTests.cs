@@ -178,7 +178,7 @@ public sealed class DescriptorBookkeepingTests
         await evaluation.Completion;
 
         Assert.Equal(0, evaluation.LastExitCode);
-        Assert.Equal(new[] { write, read }, host.ClosedDescriptors);
+        Assert.Equal(new[] { write, read }, host.CloseRequests);
         Assert.Collection(host.Appends,
             diagnostic =>
             {
@@ -343,7 +343,7 @@ public sealed class DescriptorBookkeepingTests
             _ = await ShellDescriptorCleanup.CloseAsync(visitor, pending, earlierException: null);
             evaluation.MarkDescriptorCleanupCompleted(pending);
         }
-        Assert.Equal(new[] { new FileDescriptor(100), new FileDescriptor(200) }, visitor.ClosedDescriptors);
+        Assert.Equal(new[] { new FileDescriptor(100), new FileDescriptor(200) }, visitor.CloseRequests);
         Assert.All(pipeline.Stages, stage => Assert.Empty(stage.Evaluation.GetDescriptorsForCleanup()));
         Assert.Empty(evaluation.GetDescriptorsForCleanup());
         blocking.Dispose();

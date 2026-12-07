@@ -68,6 +68,41 @@ public sealed class PrintfFormattingTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("counter", "beforeafter")]
+    [InlineData("1counter", "before")]
+    public void OutputOnlyCountValidatesTheReachedNameAndSkipsItsDecoding(string name, string expected)
+    {
+        using var operand = new ObservedByteMemory(Encoding.ASCII.GetBytes(name));
+        var value = ShellValue.FromBytes(operand.Memory);
+        var before = operand.Reads;
+        var result = PrintfFormatting.Format(ShellValue.FromText("before%n%s"),
+            [value, ShellValue.FromText("after")], _resultMemory);
+
+        Assert.Equal(expected, Text(result));
+        Assert.Equal(before + 1, operand.Reads);
+    }
+
+    [Fact]
+    public async Task StringLinesKeepTheAssignmentBoundaryAcrossFormatCycles()
+    {
+        ShellValue[] arguments = [ShellValue.FromBytes(new byte[] { 0xff, 0, (byte)'\\' }), ShellValue.FromText("x")];
+        foreach (var spelling in new[] { "%s\\n", "%s\n" })
+        {
+            var format = ShellValue.FromText(spelling);
+            Assert.Equal(new byte[] { 0xff, 0, (byte)'\\', (byte)'\n', (byte)'x', (byte)'\n' },
+                PrintfFormatting.Format(format, arguments, _resultMemory).ToArray());
+            Assert.Equal("\n", Text(PrintfFormatting.Format(format, [], _resultMemory)));
+
+            var assigned = await PrintfFormatting.EvaluateAsync(format, arguments, DateTimeOffset.UnixEpoch,
+                assignOutput: true, _resultMemory, _ => throw new InvalidOperationException("Unexpected assignment."),
+                _ => throw new InvalidOperationException("Unexpected diagnostic."), CancellationToken.None);
+            Assert.Equal(0, assigned.ExitCode);
+            Assert.True(assigned.DiscardedSuffix);
+            Assert.Equal(new byte[] { 0xff }, assigned.Output.ToArray());
+        }
+    }
+
     [Fact]
     public async Task ReusedFormatterOutputKeepsEachSnapshotWithItsOwner()
     {
@@ -99,7 +134,7 @@ public sealed class PrintfFormattingTests : IDisposable
         public ValueTask<(ReadOnlyMemory<byte> Output, int ExitCode, bool DiscardedSuffix)> FormatAsync(
             string format, bool assignOutput, IMemoryScope owner)
         {
-            BeginFormat(ShellValue.FromText(format), [], 0, DateTimeOffset.UnixEpoch, allowAssignments: false,
+            BeginFormat(ShellValue.FromText(format), [], 0, DateTimeOffset.UnixEpoch, PrintfFormatting.CountAssignments.Reject,
                 assignOutput, owner, hasDiagnosticSink: false, CancellationToken.None);
             return RunAsync();
         }
@@ -131,7 +166,7 @@ public sealed class PrintfFormattingTests : IDisposable
         var memory = new Lokad.Bash.Memory.MemoryGovernor(1024 * 1024);
         var counted = new CountingMemoryBudget(memory);
         using var owner = counted.CreateScope();
-        counted.AdmissionSucceeded += () =>
+        counted.ReservationUpdated += () =>
         {
             if (memory.ReservedBytes >= 256 * 1024) cancellation.Cancel();
         };
@@ -871,8 +906,30 @@ public sealed class PrintfFormattingTests : IDisposable
         PrintfFormatting.Format(ShellValue.FromText(format), arguments.Select(ShellValue.FromText).ToArray(), _resultMemory);
 
     private PrintfResult EvaluateText(
-        string format, IReadOnlyList<string> arguments, DateTimeOffset timestamp) =>
-        PrintfFormatting.Evaluate(ShellValue.FromText(format), arguments.Select(ShellValue.FromText).ToArray(), timestamp, _resultMemory);
+        string format, IReadOnlyList<string> arguments, DateTimeOffset timestamp)
+    {
+        var assignments = new List<PrintfVariableAssignment>();
+        var diagnostics = new List<ShellValue>();
+        var pending = PrintfFormatting.EvaluateAsync(
+            ShellValue.FromText(format), arguments.Select(ShellValue.FromText).ToArray(), timestamp, assignOutput: false,
+            _resultMemory, RecordAssignment, RecordDiagnostic, CancellationToken.None);
+        Assert.True(pending.IsCompleted);
+        var result = pending.GetAwaiter().GetResult();
+        return new PrintfResult(result.Output, assignments, diagnostics, result.ExitCode);
+
+        ValueTask<bool> RecordAssignment(PrintfVariableAssignment assignment)
+        {
+            assignments.Add(assignment);
+            return ValueTask.FromResult(true);
+        }
+
+        ValueTask<bool> RecordDiagnostic(PrintfFormatting.Diagnostic diagnostic)
+        {
+            diagnostics.Add(diagnostic == PrintfFormatting.Diagnostic.MemoryRefusal
+                ? PrintfFormatting.Diagnostic.MemoryRefusalValue : diagnostic.ToValue(_resultMemory));
+            return ValueTask.FromResult(true);
+        }
+    }
 
     private static string Text(ReadOnlyMemory<byte> content) => Encoding.UTF8.GetString(content.Span);
 }

@@ -180,11 +180,13 @@ public sealed class DescriptorBindingsTests
         var sparse = bindings.Capture();
         var sibling = sparse.Fork();
         bindings.Set(new LogicalDescriptor(50), new FileDescriptor(500));
+        Assert.True(sibling.Set(new LogicalDescriptor(40), new FileDescriptor(401)));
         sibling.Set(new LogicalDescriptor(60), new FileDescriptor(600));
         AssertOrder(captured, 300, 400, 200);
         AssertOrder(sparse, 400);
         AssertOrder(bindings.Capture(), 400, 500);
-        AssertOrder(sibling.Capture(), 400, 600);
+        AssertOrder(sibling.Capture(), 401, 600);
+        Assert.False(sibling.References(new FileDescriptor(400)));
 
         static void AssertOrder(DescriptorBindings.Snapshot snapshot, params int[] expected)
         {

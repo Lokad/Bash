@@ -32,17 +32,30 @@ public static partial class PrintfFormatting
                 if (format.Length == 0)
                     return BuildResult();
 
-                do
+                if (format.Length is 3 or 4 && IsPlainStringLineFormat(format.Span))
                 {
-                    var argumentIndexAtCycleStart = _argumentIndex;
-                    _cycleOutputStart = Output.Length;
-                    _cycleCountAdjustment = 0;
-                    await FormatCycleAsync().ConfigureAwait(false);
-
-                    if (_stop || _failed || _argumentIndex == argumentIndexAtCycleStart)
-                        break;
+                    do
+                    {
+                        _input.CancellationToken.ThrowIfCancellationRequested();
+                        if (TryAppendBytes(Output, GetValueArgument().Bytes.Span))
+                            AppendByte((byte)'\n');
+                    }
+                    while (!_failed && _argumentIndex < _input.Arguments.Count);
                 }
-                while (_argumentIndex < _input.Arguments.Count);
+                else
+                {
+                    do
+                    {
+                        var argumentIndexAtCycleStart = _argumentIndex;
+                        _cycleOutputStart = Output.Length;
+                        _cycleCountAdjustment = 0;
+                        await FormatCycleAsync().ConfigureAwait(false);
+
+                        if (_stop || _failed || _argumentIndex == argumentIndexAtCycleStart)
+                            break;
+                    }
+                    while (_argumentIndex < _input.Arguments.Count);
+                }
 
                 await ReportPendingDiagnosticsAsync().ConfigureAwait(false);
                 return BuildResult();
@@ -98,8 +111,8 @@ public static partial class PrintfFormatting
                 {
                     if (timeClosers != null && index >= indexedTimeEnd)
                         ReleaseTimeIndex();
-                    if (specification.Conversion == 'n' && _input.AllowAssignments)
-                        await PublishCountAsync().ConfigureAwait(false);
+                    if (specification.Conversion == 'n' && _input.CountAssignments != CountAssignments.Reject)
+                        await ApplyCountConversionAsync().ConfigureAwait(false);
                     else
                         ApplySpecification(specification, index - 1);
                     if (_pendingDiagnostics is { Count: > 0 })
@@ -414,7 +427,7 @@ public static partial class PrintfFormatting
 
             ShellValue GetValueArgument() => TryGetArgument(out var argument) ? argument : ShellValue.Empty;
 
-            async ValueTask PublishCountAsync()
+            async ValueTask ApplyCountConversionAsync()
             {
                 _input.CancellationToken.ThrowIfCancellationRequested();
                 var variable = GetValueArgument();
@@ -432,7 +445,8 @@ public static partial class PrintfFormatting
                     return;
 
                 ReleaseTemporaryOutput();
-                if (!await AssignCountAsync(new PrintfVariableAssignment(
+                if (_input.CountAssignments == CountAssignments.Publish
+                    && !await AssignCountAsync(new PrintfVariableAssignment(
                         variable.ToUtf8String(), Output.Length - _cycleOutputStart + _cycleCountAdjustment)).ConfigureAwait(false))
                     _stop = true;
             }
@@ -501,30 +515,6 @@ public static partial class PrintfFormatting
                             var value = ParseUnsigned(GetValueArgument());
                             ApplyInteger(specification, value, FormattedNumberSign.None);
                             return;
-
-                            ulong ParseUnsigned(ShellValue unsignedArgument)
-                            {
-                                if (unsignedArgument.IsEmpty)
-                                    return 0;
-
-                                if (TryParseCharacterConstant(unsignedArgument, out var character))
-                                    return (ulong)character;
-
-                                var parsed = ParseInteger(
-                                    unsignedArgument,
-                                    out var negative,
-                                    out var valid,
-                                    out var overflow);
-                                if (!valid)
-                                    AddNumericDiagnostic(unsignedArgument, NumericErrorSuffix(unsignedArgument), warning: false);
-                                else if (overflow)
-                                    AddNumericDiagnostic(unsignedArgument, ": Numerical result out of range", warning: true);
-
-                                if (overflow)
-                                    return ulong.MaxValue;
-
-                                return negative ? unchecked(0UL - parsed) : parsed;
-                            }
                         }
                     case 'a':
                     case 'A':
@@ -746,10 +736,7 @@ public static partial class PrintfFormatting
                             argument, numberSpecification.Conversion, numberSpecification.Precision,
                             numberSpecification.Flags.HasFlag(FormatFlags.Alternate), reserveNumericBytes ??= capacity.Grow,
                             _input.CancellationToken);
-                        if (result.Invalid)
-                            AddNumericDiagnostic(argument, NumericErrorSuffix(argument), warning: false);
-                        else if (result.RangeError)
-                            AddNumericDiagnostic(argument, ": Numerical result out of range", warning: true);
+                        ReportNumericConversion(argument, valid: !result.Invalid, result.RangeError);
 
                         AppendNumber(numberSpecification, result.Number, []);
                     }

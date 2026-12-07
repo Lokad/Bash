@@ -88,8 +88,7 @@ internal static partial class WordExpansion
             return ValueTask.FromResult(ExpandedWord.JoinValuesWithSpaces(literal, scope.Effects.Memory));
         if (TryGetStandaloneName(word, WordPartKind.Unquoted, out var name, out _))
         {
-            scope.Effects.Memory.Charge(24L + 2L * name.Length);
-            if (scope.Variables.TryReadPlainScalar(name.ToUtf8String(), out var value))
+            if (BindingNameExpansion.TryReadPlainScalar(name, scope, out var value))
                 return ValueTask.FromResult(scope.Effects.RetainOperandValue(value, out _));
         }
         else if (TryReadStandaloneAssignmentParameter(word, scope, out var projection))
@@ -351,7 +350,7 @@ internal static partial class WordExpansion
             // The ordinary capture reader sees the normalized capture and the rest of the enclosing word.
             var budget = scope.Effects.Memory.Budget;
             using var spelling = new ByteMemoryBuilder(0, budget);
-            if (!FunctionDefinitionFormatter.TryAppendWordSource(word.Parts, index, offset, spelling, budget,
+            if (!SyntaxRenderer.TryAppendWordSource(word.Parts, index, offset, spelling, budget,
                     scope.Effects.CancellationToken))
                 throw new ByteMemoryBuilder.LimitExceededException();
             var source = ShellSource.FromBytes(spelling.ToMemory());
@@ -389,8 +388,7 @@ internal static partial class WordExpansion
             if (part is SourceWordPart { SpellingCaptures: { } captures } source)
                 foreach (var nested in captures)
                 {
-                    var offset = nested.Offset - source.SourceOffset;
-                    if (offset >= 0 && nested.Length <= source.Source.Length - offset
+                    if (source.TryGetCaptureOffset(nested, out var offset)
                         && nested.Syntax is CommandSubstitutionSyntax.Parsed { HasDecodedNulWord: true } parsed)
                         return (parsed, offset);
                 }
@@ -403,7 +401,7 @@ internal static partial class WordExpansion
         var budget = scope.Effects.Memory.Budget;
         var cancellation = scope.Effects.CancellationToken;
         using var spelling = new ByteMemoryBuilder(0, budget);
-        if (!FunctionDefinitionFormatter.TryAppendWordSource(word, spelling, budget, cancellation))
+        if (!SyntaxRenderer.TryAppendWordSource(word, spelling, budget, cancellation))
             throw new ByteMemoryBuilder.LimitExceededException();
 
         var source = ShellSource.FromBytes(spelling.ToMemory());
@@ -714,7 +712,7 @@ internal static partial class WordExpansion
         using var source = new ByteMemoryBuilder(0, scope.Effects.Memory.Budget);
         if (word == null)
             source.Append((byte)'"').Append(segment.AsSpan()).Append((byte)'"');
-        else if (!FunctionDefinitionFormatter.TryAppendWordSource(word, source, scope.Effects.Memory.Budget,
+        else if (!SyntaxRenderer.TryAppendWordSource(word, source, scope.Effects.Memory.Budget,
                 scope.Effects.CancellationToken, captures))
             throw new ByteMemoryBuilder.LimitExceededException();
         await ReportWordSyntaxAsync(ShellValue.FromBytes(source.ToMemory()), failure, scope, hereDocument)
@@ -928,7 +926,7 @@ internal static partial class WordExpansion
                             spelling = new ByteMemoryBuilder(0, memory.Budget);
                         }
                         var begin = spelling.Length;
-                        if (!FunctionDefinitionFormatter.TryAppendSubstitutionWord(command.Substitution, spelling,
+                        if (!SyntaxRenderer.TryAppendSubstitutionWord(command.Substitution, spelling,
                                 memory.Budget, cancellation))
                             throw new ByteMemoryBuilder.LimitExceededException();
                         var bytes = spelling.ToMemory().Span[begin..];
@@ -972,7 +970,7 @@ internal static partial class WordExpansion
 
             // The outer word resumes inside the capture spelling. Its closing
             // delimiter and the following word parts now share this lexical context.
-            if (!FunctionDefinitionFormatter.TryAppendWordSource(word.Parts, capturePart + 1, spelling,
+            if (!SyntaxRenderer.TryAppendWordSource(word.Parts, capturePart + 1, spelling,
                     memory.Budget, cancellation, normalizeLegacySpelling: true))
                 throw new ByteMemoryBuilder.LimitExceededException();
             var tail = Tokenizer.ReadGeneratedWord(ShellSource.FromBytes(spelling.ToMemory()[slashInCapture..]), memory.Workspace);
@@ -1287,16 +1285,18 @@ internal static partial class WordExpansion
                         SyntaxMemory = scope.Effects.Memory.Workspace,
                         ExtendedQuotesDisabled = syntax is { ExtendedQuotesDisabled: true }
                     };
-                arithmeticStatus = ArithmeticExpansionScanner.Scan(context, content, index, out arithmeticEnd,
-                    out var spelling, out var containsCommandSubstitution, out bracketed, out _, out arithmeticError);
-                expression = spelling.Source;
+                arithmeticStatus = ArithmeticExpansionScanner.Scan(context, content, index, out var arithmetic);
+                arithmeticEnd = arithmetic.EndIndex;
+                expression = arithmetic.Expression.Source;
+                bracketed = arithmetic.Bracketed;
+                arithmeticError = arithmetic.Failure;
                 invalidQuotedBracket = arithmeticStatus == ShellScanStatus.Complete && bracketed
                     && quoteContext == ExpansionQuoteContext.DoubleQuoted
                     && !ArithmeticExpansionScanner.TryPrepareDoubleQuotedBracketOperand(context, ref expression);
                 if (arithmeticStatus == ShellScanStatus.Complete && !bracketed)
                 {
                     var reached = ArithmeticExpansionScanner.ReadReachedArithmeticParentheses(context, content, index, arithmeticEnd,
-                        containsCommandSubstitution, authoredSpelling: quoteContext == ExpansionQuoteContext.HereDocument);
+                        arithmetic.ContainsCommandSubstitution, authoredSpelling: quoteContext == ExpansionQuoteContext.HereDocument);
                     arithmeticEnd = reached.End;
                     missingReachedParenthesis = reached.Missing;
                     reachedSubshell = reached.Subshell;
@@ -1516,10 +1516,10 @@ internal static partial class WordExpansion
                 {
                     var extendedQuotesDisabled = syntax?.ExtendedQuotesDisabled
                         ?? ExpansionDisablesExtendedQuotes(scope, extendedQuotesDisabledAtRead: false);
-                    await ExpandBracedParameterAsync(plainPayload, scanContext: null, extendedQuotesDisabled,
+                    var plainRead = BracedParameterRead.Plain(plainPayload, content, originalWord, extendedQuotesDisabled);
+                    await ExpandBracedParameterAsync(plainRead,
                             scope with { PreserveCommandSubstitutionSpelling = false }, output, allowWordSplitting,
-                            globQuoted, quoteContext, inheritAssignmentTildes, content, originalWord, ParameterClosure.Closed,
-                            deferredDocumentEcho: default, selectorDelimiters: null)
+                            globQuoted, quoteContext, inheritAssignmentTildes)
                         .ConfigureAwait(false);
                     index = plainEnd;
                     continue;
@@ -1652,17 +1652,16 @@ internal static partial class WordExpansion
                     return null;
                 }
 
+                var read = new BracedParameterRead(payload, content, originalWord, parameterScan,
+                    parameterScan.ExtendedQuotesDisabled, closure, deferredDocumentEcho, selectorDelimiters);
                 await ExpandBracedParameterAsync(
-                        payload,
-                        parameterScan,
-                        parameterScan.ExtendedQuotesDisabled,
+                        read,
                         scope with { PreserveCommandSubstitutionSpelling = false },
                         output,
                         allowWordSplitting,
                         globQuoted,
                         quoteContext,
-                        inheritAssignmentTildes,
-                        content, originalWord, closure, deferredDocumentEcho, selectorDelimiters)
+                        inheritAssignmentTildes)
                     .ConfigureAwait(false);
                 index = closingIndex;
                 continue;
@@ -1730,7 +1729,7 @@ internal static partial class WordExpansion
             using var rendered = new ByteMemoryBuilder(0, budget);
             // Legacy bracket syntax reports the enclosing segment as well as the operand.
             if (!rendered.TryAppend(spelling.AsSpan(0, offset))
-                || !FunctionDefinitionFormatter.TryAppendSourceWithCaptures(arithmetic.Source, captures, rendered, budget,
+                || !SyntaxRenderer.TryAppendSourceWithCaptures(arithmetic.Source, captures, rendered, budget,
                     scope.Effects.CancellationToken)
                 || !rendered.TryAppend(spelling.AsSpan()[(offset + arithmetic.Source.Length)..]))
                 throw new ByteMemoryBuilder.LimitExceededException();
@@ -1843,7 +1842,7 @@ internal static partial class WordExpansion
         if (scope.PreserveCommandSubstitutionSpelling)
         {
             using var spelling = new ByteMemoryBuilder(0, scope.Effects.Memory.Budget);
-            if (!FunctionDefinitionFormatter.TryAppendSubstitutionSource(script, spelling, scope.Effects.Memory.Budget,
+            if (!SyntaxRenderer.TryAppendSubstitutionSource(script, spelling, scope.Effects.Memory.Budget,
                     scope.Effects.CancellationToken))
                 throw new ByteMemoryBuilder.LimitExceededException();
             output.AppendExpansion(ShellValue.FromBytes(spelling.ToMemory()), allowWordSplitting, globQuoted);

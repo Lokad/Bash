@@ -111,7 +111,7 @@ public sealed class ChildShellLaunchTests
             """, CancellationToken.None);
 
         Assert.Equal("search:lib/item\ndirect:item\nsearch:lib/item\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -131,7 +131,7 @@ public sealed class ChildShellLaunchTests
 
         Assert.Equal("explicit:a\nb\nunexported:a\\nb\nimported:a\nb\nempty:a\\nb\n",
             host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -152,7 +152,7 @@ public sealed class ChildShellLaunchTests
 
         Assert.Equal("short:<p{a,b}>\nnamed:<p{a,b}>\nimported:<pa>\nimported:<pb>\n"
             + "default:<pa>\ndefault:<pb>\nempty:<p{a,b}>\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -174,7 +174,7 @@ public sealed class ChildShellLaunchTests
 
         Assert.Equal("short:<item[AB].txt>\nnamed:<item[AB].txt>\ncleared:<itemA.txt>\n"
             + "unexported:<itemA.txt>\nimported:<item[AB].txt>\nempty:<itemA.txt>\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -191,7 +191,7 @@ public sealed class ChildShellLaunchTests
         Assert.Equal(0, result.ExitCode);
         byte[] expected = [.. "<./unit><2><><a"u8, 0x80, .. "b><L"u8, 0xff, .. "R>"u8];
         Assert.Equal(expected, host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -204,7 +204,7 @@ public sealed class ChildShellLaunchTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(new byte[] { (byte)'L', 0xff, (byte)'R' }, host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
@@ -222,7 +222,7 @@ public sealed class ChildShellLaunchTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("./unit:outer:eB:./unit\narg:first\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -241,7 +241,7 @@ public sealed class ChildShellLaunchTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("child:extquote:globskipdots:localvar_inherit:patsub_replacement:promptvars:sourcepath/braceexpand:errexit:pipefail\n"
             + "cleared:extquote:globskipdots:patsub_replacement:promptvars:sourcepath/braceexpand:pipefail\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -285,7 +285,7 @@ public sealed class ChildShellLaunchTests
         var result = await host.RunAsync("bash -O " + name + " -c 'printf wrong'", CancellationToken.None);
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal($"bash: line 0: {name}: invalid shell option name\n", host.StandardError.TextContent);
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -308,7 +308,7 @@ public sealed class ChildShellLaunchTests
         var result = await host.RunAsync("bash " + arguments, CancellationToken.None);
 
         Assert.Equal(status, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal(showUsage ? diagnostic + LaunchUsage : diagnostic, host.StandardError.TextContent);
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -323,7 +323,7 @@ public sealed class ChildShellLaunchTests
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("./unit:-u\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -340,7 +340,7 @@ public sealed class ChildShellLaunchTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("name:--norc", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -372,7 +372,7 @@ public sealed class ChildShellLaunchTests
         var result = await host.RunAsync("bash " + options + " -c 'printf wrong'", CancellationToken.None);
 
         Assert.Equal(status, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal($"bash: {rejected}: invalid option\n" + (status == 2 ? LaunchUsage : ""), host.StandardError.TextContent);
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -398,7 +398,7 @@ public sealed class ChildShellLaunchTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("./defs ./defs ./unit ./unit:2 2 5 0\n./unit ./unit:5 0\n./unit:0\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -435,7 +435,7 @@ public sealed class ChildShellLaunchTests
         Assert.Equal(0, result.ExitCode);
         byte[] expected = [.. "<2><a"u8, 0xff, .. "b><>"u8];
         Assert.Equal(expected, host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -456,7 +456,7 @@ public sealed class ChildShellLaunchTests
         Assert.Equal("declare -a BASH_ARGC=()\ndeclare -a BASH_ARGV=()\n"
             + "declare -a BASH_ARGC=([0]=\"1\")\ndeclare -a BASH_ARGV=([0]=\"second\")\n",
             host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -474,7 +474,7 @@ public sealed class ChildShellLaunchTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -492,7 +492,7 @@ public sealed class ChildShellLaunchTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("root:2:child-b child-a\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -531,7 +531,7 @@ public sealed class ChildShellLaunchTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -569,7 +569,7 @@ public sealed class ChildShellLaunchTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("7\n", host.StandardOutput.TextContent);
         Assert.Equal(content, host.ReadFile("/" + target));
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -593,6 +593,25 @@ public sealed class ChildShellLaunchTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DirectSubshellRedirectionRetainsTheReadonlyShellLevel(bool prepared)
+    {
+        const string source = """readonly SHLVL=7; (bash -c 'printf "%s\n" "$SHLVL"' fixture >"level-$SHLVL")""";
+        await using var host = new TestHost();
+
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(source, host)).ExitCode
+            : (await host.RunAsync(source, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        Assert.Equal("line 1: SHLVL: readonly variable\n", host.StandardError.TextContent);
+        Assert.Equal("8\n", host.ReadFile("/level-7"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
     [InlineData("tail\\", "[tail]", "[tail\\]")]
     [InlineData("\"tail\"\\", "[tail]", "[tail\\]")]
     [InlineData("tail\\\\", "[tail\\]", "[tail\\]")]
@@ -607,7 +626,7 @@ public sealed class ChildShellLaunchTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(fileOutput + "|" + commandOutput, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -622,8 +641,8 @@ public sealed class ChildShellLaunchTests
         var result = await host.RunAsync("cd sub; " + invocation, CancellationToken.None);
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("earlier", host.ReadFile("/sub/effect"));
         Assert.Equal(diagnosticPrefix + "syntax error: unexpected end of file\n", host.ReadFile("/sub/errors"));
         Assert.Equal(0, host.OpenFileCount);
@@ -638,8 +657,8 @@ public sealed class ChildShellLaunchTests
         var result = await host.RunAsync("cd sub; bash ./missing 2>errors", CancellationToken.None);
 
         Assert.Equal(127, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("bash: ./missing: No such file or directory\n", host.ReadFile("/sub/errors"));
         Assert.False(host.FileExists("/sub/missing"));
         Assert.Equal(0, host.OpenFileCount);
@@ -657,7 +676,7 @@ public sealed class ChildShellLaunchTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<./unit><a b>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -672,7 +691,7 @@ public sealed class ChildShellLaunchTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("shadow\nargs:2:first\n", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 }

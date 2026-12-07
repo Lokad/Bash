@@ -146,7 +146,7 @@ public sealed class EvaluationGroupingTestsEndToEnd
         Assert.Equal("isolated\n", result.StdOut);
         Assert.Equal("line 1: 3: Bad file descriptor\n", result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(string.Empty, await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal(string.Empty, result.Host.ReadFile("/out"));
     }
 
     [Theory]
@@ -161,7 +161,7 @@ public sealed class EvaluationGroupingTestsEndToEnd
         Assert.Equal($"<0:{expected}>", result.StdOut);
         Assert.Empty(result.StdErr);
         Assert.Equal(0, result.Host.OpenFileCount);
-        Assert.Equal("child", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal("child", result.Host.ReadFile("/out"));
     }
 
     [Fact]
@@ -174,8 +174,8 @@ public sealed class EvaluationGroupingTestsEndToEnd
         Assert.Empty(result.StdOut);
         Assert.Empty(result.StdErr);
         Assert.Equal(0, result.Host.OpenFileCount);
-        Assert.Equal("child", await EndToEndHarness.ReadFileAsync(result.Host, "/inner"));
-        Assert.Equal("parent", await EndToEndHarness.ReadFileAsync(result.Host, "/outer"));
+        Assert.Equal("child", result.Host.ReadFile("/inner"));
+        Assert.Equal("parent", result.Host.ReadFile("/outer"));
     }
 
     [Fact]
@@ -188,7 +188,7 @@ public sealed class EvaluationGroupingTestsEndToEnd
         Assert.Equal("<0:0>", result.StdOut);
         Assert.Empty(result.StdErr);
         Assert.Equal(0, result.Host.OpenFileCount);
-        Assert.Equal("1", await EndToEndHarness.ReadFileAsync(result.Host, "/item-0"));
+        Assert.Equal("1", result.Host.ReadFile("/item-0"));
     }
 
     [Theory]
@@ -228,7 +228,7 @@ public sealed class EvaluationGroupingTestsEndToEnd
         Assert.Equal("<7>", result.StdOut);
         Assert.Empty(result.StdErr);
         Assert.Equal(0, result.Host.OpenFileCount);
-        Assert.Equal("bodytrap", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal("bodytrap", result.Host.ReadFile("/out"));
     }
 
     [Fact]

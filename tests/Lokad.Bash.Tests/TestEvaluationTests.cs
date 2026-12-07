@@ -23,23 +23,22 @@ public sealed class TestEvaluationTests
         ]);
 
         Assert.False(evaluation.HasParseError);
-        evaluation.CollectFileTests(out var result);
-        Assert.True(result);
+        Assert.True(evaluation.CompleteFileTests([]));
     }
 
-    [Fact]
-    public void TestEvaluation_EvaluatesNumericPredicate()
+    [Theory]
+    [InlineData("1", true)]
+    [InlineData("2", false)]
+    public void TestEvaluation_EvaluatesNumericPredicate(string right, bool expected)
     {
         var evaluation = TestEvaluation.Parse([
             "1",
             "-eq",
-            "1"
+            right
         ]);
 
-        var fileTests = evaluation.CollectFileTests(out var result);
-        Assert.Empty(fileTests);
-        Assert.True(result.HasValue);
-        Assert.True(result.Value);
+        Assert.Empty(evaluation.FileTests);
+        Assert.Equal(expected, evaluation.CompleteFileTests([]));
     }
 
     [Fact]
@@ -53,13 +52,12 @@ public sealed class TestEvaluationTests
             "dir"
         ]);
 
-        var fileTests = evaluation.CollectFileTests(out var result);
-        Assert.Null(result);
+        var fileTests = evaluation.FileTests;
         Assert.Equal(2, fileTests.Count);
         Assert.Equal(FilePredicateKind.File, fileTests[0].Kind);
-        Assert.Equal("file", fileTests[0].Operand);
+        Assert.Equal("file", fileTests[0].UnaryPath);
         Assert.Equal(FilePredicateKind.Directory, fileTests[1].Kind);
-        Assert.Equal("dir", fileTests[1].Operand);
+        Assert.Equal("dir", fileTests[1].UnaryPath);
 
         var finalResult = evaluation.CompleteFileTests([false, true]);
         Assert.True(finalResult);
@@ -79,10 +77,8 @@ public sealed class TestEvaluationTests
             "b"
         ]);
 
-        var fileTests = evaluation.CollectFileTests(out var result);
-        Assert.Empty(fileTests);
-        Assert.True(result.HasValue);
-        Assert.True(result.Value);
+        Assert.Empty(evaluation.FileTests);
+        Assert.True(evaluation.CompleteFileTests([]));
     }
 
     [Fact]
@@ -94,8 +90,8 @@ public sealed class TestEvaluationTests
         ShellValue[] args = [ShellValue.FromText("-n"), ShellValue.FromText("value")];
 
         var parsed = Parse();
-        Assert.Empty(parsed.CollectFileTests(out var result));
-        Assert.True(result);
+        Assert.Empty(parsed.FileTests);
+        Assert.True(parsed.CompleteFileTests([]));
         Assert.Equal(0, memory.Workspace.Bytes);
         AllocationAssert.SustainedReuse(() => _ = Parse(), Repetitions, maximumBytes: 160 * Repetitions);
 
@@ -116,8 +112,7 @@ public sealed class TestEvaluationTests
         bool[] present = [true];
         bool[] absent = [false];
 
-        Assert.Single(parsed.CollectFileTests(out var result));
-        Assert.Null(result);
+        Assert.Single(parsed.FileTests);
         Assert.Equal(!negated, parsed.CompleteFileTests(present));
         Assert.Equal(negated, parsed.CompleteFileTests(absent));
         AllocationAssert.SustainedReuse(() => _ = parsed.CompleteFileTests(present), 64, maximumBytes: 0);
@@ -239,11 +234,10 @@ public sealed class TestEvaluationTests
     public void TestEvaluation_PreservesFileResultOrderWhenPromotedStepsFold()
     {
         var parsed = TestEvaluation.Parse(["-f", "first", "-a", "(", "-n", "x", "-a", "-n", "", ")", "-o", "-f", "last"]);
-        var files = parsed.CollectFileTests(out var result);
+        var files = parsed.FileTests;
 
         Assert.False(parsed.HasParseError);
-        Assert.Null(result);
-        Assert.Equal(["first", "last"], files.Select(test => test.Operand));
+        Assert.Equal(["first", "last"], files.Select(test => test.UnaryPath));
         Assert.False(parsed.CompleteFileTests([true, false]));
         Assert.True(parsed.CompleteFileTests([false, true]));
     }

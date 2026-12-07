@@ -1,6 +1,7 @@
 using Lokad.Bash.Files;
 using Lokad.Bash.Tree;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
 using Lokad.Bash.Memory;
 using Lokad.Bash.Commands;
 using Lokad.Bash.Evaluation;
@@ -29,7 +30,7 @@ public sealed class HostedFunctionExportTests
         var result = await host.RunAsync(source + "\nf", deadline.Token);
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("hit", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]
@@ -458,7 +459,7 @@ public sealed class HostedFunctionExportTests
             var result = await new Engine().RunAsync(child, host, deadline.Token);
 
             Assert.Equal(2, result.ExitCode);
-            Assert.Empty(host.StandardOutput.Content.ToArray());
+            ByteCaptureAssert.Empty(host.StandardOutput.Content);
             Assert.Equal("syntax error: Unterminated command substitution.\n", host.StandardError.TextContent);
             Assert.Equal(0, child.RetainedFunctionMemoryBytes);
             Assert.Equal(0, host.OpenFileCount);
@@ -625,11 +626,17 @@ public sealed class HostedFunctionExportTests
         var later = Add("later", exported: true);
         var promoted = bindings[130] with { Attributes = FunctionAttributes.Exported };
         state.SetFunctionBinding(promoted);
-        Assert.Equal(new[] { bindings[0], earlier, later, promoted, bindings[192] }, state.GetExportedFunctions(memory).ToArray());
+        var cached = state.GetExportedFunctions(memory);
+        Assert.Equal(new[] { bindings[0], earlier, later, promoted, bindings[192] }, cached.ToArray());
+        var replacement = earlier with { Attributes = FunctionAttributes.Exported | FunctionAttributes.Readonly };
+        state.SetFunctionBinding(replacement);
+        Assert.Same(replacement, cached[1]);
+        Assert.True(state.TryGetFunction(earlier.Definition.Name.Value, out var reached));
+        Assert.Same(replacement, reached);
 
         using (state.BeginClearFunctionExports(memory, CancellationToken.None))
             Assert.True(state.GetExportedFunctions(memory).IsEmpty);
-        Assert.Equal(new[] { bindings[0], earlier, later, promoted, bindings[192] }, state.GetExportedFunctions(memory).ToArray());
+        Assert.Equal(new[] { bindings[0], replacement, later, promoted, bindings[192] }, state.GetExportedFunctions(memory).ToArray());
         state.ReleaseFunctions();
         Assert.Equal(0, governor.ReservedBytes);
 
@@ -641,6 +648,89 @@ public sealed class HostedFunctionExportTests
             state.SetFunctionBinding(binding);
             return binding;
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FunctionForkKeepsNativeRankAndRetainsReplacedSource(bool sparse)
+    {
+        var script = Parser.Parse(":");
+        var parent = new EvaluationState(script, ShellPath.Root, inheritedDescriptorTable: null);
+        var governor = new MemoryGovernor(256 * 1024);
+        var setup = new EvaluationMemory(governor);
+        var memory = new EvaluationMemory(governor);
+        EvaluationState? child = null;
+        try
+        {
+            parent.SetFunctionBinding(NewBinding("vacant(){ :; }", FunctionAttributes.None));
+            var fillers = sparse ? Enumerable.Range(0, 130)
+                .Select(index => NewBinding($"f{index}(){{ :; }}", FunctionAttributes.None)).ToArray() : [];
+            foreach (var filler in fillers)
+                parent.SetFunctionBinding(filler);
+
+            var backing = new SourceMemory(governor.CreateScope());
+            FunctionBinding original;
+            try
+            {
+                backing.SyntaxMemory.Grow(256);
+                original = NewBinding("probe0(){ printf original; }", FunctionAttributes.Exported, backing);
+                parent.SetFunctionBinding(original);
+            }
+            finally { backing.Release(); }
+
+            Assert.True(parent.TryUnsetFunction(ShellValue.FromText("vacant")));
+            var higherRank = NewBinding("probe145(){ :; }", FunctionAttributes.Exported);
+            parent.SetFunctionBinding(higherRank);
+            foreach (var filler in fillers)
+                Assert.True(parent.TryUnsetFunction(filler.Definition.Name.Value));
+
+            child = parent.CloneForSubshell(memory, inheritedExitBindings: null);
+            Assert.Equal(2, child.FunctionCount);
+            AssertRank(parent, setup);
+            AssertRank(child, memory);
+
+            var parentReplacement = NewBinding("probe0(){ printf parent; }", FunctionAttributes.Exported);
+            parent.SetFunctionBinding(parentReplacement);
+            Assert.Equal(256, backing.SyntaxMemory.Bytes);
+            Assert.Same(original, child.GetExportedFunctions(memory)[1]);
+            Assert.Same(parentReplacement, parent.GetExportedFunctions(setup)[1]);
+
+            var childReplacement = NewBinding("probe0(){ printf child; }", FunctionAttributes.Exported);
+            child.SetFunctionBinding(childReplacement);
+            Assert.Equal(0, backing.SyntaxMemory.Bytes);
+            Assert.Same(childReplacement, child.GetExportedFunctions(memory)[1]);
+            Assert.Same(parentReplacement, parent.GetExportedFunctions(setup)[1]);
+            Assert.True(child.TryUnsetFunction(higherRank.Definition.Name.Value));
+            Assert.Equal([childReplacement], child.GetExportedFunctions(memory).ToArray());
+            Assert.Equal([higherRank, parentReplacement], parent.GetExportedFunctions(setup).ToArray());
+
+            void AssertRank(EvaluationState state, EvaluationMemory owner)
+            {
+                var exports = state.GetExportedFunctions(owner);
+                Assert.Same(higherRank, exports[0]);
+                Assert.Same(original, exports[1]);
+                var imports = new[]
+                {
+                    new BashCommandInheritance.ImportEntry(0, higherRank.Definition.Name),
+                    new BashCommandInheritance.ImportEntry(1, original.Definition.Name)
+                };
+                state.SortFunctionImports(imports, owner);
+                Assert.Equal([0, 1], imports.Select(entry => entry.Index));
+            }
+        }
+        finally
+        {
+            child?.ReleaseFunctions();
+            parent.ReleaseFunctions();
+            memory.Finish(retainVariables: false);
+            setup.Finish(retainVariables: false);
+        }
+
+        Assert.Equal(0, governor.ReservedBytes);
+
+        FunctionBinding NewBinding(string text, FunctionAttributes flags, SourceMemory? source = null) =>
+            new(Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse(text).Commands)), flags, source, setup);
     }
 
     [Theory]
@@ -859,7 +949,7 @@ public sealed class HostedFunctionExportTests
             + "else printf ok; fi; }";
         var function = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse(definition).Commands));
         using var output = new ByteMemoryBuilder(0, new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes));
-        Assert.True(FunctionDefinitionFormatter.TryAppend(function, output));
+        Assert.True(SyntaxRenderer.TryAppend(function, output));
         var reparsed = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse(output.ToMemory()).Commands));
         var conditional = Assert.IsType<IfCommand>(Assert.IsType<GroupCommand>(reparsed.Body).Body);
         Assert.Equal(64, conditional.ElifClauses.Count);
@@ -882,17 +972,19 @@ public sealed class HostedFunctionExportTests
         var binding = new FunctionBinding(definition, FunctionAttributes.Exported, sourceMemory: null, exportMemory);
         var readonlyCopy = binding with { Attributes = FunctionAttributes.Exported | FunctionAttributes.Readonly };
         using var lifetime = new FunctionBinding.Borrow(binding);
-        Assert.False(binding.TryGetExport(1, out _));
+        Assert.False(binding.TryGetExport(1, out _, out _));
         Assert.Equal(0, memory.ReservedBytes);
-        Assert.True(binding.TryGetExport(4096, out var first));
+        Assert.True(binding.TryGetExport(4096, out var first, out var firstHasDecodedNulCapture));
+        Assert.False(firstHasDecodedNulCapture);
         Assert.InRange(memory.ReservedBytes, first.Source.Length, memory.LimitBytes);
         using var pressure = memory.Reserve(memory.LimitBytes - memory.ReservedBytes);
-        Assert.False(binding.TryGetExport(first.Source.Length - 1, out _));
-        Assert.True(readonlyCopy.TryGetExport(first.Source.Length, out var second));
+        Assert.False(binding.TryGetExport(first.Source.Length - 1, out _, out _));
+        Assert.True(readonlyCopy.TryGetExport(first.Source.Length, out var second, out var secondHasDecodedNulCapture));
+        Assert.False(secondHasDecodedNulCapture);
         Assert.True(first.Source.Equals(second.Source)); // Memory identity, not merely equal contents.
         var other = new FunctionBinding(definition, FunctionAttributes.Exported, sourceMemory: null, exportMemory);
         using var otherLifetime = new FunctionBinding.Borrow(other);
-        Assert.Throws<MemoryBudgetExceededException>(() => other.TryGetExport(4096, out _));
+        Assert.Throws<MemoryBudgetExceededException>(() => other.TryGetExport(4096, out _, out _));
     }
 
     [Fact]
@@ -912,12 +1004,12 @@ public sealed class HostedFunctionExportTests
         var competingReader = new ReservationCallbackBudget(memory, () =>
         {
             // Publish after the first reader misses the cache, before it finishes rendering.
-            Assert.True(binding.TryGetExport(ExportLimitBytes, out published));
+            Assert.True(binding.TryGetExport(ExportLimitBytes, out published, out _));
             publishedBytes = memory.ReservedBytes;
         });
 
         exportMemory.Budget = competingReader;
-        Assert.True(binding.TryGetExport(ExportLimitBytes, out var result));
+        Assert.True(binding.TryGetExport(ExportLimitBytes, out var result, out _));
 
         Assert.True(result.Source.Equals(published.Source));
         Assert.InRange(publishedBytes, published.Source.Length, memory.LimitBytes);
@@ -941,16 +1033,16 @@ public sealed class HostedFunctionExportTests
             long winnerBytes = 0;
             memory.Budget = new ReservationCallbackBudget(governor, () =>
             {
-                Assert.True(binding.TryGetExport(ExportLimit, out winner));
+                Assert.True(binding.TryGetExport(ExportLimit, out winner, out _));
                 winnerBytes = governor.ReservedBytes;
                 // Admit a partial losing candidate, then refuse its material buffer growth.
                 pressure.Resize(governor.LimitBytes - governor.ReservedBytes - 1024);
             });
 
-            Assert.Throws<MemoryBudgetExceededException>(() => binding.TryGetExport(ExportLimit, out _));
+            Assert.Throws<MemoryBudgetExceededException>(() => binding.TryGetExport(ExportLimit, out _, out _));
             Assert.Equal(winnerBytes + pressure.Bytes, governor.ReservedBytes);
             pressure.Resize(0);
-            Assert.True(binding.TryGetExport(ExportLimit, out var retained));
+            Assert.True(binding.TryGetExport(ExportLimit, out var retained, out _));
             Assert.True(winner.Source.Equals(retained.Source));
             Assert.Equal(winnerBytes, governor.ReservedBytes);
         }
@@ -963,18 +1055,50 @@ public sealed class HostedFunctionExportTests
         var evaluation = new global::Lokad.Bash.Evaluation.Evaluation(Parser.Parse(
             "f(){ :; }; export -f f; inspect; export -fn f; inspect; "
             + "export -f f; inspect; f(){ printf changed; }; inspect"));
-        var host = new MockFileSystem();
+        await using var host = new MockFileSystem();
+        using var originalBytes = new ByteMemoryBuilder(0, host.MemoryBudget);
+        WeakReference<byte[]>? originalBacking = null;
+        var originalOffset = 0;
+        host.ObserveCommand = (command, index) =>
+        {
+            Assert.InRange(index, 0, 3);
+            if (index == 1)
+            {
+                Assert.Empty(command.Functions);
+                return;
+            }
+
+            var source = Assert.Single(command.Functions).Source;
+            Assert.True(MemoryMarshal.TryGetArray(source, out var segment));
+            var backing = Assert.IsType<byte[]>(segment.Array);
+            if (index == 0)
+            {
+                originalBacking = new WeakReference<byte[]>(backing);
+                originalOffset = segment.Offset;
+                originalBytes.Append(source.Span);
+            }
+            else if (index == 2)
+            {
+                Assert.NotNull(originalBacking);
+                Assert.True(originalBacking.TryGetTarget(out var previous));
+                Assert.True(source.Span.SequenceEqual(originalBytes.ToMemory().Span));
+                Assert.Same(previous, backing);
+                Assert.Equal(originalOffset, segment.Offset);
+            }
+            else
+            {
+                Assert.NotNull(originalBacking);
+                if (originalBacking.TryGetTarget(out var previous))
+                    Assert.False(ReferenceEquals(previous, backing) && originalOffset == segment.Offset
+                        && originalBytes.Length == segment.Count);
+                Assert.Contains("printf changed", Utf8Text.Decode(source));
+            }
+        };
 
         await new Engine().RunAsync(evaluation, host);
 
         Assert.Equal(0, evaluation.LastExitCode);
-        Assert.Equal(4, host.CommandInvocations.Count);
-        var original = Assert.Single(host.CommandInvocations[0].Functions).Source;
-        Assert.Empty(host.CommandInvocations[1].Functions);
-        Assert.True(original.Equals(Assert.Single(host.CommandInvocations[2].Functions).Source));
-        var changed = Assert.Single(host.CommandInvocations[3].Functions).Source;
-        Assert.False(original.Equals(changed));
-        Assert.Contains("printf changed", Utf8Text.Decode(changed));
+        Assert.Equal(4, host.CommandCount);
     }
 
     [Fact]
@@ -995,21 +1119,23 @@ public sealed class HostedFunctionExportTests
     {
         var state = new global::Lokad.Bash.Evaluation.Evaluation(Parser.Parse(
             "f(){ :; }; f=value; export f; export -f f; inspect"));
-        var host = new MockFileSystem();
+        await using var host = new MockFileSystem();
+        host.ObserveCommand = (invocation, _) =>
+        {
+            var exported = Assert.Single(invocation.Functions);
+            var definition = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse(exported.Source).Commands));
+            Assert.Equal(ShellValue.FromText("f"), definition.Name.Value);
+            Assert.Contains(invocation.Environment, variable => variable.Name == "f" && variable.Value == ShellValue.FromText("value"));
+            Assert.DoesNotContain(invocation.Environment, variable => variable.Name.ToValue().Bytes.Span.StartsWith("BASH_FUNC_"u8));
+            var child = invocation.CreateChild("sh", [], [], invocation.StdIn, invocation.StdOut, invocation.StdErr);
+            Assert.Same(invocation.Functions, child.Functions);
+            Assert.Empty(child.Environment);
+            Assert.Equal(invocation.CurrentDirectory, child.CurrentDirectory);
+        };
 
         await new Engine().RunAsync(state, host);
 
-        var invocation = Assert.Single(host.CommandInvocations);
-        var exported = Assert.Single(invocation.Functions);
-        var definition = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse(exported.Source).Commands));
-        Assert.Equal(ShellValue.FromText("f"), definition.Name.Value);
-        Assert.Contains(invocation.Environment, variable => variable.Name == "f" && variable.Value == ShellValue.FromText("value"));
-        Assert.DoesNotContain(invocation.Environment, variable => variable.Name.ToValue().Bytes.Span.StartsWith("BASH_FUNC_"u8));
-        var child = invocation.CreateChild("sh", [], [],
-            invocation.StdIn, invocation.StdOut, invocation.StdErr);
-        Assert.Same(invocation.Functions, child.Functions);
-        Assert.Empty(child.Environment);
-        Assert.Equal(invocation.CurrentDirectory, child.CurrentDirectory);
+        Assert.Equal(1, host.CommandCount);
     }
 
     private sealed class ReservationCallbackBudget(IMemoryBudget budget, Action beforeFirstReservation) : IMemoryBudget

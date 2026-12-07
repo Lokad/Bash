@@ -10,15 +10,17 @@ namespace Lokad.Bash.Tests.EndToEnd;
 public sealed class ParserTestsEndToEnd
 {
     [Theory]
-    [InlineData("echo 600 > /output; cat /output")]
-    [InlineData("echo 600 1\\\n> /output; cat /output")]
-    [InlineData("echo 600 2> /output; cat /output")]
-    public async Task Parse_Redirections_PreserveNumericArgument(string script)
+    [InlineData("echo 600 > /output", "", "600\n")]
+    [InlineData("echo 600 1\\\n> /output", "", "600\n")]
+    [InlineData("echo 600 2> /output", "600\n", "")]
+    public async Task Parse_Redirections_PreserveNumericArgument(string script, string expectedOutput, string expectedFile)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, BuildDefaultTree());
+        await using var host = new TestHost();
+        var result = await EndToEndHarness.RunScriptAsync(script, host);
 
-        Assert.Equal("600\n", result.StdOut);
-        Assert.Equal(string.Empty, result.StdErr);
+        Assert.Equal(expectedOutput, result.StdOut);
+        Assert.Equal(ShellValue.FromText(expectedFile).Bytes.ToArray(), host.ReadFileBytes("/output"));
+        Assert.Empty(result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }
 
@@ -27,7 +29,7 @@ public sealed class ParserTestsEndToEnd
     {
         var script = @"echo hi # c
 who".Replace("\r\n", "\n", StringComparison.Ordinal);
-        var tree = BuildDefaultTree();
+        await using var tree = new TestHost();
         var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal("hi\n", result.StdOut);
@@ -39,7 +41,7 @@ who".Replace("\r\n", "\n", StringComparison.Ordinal);
     {
         var script = @"echo a\
  b".Replace("\r\n", "\n", StringComparison.Ordinal);
-        var tree = BuildDefaultTree();
+        await using var tree = new TestHost();
         var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal("a b\n", result.StdOut);
@@ -52,7 +54,7 @@ who".Replace("\r\n", "\n", StringComparison.Ordinal);
     {
         var script = @"echo a
  echo b".Replace("\r\n", "\n", StringComparison.Ordinal);
-        var tree = BuildDefaultTree();
+        await using var tree = new TestHost();
         var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal("a\nb\n", result.StdOut);
@@ -65,7 +67,7 @@ who".Replace("\r\n", "\n", StringComparison.Ordinal);
     {
         var script = @"{ echo a
  echo b; }".Replace("\r\n", "\n", StringComparison.Ordinal);
-        var tree = BuildDefaultTree();
+        await using var tree = new TestHost();
         var result = await EndToEndHarness.RunScriptAsync(script, tree);
 
         Assert.Equal("a\nb\n", result.StdOut);
@@ -97,7 +99,7 @@ who".Replace("\r\n", "\n", StringComparison.Ordinal);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("tail", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("<}>", host.ReadFile("/{"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -112,21 +114,11 @@ who".Replace("\r\n", "\n", StringComparison.Ordinal);
         var result = await host.RunAsync(script, CancellationToken.None);
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.NotEmpty(host.StandardError.Content.ToArray());
         Assert.Equal("earlier", host.ReadFile("/before"));
         Assert.False(await EndToEndHarness.FileExistsAsync(host, "/after"));
         Assert.Equal(0, host.OpenFileCount);
     }
 
-    private static TestHost BuildDefaultTree()
-    {
-        return EndToEndHarness.BuildTree(
-            ["/docs"],
-            [
-                ("/input", "input\\n"),
-                ("/file", "content\\n"),
-                ("/docs/note.txt", "note\\n")
-            ]);
-    }
 }

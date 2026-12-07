@@ -16,10 +16,6 @@ namespace Lokad.Bash;
 /// </summary>
 internal static class ShellOperationDispatcher
 {
-    internal static ValueTask<DescriptorWriteResult> WriteAsync(
-        IBashHost host, FileDescriptor descriptor, ReadOnlyMemory<byte> content, CancellationToken cancellationToken) =>
-        host.WriteAsync(descriptor, content, cancellationToken);
-
     public static Task DispatchAsync(
         EvaluationOperation operation,
         IBashHost host,
@@ -31,8 +27,9 @@ internal static class ShellOperationDispatcher
         return operation switch
         {
             WriteOperation append => append.UseResult(state, static (request, state) =>
-                WriteAsync(state.Host, request.FileDescriptor, request.Content, state.CancellationToken)),
-            CloseDescriptorOperation close => CloseAsync(close, host),
+                state.Host.WriteAsync(request.FileDescriptor, request.Content, state.CancellationToken)),
+            CloseDescriptorOperation close => close.UseResultForEvaluator(host, static (request, visitor) =>
+                request.PipeInput is { } input ? input.CloseAsync(visitor) : visitor.CloseDescriptorAsync(request.Descriptor)),
             CreatePipeOperation pipe => pipe.UseResult(state, static (request, state) =>
                 state.Host.CreatePipeAsync(lifetimeToken: state.CancellationToken, state.CancellationToken)),
             StartPipeInputOperation input => input.UseResult(state, static (request, state) =>
@@ -40,26 +37,26 @@ internal static class ShellOperationDispatcher
             TerminalStatusesOperation terminals => terminals.UseResult(state, static (request, state) =>
                 state.Host.GetTerminalStatusesAsync(request.Descriptors, state.CancellationToken)),
             PathInfosOperation paths => paths.UseResult(state, static (request, state) =>
-                GetFileLookupScope(request.FileLookups, state.Host) is { } scope
+                request.FileLookups?.GetOrBegin(state.Host) is { } scope
                     ? scope.ResolvePathsAsync(request.Paths, request.Request, FileSnapshotRequest.None, state.CancellationToken)
                     : state.Host.ResolvePathsAsync(request.Paths, request.Request, FileSnapshotRequest.None, state.CancellationToken)),
             ListDirectoryOperation directory => directory.UseResult(state, static (request, state) =>
-                state.Host.ListDirectoryAsync(request.Path, GetFileLookupScope(request.FileLookups, state.Host), state.CancellationToken)),
+                state.Host.ListDirectoryAsync(request.Path, request.FileLookups?.GetOrBegin(state.Host), state.CancellationToken)),
             OpenFileOperation file => file.UseResult(state, static (request, state) =>
                 OpenFileAsync(request, state.Host, state.CancellationToken)),
             CloseCommandFileLookupScope lookups => lookups.UseResult(lookups.Scope, static (_, scope) => CloseFileLookupScopeAsync(scope)),
+            ReadLineOperation { SourceDestination: { } destination } read => HandleReadLimitAsync(read.UseSourceResult(
+                (state.Host, state.CancellationToken, Destination: destination), static (request, state) =>
+                    DescriptorReader.ReadSourceAsync((state.Host, request.FileDescriptor),
+                        static (item, window, token) => item.Host.ReadAsync(item.FileDescriptor, window, token),
+                        state.Destination, state.CancellationToken))),
             ReadLineOperation read => HandleReadLimitAsync(read.UseResult(state, static (request, state) =>
-                request.SourceDestination is { } sourceDestination
-                    ? DescriptorReader.ReadSourceAsync((state.Host, request.FileDescriptor),
+                request.ReusableLine is { } reusableLine
+                    ? DescriptorReader.ReadReusableLineAsync((state.Host, request.FileDescriptor),
                         static (source, read, token) => source.Host.ReadAsync(source.FileDescriptor, read, token),
-                        sourceDestination, request.DestinationBudget ?? throw new InvalidOperationException("Source reads require a batch budget."),
-                        state.CancellationToken)
-                    : request.ReusableLine is { } reusableLine
-                        ? DescriptorReader.ReadReusableLineAsync((state.Host, request.FileDescriptor),
-                            static (source, read, token) => source.Host.ReadAsync(source.FileDescriptor, read, token),
-                            reusableLine, state.CancellationToken)
-                        : state.Host.ReadLinesAsync(request.FileDescriptor, request.Limit, request.DestinationBudget,
-                            request.RetainImmutable, state.CancellationToken))),
+                        reusableLine, state.CancellationToken)
+                    : state.Host.ReadLinesAsync(request.FileDescriptor, request.Limit, request.DestinationBudget,
+                        request.RetainImmutable, state.CancellationToken))),
             ReadRecordBatchOperation batch => HandleReadLimitAsync(batch.UseResult(state, static (request, state) =>
                 DescriptorReader.ReadRecordBatchAsync((state.Host, request.Descriptor),
                     static (source, read, token) => source.Host.ReadAsync(source.Descriptor, read, token),
@@ -68,7 +65,7 @@ internal static class ShellOperationDispatcher
                 ReadInputAsync(request, state.Host, state.CancellationToken))),
             ReadSubstitutionInputOperation input => input.UseResult(state, static (request, state) =>
                 state.Host.TryReadAllBytesAsync(request.Descriptor, ByteMemoryBuilder.MaxMemoryBuilderBytes - 1,
-                    static _ => { }, request.DestinationBudget, state.CancellationToken)),
+                    request.DestinationBudget, state.CancellationToken)),
             CopySubstitutionInputOperation input => input.UseResult(state, static (request, state) =>
                 CopySubstitutionInputAsync(request, state.Host, state.CancellationToken)),
             ResolveCommandsOperation resolve => resolve.UseResult(state, static (request, state) =>
@@ -84,16 +81,6 @@ internal static class ShellOperationDispatcher
                 new ValueTask<ShellTimingSnapshot>(host.Timing.Read())),
             _ => throw new InvalidOperationException($"Unsupported evaluation operation: {operation.GetType().Name}.")
         };
-
-        static ICommandFileLookupScope? GetFileLookupScope(CommandFileLookupFrame? frame, IBashHost host)
-        {
-            if (frame is { Initialized: false })
-            {
-                frame.Initialized = true;
-                frame.Scope = host.BeginCommandFileLookups();
-            }
-            return frame?.Scope;
-        }
 
         static async ValueTask<ExceptionDispatchInfo?> CloseFileLookupScopeAsync(ICommandFileLookupScope scope)
         {
@@ -111,7 +98,7 @@ internal static class ShellOperationDispatcher
 
         static Task<FileOpenResult> OpenFileAsync(OpenFileOperation request, IBashHost host, CancellationToken cancellationToken)
         {
-            var scope = GetFileLookupScope(request.FileLookups, host);
+            var scope = request.FileLookups?.GetOrBegin(host);
             if (request.Mode == FileOpenMode.Read)
                 return host.OpenFileAsync(request.Path, captured: null, scope, cancellationToken);
             var mode = request.Mode.ToWritable();
@@ -120,7 +107,7 @@ internal static class ShellOperationDispatcher
                 : host.OpenWritableFileAsync(request.Path, mode, FileCreationMode.OpenOrCreate, FileWriteRetention.AllowInMemory, cancellationToken);
         }
 
-        static async ValueTask<DescriptorWriteResult> CopySubstitutionInputAsync(
+        static async ValueTask<SubstitutionInputCopyResult> CopySubstitutionInputAsync(
             CopySubstitutionInputOperation request, IBashHost host, CancellationToken cancellationToken)
         {
             while (true)
@@ -133,35 +120,18 @@ internal static class ShellOperationDispatcher
                 if (!content.IsEmpty)
                 {
                     if (request.Output.IsClosed)
-                        return DescriptorWriteResult.Closed;
+                        return SubstitutionInputCopyResult.DownstreamClosed;
                     var write = await host.WriteAsync(request.Output, content, cancellationToken).ConfigureAwait(false);
                     buffer.Consume(content.Length);
+                    if (write.Error is { } writeError)
+                        return SubstitutionInputCopyResult.WriteFailed(writeError);
                     if (!write.CanAcceptMore)
-                        return write;
+                        return SubstitutionInputCopyResult.DownstreamClosed;
                 }
                 if (buffer.Result.Error is { } error)
-                    return DescriptorWriteResult.Failure(error);
+                    return SubstitutionInputCopyResult.ReadFailed(error);
                 if (buffer.Result.ReachedEoF)
-                    return DescriptorWriteResult.Open;
-            }
-        }
-
-        static async Task CloseAsync(CloseDescriptorOperation operation, IBashHost host)
-        {
-            try
-            {
-                var error = operation.PipeInput is { } input
-                    ? await input.CloseAsync(host).ConfigureAwait(false)
-                    : await host.CloseDescriptorAsync(operation.Descriptor).ConfigureAwait(false);
-                operation.SetResult(error);
-            }
-            catch (OperationCanceledException exception)
-            {
-                operation.TrySetCanceled(exception.CancellationToken);
-            }
-            catch (Exception exception)
-            {
-                operation.TrySetException(exception);
+                    return SubstitutionInputCopyResult.ReachedEof;
             }
         }
 
@@ -175,7 +145,7 @@ internal static class ShellOperationDispatcher
             try
             {
                 output = await host.TryReadAllBytesAsync(request.Input, request.MaximumBytes,
-                    static _ => { }, request.MemoryBudget, lifetime.Token).ConfigureAwait(false);
+                    request.MemoryBudget, lifetime.Token).ConfigureAwait(false);
                 if (output is not BoundedReadResult.Complete)
                     await AwaitCancellationCallbacksAsync(lifetime.CancelAsync()).ConfigureAwait(false);
             }
@@ -239,9 +209,8 @@ internal static class ShellOperationDispatcher
             ReadInputOperation request, IBashHost host, CancellationToken cancellationToken)
         {
             var input = new ReadInputBuffer(request.Content, request.BackslashMode);
-            var remaining = request.Count ?? int.MaxValue;
-            // Uncounted custom records also bound source bytes skipped by normalization.
-            int? sourceRemaining = request.Count.HasValue ? null : ByteMemoryBuilder.MaxMemoryBuilderBytes;
+            var remaining = request.NormalizedByteLimit;
+            var sourceRemaining = request.SourceByteLimit;
             while (true)
             {
                 using var buffer = await host.ReadAsync(request.Descriptor,
@@ -251,12 +220,12 @@ internal static class ShellOperationDispatcher
                 if (buffer.Result.Error is { } error)
                 {
                     // Preserve the custom record reader's cursor at the failed physical record.
-                    if (request.Count == null && request.Delimiter is { } delimiter)
+                    if (request.FailedRecordDelimiter is { } delimiter)
                     {
                         var stop = bytes.IndexOf(delimiter);
                         buffer.Consume(stop < 0 ? bytes.Length : stop + 1);
                     }
-                    return new ReadInputResult(false, input.FieldBackslashMode, error);
+                    return ReadInputResult.Failure(error);
                 }
 
                 var window = sourceRemaining is { } limit && limit < bytes.Length ? bytes[..limit] : bytes;
@@ -266,8 +235,10 @@ internal static class ShellOperationDispatcher
                     throw new ByteMemoryBuilder.LimitExceededException();
                 sourceRemaining -= consumed;
                 buffer.Consume(consumed);
-                if (complete || buffer.Result.ReachedEoF)
-                    return new ReadInputResult(complete, input.FieldBackslashMode, null);
+                if (complete)
+                    return ReadInputResult.Complete(input.FieldBackslashMode);
+                if (buffer.Result.ReachedEoF)
+                    return ReadInputResult.Incomplete(input.FieldBackslashMode);
             }
         }
 
@@ -338,20 +309,20 @@ internal static class ShellOperationDispatcher
         CancellationToken cancellationToken,
         Action<Exception>? reportFailure)
     {
+        var engineOwnsFailure = false;
+        var closeFailureReported = false;
         try
         {
             int? exitCode = null;
             var closeFailure = new DescriptorCloseResult(true, null, null);
             try
             {
-                var result = await new Engine().RunAsync(stage.Evaluation, host, stage.Evaluation.Memory.Budget,
-                    cancellationToken, reportFailure).ConfigureAwait(false);
+                var evaluation = Engine.RunCoreAsync(stage.Evaluation, host, stage.Evaluation.Memory.Budget,
+                    cancellationToken, reportFailure);
+                engineOwnsFailure = true;
+                var result = await evaluation.ConfigureAwait(false);
+                engineOwnsFailure = false;
                 exitCode = result.ExitCode;
-            }
-            catch (Exception error)
-            {
-                reportFailure?.Invoke(error);
-                throw;
             }
             finally
             {
@@ -365,26 +336,21 @@ internal static class ShellOperationDispatcher
                     var result = await ShellDescriptorCleanup.TryCloseOwnedAsync(host, descriptor).ConfigureAwait(false);
                     stage.Evaluation.MarkDescriptorCleanupCompleted(descriptor);
                     if (exitCode == 0 && closeFailure.Closed && result.Exception is { } failure)
+                    {
+                        closeFailureReported = true;
                         reportFailure?.Invoke(failure.SourceException);
+                    }
                     closeFailure = DescriptorCloseResult.FirstFailure(closeFailure, result);
                 }
             }
 
-            if (exitCode == 0)
-            {
-                closeFailure.Exception?.Throw();
-                if (closeFailure.Error is { } error)
-                {
-                    await ShellDescriptorCleanup.WriteErrorAsync(host, stage.Evaluation.GetStdErrDescriptor(), error,
-                        stage.Evaluation.Memory.Budget, cancellationToken).ConfigureAwait(false);
-                    return 1;
-                }
-            }
-            return exitCode.GetValueOrDefault();
+            return await ShellDescriptorCleanup.SettleExitCodeAsync(exitCode.GetValueOrDefault(), closeFailure,
+                host, stage.Evaluation, stage.Evaluation.Memory.Budget, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception error)
         {
-            reportFailure?.Invoke(error);
+            if (!engineOwnsFailure && !closeFailureReported)
+                reportFailure?.Invoke(error);
             throw;
         }
     }

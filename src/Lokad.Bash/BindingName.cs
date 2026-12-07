@@ -17,7 +17,14 @@ public readonly struct BindingName : IEquatable<BindingName>
     public static BindingName Empty => default;
     public bool IsEmpty => _text is { } text ? text.Length == 0 : _bytes.IsEmpty;
     public bool IsIdentifier => _text is { } text && VariableNames.IsValidVariableName(text.AsSpan());
-    public int ByteLength => _text is { } text ? Encoding.UTF8.GetByteCount(text) : _bytes.Bytes.Length;
+    public int ByteLength
+    {
+        get
+        {
+            var length = _bytes.Bytes.Length;
+            return length == 0 && _text is { } text ? Encoding.UTF8.GetByteCount(text) : length;
+        }
+    }
 
     /// <summary>Cached text, absent for non-UTF-8 names and the default empty spelling.</summary>
     public string? CachedText => _text;
@@ -38,7 +45,7 @@ public readonly struct BindingName : IEquatable<BindingName>
     internal BindingName WithEncodedSpelling() =>
         _bytes.IsEmpty && _text is { Length: > 0 } text ? new BindingName(text, ShellValue.FromText(text)) : this;
 
-    /// <summary>Decodes only names that can cross a text-only host boundary.</summary>
+    /// <summary>Gets the cached spelling of a text or empty name.</summary>
     public bool TryGetText(out string text)
     {
         text = _text ?? string.Empty;

@@ -116,6 +116,32 @@ public sealed class ParserFailureTests
         }
     }
 
+    [Fact]
+    public void TextEntryPointsRejectMalformedUtf16AndByteParsingPreservesMalformedUtf8()
+    {
+        const string invalid = ": '\uD800'";
+        Assert.Throws<EncoderFallbackException>(() => Parser.Parse(invalid));
+        Assert.Throws<EncoderFallbackException>(() => Parser.TryParse(invalid, out _, out _));
+        Assert.Throws<EncoderFallbackException>(() => ShellCommandParser.TryParse(invalid));
+        Assert.Throws<EncoderFallbackException>(() => ShellCommandParser.TryParsePipeline(invalid));
+        Assert.Throws<EncoderFallbackException>(() => ShellCommandParser.TryParseChain(invalid));
+
+        byte[] source = [.. ": '"u8, 0xff, .. "'\n"u8];
+        Assert.True(Parser.TryParse(source, out var script, out var error));
+        Assert.Null(error);
+        var command = Assert.IsType<SimpleCommand>(Assert.Single(script.Commands));
+        Assert.Equal(new byte[] { 0xff }, Assert.Single(command.Words[1].Parts).GetUnexpandedValue().Bytes.ToArray());
+    }
+
+    [Fact]
+    public void OversizedTextIsRejectedBeforeItsEncodingIsChecked()
+    {
+        var input = "\uD800" + new string('#', Parser.MaximumScriptBytes);
+        Assert.False(Parser.TryParse(input, out _, out var error));
+        Assert.Equal(new SyntaxError(Parser.ScriptSizeLimitMessage, 0), error);
+        Assert.Null(ShellCommandParser.TryParseChain(input));
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("# comment\n")]

@@ -37,11 +37,11 @@ public sealed class ReadDescriptorSelectionTests
     public async Task SelectedInputPreservesBytesOrderingAndDescriptorAliases(
         string script, string outputHex, string diagnosticHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(diagnosticHex), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(diagnosticHex), result.StdErr);
     }
 
     [Fact]

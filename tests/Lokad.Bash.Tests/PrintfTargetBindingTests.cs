@@ -13,7 +13,7 @@ public sealed class PrintfTargetBindingTests
     [Fact]
     public async Task SettledFormatterClearsFailureAndVariableOutputState()
     {
-        var result = await EvaluationTestHelper.RunAsync("""
+        var result = await EvaluationTestHelper.RunBytesAsync("""
             printf 'bad:%Z'
             printf '<%s:%02d>' "$?" 7
             printf -v saved 'a\000b'
@@ -21,8 +21,8 @@ public sealed class PrintfTargetBindingTests
             """);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("bad:<1:07><a>x\0y"u8.ToArray(), result.Host.StandardOutput.Content.ToArray());
-        Assert.Contains("invalid format character", result.StdErr, StringComparison.Ordinal);
+        Assert.Equal("bad:<1:07><a>x\0y"u8.ToArray(), result.StdOut);
+        Assert.Contains("invalid format character", System.Text.Encoding.UTF8.GetString(result.StdErr), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -243,10 +243,10 @@ public sealed class PrintfTargetBindingTests
     public async Task AssignsSelectedLocationAfterFormatting(
         string script, string outputHex, string errorHex, int exitCode)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(exitCode, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(errorHex), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
     }
 }

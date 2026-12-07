@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Lokad.Bash.Memory;
 
 namespace Lokad.Bash.Syntax;
 
@@ -10,7 +11,7 @@ internal static class ArraySubscriptScanner
         text is [(byte)'[', (byte)'@' or (byte)'*', (byte)']', ..];
 
     /// <summary>Reuses bracket matches for assignment and arithmetic lookahead over one immutable input.</summary>
-    internal sealed class Lookahead(ShellSource source, ShellScanContext context)
+    internal sealed class Lookahead(ShellSource source, ShellScanContext context, MemoryCapacity? scratch = null)
     {
         private readonly Dictionary<int, ScanResult> _results = [];
 
@@ -35,7 +36,8 @@ internal static class ArraySubscriptScanner
         }
 
         private ScanResult Read(int openingBracketIndex) =>
-            ArraySubscriptScanner.Read(context, source, openingBracketIndex, source.Length, _results, recognizeAnsiC: true);
+            ArraySubscriptScanner.Read(context, source, openingBracketIndex, source.Length, _results,
+                recognizeAnsiC: true, scratch);
     }
 
     private readonly record struct ScanResult(ShellScanStatus Status, int ClosingBracketIndex,
@@ -101,7 +103,8 @@ internal static class ArraySubscriptScanner
         int openingBracketIndex,
         int end,
         Dictionary<int, ScanResult>? results,
-        bool recognizeAnsiC)
+        bool recognizeAnsiC,
+        MemoryCapacity? scratch = null)
     {
         if (openingBracketIndex < 0
             || openingBracketIndex >= end
@@ -119,9 +122,9 @@ internal static class ArraySubscriptScanner
                 return cached;
 
             // Every unquoted opening has the same suffix scan, even if its enclosing
-            // word turns out not to be an assignment. Bound cached entries as syntax.
-            Stack<int>? openings = results == null ? null : new();
-            if (!TryRememberOpening(openingBracketIndex))
+            // word turns out not to be an assignment. The root offset is already available.
+            Stack<int>? nestedOpenings = null;
+            if (results != null && !TryAdmitOpening(openingBracketIndex))
                 return new ScanResult(ShellScanStatus.Invalid, openingBracketIndex, SubstitutionSyntaxFailure.None);
             var cursor = new ShellSourceCursor(text, openingBracketIndex + 1, context);
             var bracketDepth = 1;
@@ -161,8 +164,12 @@ internal static class ArraySubscriptScanner
 
                 if (cursor.Current == (byte)'[')
                 {
-                    if (!TryRememberOpening(cursor.Position))
-                        return new ScanResult(ShellScanStatus.Invalid, openingBracketIndex, SubstitutionSyntaxFailure.None);
+                    if (results != null)
+                    {
+                        if (!TryAdmitOpening(cursor.Position))
+                            return new ScanResult(ShellScanStatus.Invalid, openingBracketIndex, SubstitutionSyntaxFailure.None);
+                        (nestedOpenings ??= new()).Push(cursor.Position);
+                    }
                     bracketDepth++;
                     cursor.Advance();
                     continue;
@@ -174,9 +181,9 @@ internal static class ArraySubscriptScanner
                     continue;
                 }
 
-                if (results != null && openings != null)
+                if (results != null)
                 {
-                    var opening = openings.Pop();
+                    var opening = nestedOpenings != null && nestedOpenings.TryPop(out var nested) ? nested : openingBracketIndex;
                     var failure = lastRejectedQuote > opening ? lastQuotedFailure : SubstitutionSyntaxFailure.None;
                     results[opening] = new ScanResult(ShellScanStatus.Complete, cursor.Position, failure);
                 }
@@ -198,25 +205,24 @@ internal static class ArraySubscriptScanner
             }
             return FinishIncomplete(ShellScanStatus.Incomplete, quoteFailure);
 
-            bool TryRememberOpening(int position)
+            bool TryAdmitOpening(int position)
             {
-                if (openings == null)
+                if (context.TryReserveSyntax(scratch ?? context.SyntaxMemory))
                     return true;
-                if (!context.TryReserveSyntax())
-                {
-                    context.RecordLimitError(new SyntaxError("Script parsing limit exceeded (too many array subscripts).", position));
-                    return false;
-                }
-                openings.Push(position);
-                return true;
+                context.RecordLimitError(new SyntaxError("Script parsing limit exceeded (too many array subscripts).", position));
+                return false;
             }
 
             ScanResult FinishIncomplete(ShellScanStatus status, ParserFailure? failure)
             {
                 var result = new ScanResult(status, openingBracketIndex, SubstitutionSyntaxFailure.None) { Failure = failure };
-                if (results != null && openings != null)
-                    foreach (var opening in openings)
-                        results[opening] = result with { ClosingBracketIndex = opening };
+                if (results != null)
+                {
+                    if (nestedOpenings != null)
+                        foreach (var opening in nestedOpenings)
+                            results[opening] = result with { ClosingBracketIndex = opening };
+                    results[openingBracketIndex] = result;
+                }
                 return result;
             }
         }

@@ -1,6 +1,9 @@
 using System.Text;
+using Lokad.Bash.Evaluation;
+using Lokad.Bash.Files;
 using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
+using Eval = Lokad.Bash.Evaluation.Evaluation;
 
 namespace Lokad.Bash.Tests;
 
@@ -17,8 +20,9 @@ public sealed class ParserHereDocumentTests
         var source = ShellSource.FromBytes(new byte[] { 0xff, (byte)'\r' });
         var word = new Word([WordPart.FromSource(kind, source)]);
 
-        var delimiter = HereDocumentReader.GetHereDocumentDelimiter(word, memory: null, out var allowExpansion);
+        var delimiter = HereDocumentReader.GetHereDocumentDelimiter(word, memory: null, out var allowExpansion, out var scratch);
 
+        Assert.Null(scratch);
         Assert.True(delimiter.Bytes.Equals(source.Bytes));
         Assert.Equal(expands, allowExpansion);
     }
@@ -29,10 +33,119 @@ public sealed class ParserHereDocumentTests
         var literal = WordPart.FromValue(WordPartKind.Escaped, ShellValue.FromBytes(new byte[] { 0xff }));
         var word = new Word([WordPart.FromText(WordPartKind.Unquoted, "E"), literal]);
 
-        var delimiter = HereDocumentReader.GetHereDocumentDelimiter(word, memory: null, out var allowExpansion);
+        var delimiter = HereDocumentReader.GetHereDocumentDelimiter(word, memory: null, out var allowExpansion, out var scratch);
+        using var joined = scratch;
 
+        Assert.NotNull(joined);
         Assert.Equal(new byte[] { (byte)'E', 0xff }, delimiter.Bytes.ToArray());
         Assert.False(allowExpansion);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public void MultipartDelimiterChargeSurvivesOnlyWhenPublishedInAWarning(bool matched, bool allowsEof)
+    {
+        byte[] delimiter = [(byte)'E', 0xff, (byte)'\r'];
+        byte[] input = matched ? [.. "body\n"u8, .. delimiter, (byte)'\n'] : "body\n"u8.ToArray();
+        var borrowed = new Word([WordPart.FromValue(WordPartKind.SingleQuoted, ShellValue.FromBytes(delimiter))]);
+        var multipart = new Word([WordPart.FromText(WordPartKind.Unquoted, "E"),
+            WordPart.FromValue(WordPartKind.Escaped, ShellValue.FromBytes(delimiter.AsMemory(1)))]);
+
+        var borrowedBytes = Read(borrowed);
+        var multipartBytes = Read(multipart);
+
+        Assert.Equal(allowsEof ? MemoryCapacity.ArrayBackingBytes<byte>(16) : 0, multipartBytes - borrowedBytes);
+
+        long Read(Word word)
+        {
+            var governor = new MemoryGovernor(64 * 1024);
+            using var memory = new MemoryCapacity(governor, 0);
+            var tokenizer = new Tokenizer(ShellSource.FromBytes(input), 0, new ShellScanContext { SyntaxMemory = memory })
+            {
+                AllowEofHereDocuments = allowsEof
+            };
+            var reader = new HereDocumentReader();
+            reader.Enqueue(new Redirection(RedirectionKind.HereDocument, null, word, "", null));
+
+            Assert.Equal(matched || allowsEof, reader.TryReadBodies(tokenizer, out var lineFeeds));
+            Assert.Equal(matched ? 2 : 1, lineFeeds);
+            if (allowsEof)
+                Assert.Equal(delimiter, Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<HereDocumentWarning>>(reader.TakeWarnings())).Delimiter.Bytes.ToArray());
+            else
+                Assert.Null(reader.Warnings);
+            return memory.Bytes;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GeneratedVerboseDelimiterOwnsScratchOnlyThroughItsWrite(bool downstreamClosed)
+    {
+        byte[] bytes = [(byte)'E', 0xff, (byte)'\r'];
+        var delimiter = new Word([WordPart.FromText(WordPartKind.Unquoted, "E"),
+            WordPart.FromValue(WordPartKind.Escaped, ShellValue.FromBytes(bytes.AsMemory(1)))]);
+        var body = new Word([WordPart.FromText(WordPartKind.SingleQuoted, "body\n")]);
+        var document = new Redirection(RedirectionKind.HereDocument, null, body, "", delimiter);
+        var script = new ParsedScript([new SimpleCommand([], [], [document], SimpleCommand.NoDeclarationAssignments)])
+        {
+            HasHereDocuments = true
+        };
+        var capture = new CommandSubstitutionSyntax.Parsed(default, script, SubstitutionSyntaxFailure.None,
+            preserveAdjacentOpening: false);
+        var evaluation = new Eval(new ParsedScript([]), EvaluationOptions.Default, EvaluationDescriptorSetup.Standard,
+            "bash", [], ShellValue.FromText("bash"), [], ShellOptions.Default | ShellOption.Verbose, commandString: false);
+        using var budget = new MemoryGovernor(64 * 1024).CreateScope();
+        evaluation.Memory.Budget = budget;
+        var scope = new ScopedEvaluation(evaluation, Variables.CreateEmpty(), default);
+        using var command = evaluation.Memory.BeginCommand(scope);
+        var writes = new List<(FileDescriptor Descriptor, byte[] Bytes, long WorkspaceBytes)>();
+        var delimiterWrite = new TaskCompletionSource<DescriptorWriteResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        evaluation.EngineWrite = (descriptor, content) =>
+        {
+            writes.Add((descriptor, content.ToArray(), evaluation.Memory.Workspace.Bytes));
+            return writes.Count == 2 ? new ValueTask<DescriptorWriteResult>(delimiterWrite.Task)
+                : ValueTask.FromResult(DescriptorWriteResult.Open);
+        };
+
+        var echo = evaluation.EchoCaptureDocumentsAsync(capture);
+        try
+        {
+            Assert.False(echo.IsCompleted);
+            Assert.Equal(2, writes.Count);
+            Assert.Equal("body\n"u8.ToArray(), writes[0].Bytes);
+            Assert.Equal(bytes, writes[1].Bytes);
+            Assert.Equal(MemoryCapacity.ArrayBackingBytes<byte>(16), writes[1].WorkspaceBytes - writes[0].WorkspaceBytes);
+        }
+        finally
+        {
+            delimiterWrite.SetResult(downstreamClosed ? DescriptorWriteResult.Closed : DescriptorWriteResult.Open);
+            await echo;
+        }
+
+        Assert.Equal(writes[0].WorkspaceBytes, evaluation.Memory.Workspace.Bytes);
+        Assert.Equal(downstreamClosed ? 2 : 3, writes.Count);
+        Assert.All(writes, write => Assert.Equal(FileDescriptor.StdErr, write.Descriptor));
+        if (!downstreamClosed)
+        {
+            Assert.Equal("\n"u8.ToArray(), writes[2].Bytes);
+            Assert.Equal(writes[0].WorkspaceBytes, writes[2].WorkspaceBytes);
+        }
+    }
+
+    [Fact]
+    public void MissingDelimiterFormattingPreservesTheAdmittedSuffixBytes()
+    {
+        using var memory = new MemoryCapacity(new MemoryGovernor(256), 0);
+        var suffix = ShellSource.FromBytes(new byte[] { 0xff, (byte)'\r', (byte)'\n' });
+
+        var message = BraceExpansionFailureWordPart.FormatMissingDelimiter(suffix, (byte)'`', memory);
+
+        byte[] expected = [.. "no closing \"`\" in "u8, 0xff, (byte)'\r', (byte)'\n'];
+        Assert.Equal(expected, message.Bytes.ToArray());
+        Assert.True(memory.Bytes >= expected.Length);
     }
 
     [Theory]
@@ -177,6 +290,63 @@ public sealed class ParserHereDocumentTests
         Assert.Same(left.Assignments, completedLeft.Assignments);
         Assert.Same(left.DeclarationAssignments, completedLeft.DeclarationAssignments);
         Assert.Same(provisional.Right, completed.Right);
+    }
+
+    [Fact]
+    public void CompletingCaseBodiesKeepsContinuationPatternsAndLocations()
+    {
+        var tokenizer = new Tokenizer(ShellSource.FromText(
+            "case a in a) cat <<LEFT;& b) cat <<RIGHT;;& c) :;; esac\nleft\nLEFT\nright\nRIGHT\n"))
+        {
+            TrackCommandLocations = true
+        };
+        Assert.True(Parser.TryParsePipeline(tokenizer, out var parsed, out var error), error?.Message);
+        var original = Assert.IsType<CaseCommand>(parsed);
+        var reader = Assert.IsType<HereDocumentReader>(tokenizer.HereDocuments);
+        var locations = Assert.IsType<CommandLocations>(tokenizer.Locations);
+        Assert.True(locations.TryGet(original.Items[0].Body, out var firstLocation));
+        Assert.True(locations.TryGet(original.Items[1].Body, out var secondLocation));
+
+        var completed = Assert.IsType<CaseCommand>(reader.Complete(original, locations, budget: null));
+
+        AssertArm(0, CaseContinuation.FallThrough, firstLocation, "left\n");
+        AssertArm(1, CaseContinuation.Retest, secondLocation, "right\n");
+        Assert.Same(original.Items[2], completed.Items[2]);
+
+        void AssertArm(int index, CaseContinuation continuation, CommandLocation expectedLocation, string expectedBody)
+        {
+            var before = original.Items[index];
+            var after = completed.Items[index];
+            Assert.Equal(continuation, after.Continuation);
+            Assert.Same(before.Patterns, after.Patterns);
+            Assert.NotSame(before.Body, after.Body);
+            Assert.True(locations.TryGet(after.Body, out var location));
+            Assert.Equal(expectedLocation, location);
+            Assert.False(locations.TryGet(before.Body, out _));
+            var changed = Assert.Single(Assert.IsType<SimpleCommand>(after.Body).Redirections);
+            var originalRedirection = Assert.Single(Assert.IsType<SimpleCommand>(before.Body).Redirections);
+            Assert.Same(originalRedirection.Target, changed.HereDocumentDelimiter);
+            Assert.Equal(expectedBody, Assert.Single(changed.Target.Parts).GetUtf8Text());
+        }
+    }
+
+    [Theory]
+    [InlineData("time (cat <<DOC\nbody\nDOC\n)\n", false)]
+    [InlineData("time -p (cat <<DOC\nbody\nDOC\n)\n", true)]
+    public void CompletingSubshellBodiesKeepsElevatedTimingSpelling(string source, bool portable)
+    {
+        var tokenizer = new Tokenizer(ShellSource.FromText(source));
+        Assert.True(Parser.TryParsePipeline(tokenizer, out var parsed, out var error), error?.Message);
+        var original = Assert.IsType<SubshellCommand>(parsed);
+        var reader = Assert.IsType<HereDocumentReader>(tokenizer.HereDocuments);
+
+        var completed = Assert.IsType<SubshellCommand>(reader.Complete(original, tokenizer.Locations, budget: null));
+
+        Assert.Equal(portable, original.AuthoredTimingPortable);
+        Assert.Equal(portable, completed.AuthoredTimingPortable);
+        var timed = Assert.IsType<TimedCommand>(completed.Body);
+        var redirection = Assert.Single(Assert.IsType<SimpleCommand>(timed.Inner).Redirections);
+        Assert.Equal("body\n", Assert.Single(redirection.Target.Parts).GetUtf8Text());
     }
 
     [Fact]

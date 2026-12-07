@@ -68,16 +68,17 @@ internal sealed class RenderedCaptureInput(IMemoryBudget budget, RenderedCapture
         if (start < 0)
             return;
         var newline = _bytes.ToMemory().Span[start..].IndexOf((byte)'\n');
-        if (newline < 0)
+        var afterNewline = start + newline + 1;
+        if (newline < 0 || afterNewline == Length)
             return;
         _captureContinuations ??= [];
         _memory.PrepareListCapacity(_captureContinuations, 1);
-        _captureContinuations.Add((start + newline + 1)..Length);
+        _captureContinuations.Add(afterNewline..Length);
     }
 
     internal void RecordDocumentLines(int start)
     {
-        if (tracking != Tracking.Verbose)
+        if (tracking != Tracking.Verbose || start == Length)
             return;
         _documents ??= [];
         _memory.PrepareListCapacity(_documents, 1);
@@ -86,7 +87,7 @@ internal sealed class RenderedCaptureInput(IMemoryBudget budget, RenderedCapture
 
     internal void Render(ParsedScript script, CancellationToken cancellationToken)
     {
-        if (!FunctionDefinitionFormatter.TryAppendCaptureInput(script, this, cancellationToken))
+        if (!SyntaxRenderer.TryAppendCaptureInput(script, this, cancellationToken))
             throw new ByteMemoryBuilder.LimitExceededException();
         Complete();
     }
@@ -95,20 +96,23 @@ internal sealed class RenderedCaptureInput(IMemoryBudget budget, RenderedCapture
     {
         FinishUnit();
         Source = ShellSource.FromBytes(_bytes.ToMemory());
-        if (_captureContinuations == null)
-            return;
-        var context = new ShellScanContext { SyntaxMemory = _memory, TrackReaderSpelling = true, ScriptInput = Source };
-        foreach (var continuation in _captureContinuations)
-            context.RecordQuietCaptureContinuation(continuation.Start.Value, continuation.End.Value);
-        if (_documents != null)
-            foreach (var document in _documents)
-                context.RecordEchoedCaptureDocument(Source, document.Start.Value, document.End.Value);
-        Spelling = context.TakeReaderSpelling();
-        var stagingBytes = MemoryCapacity.ArrayBackingBytes<Range>(_captureContinuations.Capacity)
-            + MemoryCapacity.ArrayBackingBytes<Range>(_documents?.Capacity ?? 0);
+        var continuations = _captureContinuations;
+        if (continuations != null)
+        {
+            for (var index = 0; index < continuations.Count; index++)
+            {
+                var range = continuations[index];
+                continuations[index] = ShellScanContext.ExtendQuietCaptureContinuation(Source, range.Start.Value, range.End.Value);
+            }
+            Spelling = ShellScanContext.NormalizeReaderSpelling(continuations, _documents, splices: null, escapedEof: false, _memory);
+        }
+        var released = MemoryCapacity.ArrayBackingBytes<Range>(_documents?.Capacity ?? 0);
+        if (!ReferenceEquals(Spelling.Omissions, continuations))
+            released += MemoryCapacity.ArrayBackingBytes<Range>(continuations?.Capacity ?? 0);
         _captureContinuations = null;
         _documents = null;
-        _memory.Resize(_memory.Bytes - stagingBytes);
+        if (released != 0)
+            _memory.Resize(_memory.Bytes - released);
     }
 
     public bool TryAppend(ReadOnlySpan<byte> bytes) => _bytes.TryAppend(bytes);

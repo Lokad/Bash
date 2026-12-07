@@ -16,6 +16,6 @@ internal enum ReadBackslashMode
 /// <summary>Selects positional or array field splitting.</summary>
 internal enum ReadFieldMode
 {
-    Split,
-    SplitAll,
+    SplitWithRemainder,
+    SplitEveryField,
 }

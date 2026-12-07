@@ -29,10 +29,10 @@ public sealed partial class Evaluation
 
         // An explicit empty list has no words to validate or expand.
         if (forCommand.Items.Count == 0)
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(0), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(0), negated);
 
         if (!await WordExpansion.CheckWordSyntaxAsync(forCommand.Items, scope).ConfigureAwait(false))
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
 
         List<ShellValue>? items = new();
         var frame = Memory.ActiveCommand;
@@ -48,7 +48,7 @@ public sealed partial class Evaluation
             {
                 await AppendOperandValuesAsync(word, scope, items).ConfigureAwait(false);
                 if (_state.HasPendingExpansionError)
-                    return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+                    return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
             }
         }
         finally
@@ -64,7 +64,7 @@ public sealed partial class Evaluation
         var loopContext = scope.Context.WithLoopDepth(scope.Context.LoopDepth + 1);
         if (items.Count == 0)
         {
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(0), negated);
+            return FinalizeResult(EvaluationResult.FromExitCode(0), negated);
         }
 
         var lastBodyResult = EvaluationResult.FromExitCode(0);
@@ -76,7 +76,7 @@ public sealed partial class Evaluation
             {
                 await TraceForAsync(forCommand, scope).ConfigureAwait(false);
                 if (_state.HasPendingExpansionError)
-                    return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+                    return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
             }
             _state.SelectBashCommand(forCommand, scope.Context.SourceMemory);
             var item = items[index];
@@ -90,7 +90,7 @@ public sealed partial class Evaluation
                 var integer = await AwaitWordExpansionAsync(
                     WordExpansion.EvaluateIntegerAssignmentAsync(item, null, scope, ShellValue.Empty)).ConfigureAwait(false);
                 if (!integer.HasValue)
-                    return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+                    return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
                 // Arithmetic can change the binding before the computed value is assigned.
                 assignment = scope.Variables.AssignForIteration(name, integer.Value, Memory, integerEvaluated: true);
             }
@@ -100,7 +100,7 @@ public sealed partial class Evaluation
                 return await RejectIdentifierAsync(ReportInvalidAssignmentIdentifierAsync(ShellValue.Empty, item, scope)).ConfigureAwait(false);
             }
             if (assignment is ForAssignmentResult.EmptyTarget or ForAssignmentResult.IncompatibleAttributes)
-                return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+                return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
             if (assignment == ForAssignmentResult.Readonly)
             {
                 // An immediate first rejection has published no item. Tracing or integer evaluation can reuse the workspace.
@@ -115,20 +115,16 @@ public sealed partial class Evaluation
                 // A readonly loop assignment exits with errexit enabled, even in a tested position.
                 if (_state.ErrexitEnabled)
                     return EvaluationResult.Exit(1);
-                return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+                return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
             }
 
             var bodyResult = await EvaluateCommandAsync(forCommand.Body, scope with { Context = loopContext }, negated: false)
                 .ConfigureAwait(false);
-            if (bodyResult.TryPropagateLoopFlow(out var outward))
-                return ApplyNegation(outward, negated);
-
-            lastBodyResult = bodyResult.ConsumeLoopFlow();
-            if (bodyResult.Flow == FlowControlKind.Break)
-                return await FinalizeResultAsync(lastBodyResult, negated).ConfigureAwait(false);
+            if (TryFinishLoopBody(bodyResult, negated, out lastBodyResult))
+                return lastBodyResult;
         }
 
-        return await FinalizeResultAsync(lastBodyResult, negated);
+        return FinalizeResult(lastBodyResult, negated);
 
         static bool HasFunctionPrefixOwner(FunctionContext? function)
         {
@@ -157,8 +153,7 @@ public sealed partial class Evaluation
         {
             await diagnostic.ConfigureAwait(false);
             // Identifier failures end the loop without triggering errexit at the loop boundary.
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(1).WithTestedStatus(true), negated)
-                .ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(1).WithTestedStatus(true), negated);
         }
     }
 

@@ -6,26 +6,28 @@ namespace Lokad.Bash.Tests;
 public sealed class OrderedDescriptorSetTests
 {
     [Fact]
-    public void ReversalPreservesReusedSlotsAndSubsequentEncounterOrder()
+    public void PrependingAndMovingPreserveReusedSlotsAndMembership()
     {
         var descriptors = new OrderedDescriptorSet();
         descriptors.PrepareAdditional(4, null);
         for (var id = 10; id < 14; id++) descriptors.AddPrepared(new FileDescriptor(id));
         descriptors.Remove(new FileDescriptor(11));
 
-        descriptors.Reverse();
-        descriptors.AddPrepared(new FileDescriptor(14));
+        Assert.True(descriptors.AddFirstPrepared(new FileDescriptor(14)));
+        Assert.False(descriptors.AddFirstPrepared(new FileDescriptor(12)));
+        Assert.Equal(new[] { 14, 10, 12, 13 }, descriptors.Select(d => d.Id));
 
-        Assert.Equal(new[] { 13, 12, 10, 14 }, descriptors.Select(d => d.Id));
-        descriptors.Remove(new FileDescriptor(10));
-        descriptors.Reverse();
-        Assert.Equal(new[] { 14, 12, 13 }, descriptors.Select(d => d.Id));
+        Assert.True(descriptors.MoveToLast(new FileDescriptor(10)));
+        Assert.True(descriptors.MoveToLast(new FileDescriptor(14)));
+        Assert.True(descriptors.MoveToLast(new FileDescriptor(14)));
+        Assert.False(descriptors.MoveToLast(new FileDescriptor(11)));
+        Assert.Equal(new[] { 12, 13, 10, 14 }, descriptors.Select(d => d.Id));
         Assert.True(descriptors.TryPeekFirst(out var first));
-        Assert.Equal(new FileDescriptor(14), first);
+        Assert.Equal(new FileDescriptor(12), first);
     }
 
     [Fact]
-    public void ConsumedBatchesClearAndReverseWithoutFurtherAllocationOrAdmission()
+    public void ConsumedBatchesPrependAndClearWithoutFurtherAllocationOrAdmission()
     {
         var governor = new MemoryGovernor(1024 * 1024);
         var counted = new CountingMemoryBudget(governor);
@@ -44,10 +46,34 @@ public sealed class OrderedDescriptorSetTests
 
         void Cycle()
         {
-            for (var id = 10; id < 138; id++) descriptors.AddPrepared(new FileDescriptor(id));
-            descriptors.Reverse();
+            for (var id = 10; id < 138; id++) descriptors.AddFirstPrepared(new FileDescriptor(id));
             descriptors.Clear();
         }
+    }
+
+    [Fact]
+    public void FinalReleaseRequiresAnEmptySetAndTheNextBatchPreparesFreshStorage()
+    {
+        var descriptors = new OrderedDescriptorSet();
+        descriptors.PrepareAdditional(256, null);
+        descriptors.AddPrepared(new FileDescriptor(10));
+        var retained = descriptors.EstimatedMemoryBytes;
+
+        Assert.Throws<InvalidOperationException>(descriptors.ReleaseStorage);
+        Assert.Equal(new FileDescriptor(10), Assert.Single(descriptors));
+        descriptors.Clear();
+        Assert.Equal(retained, descriptors.EstimatedMemoryBytes);
+
+        descriptors.ReleaseStorage();
+        descriptors.ReleaseStorage();
+        Assert.Equal(0, descriptors.EstimatedMemoryBytes);
+        Assert.Empty(descriptors);
+        Assert.Throws<InvalidOperationException>(() => descriptors.AddPrepared(new FileDescriptor(11)));
+
+        descriptors.PrepareAdditional(1, null);
+        descriptors.AddPrepared(new FileDescriptor(11));
+        Assert.Equal(new FileDescriptor(11), Assert.Single(descriptors));
+        Assert.InRange(descriptors.EstimatedMemoryBytes, 1, retained - 1);
     }
 
     [Fact]

@@ -1,3 +1,6 @@
+using Lokad.Bash.Files;
+using Lokad.Bash.Syntax;
+
 namespace Lokad.Bash.Tests.EndToEnd;
 
 public sealed class ConditionalEvaluationTestsEndToEnd
@@ -5,7 +8,7 @@ public sealed class ConditionalEvaluationTestsEndToEnd
     [Fact]
     public async Task ConditionalEvaluation_EmptyExpressionIsASyntaxError()
     {
-        var result = await RunConditionAsync(string.Empty);
+        var result = await RunCommandUnitConditionAsync(string.Empty);
         Assert.Equal(2, result.ExitCode);
         Assert.Contains("syntax error", result.StdErr);
     }
@@ -13,7 +16,7 @@ public sealed class ConditionalEvaluationTestsEndToEnd
     [Fact]
     public async Task ConditionalEvaluation_SingleTokenNonEmptyIsTrue()
     {
-        var result = await RunConditionAsync("value");
+        var result = await RunCommandUnitConditionAsync("value");
         Assert.Equal(0, result.ExitCode);
     }
 
@@ -23,7 +26,7 @@ public sealed class ConditionalEvaluationTestsEndToEnd
     [InlineData("set -- '' ''", "<0><0><1>")]
     public async Task ConditionalLengthPredicatesCountSpacesBetweenEmptyFields(string setup, string expected)
     {
-        var result = await EvaluationTestHelper.RunAsync($"""
+        var result = await EvaluationTestHelper.RunPreparedWithoutFixturesAsync($"""
             {setup}
             [[ "$@" ]]
             printf '<%s>' "$?"
@@ -41,42 +44,42 @@ public sealed class ConditionalEvaluationTestsEndToEnd
     [Fact]
     public async Task ConditionalEvaluation_ParseError_UnterminatedQuote()
     {
-        var result = await RunConditionAsync("\"unterminated");
+        var result = await RunCommandUnitConditionAsync("\"unterminated");
         Assert.NotEqual(0, result.ExitCode);
     }
 
     [Fact]
     public async Task ConditionalEvaluation_ParseError_UnbalancedParenthesis()
     {
-        var result = await RunConditionAsync("( -n a");
+        var result = await RunCommandUnitConditionAsync("( -n a");
         Assert.NotEqual(0, result.ExitCode);
     }
 
     [Fact]
     public async Task ConditionalEvaluation_ParseError_MissingOperand()
     {
-        var result = await RunConditionAsync("-n");
+        var result = await RunCommandUnitConditionAsync("-n");
         Assert.NotEqual(0, result.ExitCode);
     }
 
     [Fact]
     public async Task ConditionalEvaluation_RespectsOperatorPrecedence()
     {
-        var result = await RunConditionAsync("-n a || -n \"\" && -n b");
+        var result = await RunCommandUnitConditionAsync("-n a || -n \"\" && -n b");
         Assert.Equal(0, result.ExitCode);
     }
 
     [Fact]
     public async Task ConditionalEvaluation_ParenthesesOverridePrecedence()
     {
-        var result = await RunConditionAsync("( -n \"\" || -n a ) && -n \"\"");
+        var result = await RunCommandUnitConditionAsync("( -n \"\" || -n a ) && -n \"\"");
         Assert.Equal(1, result.ExitCode);
     }
 
     [Fact]
     public async Task ConditionalEvaluation_NotOperatorNegates()
     {
-        var result = await RunConditionAsync("! -n a");
+        var result = await RunCommandUnitConditionAsync("! -n a");
         Assert.Equal(1, result.ExitCode);
     }
 
@@ -88,7 +91,7 @@ public sealed class ConditionalEvaluationTestsEndToEnd
         string right,
         bool expected)
     {
-        var result = await RunConditionAsync($"{left} {op} {right}");
+        var result = await RunCommandUnitConditionAsync($"{left} {op} {right}");
         Assert.Equal(expected ? 0 : 1, result.ExitCode);
     }
 
@@ -108,7 +111,7 @@ public sealed class ConditionalEvaluationTestsEndToEnd
         string setup, string matches, string misses)
     {
         var script = $"{setup}\n[[ {matches} ]]\nprintf '<%s>' \"$?\"\n[[ {misses} ]]\nprintf '<%s>' \"$?\"\n";
-        var result = await EvaluationTestHelper.RunAsync(script);
+        var result = await EvaluationTestHelper.RunPreparedWithoutFixturesAsync(script);
 
         Assert.Equal("<0><1>", result.StdOut);
         Assert.Empty(result.StdErr);
@@ -123,7 +126,7 @@ public sealed class ConditionalEvaluationTestsEndToEnd
         string right,
         bool expected)
     {
-        var result = await RunConditionAsync($"{left} {op} {right}");
+        var result = await RunCommandUnitConditionAsync($"{left} {op} {right}");
         Assert.Equal(expected ? 0 : 1, result.ExitCode);
     }
 
@@ -135,7 +138,7 @@ public sealed class ConditionalEvaluationTestsEndToEnd
         string right,
         bool expected)
     {
-        var result = await RunConditionAsync($"{left} {op} {right}");
+        var result = await RunCommandUnitConditionAsync($"{left} {op} {right}");
         Assert.Equal(expected ? 0 : 1, result.ExitCode);
     }
 
@@ -147,18 +150,35 @@ public sealed class ConditionalEvaluationTestsEndToEnd
         string right,
         bool expected)
     {
-        var result = await RunConditionAsync($"{left} {op} {right}");
+        var result = await RunCommandUnitConditionAsync($"{left} {op} {right}");
         Assert.Equal(expected ? 0 : 1, result.ExitCode);
     }
 
     [Theory]
-    [MemberData(nameof(FilePredicateData))]
-    public async Task ConditionalEvaluation_CollectsUnaryFilePredicates(string op)
+    [InlineData("-h")]
+    [InlineData("-L")]
+    public async Task ConditionalEvaluation_QueriesLinkAliasesWithoutFollowingTheFinalLink(string op)
     {
-        var tree = EndToEndHarness.BuildTree(["/dir"], [("/file", "content\n")]);
-        var path = "/file";
-        var result = await EndToEndHarness.RunScriptAsync($"[[ {op} {path} ]]", tree);
+        var host = new TestOperationVisitor([]);
+        host.EnqueuePathInfo(FilePathInfo.FromKind(FilePathKind.SymbolicLink));
+        var evaluation = new Evaluation.Evaluation(Parser.Parse($"[[ {op} /link ]]"));
+
+        await new Engine().RunAsync(evaluation, host, CancellationToken.None);
+
+        Assert.Equal(0, evaluation.LastExitCode);
+        var lookup = Assert.Single(Assert.Single(host.PathInfoBatches));
+        Assert.Equal("/link", lookup.Path);
+        Assert.Equal(FileLinkFollowing.NoFollow, lookup.LinkFollowing);
+    }
+
+    [Fact]
+    public async Task ConditionalEvaluation_RejectsAPathAsATerminalDescriptor()
+    {
+        await using var host = EndToEndHarness.BuildTree([("/file", "content\n")]);
+        var result = await RunCommandUnitConditionAsync("-t /file", host);
+
         Assert.Equal(1, result.ExitCode);
+        Assert.Empty(result.StdErr);
     }
 
     [Fact]
@@ -321,18 +341,17 @@ public sealed class ConditionalEvaluationTestsEndToEnd
         }
     }
 
-    public static IEnumerable<object[]> FilePredicateData()
+    private static async Task<(int ExitCode, string StdErr)> RunCommandUnitConditionAsync(string expression)
     {
-        yield return ["-h"];
-        yield return ["-L"];
-        yield return ["-t"];
+        await using var host = new TestHost();
+        return await RunCommandUnitConditionAsync(expression, host);
     }
 
-    private static async Task<(int ExitCode, string StdErr)> RunConditionAsync(string expression)
+    private static async Task<(int ExitCode, string StdErr)> RunCommandUnitConditionAsync(string expression, TestHost host)
     {
-        await using var tree = EndToEndHarness.BuildTree(["/dir"], [("/file", "content\n")]);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var script = string.IsNullOrEmpty(expression) ? "[[ ]]" : $"[[ {expression} ]]";
-        var result = await tree.RunAsync(script, CancellationToken.None);
-        return (result.ExitCode, tree.StandardError.TextContent);
+        var result = await host.RunAsync(script, deadline.Token);
+        return (result.ExitCode, host.StandardError.TextContent);
     }
 }

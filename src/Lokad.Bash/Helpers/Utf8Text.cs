@@ -37,7 +37,11 @@ public static class Utf8Text
         if (string.IsNullOrEmpty(text))
             return Newline;
 
-        var byteCount = StrictUtf8.GetByteCount(text);
+        return EncodeLine(text, StrictUtf8.GetByteCount(text));
+    }
+
+    internal static ReadOnlyMemory<byte> EncodeLine(string text, int byteCount)
+    {
         var buffer = new byte[byteCount + 1];
         StrictUtf8.GetBytes(text.AsSpan(), buffer.AsSpan());
         buffer[^1] = (byte)'\n';

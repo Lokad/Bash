@@ -19,11 +19,11 @@ public sealed class ByteDeclarationTests
     [InlineData("r=value", "declare -nrx r=$'a[\\377]'", "303A3C615BFF5D3E3A3C66697273743E")]
     public async Task NonUtf8NamerefTargetsPreserveSelectors(string setup, string declaration, string outputHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync("declare -A a=([$'\\377']=first) valuea=([$'\\377']=second); "
+        var result = await EndToEndHarness.RunScriptBytesAsync("declare -A a=([$'\\377']=first) valuea=([$'\\377']=second); "
             + setup + "; " + declaration + "; printf '%s:<%s>:<%s>' \"$?\" \"${!r}\" \"$r\"", EndToEndHarness.BuildTree([]));
 
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Empty(result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Empty(result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }
 
@@ -46,11 +46,11 @@ public sealed class ByteDeclarationTests
     [InlineData("unused=x set -- $'\\377' $'\\376'; printf '%s' \"$@\"", 0, "FFFE", "")]
     public async Task ByteValuesPreserveDeclarationAndScopeEffects(string script, int exitCode, string outputHex, string errorHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(exitCode, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(errorHex), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
     }
 
     // Bash 5.2 controls preserve operand bytes and stage effects; option usage lines remain omitted.
@@ -87,11 +87,11 @@ public sealed class ByteDeclarationTests
     public async Task Evaluation_DeclarationsPreserveBytesAndBindingState(
         string script, string outputHex, string errorHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(errorHex), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
     }
 
     [Theory]
@@ -103,10 +103,10 @@ public sealed class ByteDeclarationTests
         var source = ByteMemoryBuilder.CreateUnaccounted(0);
         source.Append(Utf8Text.Encode(prefix)).Append(0xff).Append(Utf8Text.Encode(suffix));
         var host = EndToEndHarness.WithMemoryBudget(EndToEndHarness.BuildTree([]), new Lokad.Bash.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
-        var result = await EndToEndHarness.RunSourceAsync(source.ToMemory(), host, TimeSpan.FromSeconds(5));
+        var result = await EndToEndHarness.RunSourceBytesAsync(source.ToMemory(), host, TimeSpan.FromSeconds(5));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(errorHex), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
     }
 }

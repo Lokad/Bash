@@ -1,4 +1,7 @@
+using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Lokad.Bash.Memory;
 
 namespace Lokad.Bash.Syntax;
@@ -126,12 +129,24 @@ internal sealed class CommandLocations
             _entries.Add(replacement, location);
     }
 
-    internal void Update(ICommand command, CommandLocation location)
+    /// <summary>Updates an existing entry and returns its previous coordinates, if present.</summary>
+    internal CommandLocation? UpdateExisting<TState>(ICommand command, TState state,
+        Func<CommandLocation, TState, CommandLocation> update)
     {
         if (ReferenceEquals(command, _first))
-            _firstLocation = location;
-        else
-            _entries![command] = location;
+        {
+            var original = _firstLocation;
+            _firstLocation = update(original, state);
+            return original;
+        }
+        if (_entries == null)
+            return null;
+        ref var entry = ref CollectionsMarshal.GetValueRefOrNullRef(_entries, command);
+        if (Unsafe.IsNullRef(ref entry))
+            return null;
+        var previous = entry;
+        entry = update(previous, state);
+        return previous;
     }
 
     private sealed class ReadDiagnosticEntry(ICommand command, CommandReadDiagnostics diagnostics)

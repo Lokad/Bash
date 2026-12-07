@@ -97,20 +97,26 @@ public sealed class MemoryGovernor : IMemoryBudget
         {
             ObjectDisposedException.ThrowIf(IsDisposed, this);
             ArgumentOutOfRangeException.ThrowIfNegative(bytes);
-            var created = new Reservation(this);
             if (!TryAcquire(bytes))
             {
                 reservation = null;
                 return false;
             }
-            created.SetInitialBytes(bytes);
-            reservation = created;
-            return true;
+            try
+            {
+                reservation = new Reservation(this, bytes);
+                return true;
+            }
+            catch
+            {
+                Release(bytes);
+                throw;
+            }
         }
 
+        // The reservation entry points check the owner lifetime before admission.
         public bool TryAcquire(long bytes)
         {
-            ObjectDisposedException.ThrowIf(IsDisposed, this);
             if (bytes == 0)
                 return true;
             if (!governor.TryAcquire(bytes))
@@ -140,13 +146,11 @@ public sealed class MemoryGovernor : IMemoryBudget
         }
     }
 
-    private sealed class Reservation(Scope scope) : IMemoryReservation
+    private sealed class Reservation(Scope scope, long bytes) : IMemoryReservation
     {
         private bool _disposed;
-        private long _bytes;
+        private long _bytes = bytes;
         public long Bytes => _disposed || scope.IsDisposed ? 0 : _bytes;
-
-        public void SetInitialBytes(long bytes) => _bytes = bytes;
 
         public bool TryResize(long bytes)
         {

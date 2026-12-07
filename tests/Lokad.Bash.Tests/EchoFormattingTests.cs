@@ -1,5 +1,7 @@
+using Lokad.Bash.Commands;
 using Lokad.Bash.Formatting;
 using Lokad.Bash.Memory;
+using Lokad.Bash.Tests.EndToEnd;
 
 namespace Lokad.Bash.Tests;
 
@@ -54,15 +56,35 @@ public sealed class EchoFormattingTests
         Assert.Equal(expected, EchoFormatting.Format(operands, format, output).ToArray());
     }
 
+    [Theory]
+    [InlineData("-nn", "value", "value")]
+    [InlineData("-nne", @"a\tb", "a\tb")]
+    [InlineData("-e", @"\cignored", "")]
+    public async Task HostedEchoUsesExpandedOperands(string flags, string operand, string expected)
+    {
+        await using var host = EndToEndHarness.BuildTree([]);
+        ShellValue[] arguments = [ShellValue.FromText(flags), ShellValue.FromText(operand)];
+        var command = new CommandInvocation("echo", arguments, new ShellPath("/"), [],
+            stdIn: null, stdOut: null, stdErr: null);
+
+        var completion = await host.RunCommandAsync(command, CommandLaunchFailureReporting.Host, CancellationToken.None);
+
+        Assert.Equal(0, Assert.IsType<CommandExecutionResult.Completed>(completion).ShellExitCode);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
+    }
+
     [Fact]
     public void EvaluatorFormattingReusesAnUnchangedOperandWithoutOutputAllowance()
     {
         ReadOnlyMemory<byte> payload = new byte[] { 0, (byte)'\\', (byte)'c', (byte)'\r', 0xff, 0 }.AsMemory(1, 4);
         ShellValue[] operands = [ShellValue.FromText("-e"), ShellValue.FromText("-nnE"), ShellValue.FromBytes(payload)];
         var governor = new MemoryGovernor(0);
-        using var output = governor.CreateScope();
+        var formatted = EchoFormatting.Format(operands, escapesByDefault: false, governor, out var output);
+        using var owner = output;
 
-        Assert.True(payload.Equals(EchoFormatting.Format(operands, escapesByDefault: false, output)));
+        Assert.True(payload.Equals(formatted));
+        Assert.Null(owner);
         Assert.Equal(0, governor.ReservedBytes);
     }
 
@@ -77,9 +99,11 @@ public sealed class EchoFormattingTests
         ReadOnlyMemory<byte> operand = raw.AsMemory(1, raw.Length - 2);
         ShellValue[] arguments = [ShellValue.FromText(option), ShellValue.FromBytes(operand)];
         var governor = new MemoryGovernor(0);
-        using var owner = governor.CreateScope();
+        var formatted = EchoFormatting.Format(arguments, escapesByDefault, governor, out var output);
+        using var owner = output;
 
-        Assert.True(operand.Equals(EchoFormatting.Format(arguments, escapesByDefault, owner)));
+        Assert.True(operand.Equals(formatted));
+        Assert.Null(owner);
         Assert.Equal(0, governor.ReservedBytes);
     }
 
@@ -92,10 +116,12 @@ public sealed class EchoFormattingTests
             ? [ShellValue.FromText(option)]
             : [ShellValue.FromText(option), ShellValue.FromText(operand)];
         var governor = new MemoryGovernor(0);
-        using var owner = governor.CreateScope();
+        var formatted = EchoFormatting.Format(arguments, escapesByDefault: false, governor, out var output);
+        using var owner = output;
 
-        Assert.True(EchoFormatting.Format(arguments, escapesByDefault: false, owner).IsEmpty);
-        AllocationAssert.SustainedReuse(() => EchoFormatting.Format(arguments, escapesByDefault: false, owner),
+        Assert.True(formatted.IsEmpty);
+        Assert.Null(owner);
+        AllocationAssert.SustainedReuse(() => EchoFormatting.Format(arguments, escapesByDefault: false, governor, out _),
             iterations: 64, maximumBytes: 0);
         Assert.Equal(0, governor.PeakBytes);
     }
@@ -108,10 +134,28 @@ public sealed class EchoFormattingTests
         ShellValue[] arguments = [ShellValue.FromText("-ne"), ShellValue.FromText(operand)];
         var expected = Convert.FromHexString(expectedHex);
         var governor = new MemoryGovernor(expected.Length);
-        using var owner = governor.CreateScope();
+        var formatted = EchoFormatting.Format(arguments, escapesByDefault: false, governor, out var output);
 
-        Assert.Equal(expected, EchoFormatting.Format(arguments, escapesByDefault: false, owner).ToArray());
-        Assert.Equal(expected.Length, governor.ReservedBytes);
+        using (output)
+        {
+            Assert.NotNull(output);
+            Assert.Equal(expected, formatted.ToArray());
+            Assert.Equal(expected.Length, governor.ReservedBytes);
+        }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void RefusedFormattingRetiresItsScopeBeforeReturning()
+    {
+        ShellValue[] arguments = [ShellValue.FromText("value")];
+        var governor = new MemoryGovernor(0);
+        IMemoryScope? output = null;
+
+        Assert.Throws<MemoryBudgetExceededException>(() =>
+            EchoFormatting.Format(arguments, escapesByDefault: false, governor, out output));
+        Assert.Null(output);
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Theory]
@@ -151,10 +195,10 @@ public sealed class EchoFormattingTests
         Assert.Equal(new EchoFormatting.OutputFormat(2, true, payload.Length), computed);
 
         var governor = new MemoryGovernor(payload.Length + 1);
-        using (var owner = governor.CreateScope())
+        var prepared = EchoFormatting.Format(operands, escapesByDefault: false, governor, out var computedOwner);
+        using (computedOwner)
         {
-            var formatted = EchoFormatting.Format(operands, escapesByDefault: false, owner);
-            Assert.Equal(payload, ShellValue.FromBytes(formatted).ToUtf8String());
+            Assert.Equal(payload, ShellValue.FromBytes(prepared).ToUtf8String());
         }
         Assert.Equal(0, governor.ReservedBytes);
 

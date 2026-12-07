@@ -29,7 +29,24 @@ public abstract record BoundedReadResult
     public sealed record Complete(ReadOnlyMemory<byte> Content) : BoundedReadResult;
 
     /// <summary>The original descriptor failure; partial input is not published.</summary>
-    public sealed record Failed(ByteReadResult Failure) : BoundedReadResult;
+    /// <param name="Failure">The descriptor outcome reporting a read error.</param>
+    /// <exception cref="ArgumentException">The outcome does not report a read error.</exception>
+    public sealed record Failed(ByteReadResult Failure) : BoundedReadResult
+    {
+        private readonly ByteReadResult _failure = RequireFailure(Failure);
+
+        /// <summary>Gets the read failure, including any partial byte count and EOF flag.</summary>
+        /// <exception cref="ArgumentException">An assigned outcome does not report a read error.</exception>
+        public ByteReadResult Failure
+        {
+            get => _failure;
+            init => _failure = RequireFailure(value);
+        }
+
+        private static ByteReadResult RequireFailure(ByteReadResult result) => result.IsError
+            ? result
+            : throw new ArgumentException("A failed whole-input read must contain a descriptor read error.", nameof(Failure));
+    }
 
     /// <summary>Input exceeded the caller's limit; partial input is not published.</summary>
     public sealed record TooLarge : BoundedReadResult;

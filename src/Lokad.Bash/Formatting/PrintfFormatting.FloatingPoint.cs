@@ -60,11 +60,10 @@ public static partial class PrintfFormatting
                 FloatingPointParseResult Parse(ShellValue input)
                 {
                     var zero = new ExtendedFloatingPoint(false, FloatingPointClass.Finite, 0, 0);
-                    if (input.IsEmpty)
-                        return new FloatingPointParseResult(zero, false, false);
-                    if (TryParseCharacterConstant(input, out var character))
+                    if (TryReadImmediateNumber(input, out var immediate))
                         return new FloatingPointParseResult(
-                            ExtendedFloatingPoint.FromRational(character, BigInteger.One, negative: false, out _),
+                            immediate == 0 ? zero : ExtendedFloatingPoint.FromRational(
+                                immediate, BigInteger.One, negative: false, out _),
                             false, false);
 
                     var prefix = ExtendedFloatingPoint.ParseGeneralPrefix(input.Bytes.Span, reserveWorkspace, cancellationToken);

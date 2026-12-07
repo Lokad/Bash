@@ -5,7 +5,11 @@ using Lokad.Bash.Memory;
 namespace Lokad.Bash.Helpers;
 
 /// <summary>Appends distinct host handles to caller-owned storage in encounter order.</summary>
-/// <remarks>The caller must not otherwise mutate the storage while this collector is in use.</remarks>
+/// <remarks>
+/// Use one mutable collector per list and pass that collector by reference when extending it.
+/// A copy shares the list while carrying its own index and admission state.
+/// The caller must not otherwise mutate the storage while this collector is in use.
+/// </remarks>
 public struct DescriptorHandleCollector
 {
     // Linear scans avoid a hash index for standard streams and small alias sets.
@@ -31,7 +35,9 @@ public struct DescriptorHandleCollector
         _indexMemoryBytes = 0;
     }
 
-    public IReadOnlyList<FileDescriptor> Descriptors => _descriptors;
+    public readonly IReadOnlyList<FileDescriptor> Descriptors => _descriptors;
+
+    internal readonly IReadOnlySet<FileDescriptor>? MembershipIndex => _seen;
 
     /// <summary>Hands off the ordered list and refunds the temporary membership index.</summary>
     internal IReadOnlyList<FileDescriptor> TakeList()
@@ -100,8 +106,7 @@ public struct DescriptorHandleCollector
         var capacity = seen.EnsureCapacity(0);
         if (required <= capacity)
             return;
-        var target = (int)Math.Min(int.MaxValue, Math.Max(required, Math.Max(4L, 2L * capacity)));
-        var peak = checked(128L + 32L * (2L * target + 1));
+        var (target, peak) = MemoryCapacity.DescriptorIndexGrowth(capacity, required);
         _memory?.Grow(peak);
         seen.EnsureCapacity(target);
         var retained = checked(128L + 16L * seen.EnsureCapacity(0));

@@ -9,6 +9,20 @@ namespace Lokad.Bash.Syntax;
 /// <param name="Body">The list body executed in the subshell.</param>
 public sealed record SubshellCommand(ICommand Body) : ICommand
 {
+    private ICommand _body = Body;
+
+    /// <summary>The list body executed in the subshell.</summary>
+    public ICommand Body
+    {
+        get => _body;
+        init
+        {
+            if (!ReferenceEquals(_body, value))
+                AuthoredTimingPortable = null;
+            _body = value;
+        }
+    }
+
     // Timing runs inside the subshell, but renders at the authored prefix.
     internal bool? AuthoredTimingPortable { get; init; }
 }

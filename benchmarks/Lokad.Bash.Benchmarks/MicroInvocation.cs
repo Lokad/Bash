@@ -125,7 +125,7 @@ internal sealed class MicroInvocation : IDisposable
         }
 
         static ValueTask<ArithmeticBinding<int>> Bind(ArithmeticReference reference, ArithmeticReferenceUse use) =>
-            ValueTask.FromResult<ArithmeticBinding<int>>(new ArithmeticBinding<int>.Bound(0, 7));
+            ValueTask.FromResult(new ArithmeticBinding<int>(0, 7));
         static ValueTask<ArithmeticError?> NoWrite(ArithmeticReference reference, int target, long value) =>
             throw new InvalidOperationException("Read-only micro arithmetic attempted a write.");
         static void CompleteOperation(EvaluationOperation operation) =>

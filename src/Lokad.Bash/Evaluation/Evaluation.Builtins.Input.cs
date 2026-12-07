@@ -14,24 +14,37 @@ public sealed partial class Evaluation
     private const int ReadScratchRetentionBytes = 64 * 1024;
     private ReadWorkspace? _readWorkspace;
 
-    private (LogicalDescriptor? Number, DescriptorBinding Binding) ResolveInputDescriptorOperand(ReadOnlySpan<byte> operand)
+    private readonly record struct CollectedRead(ReadInputCompletion Completion, ReadOnlyMemory<byte> Content,
+        ReadBackslashMode FieldBackslashMode)
     {
-        if (!Integers.TryParseBuiltinNumber(operand, out var number) || number is < 0 or > int.MaxValue)
-            return (null, DescriptorBinding.Closed);
-
-        var logical = new LogicalDescriptor((int)number);
-        return (logical, ResolveInputBinding(logical));
+        public static CollectedRead Rejected => new(ReadInputCompletion.Rejected, default, ReadBackslashMode.Preserve);
+        public int ExitCode => Completion == ReadInputCompletion.Complete ? 0 : 1;
     }
 
-    // Input borrows the reached logical mapping and leaves handle ownership with it.
-    private DescriptorBinding ResolveInputBinding(LogicalDescriptor descriptor) =>
-        _state.CurrentRedirectionTable?.ResolveBinding(descriptor) ?? CaptureDescriptorBindings().ResolveBinding(descriptor);
+    private readonly record struct InputDescriptorSelection(LogicalDescriptor Number, DescriptorBinding Binding);
 
-    private Task ReportInvalidInputDescriptorAsync(ShellValue command, ShellValue operand, LogicalDescriptor? number,
-        EvaluationContext context) =>
-        number is { } logical
+    private ValueTask<InputDescriptorSelection?> SelectExplicitInputDescriptorAsync(
+        ShellValue command, ShellValue operand, EvaluationContext context)
+    {
+        if (!Integers.TryParseBuiltinNumber(operand.Bytes.Span, out var number) || number is < 0 or > int.MaxValue)
+            return RejectInputDescriptorAsync(command, operand, number: null, context);
+
+        var logical = new LogicalDescriptor((int)number);
+        var binding = ResolveDescriptorBinding(logical);
+        return binding.Handle.IsClosed
+            ? RejectInputDescriptorAsync(command, operand, logical, context)
+            : ValueTask.FromResult<InputDescriptorSelection?>(new InputDescriptorSelection(logical, binding));
+    }
+
+    private async ValueTask<InputDescriptorSelection?> RejectInputDescriptorAsync(ShellValue command, ShellValue operand,
+        LogicalDescriptor? number, EvaluationContext context)
+    {
+        var diagnostic = number is { } logical
             ? ReportBuiltinDiagnosticAsync(command, logical + ": invalid file descriptor: Bad file descriptor", context)
             : ReportBuiltinDiagnosticAsync([command], [operand, ShellValue.FromText(": invalid file descriptor specification")], context);
+        await diagnostic.ConfigureAwait(false);
+        return null;
+    }
 
     // Each evaluator owns its workspace: pipeline stages and command substitutions may overlap.
     private sealed class ReadWorkspace(IMemoryBudget budget) : IDisposable
@@ -63,8 +76,7 @@ public sealed partial class Evaluation
         var options = new ShortOptionCursor(words);
         var backslashMode = ReadBackslashMode.InterpretEscapes;
         var delimiter = (byte)'\n';
-        var inputNumber = LogicalDescriptor.StdIn;
-        DescriptorBinding? selectedInput = null;
+        InputDescriptorSelection? selectedInput = null;
         ShellValue? arrayName = null;
         int? count = null;
         var ignoreDelimiter = false;
@@ -111,15 +123,9 @@ public sealed partial class Evaluation
                 continue;
             }
 
-            var (number, binding) = ResolveInputDescriptorOperand(operand.Bytes.Span);
-            if (number is not { } logical || binding.Handle.IsClosed)
-            {
-                await ReportInvalidInputDescriptorAsync(command, operand, number, scope.Context)
-                    .ConfigureAwait(false);
-                return await FinishAsync(1).ConfigureAwait(false);
-            }
-            inputNumber = logical;
-            selectedInput = binding;
+            selectedInput = await SelectExplicitInputDescriptorAsync(command, operand, scope.Context).ConfigureAwait(false);
+            if (selectedInput == null)
+                return Finish(1);
         }
         if (options.RequestedHelp)
             return await WriteBuiltinHelpUnlessStdoutClosedAsync(command, BuiltinKind.Read, "read", negated)
@@ -134,34 +140,36 @@ public sealed partial class Evaluation
         if (hasPositionals && !TryParseTarget(words[argumentIndex], out firstReference))
             return await InvalidTargetAsync(words[argumentIndex]).ConfigureAwait(false);
 
-        var inputBinding = selectedInput ?? ResolveInputBinding(inputNumber);
+        var inputSelection = selectedInput ?? new InputDescriptorSelection(LogicalDescriptor.StdIn,
+            ResolveDescriptorBinding(LogicalDescriptor.StdIn));
+        var inputBinding = inputSelection.Binding;
         var memory = count == 0 ? null : _readWorkspace ??= new ReadWorkspace(Memory.Budget);
         var exitCode = 0;
         try
         {
             // Zero count uses the selected binding's access mode without a record buffer or borrow.
             var input = memory != null ? await CollectInputAsync(memory).ConfigureAwait(false)
-                : (ExitCode: inputBinding.CannotRead ? 1 : 0, Content: ReadOnlyMemory<byte>.Empty,
-                    FieldBackslashMode: ReadBackslashMode.Preserve, Failed: false);
-            if (input.Failed)
-                return await FinishAsync(input.ExitCode).ConfigureAwait(false);
+                : new CollectedRead(inputBinding.CannotRead ? ReadInputCompletion.Incomplete : ReadInputCompletion.Complete,
+                    ReadOnlyMemory<byte>.Empty, ReadBackslashMode.Preserve);
+            if (input.Completion == ReadInputCompletion.Rejected)
+                return Finish(input.ExitCode);
             exitCode = input.ExitCode;
             if (implicitReply)
             {
                 using var scratch = new MemoryCapacity(Memory.Budget, 0);
                 var reply = ReadFieldSplitter.DecodeField(input.Content, input.FieldBackslashMode, scratch, _cancellationToken);
                 var assignment = await AssignReadFieldAsync(firstReference, reply, input.Content, default).ConfigureAwait(false);
-                return await FinishAsync(assignment == BuiltinAssignmentResult.Failed ? 1 : exitCode).ConfigureAwait(false);
+                return Finish(assignment == BuiltinAssignmentResult.Failed ? 1 : exitCode);
             }
 
             IndexedInputTarget? arrayTarget = null;
             if (arrayName is { } destination)
             {
                 // Bash consumes the record before checking an array destination.
-                var (target, status) = await SelectIndexedInputTargetAsync(
-                    command, destination, scope, warn: !GetStdErrDescriptor().IsClosed).ConfigureAwait(false);
-                if (target == null)
-                    return await FinishAsync(status == 0 ? exitCode : status).ConfigureAwait(false);
+                var selection = await SelectIndexedInputTargetAsync(
+                    command, destination, scope, warnOnUnresolvedNameref: !GetStdErrDescriptor().IsClosed).ConfigureAwait(false);
+                if (selection.Target is not { } target)
+                    return Finish(selection.Outcome == IndexedInputSelectionOutcome.Rejected ? 1 : exitCode);
                 arrayTarget = target;
             }
 
@@ -169,7 +177,7 @@ public sealed partial class Evaluation
             var separators = ignoreDelimiter ? FieldSeparators.Empty : FieldSeparators.FromVariables(scope.Variables);
             var fields = arrayTarget == null && separators.IsEmpty ? null : ReadFieldSplitter.Split(
                 input.Content, fieldCount, new ReadBuiltinOptions(separators, input.FieldBackslashMode,
-                    arrayTarget.HasValue ? ReadFieldMode.SplitAll : ReadFieldMode.Split),
+                    arrayTarget.HasValue ? ReadFieldMode.SplitEveryField : ReadFieldMode.SplitWithRemainder),
                 fieldMemory, scope.Variables, Memory, _cancellationToken);
             if (fields != null && arrayTarget is { } array)
             {
@@ -178,7 +186,7 @@ public sealed partial class Evaluation
                 {
                     var assigned = await AssignIntegerIndexedInputAsync(array, fields, null, null, scope, command)
                         .ConfigureAwait(false);
-                    return await FinishAsync(assigned ? exitCode : 1).ConfigureAwait(false);
+                    return Finish(assigned ? exitCode : 1);
                 }
                 var beforePublication = Memory.Workspace.Bytes;
                 var published = false;
@@ -205,7 +213,7 @@ public sealed partial class Evaluation
                         Memory.ReleaseUnusedCapacity();
                     }
                 }
-                return await FinishAsync(published ? exitCode : 1).ConfigureAwait(false);
+                return Finish(published ? exitCode : 1);
             }
 
             for (var index = 0; index < fieldCount; index++)
@@ -245,7 +253,7 @@ public sealed partial class Evaluation
                 || memory.PhysicalLine?.Capacity > ReadScratchRetentionBytes))
                 ReleaseReadWorkspace();
         }
-        return await FinishAsync(exitCode).ConfigureAwait(false);
+        return Finish(exitCode);
 
         Task<BuiltinAssignmentResult> AssignReadFieldAsync(VariableReference reference, ShellValue value,
             ReadOnlyMemory<byte> record, (List<ShellValue> Fields, MemoryCapacity Allowance)? pendingFields) =>
@@ -267,7 +275,7 @@ public sealed partial class Evaluation
         Task ReportInputRefusalAsync() => ReportExpansionDiagnosticAsync(command,
             ShellValue.FromText("shared memory budget exhausted"));
 
-        ValueTask<EvaluationResult> FinishAsync(int status) => FinalizeResultAsync(
+        EvaluationResult Finish(int status) => FinalizeResult(
             EvaluationResult.FromExitCode(diagnostics.Result.IsError ? 1 : status), negated);
 
         Task<EvaluationResult> FailUsageAsync(ReadOnlySpan<ShellValue> message) =>
@@ -277,34 +285,34 @@ public sealed partial class Evaluation
         async Task<EvaluationResult> FinishFailureAsync(Task diagnostic, int status)
         {
             await diagnostic.ConfigureAwait(false);
-            return await FinishAsync(status).ConfigureAwait(false);
+            return Finish(status);
         }
 
         bool TryParseTarget(ShellValue name, out VariableReference reference) =>
             VariableReference.TryParseBuiltinOperand(ShellSource.FromBytes(name.Bytes), Memory.Workspace,
-                AssocExpandOnceEnabled ? scope.Variables : null, out reference)
-            && (reference.Kind == VariableReferenceKind.Name || !reference.Subscript.IsEmpty);
+                AssocExpandOnceEnabled ? scope.Variables : null, out reference);
 
         Task<EvaluationResult> InvalidTargetAsync(ShellValue name) =>
             FinishFailureAsync(WriteInvalidIdentifierDiagnosticAsync(command, name,
                 diagnostics, ClosedStderrHandling.AttemptWrite, GetBuiltinDiagnosticPrefix(scope.Context)), 1);
 
-        async Task<(int ExitCode, ReadOnlyMemory<byte> Content, ReadBackslashMode FieldBackslashMode, bool Failed)>
-            CollectInputAsync(ReadWorkspace memory)
+        async Task<CollectedRead> CollectInputAsync(ReadWorkspace memory)
         {
             var content = memory.Content;
             content.Truncate(0);
             if (count.HasValue || delimiter != (byte)'\n')
             {
                 var completion = new TaskCompletionSource<ReadInputResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-                PublishOperation(new ReadInputOperation(completion, inputBinding.Handle,
-                    ignoreDelimiter ? null : delimiter, count, backslashMode, content));
+                PublishOperation(count is { } limit
+                    ? ReadInputOperation.Counted(completion, inputBinding.Handle, limit,
+                        ignoreDelimiter ? null : delimiter, backslashMode, content)
+                    : ReadInputOperation.Delimited(completion, inputBinding.Handle, delimiter, backslashMode, content));
                 try
                 {
                     var result = await completion.Task.ConfigureAwait(false);
                     CheckCancellation();
                     return result.Error is { } error ? await ReadFailureAsync(error).ConfigureAwait(false)
-                        : (result.Complete ? 0 : 1, content.ToMemory(), result.FieldBackslashMode, false);
+                        : new CollectedRead(result.Completion, content.ToMemory(), result.FieldBackslashMode);
                 }
                 catch (ByteMemoryBuilder.LimitExceededException)
                 {
@@ -317,14 +325,13 @@ public sealed partial class Evaluation
             var borrowsPhysicalLine = false;
             try
             {
-                var exitCode = 0;
+                var completion = ReadInputCompletion.Complete;
                 while (true)
                 {
                     ReadResult result;
                     try
                     {
-                        result = await ExecuteReadAsync(inputBinding.Handle, 1, destinationBudget: null, reusableLine: physicalLine,
-                                sourceDestination: null, retainImmutable: false)
+                        result = await ExecuteReusableLineReadAsync(inputBinding.Handle, physicalLine)
                             .ConfigureAwait(false);
                     }
                     catch (ByteMemoryBuilder.LimitExceededException)
@@ -335,11 +342,11 @@ public sealed partial class Evaluation
                     if (result.IsError)
                         return result.Error is { } error
                             ? await ReadFailureAsync(error).ConfigureAwait(false)
-                            : (1, default, ReadBackslashMode.Preserve, true);
+                            : CollectedRead.Rejected;
 
                     if (result.Content.IsEmpty)
                     {
-                        exitCode = 1;
+                        completion = ReadInputCompletion.Incomplete;
                         break;
                     }
 
@@ -350,14 +357,14 @@ public sealed partial class Evaluation
                     {
                         if (result.ReachedEoF)
                         {
-                            exitCode = 1;
+                            completion = ReadInputCompletion.Incomplete;
                             break;
                         }
                         continue;
                     }
 
                     if (result.ReachedEoF && !hasTerminator)
-                        exitCode = 1;
+                        completion = ReadInputCompletion.Incomplete;
 
                     if (borrowed is { } record)
                     {
@@ -367,14 +374,14 @@ public sealed partial class Evaluation
                             || physicalLine.Capacity <= content.CapacityForLength(record.Length) - content.Capacity)
                         {
                             borrowsPhysicalLine = true;
-                            return (exitCode, record, normalization.FieldBackslashMode, false);
+                            return new CollectedRead(completion, record, normalization.FieldBackslashMode);
                         }
                         content.Append(record);
                     }
                     break;
                 }
 
-                return (exitCode, content.ToMemory(), normalization.FieldBackslashMode, false);
+                return new CollectedRead(completion, content.ToMemory(), normalization.FieldBackslashMode);
             }
             catch (MemoryBudgetExceededException)
             {
@@ -390,19 +397,19 @@ public sealed partial class Evaluation
                 }
             }
 
-            async Task<(int, ReadOnlyMemory<byte>, ReadBackslashMode, bool)> ReadFailureAsync(OperationError error)
+            async Task<CollectedRead> ReadFailureAsync(OperationError error)
             {
-                await ReportBuiltinOperationErrorAsync(command, $"read error: {inputNumber}: ", path: null, error,
+                await ReportBuiltinOperationErrorAsync(command, $"read error: {inputSelection.Number}: ", path: null, error,
                         GetBuiltinDiagnosticPrefix(scope.Context))
                     .ConfigureAwait(false);
-                return (1, default, ReadBackslashMode.Preserve, true);
+                return CollectedRead.Rejected;
             }
 
-            async Task<(int, ReadOnlyMemory<byte>, ReadBackslashMode, bool)> RejectInputAsync()
+            async Task<CollectedRead> RejectInputAsync()
             {
                 ReleaseReadWorkspace();
                 await ReportInputRefusalAsync().ConfigureAwait(false);
-                return (1, default, ReadBackslashMode.Preserve, true);
+                return CollectedRead.Rejected;
             }
         }
     }

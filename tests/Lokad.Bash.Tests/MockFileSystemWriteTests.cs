@@ -14,7 +14,7 @@ public sealed class MockFileSystemWriteTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("payload", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -29,7 +29,7 @@ public sealed class MockFileSystemWriteTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(output, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -43,7 +43,7 @@ public sealed class MockFileSystemWriteTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("a|d|a\nXYd", host.StandardOutput.TextContent);
         Assert.Equal("a\nXYd", host.ReadFile("/file"));
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -55,7 +55,7 @@ public sealed class MockFileSystemWriteTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(new byte[] { 0, 0, (byte)'x' }, host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -82,6 +82,45 @@ public sealed class MockFileSystemWriteTests
         await host.CloseDescriptorAsync(reader);
         await host.CloseDescriptorAsync(writer);
         Assert.Equal("seedplus", host.ReadFile("/file"));
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CapturedFileOwnsCallerBytesAndEachOpenHasItsOwnCursor(bool fromListing)
+    {
+        await using var host = new MockFileSystem();
+        byte[] content = [0xff, 0x0d, 0x0a];
+        host.AddFile("/fixture/file", content);
+
+        FileSnapshot snapshot;
+        if (fromListing)
+        {
+            var directory = new FilePathLookup(new ShellPath("/fixture"), FileLinkFollowing.Follow);
+            var listing = Assert.Single(await host.ListDirectoriesAsync([directory], DirectoryMetadataRequest.None,
+                DirectorySnapshotRequest.CaptureAvailable, DirectoryAccessPattern.SingleDirectory, CancellationToken.None));
+            snapshot = Assert.IsAssignableFrom<FileSnapshot>(Assert.Single(listing.Entries).Snapshot);
+        }
+        else
+            snapshot = await ResolveSnapshotAsync(host, "/fixture/file");
+
+        Array.Fill(content, (byte)'x');
+        byte[] expected = [0xff, 0x0d, 0x0a];
+        var first = await host.OpenReadAsync(snapshot, FileReadOpenMode.Immediate, CancellationToken.None);
+        var second = await host.OpenReadAsync(snapshot, FileReadOpenMode.Immediate, CancellationToken.None);
+        var left = Assert.IsType<FileDescriptor>(first.FileDescriptor);
+        var right = Assert.IsType<FileDescriptor>(second.FileDescriptor);
+        Assert.NotEqual(left, right);
+        foreach (var descriptor in new[] { left, right })
+        {
+            using var read = await host.ReadAsync(descriptor, DescriptorReadRequest.UpTo(10), CancellationToken.None);
+            Assert.Equal(expected, read.Content.ToArray());
+            read.Consume(expected.Length);
+        }
+        Assert.Equal(expected, host.ReadFileBytes("/fixture/file"));
+        Assert.Null(await host.CloseDescriptorAsync(left));
+        Assert.Null(await host.CloseDescriptorAsync(right));
         Assert.Equal(0, host.OpenFileCount);
     }
 

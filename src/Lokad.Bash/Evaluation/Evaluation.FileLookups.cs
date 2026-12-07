@@ -27,9 +27,8 @@ public sealed partial class Evaluation
                 return ValueTask.CompletedTask;
             var frame = owner._fileLookups.Frame;
             owner._fileLookups = saved;
-            if (frame?.Scope is not { } scope)
+            if (frame?.Detach() is not { } scope)
                 return ValueTask.CompletedTask;
-            frame.Scope = null;
             return CloseAsync(owner, scope, commandCompleted);
         }
 
@@ -47,8 +46,26 @@ public sealed partial class Evaluation
 /// <summary>Lazily associates dispatched lookups with the reached command.</summary>
 internal sealed class CommandFileLookupFrame
 {
-    internal bool Initialized { get; set; }
-    internal ICommandFileLookupScope? Scope { get; set; }
+    private bool _initialized;
+    private ICommandFileLookupScope? _scope;
+
+    internal ICommandFileLookupScope? GetOrBegin(IBashHost host)
+    {
+        if (!_initialized)
+        {
+            _initialized = true;
+            _scope = host.BeginCommandFileLookups();
+        }
+        return _scope;
+    }
+
+    internal ICommandFileLookupScope? Detach()
+    {
+        _initialized = true;
+        var scope = _scope;
+        _scope = null;
+        return scope;
+    }
 }
 
 internal sealed class CloseCommandFileLookupScope(

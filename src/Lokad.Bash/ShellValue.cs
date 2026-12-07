@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text.Unicode;
@@ -75,21 +76,29 @@ public readonly struct ShellValue : IEquatable<ShellValue>
     /// <summary>Decodes text only when every value byte forms valid UTF-8.</summary>
     public bool TryGetUtf8Text(out string text)
     {
+        if (_bytes.Length is > 0 and <= 256)
+            return TryDecodeShort(_bytes.Span, out text);
+
         if (!Utf8.IsValid(_bytes.Span))
         {
             text = string.Empty;
             return false;
         }
 
-        text = _bytes.Length is > 0 and <= 256 ? DecodeShort(_bytes.Span) : Utf8Text.Decode(_bytes);
+        text = Utf8Text.Decode(_bytes);
         return true;
 
-        static string DecodeShort(ReadOnlySpan<byte> bytes)
+        static bool TryDecodeShort(ReadOnlySpan<byte> bytes, out string text)
         {
-            // Short names and arguments fit in scratch without a separate UTF-16 length pass.
             Span<char> characters = stackalloc char[bytes.Length];
-            var written = Utf8Text.StrictUtf8.GetChars(bytes, characters);
-            return new string(characters[..written]);
+            if (Utf8.ToUtf16(bytes, characters, out _, out var written, replaceInvalidSequences: false) != OperationStatus.Done)
+            {
+                text = string.Empty;
+                return false;
+            }
+
+            text = new string(characters[..written]);
+            return true;
         }
     }
 

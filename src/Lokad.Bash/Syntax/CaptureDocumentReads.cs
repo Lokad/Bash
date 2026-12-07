@@ -26,7 +26,7 @@ internal sealed class CaptureDocumentReads(IMemoryBudget budget) : IByteMemoryWr
 
         try
         {
-            FunctionDefinitionFormatter.CollectCaptureDocuments(capture, this, cancellationToken);
+            SyntaxRenderer.CollectCaptureDocuments(capture, this, cancellationToken);
             documents = new ReadSequence(_pending is { } pending ? pending : Array.Empty<Redirection>(), _hasOpeningBrace);
             _memory.PrepareDictionaryCapacity(_captures, 48);
             _captures.Add(capture, documents);

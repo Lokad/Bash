@@ -60,6 +60,10 @@ internal readonly record struct VariableReference
     /// <summary>Creates a reference to an already selected binding, including literal local names.</summary>
     public static VariableReference ForName(BindingName name) => new(name, VariableReferenceKind.Name, ShellSource.Empty);
 
+    /// <summary>Admits and decodes a whole identifier that the caller has already validated.</summary>
+    internal static VariableReference ForValidatedName(ShellSource name, MemoryCapacity? memory) =>
+        ForName(MaterializeName(name, memory));
+
     internal ShellValue ToValue(EvaluationMemory? memory)
     {
         var nameLength = Name.ByteLength;
@@ -79,8 +83,8 @@ internal readonly record struct VariableReference
 
     /// <summary>Recognizes a storable nameref target without expanding its selector.</summary>
     internal static bool TryParseNamerefTarget(ShellValue value, EvaluationMemory? memory, out VariableReference reference) =>
-        TryParse(ShellSource.FromBytes(value.Bytes), memory, out reference)
-        && reference is not { Kind: VariableReferenceKind.Element, Subscript.IsEmpty: true };
+        TryParseSource(ShellSource.FromBytes(value.Bytes), memory?.Workspace, recognizeAnsiC: true,
+            literalAssociativeVariables: null, out reference, requireNonemptySelector: true);
 
     internal static bool TryParseSource(ShellSource text, MemoryCapacity? memory, out VariableReference reference) =>
         TryParseSource(text, memory, recognizeAnsiC: true, literalAssociativeVariables: null, out reference);
@@ -88,51 +92,75 @@ internal readonly record struct VariableReference
     internal static bool TryParseExpandedOperand(ShellSource text, MemoryCapacity memory, out VariableReference reference) =>
         TryParseSource(text, memory, recognizeAnsiC: false, literalAssociativeVariables: null, out reference);
 
+    /// <summary>Recognizes an expanded builtin operand with a nonempty selector when brackets are present.</summary>
     internal static bool TryParseBuiltinOperand(ShellSource text, MemoryCapacity memory, Variables? literalAssociativeVariables,
         out VariableReference reference) =>
-        TryParseSource(text, memory, recognizeAnsiC: true, literalAssociativeVariables, out reference);
+        TryParseSource(text, memory, recognizeAnsiC: true, literalAssociativeVariables, out reference,
+            requireNonemptySelector: true);
+
+    /// <summary>Checks the syntax without retaining a binding name.</summary>
+    internal static bool IsReferenceSpelling(ShellSource text, MemoryCapacity? memory) =>
+        TryReadNameSpelling(text, out var name)
+        && (name.Length == text.Length || TryReadSelector(text, name, memory, recognizeAnsiC: true,
+            literalAssociativeVariables: null, requireNonemptySelector: false, out _));
 
     private static bool TryParseSource(ShellSource text, MemoryCapacity? memory, bool recognizeAnsiC,
-        Variables? literalAssociativeVariables, out VariableReference reference)
+        Variables? literalAssociativeVariables, out VariableReference reference, bool requireNonemptySelector = false)
     {
         reference = default;
-        var opening = text.AsSpan().IndexOf((byte)'[');
-        memory?.Grow(checked(4L * (opening < 0 ? text.Length : opening)));
-        if (opening < 0)
-        {
-            if (!VariableNames.IsValidVariableName(text.AsSpan()))
-                return false;
+        if (!TryReadNameSpelling(text, out var name))
+            return false;
 
-            reference = new VariableReference(text.ToUtf8String(), VariableReferenceKind.Name, ShellSource.Empty);
+        if (name.Length == text.Length)
+        {
+            reference = ForValidatedName(name, memory);
             return true;
         }
 
-        var nameSource = text.Slice(0, opening);
-        if (!VariableNames.IsValidVariableName(nameSource.AsSpan()))
+        if (!TryReadSelector(text, name, memory, recognizeAnsiC, literalAssociativeVariables, requireNonemptySelector,
+            out var selectedName))
             return false;
 
-        // A bare identifier or aggregate marker needs no nested delimiter scan.
+        reference = ForElement(selectedName ?? MaterializeName(name, memory),
+            text.Slice(name.Length + 1, text.Length - name.Length - 2));
+        return true;
+    }
+
+    private static bool TryReadNameSpelling(ShellSource text, out ShellSource name)
+    {
+        var opening = text.AsSpan().IndexOf((byte)'[');
+        name = opening < 0 ? text : text.Slice(0, opening);
+        return VariableNames.IsValidVariableName(name.AsSpan());
+    }
+
+    private static bool TryReadSelector(ShellSource text, ShellSource name, MemoryCapacity? memory, bool recognizeAnsiC,
+        Variables? literalAssociativeVariables, bool requireNonemptySelector, out BindingName? selectedName)
+    {
+        selectedName = null;
+        var opening = name.Length;
         var selector = text.AsSpan()[opening..];
+        if (requireNonemptySelector && selector.SequenceEqual("[]"u8))
+            return false;
+
+        // A bare identifier or aggregate marker needs no nested delimiter scan or live binding lookup.
         if (selector.Length > 2 && selector[^1] == (byte)']'
             && (selector.Length == 3 && ArraySubscriptScanner.StartsWithLiteralAggregate(selector)
                 || VariableNames.IsValidVariableName(selector[1..^1])))
-        {
-            reference = ForElement(nameSource.ToUtf8String(), text.Slice(opening + 1, selector.Length - 2));
             return true;
-        }
 
-        BindingName? name = null;
         if (literalAssociativeVariables != null)
-            name = (BindingName)nameSource.ToUtf8String();
-        var literal = name is { } selected && literalAssociativeVariables?.ResolvesAssociativeArray(selected) == true;
+            selectedName = MaterializeName(name, memory);
+        var literal = selectedName is { } selected && literalAssociativeVariables?.ResolvesAssociativeArray(selected) == true;
         var complete = literal
             ? ArraySubscriptScanner.TryScanLiteral(text, opening, out var closing)
             : ArraySubscriptScanner.TryScan(new ShellScanContext { SyntaxMemory = memory }, text, opening, recognizeAnsiC, out closing);
-        if (!complete || closing != text.Length - 1)
-            return false;
-        var subscript = text.Slice(opening + 1, closing - opening - 1);
-        reference = ForElement(name ?? nameSource.ToUtf8String(), subscript);
-        return true;
+        return complete && closing == text.Length - 1;
+    }
+
+    private static BindingName MaterializeName(ShellSource name, MemoryCapacity? memory)
+    {
+        memory?.Grow(4L * name.Length);
+        return name.ToUtf8String();
     }
 
     /// <summary>Creates a selector from an already separated name and subscript.</summary>

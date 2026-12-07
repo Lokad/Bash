@@ -50,19 +50,19 @@ public static class ShellToolErrors
             FileTransferOperand.Source => FormatPathError(commandName, source, failure.Error),
             FileTransferOperand.Destination => FormatPathError(commandName, destination, failure.Error),
             FileTransferOperand.Operation => FormatDiagnostic(commandName ?? string.Empty, source, destination,
-                failure.Error.Message ?? MissingPathDetail),
+                failure.Error.Message),
             _ => throw new ArgumentOutOfRangeException(nameof(failure))
         };
 
     private static ReadOnlyMemory<byte> FormatDiagnostic(string? commandName, ReadOnlyMemory<byte>? displayPath,
-        ReadOnlyMemory<byte>? destination, string? detail)
+        ReadOnlyMemory<byte>? destination, string detail)
     {
         using var diagnostic = BuildDiagnostic(commandName, displayPath, destination, detail, budget: null);
         return diagnostic.ToMemory();
     }
 
     private static ByteMemoryBuilder BuildDiagnostic(string? commandName, ReadOnlyMemory<byte>? displayPath,
-        ReadOnlyMemory<byte>? destination, string? detail, IMemoryBudget? budget)
+        ReadOnlyMemory<byte>? destination, string detail, IMemoryBudget? budget)
     {
         var encoding = Utf8Text.StrictUtf8;
         ReadOnlySpan<byte> fieldSeparator = ": "u8;

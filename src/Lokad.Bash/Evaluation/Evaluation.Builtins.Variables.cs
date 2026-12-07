@@ -66,7 +66,7 @@ public sealed partial class Evaluation
             var directSelector = canSelectElement && !literalBinding && nameValue.Bytes.Span.Contains((byte)'[')
                 && VariableReference.TryParseBuiltinOperand(ShellSource.FromBytes(nameValue.Bytes), Memory.Workspace,
                     AssocExpandOnceEnabled ? commandVars : null, out directReference)
-                && directReference.Kind != VariableReferenceKind.Name && !directReference.Subscript.IsEmpty;
+                && directReference.Kind != VariableReferenceKind.Name;
             var unsetName = directSelector ? directReference.Name : name;
             var mayFallBackToFunction = !variables && (!namerefs || !isIdentifier);
             var binding = default(VariableBinding);
@@ -205,7 +205,7 @@ public sealed partial class Evaluation
                 await RefreshTraceDescriptorAsync(commandVars, GetTraceDescriptorDiagnosticPrefix(scope)).ConfigureAwait(false);
         }
 
-        return await FinalizeResultAsync(EvaluationResult.FromExitCode(exitCode), negated);
+        return FinalizeResult(EvaluationResult.FromExitCode(exitCode), negated);
 
         Task UnsetFunctionAsync(ShellValue name)
         {
@@ -222,7 +222,7 @@ public sealed partial class Evaluation
         async Task<EvaluationResult> FinishFailureAsync(Task diagnostic, int status)
         {
             await diagnostic.ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(status), negated);
+            return FinalizeResult(EvaluationResult.FromExitCode(status), negated);
         }
 
         bool ExposeUnsetPrefix(BindingName name)
@@ -347,7 +347,7 @@ public sealed partial class Evaluation
         {
             CheckCancellation();
             ReplaceSetPositionals(words, 2, commandVars, context.FunctionContext != null);
-            return FinalizeResultAsync(EvaluationResult.FromExitCode(0), negated);
+            return ValueTask.FromResult(FinalizeResult(EvaluationResult.FromExitCode(0), negated));
         }
 
         return new(EvaluateBuiltinSetOptionsAsync(words, commandVars, context, negated));
@@ -458,18 +458,18 @@ public sealed partial class Evaluation
 
         if (replacePositionals || index < words.Count)
             ReplaceSetPositionals(words, index, commandVars, context.FunctionContext != null);
-        return await FinishAsync(status).ConfigureAwait(false);
+        return Finish(status);
 
         static bool IsSetOption(ReadOnlySpan<byte> bytes) =>
             bytes.Length > 1 && bytes[0] is (byte)'-' or (byte)'+';
 
         bool CanWriteOptionDiagnostic() => !inspectionClosed || GetStdErrDescriptor() != GetStdOutDescriptor();
 
-        ValueTask<EvaluationResult> FinishAsync(int exitCode)
+        EvaluationResult Finish(int exitCode)
         {
             if (publishesOptions)
                 InvalidateOptionExport(commandVars, ShellOptions.SetOptionsName);
-            return FinalizeResultAsync(EvaluationResult.FromExitCode(exitCode), negated);
+            return FinalizeResult(EvaluationResult.FromExitCode(exitCode), negated);
         }
 
         async Task<EvaluationResult> RejectFlagAsync(ShellValue group, int flagIndex, int exitCode)
@@ -482,7 +482,7 @@ public sealed partial class Evaluation
             if (CanWriteOptionDiagnostic())
                 await WriteInvalidShortOptionUnlessStderrClosedAsync(words[0], ShellValue.FromBytes(group.Bytes[..1]),
                     flag, BuiltinKind.Set, "set", sourcePrefix).ConfigureAwait(false);
-            return await FinishAsync(exitCode).ConfigureAwait(false);
+            return Finish(exitCode);
         }
 
         async Task<EvaluationResult> InvalidOptionAsync(ShellValue option, string message, int exitCode)
@@ -490,7 +490,7 @@ public sealed partial class Evaluation
             if (CanWriteOptionDiagnostic())
                 await WriteDiagnosticAsync([words[0]], [option, ShellValue.FromText(message)],
                     _builtinDiagnostics, ClosedStderrHandling.AttemptWrite, sourcePrefix).ConfigureAwait(false);
-            return await FinishAsync(exitCode).ConfigureAwait(false);
+            return Finish(exitCode);
         }
     }
 
@@ -540,12 +540,12 @@ public sealed partial class Evaluation
         }
 
         var exitCode = lastResult is null or 0 ? 1 : 0;
-        return await FinalizeResultAsync(EvaluationResult.FromExitCode(exitCode), negated).ConfigureAwait(false);
+        return FinalizeResult(EvaluationResult.FromExitCode(exitCode), negated);
 
         bool AssignOutput(VariableReference reference, WordExpansion.ResolvedVariableReference target, ShellValue value,
             bool usesSavedProjection)
         {
-            if (target.ReadOwner is { } owner && !ReferenceEquals(owner, commandVars))
+            if (target.BindingOwner is { } owner && !ReferenceEquals(owner, commandVars))
                 return target.TryPublishValue(new ScopedEvaluation(this, owner, context), reference.Name, value);
             var sourceName = reference.Name;
             if (reference.Kind == VariableReferenceKind.Name
@@ -561,7 +561,8 @@ public sealed partial class Evaluation
                 if (selected.Reference.Kind == VariableReferenceKind.Name)
                 {
                     var resolution = SelectBuiltinReference(reference, commandVars, context, selected,
-                        context.FunctionContext?.IsLocal(reference.Name) == true, selectElementAfterExpansion: false, out var binding);
+                        context.FunctionContext?.IsLocal(reference.Name) == true, selectElementAfterExpansion: false,
+                        checkCircularFallback: false, out var binding);
                     if (resolution != BuiltinReferenceResolution.Write)
                         return resolution == BuiltinReferenceResolution.NoWrite;
                     return bindings != null && ReferenceEquals(binding.Owner, commandVars)
@@ -584,13 +585,14 @@ public sealed partial class Evaluation
     /// <summary>Local namerefs select caller bindings; indirect unset chains may create a local shadow.</summary>
     private BuiltinReferenceResolution SelectBuiltinReference(
         VariableReference reference, Variables variables, EvaluationContext context, VariableBinding? reached, bool localName,
-        bool selectElementAfterExpansion, out VariableBinding selected)
+        bool selectElementAfterExpansion, bool checkCircularFallback, out VariableBinding selected)
     {
         selected = new VariableBinding(reference, variables);
         if (!localName || !variables.TryGetNameref(reference.Name, out _))
             return BuiltinReferenceResolution.Write;
         var binding = reached.GetValueOrDefault();
-        if (!reached.HasValue && !context.TryResolveCircularBinding(reference.Name, variables, out binding))
+        if (!reached.HasValue
+            && (!checkCircularFallback || !context.TryResolveCircularBinding(reference.Name, variables, out binding)))
             return BuiltinReferenceResolution.Invalid;
         if (reference.Kind != VariableReferenceKind.Name
             && (binding.IsUnsetNameref || binding.Reference.Kind != VariableReferenceKind.Name))
@@ -632,7 +634,7 @@ public sealed partial class Evaluation
         }
         var resolved = scope.Variables.TryResolveBinding(sourceName, selectOwner: null, out var reached);
         var namedCycle = sourceKind == VariableReferenceKind.Name && !resolved;
-        var circular = namedCycle && scope.Context.TryResolveCircularBinding(reference.Name, scope.Variables, out _);
+        var circular = namedCycle && scope.Context.TryResolveCircularBinding(sourceName, scope.Variables, out reached);
         var activeCycle = circular;
         var usesVariableOutput = kind is BuiltinAssignmentKind.Value or BuiltinAssignmentKind.Read
             or BuiltinAssignmentKind.Getopts or BuiltinAssignmentKind.PrintfCount;
@@ -666,8 +668,8 @@ public sealed partial class Evaluation
             resolution = BuiltinReferenceResolution.Write;
         }
         else
-            resolution = SelectBuiltinReference(reference, scope.Variables, scope.Context, resolved ? reached : null,
-                localName, selectElementAfterExpansion, out binding);
+            resolution = SelectBuiltinReference(reference, scope.Variables, scope.Context, resolved || circular ? reached : null,
+                localName, selectElementAfterExpansion, checkCircularFallback: !namedCycle, out binding);
         if (resolution == BuiltinReferenceResolution.NoWrite)
             return BuiltinAssignmentResult.NoWrite;
         if (resolution == BuiltinReferenceResolution.Invalid)
@@ -740,7 +742,7 @@ public sealed partial class Evaluation
             return BuiltinAssignmentResult.Failed;
         var recreatesBinding = target is WordExpansion.ResolvedVariableReference.Indexed { RecreatesBinding: true };
         if (recreatesBinding)
-            destination = target.ReadOwner ?? destination;
+            destination = target.BindingOwner ?? destination;
         var outputName = reference.Name;
         if (kind == BuiltinAssignmentKind.Value && persistentOutputs is { } outputBindings
             && ReferenceEquals(destination, scope.Variables) && target is not WordExpansion.ResolvedVariableReference.Scalar
@@ -763,7 +765,7 @@ public sealed partial class Evaluation
             if (target is WordExpansion.ResolvedVariableReference.Indexed indexed && destination.AssociativeArrays.ContainsKey(target.Name))
                 target = indexed with { ReplaceAssociative = true };
         }
-        if (!recreatesBinding && (target.ReadOwner ?? destination).TryGetInvalidNameref(target.Name, out var rawTarget))
+        if (!recreatesBinding && (target.BindingOwner ?? destination).TryGetInvalidNameref(target.Name, out var rawTarget))
         {
             if (!rawTarget.IsEmpty && kind != BuiltinAssignmentKind.Getopts)
                 await ReportInvalidAssignmentIdentifierAsync(command, rawTarget, scope).ConfigureAwait(false);
@@ -782,7 +784,7 @@ public sealed partial class Evaluation
             return kind is BuiltinAssignmentKind.Directory or BuiltinAssignmentKind.Getopts
                 ? BuiltinAssignmentResult.Readonly : BuiltinAssignmentResult.Failed;
         }
-        if ((target.ReadOwner ?? destination).IsCallerArray(target.Name))
+        if ((target.BindingOwner ?? destination).IsCallerArray(target.Name))
             return BuiltinAssignmentResult.Failed;
         var failure = !recreatesBinding && value is { } assignedValue
             ? destination.GetNamerefAssignmentFailure(reference.Name, target.Name, assignedValue, Memory)

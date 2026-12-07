@@ -46,6 +46,56 @@ public sealed class RedirectionStateTests
         Assert.Equal(0, olderChanges.Checks);
     }
 
+    [Fact]
+    public void PersistentPublicationInsertsAnAliasedTablesSlotOnce()
+    {
+        var descriptor = new LogicalDescriptor(10);
+        var binding = new DescriptorBinding(new FileDescriptor(42));
+        var shared = new DescriptorTable();
+        var middle = new DescriptorTable();
+        var state = new RedirectionState(shared);
+        state.Push(middle, new DescriptorHandleOwner(), new HashSet<LogicalDescriptor>(), memory: null);
+        state.Push(shared, new DescriptorHandleOwner(), new HashSet<LogicalDescriptor>(), memory: null);
+
+        state.SetPersistentDescriptor(descriptor, binding, memory: null, acquired: false);
+
+        Assert.Equal(binding, shared.ResolveBinding(descriptor));
+        Assert.Equal(binding, middle.ResolveBinding(descriptor));
+        Assert.True(shared.TryFindAvailableDescriptor(out var next));
+        Assert.Equal(new LogicalDescriptor(11), next);
+    }
+
+    [Fact]
+    public void DeepPersistentPublicationAdmitsAndRefundsStagedSlots()
+    {
+        var descriptor = new LogicalDescriptor(14);
+        var previous = new DescriptorBinding(new FileDescriptor(40));
+        var replacement = new DescriptorBinding(new FileDescriptor(42));
+        var tables = Enumerable.Range(0, 17).Select(_ => new DescriptorTable()).ToArray();
+        foreach (var table in tables)
+            table.Set(descriptor, previous);
+        var state = new RedirectionState(tables[0]);
+        foreach (var table in tables.Skip(1))
+            state.Push(table, new DescriptorHandleOwner(), new HashSet<LogicalDescriptor>(), memory: null);
+
+        var refusing = new MemoryGovernor(64);
+        var limited = new EvaluationMemory(refusing);
+        state.SetPersistentDescriptor(descriptor, previous, limited, acquired: false);
+        Assert.Equal(0, refusing.PeakBytes);
+        Assert.Throws<MemoryBudgetExceededException>(() => state.SetPersistentDescriptor(descriptor, replacement, limited, acquired: false));
+        Assert.All(tables, table => Assert.Equal(previous, table.ResolveBinding(descriptor)));
+        Assert.Equal(0, refusing.ReservedBytes);
+        limited.Finish(retainVariables: false);
+
+        var governor = new MemoryGovernor(4096);
+        var memory = new EvaluationMemory(governor);
+        state.SetPersistentDescriptor(descriptor, replacement, memory, acquired: false);
+        Assert.All(tables, table => Assert.Equal(replacement, table.ResolveBinding(descriptor)));
+        Assert.True(governor.PeakBytes > 0);
+        Assert.Equal(0, governor.ReservedBytes);
+        memory.Finish(retainVariables: false);
+    }
+
     private sealed class ObservedChangeSet : HashSet<LogicalDescriptor>, IReadOnlySet<LogicalDescriptor>
     {
         public int Checks { get; private set; }

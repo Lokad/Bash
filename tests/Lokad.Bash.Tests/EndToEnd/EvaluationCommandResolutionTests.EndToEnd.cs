@@ -23,6 +23,19 @@ public sealed class EvaluationCommandResolutionTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
     }
 
+    [Theory]
+    [InlineData(". --")]
+    [InlineData("builtin . --")]
+    [InlineData("command . --")]
+    public async Task BuiltinAliasKeepsItsRegisteredSpellingAcrossSelection(string script)
+    {
+        var result = await EvaluationTestHelper.RunAsync(script);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Empty(result.StdOut);
+        Assert.Equal("line 1: .: filename argument required\n.: usage: . filename [arguments]\n", result.StdErr);
+    }
+
     [Fact]
     public async Task Evaluation_CommandBuiltin_EmitsRunCommand()
     {
@@ -37,17 +50,21 @@ public sealed class EvaluationCommandResolutionTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
     }
 
-    [Fact]
-    public async Task Evaluation_CommandBuiltin_NoArgumentsReturnsSuccess()
+    [Theory]
+    [InlineData("eval")]
+    [InlineData("command")]
+    [InlineData("type")]
+    [InlineData("builtin :")]
+    [InlineData("builtin")]
+    [InlineData("exec")]
+    public async Task SilentBuiltinsSetTheStatusSeenByTheNextCommandUnit(string invocation)
     {
-        // This test verifies that "command" with no arguments succeeds.
-        // The script "command" must emit no output and exit with code 0.
-        // If missing arguments are treated as an error, the exit code would be 1.
-        var script = @"command";
-        var result = await EvaluationTestHelper.RunAsync(script);
+        await using var host = new TestHost();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var result = await host.RunAsync($"false\n{invocation}\nprintf '<%s>' \"$?\"\n", deadline.Token);
 
-        Assert.Equal(string.Empty, result.StdOut);
-        Assert.Equal(string.Empty, result.StdErr);
+        Assert.Equal("<0>", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
         Assert.Equal(0, result.ExitCode);
     }
 
@@ -226,7 +243,7 @@ public sealed class EvaluationCommandResolutionTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(output, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(recorded, host.ReadFile("/record"));
         Assert.Equal("line 2: exec: missing: not found\n", host.ReadFile("/reason"));
         Assert.Equal(0, host.OpenFileCount);
@@ -320,17 +337,6 @@ public sealed class EvaluationCommandResolutionTestsEndToEnd
     }
 
     [Fact]
-    public async Task Evaluation_TypeBuiltin_NoArgumentsReturnsSuccess()
-    {
-        var script = @"type";
-        var result = await EvaluationTestHelper.RunAsync(script);
-
-        Assert.Equal(string.Empty, result.StdOut);
-        Assert.Equal(string.Empty, result.StdErr);
-        Assert.Equal(0, result.ExitCode);
-    }
-
-    [Fact]
     public async Task Evaluation_BuiltinBuiltin_UsesBuiltinEvenWhenFunctionExists()
     {
         // This test verifies that "builtin" bypasses function overrides.
@@ -357,20 +363,6 @@ public sealed class EvaluationCommandResolutionTestsEndToEnd
     }
 
     [Fact]
-    public async Task Evaluation_BuiltinBuiltin_ReportsSuccessForColon()
-    {
-        // This test verifies that "builtin" can execute ":" successfully.
-        // The script "builtin :" must emit no output and return exit code 0.
-        // If builtin invocation fails, the exit code would be non-zero.
-        var script = @"builtin :";
-        var result = await EvaluationTestHelper.RunAsync(script);
-
-        Assert.Equal(string.Empty, result.StdOut);
-        Assert.Equal(string.Empty, result.StdErr);
-        Assert.Equal(0, result.ExitCode);
-    }
-
-    [Fact]
     public async Task Evaluation_BuiltinBuiltin_ReportsFailureForUnknownName()
     {
         var script = @"builtin missing";
@@ -379,17 +371,6 @@ public sealed class EvaluationCommandResolutionTestsEndToEnd
         Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal("line 1: builtin: missing: not a shell builtin\n", result.StdErr);
         Assert.Equal(1, result.ExitCode);
-    }
-
-    [Fact]
-    public async Task Evaluation_BuiltinBuiltin_NoArgumentsReturnsSuccess()
-    {
-        var script = @"builtin";
-        var result = await EvaluationTestHelper.RunAsync(script);
-
-        Assert.Equal(string.Empty, result.StdOut);
-        Assert.Equal(string.Empty, result.StdErr);
-        Assert.Equal(0, result.ExitCode);
     }
 
     [Fact]
@@ -402,20 +383,6 @@ public sealed class EvaluationCommandResolutionTestsEndToEnd
         var result = await EvaluationTestHelper.RunAsync(script);
 
         Assert.Equal("first\n", result.StdOut);
-        Assert.Equal(string.Empty, result.StdErr);
-        Assert.Equal(0, result.ExitCode);
-    }
-
-    [Fact]
-    public async Task Evaluation_ExecBuiltin_NoArgumentsReturnsSuccess()
-    {
-        // This test verifies that "exec" with no arguments succeeds.
-        // The script "exec" must emit no output and exit with code 0.
-        // If missing arguments are treated as an error, the exit code would be non-zero.
-        var script = @"exec";
-        var result = await EvaluationTestHelper.RunAsync(script);
-
-        Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }
@@ -486,7 +453,7 @@ public sealed class EvaluationCommandResolutionTestsEndToEnd
         Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("persisted\n", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal("persisted\n", result.Host.ReadFile("/out"));
     }
 
     [Theory]
@@ -507,7 +474,7 @@ public sealed class EvaluationCommandResolutionTestsEndToEnd
         Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal(expectedContent.Length == 0 ? "line 1: 3: Bad file descriptor\n" : string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(expectedContent, await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal(expectedContent, result.Host.ReadFile("/out"));
     }
 
     [Fact]

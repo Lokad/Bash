@@ -1,5 +1,6 @@
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Helpers;
+using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
 using Lokad.Bash.Tests.EndToEnd;
 
@@ -7,6 +8,46 @@ namespace Lokad.Bash.Tests;
 
 public sealed class ByteNamerefTests
 {
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("invalid")]
+    public void WholeNameResolutionPreservesDirectAndFollowedTerminalNamerefStates(string? spelling)
+    {
+        var variables = Variables.CreateEmpty();
+        var budget = new MemoryGovernor(64 * 1024);
+        var memory = new EvaluationMemory(budget);
+        try
+        {
+            Assert.True(variables.TrySetNameref("terminal", ShellValue.Empty));
+            Assert.True(variables.TrySetNameref("hop", ShellValue.FromText("terminal")));
+            if (spelling != null)
+                variables.PublishNamerefPrefix("terminal",
+                    spelling.Length == 0 ? ShellValue.Empty : ShellValue.FromByte(0xff), memory);
+
+            Assert.Equal((BindingName)"missing", variables.ResolveNamerefName("missing"));
+            foreach (BindingName name in new BindingName[] { "terminal", "hop" })
+            {
+                Assert.True(variables.ResolveNamerefName(name).IsEmpty);
+                Assert.False(variables.TryGetArray(name, out _));
+                Assert.True(variables.TryResolveBinding(name, selectOwner: null, out var binding));
+                Assert.Equal((BindingName)"terminal", binding.Name);
+                Assert.Equal(spelling == null, binding.IsUnsetNameref);
+                Assert.Equal(spelling != null, binding.TryGetInvalidNameref(out var invalid));
+                Assert.Equal(spelling == "invalid" ? ShellValue.FromByte(0xff) : ShellValue.Empty, invalid);
+            }
+
+            Assert.True(variables.TrySetNameref("terminal", ShellValue.FromText("referent")));
+            Assert.Equal((BindingName)"referent", variables.ResolveNamerefName("hop"));
+            Assert.True(variables.TrySetNameref("terminal", ShellValue.FromText("hop")));
+            Assert.True(variables.ResolveNamerefName("hop").IsEmpty);
+            Assert.False(variables.TryResolveBinding("hop", selectOwner: null, out _));
+        }
+        finally { memory.Finish(retainVariables: false); }
+
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
     [Fact]
     public void SingleHopLookupStaysWithinAllocationBudget()
     {
@@ -132,11 +173,11 @@ public sealed class ByteNamerefTests
     [InlineData("declare -n ref=$'a[\\377]'; declare -p ref", "6465636C617265202D6E207265663D2427615B5C3337375D270A")]
     public async Task RetainsTargetBytesAcrossConsumers(string script, string outputHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Empty(result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Empty(result.StdErr);
     }
 
     [Theory]
@@ -145,13 +186,13 @@ public sealed class ByteNamerefTests
     public async Task AttributeDiagnosticsRetainElementTargetBytes(string builtin)
     {
         var script = "declare -A a=(); declare -n r=$'a[\\377]'; " + builtin + " r";
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
         var expected = ByteMemoryBuilder.CreateUnaccounted(0).Append("line 1: "u8).Append(ShellValue.FromText(builtin).Bytes)
             .Append(": `a["u8).Append(0xff).Append("]': not a valid identifier\n"u8).ToMemory();
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(expected.ToArray(), result.Host.StandardError.Content.ToArray());
+        Assert.Empty(result.StdOut);
+        Assert.Equal(expected.ToArray(), result.StdErr);
     }
 
     [Fact]

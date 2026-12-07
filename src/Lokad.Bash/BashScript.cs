@@ -1,6 +1,8 @@
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Lokad.Bash.Evaluation;
+using Lokad.Bash.Helpers;
 using Lokad.Bash.Syntax;
 
 namespace Lokad.Bash;
@@ -9,9 +11,11 @@ namespace Lokad.Bash;
 public static class BashScript
 {
     /// <summary>Runs a new script with the supplied host's descriptors and live-memory owner.</summary>
+    /// <exception cref="EncoderFallbackException">The source has malformed UTF-16 and its length does not already exceed the source limit.</exception>
     public static async Task<RunResult> RunAsync(
         IBashHost host, string source, EvaluationOptions options, CancellationToken cancel)
     {
+        cancel.ThrowIfCancellationRequested();
         if (!Parser.TryMeasureTextSource(source, out var byteCount))
         {
             var error = new SyntaxError(Parser.ScriptSizeLimitMessage, 0);
@@ -26,12 +30,16 @@ public static class BashScript
         {
             if (!sourceMemory.Budget.TryReserve(byteCount, out _))
             {
-                await host.WriteLineAsync(FileDescriptor.StdErr, "shell: shared memory budget exhausted", cancel).ConfigureAwait(false);
+                await host.WriteAsync(FileDescriptor.StdErr, ShellDiagnostic.MemoryRefusal, cancel).ConfigureAwait(false);
                 return new RunResult(1, options.CurrentDirectory);
             }
             var script = new ParsedScript([new ScriptCommand(ShellSource.FromMeasuredText(source, byteCount))]);
-            var evaluation = ShellEvaluationStartup.CreateForNewHost(script, options, sourceMemory);
-            try { return await new Engine().RunAsync(evaluation, host, memory, cancel).ConfigureAwait(false); }
+            var evaluation = ShellEvaluationStartup.CreateForNewHost(script, options, memory, sourceMemory);
+            try
+            {
+                return await Engine.RunCoreAsync(evaluation, host, evaluationMemory: null, cancel, reportFailure: null)
+                    .ConfigureAwait(false);
+            }
             finally { evaluation.ReleaseFunctions(); }
         }
         finally { sourceMemory.Release(); }

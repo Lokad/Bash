@@ -26,7 +26,7 @@ public sealed class HereInputLifetimeTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("1:<" + literal + "0>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         Assert.Equal(0, governor.ReservedBytes);
     }
@@ -48,7 +48,7 @@ public sealed class HereInputLifetimeTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(Convert.FromHexString(expectedHex), host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -124,7 +124,7 @@ public sealed class HereInputLifetimeTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(count.ToString(System.Globalization.CultureInfo.InvariantCulture), host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, governor.ReservedBytes);
     }
 
@@ -190,7 +190,7 @@ public sealed class HereInputLifetimeTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("70000", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, governor.ReservedBytes);
     }
 
@@ -239,7 +239,7 @@ public sealed class HereInputLifetimeTests
         finally { write.TrySetResult(DescriptorWriteResult.Open); }
 
         Assert.Equal(0, (await running.WaitAsync(TimeSpan.FromSeconds(5))).ExitCode);
-        Assert.Equal(new[] { new FileDescriptor(10), new FileDescriptor(11) }, host.ClosedDescriptors.OrderBy(descriptor => descriptor.Id));
+        Assert.Equal(new[] { new FileDescriptor(10), new FileDescriptor(11) }, host.CloseRequests.OrderBy(descriptor => descriptor.Id));
         Assert.Equal(0, governor.ReservedBytes);
     }
 
@@ -299,7 +299,7 @@ public sealed class HereInputLifetimeTests
 
             Assert.Equal(0, (await running.WaitAsync(deadline.Token)).ExitCode);
             Assert.Equal(ShellValue.FromText("end"), state.Variables["tail"]);
-            Assert.Equal(new[] { new FileDescriptor(10), new FileDescriptor(11) }, host.ClosedDescriptors.OrderBy(descriptor => descriptor.Id));
+            Assert.Equal(new[] { new FileDescriptor(10), new FileDescriptor(11) }, host.CloseRequests.OrderBy(descriptor => descriptor.Id));
             owner.Dispose();
             Assert.Equal(0, governor.ReservedBytes);
             return workspace;
@@ -372,7 +372,7 @@ public sealed class HereInputLifetimeTests
 
         var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(cancellation.Token, failure.CancellationToken);
-        Assert.Equal(new[] { new FileDescriptor(10), new FileDescriptor(11) }, host.ClosedDescriptors);
+        Assert.Equal(new[] { new FileDescriptor(10), new FileDescriptor(11) }, host.CloseRequests);
         Assert.Equal(0, governor.ReservedBytes);
     }
 
@@ -396,7 +396,7 @@ public sealed class HereInputLifetimeTests
         Assert.NotEqual(0, result.ExitCode);
         var diagnostic = Assert.Single(host.Appends);
         Assert.Equal(FileDescriptor.StdErr, diagnostic.Descriptor);
-        Assert.Equal(new[] { new FileDescriptor(11), new FileDescriptor(10) }, host.ClosedDescriptors);
+        Assert.Equal(new[] { new FileDescriptor(11), new FileDescriptor(10) }, host.CloseRequests);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
     }
@@ -419,7 +419,7 @@ public sealed class HereInputLifetimeTests
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(FileDescriptor.StdErr, Assert.Single(host.Appends).Descriptor);
-        Assert.Empty(host.ClosedDescriptors);
+        Assert.Empty(host.CloseRequests);
         // The mock's acquisition remains queued: source refusal never requested it.
         Assert.Equal(descriptors, (await host.CreatePipeAsync(CancellationToken.None, CancellationToken.None)).Descriptors);
         Assert.Equal(0, governor.ReservedBytes);
@@ -457,7 +457,7 @@ public sealed class HereInputLifetimeTests
 
         var failure = await Assert.ThrowsAsync<IOException>(() => running.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Same(writeFailure, failure);
-        Assert.Equal(new[] { new FileDescriptor(11), new FileDescriptor(10) }, host.ClosedDescriptors);
+        Assert.Equal(new[] { new FileDescriptor(11), new FileDescriptor(10) }, host.CloseRequests);
         Assert.Equal(0, governor.ReservedBytes);
     }
 
@@ -514,7 +514,7 @@ public sealed class HereInputLifetimeTests
             await closeEntered.Task.WaitAsync(deadline.Token);
             Assert.Equal(payloadLength + 1, whileBorrowed - governor.ReservedBytes);
             Assert.False(running.IsCompleted);
-            Assert.Equal([pipe.Write], host.ClosedDescriptors);
+            Assert.Equal([pipe.Write], host.CloseRequests);
         }
         finally
         {
@@ -529,7 +529,7 @@ public sealed class HereInputLifetimeTests
             Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => running));
         else
             Assert.Equal(0, (await running).ExitCode);
-        Assert.Equal([pipe.Write, pipe.Read], host.ClosedDescriptors);
+        Assert.Equal([pipe.Write, pipe.Read], host.CloseRequests);
         Assert.Equal(0, governor.ReservedBytes);
     }
 

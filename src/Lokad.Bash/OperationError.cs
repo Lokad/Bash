@@ -8,15 +8,19 @@ namespace Lokad.Bash;
 /// </summary>
 public readonly record struct OperationError
 {
+    private readonly string? _message;
+
     public OperationError(string message)
     {
+        ArgumentNullException.ThrowIfNull(message);
         if (!message.EndsWith('\n'))
             throw new ArgumentException("Operation diagnostics must end with LF.", nameof(message));
 
-        Message = message;
+        _message = message;
     }
 
-    public string Message { get; }
+    /// <summary>The LF-terminated diagnostic. A default value describes an unknown operation failure.</summary>
+    public string Message => _message ?? "Operation failed\n";
 
     /// <summary>The established cause; Unknown when only a diagnostic is available.</summary>
     /// <remarks>Classify from operation facts, never from diagnostic text.</remarks>
@@ -25,11 +29,19 @@ public readonly record struct OperationError
     /// <summary>Removes only the framing LF for consumers with an unframed text contract.</summary>
     public string MessageWithoutTerminator => Message[..^1];
 
+    public bool Equals(OperationError other) => Kind == other.Kind && Message == other.Message;
+    public override int GetHashCode() => HashCode.Combine(Kind, Message);
+
     /// <summary>Returns LF-terminated detail and the established cause of an expected exception.</summary>
     public static OperationError FromException(Exception exception)
     {
-        if (exception is ShellDescriptorReadException read)
-            return read.Error;
+        ArgumentNullException.ThrowIfNull(exception);
+        switch (exception)
+        {
+            case ShellDescriptorReadException read: return read.Error;
+            case ShellDescriptorWriteException write: return write.Error;
+            case ShellPathInfoException path: return path.Error;
+        }
 
         var message = exception is FileContentUnavailableException
             ? "selected version unavailable\n" : exception.Message;

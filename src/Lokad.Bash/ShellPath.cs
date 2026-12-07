@@ -12,12 +12,13 @@ namespace Lokad.Bash;
 /// <remarks>
 /// Construction guarantees the path is absolute and canonical: it starts with '/',
 /// contains no double slashes, no trailing slash (root '/' excepted), no '.' or '..'
-/// segments, and no control characters (U+0000–U+001F, U+007F). Arbitrary non-ASCII UTF-8 is allowed.
+/// segments, and no control characters (U+0000–U+001F, U+007F). The text must be well-formed UTF-16.
 /// </remarks>
 [JsonConverter(typeof(JsonConverter))]
 public sealed class ShellPath
 {
     private static readonly SearchValues<char> ForbiddenCharacters = CreateForbiddenCharacters();
+    private static readonly SearchValues<char> Surrogates = CreateSurrogates();
 
     public string Path { get; }
 
@@ -37,12 +38,15 @@ public sealed class ShellPath
 
             var slash = Path.LastIndexOf('/');
             // A prefix ending before a component separator is already canonical.
-            return slash == 0 ? Root : new ShellPath(Path[..slash], validate: false);
+            return slash == 0 ? CanonicalRoot : FromCanonical(Path[..slash]);
         }
     }
 
-    /// <summary> The root path '/' </summary>
-    public static ShellPath Root = new("/", validate: false);
+    internal static readonly ShellPath CanonicalRoot = FromCanonical("/");
+
+    /// <summary>The root path '/' in a writable field retained for compatibility.</summary>
+    /// <remarks>Internal path operations use a fixed canonical root.</remarks>
+    public static ShellPath Root = CanonicalRoot;
 
     /// <summary> The '/tmp' path </summary>
     public static readonly ShellPath Tmp = new("/tmp");
@@ -59,7 +63,9 @@ public sealed class ShellPath
         Path = path;
     }
 
-    internal static ShellPath? TryCreate(string path) => IsValid(path) ? new ShellPath(path, validate: false) : null;
+    internal static ShellPath FromCanonical(string path) => new(path, validate: false);
+
+    internal static ShellPath? TryCreate(string path) => IsValid(path) ? FromCanonical(path) : null;
 
     /// <summary> Returns true if <paramref name="path"/> satisfies all ShellPath constraints. </summary>
     public static bool IsValid(string path)
@@ -76,13 +82,25 @@ public sealed class ShellPath
             var seg = suffix[range];
             if (seg.Length == 0) return false;   // double slash
             if (seg.SequenceEqual(".") || seg.SequenceEqual("..")) return false;
-            if (ContainsForbiddenCharacters(seg)) return false;
         }
-        return true;
+        return HasValidText(suffix);
     }
 
-    internal static bool ContainsForbiddenCharacters(ReadOnlySpan<char> path) =>
-        path.ContainsAny(ForbiddenCharacters);
+    internal static bool HasValidText(ReadOnlySpan<char> path)
+    {
+        if (path.ContainsAny(ForbiddenCharacters))
+            return false;
+
+        while (true)
+        {
+            var index = path.IndexOfAny(Surrogates);
+            if (index < 0)
+                return true;
+            if (index + 1 == path.Length || !char.IsSurrogatePair(path[index], path[index + 1]))
+                return false;
+            path = path[(index + 2)..];
+        }
+    }
 
     private static SearchValues<char> CreateForbiddenCharacters()
     {
@@ -90,6 +108,14 @@ public sealed class ShellPath
         for (var index = 0; index < 32; index++)
             characters[index] = (char)index;
         characters[^1] = '\x7f';
+        return SearchValues.Create(characters);
+    }
+
+    private static SearchValues<char> CreateSurrogates()
+    {
+        Span<char> characters = stackalloc char[0x800];
+        for (var index = 0; index < characters.Length; index++)
+            characters[index] = (char)(0xd800 + index);
         return SearchValues.Create(characters);
     }
 
@@ -111,12 +137,12 @@ public sealed class ShellPath
     public ShellPath? TryChild(string name)
     {
         if (string.IsNullOrEmpty(name))
-            return IsRoot ? new ShellPath("/", validate: false) : null;
+            return IsRoot ? FromCanonical("/") : null;
         if (!HasValidComponents(name.AsSpan()))
             return null;
 
         var combined = IsRoot ? "/" + name : Path + "/" + name;
-        return new ShellPath(combined, validate: false);
+        return FromCanonical(combined);
     }
 
     /// <summary>Appends a relative path suffix, such as <c>child/leaf</c>, to this path.</summary>

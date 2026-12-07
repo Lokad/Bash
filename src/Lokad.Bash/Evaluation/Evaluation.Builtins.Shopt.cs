@@ -34,7 +34,7 @@ public sealed partial class Evaluation
             {
                 await WriteInvalidShortOptionUnlessStderrClosedAsync(command, ShellValue.FromByte((byte)'-'),
                     flag, BuiltinKind.Shopt, "shopt", prefix).ConfigureAwait(false);
-                return await FinishAsync(2).ConfigureAwait(false);
+                return Finish(2);
             }
             flags |= selected;
         }
@@ -46,7 +46,7 @@ public sealed partial class Evaluation
         {
             await ReportBuiltinDiagnosticAsync(command, "cannot set and unset shell options simultaneously", context)
                 .ConfigureAwait(false);
-            return await FinishAsync(1).ConfigureAwait(false);
+            return Finish(1);
         }
 
         var setOptions = (flags & ShoptFlags.SetOptions) != 0;
@@ -129,7 +129,7 @@ public sealed partial class Evaluation
         output?.Dispose();
         if (writeFailure is { } failure)
             await ReportBuiltinWriteFailureAsync(command, failure, prefix).ConfigureAwait(false);
-        return await FinishAsync(status).ConfigureAwait(false);
+        return Finish(status);
 
         bool IsListed(bool enabled) => mode == ShoptFlags.None || enabled == (mode == ShoptFlags.Enable);
 
@@ -177,7 +177,7 @@ public sealed partial class Evaluation
             return name.Bytes.Length + padding.Length + state.Length;
         }
 
-        ValueTask<EvaluationResult> FinishAsync(int status) =>
-            FinalizeResultAsync(EvaluationResult.FromExitCode(status), negated);
+        EvaluationResult Finish(int status) =>
+            FinalizeResult(EvaluationResult.FromExitCode(status), negated);
     }
 }

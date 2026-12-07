@@ -40,11 +40,11 @@ public partial class EvaluationTests
     public async Task Evaluation_ReadError_DiagnosticsPreserveNativeOrdering(
         string script, string output, string error)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Encoding.UTF8.GetBytes(output), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Encoding.UTF8.GetBytes(error), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Encoding.UTF8.GetBytes(output), result.StdOut);
+        Assert.Equal(Encoding.UTF8.GetBytes(error), result.StdErr);
     }
 
     [Theory]

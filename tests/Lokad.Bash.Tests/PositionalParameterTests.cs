@@ -25,6 +25,38 @@ public sealed class PositionalParameterTests
         Assert.Empty(result.StdErr);
     }
 
+    [Fact]
+    public async Task PreparedFunctionCallKeepsByteValuedAndEmptyArguments()
+    {
+        await using var host = EndToEndHarness.BuildTree([]);
+        var result = await EndToEndHarness.RunScriptAsync("""
+            print_args() { printf '<%s>' "$@"; }
+            invoke() { print_args $'\377' ''; }
+            invoke
+            invoke
+            """, host);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(Convert.FromHexString("3CFF3E3C3E3CFF3E3C3E"), host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
+    }
+
+    [Fact]
+    public async Task LateDynamicSetOperandIsReexpandedForEachInvocation()
+    {
+        var result = await EvaluationTestHelper.RunAsync("""
+            print_args() { set -- fixed "$last"; printf '<%s>' "$@"; }
+            last=first
+            print_args
+            last=second
+            print_args
+            """);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<fixed><first><fixed><second>", result.StdOut);
+        Assert.Empty(result.StdErr);
+    }
+
     [Theory]
     [InlineData("$((IFS[3]=7))$*")]
     [InlineData("\"$((IFS[3]=7))\"${*}")]

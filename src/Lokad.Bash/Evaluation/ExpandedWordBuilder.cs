@@ -388,10 +388,12 @@ internal sealed class ExpandedWordBuilder
         if (!value.IsEmpty)
         {
             var origin = ExpansionOrigin(allowWordSplitting, globQuoted);
+            FieldSeparators? separators = null;
             if (Purpose == ExpansionPurpose.Normal && (allowWordSplitting || !globQuoted && OperandFields != ParameterOperandFields.Default)
                 && value.Bytes.Span.Contains((byte)' '))
             {
-                if (FieldSeparators.FromVariables(_variables).IsEmpty)
+                separators = FieldSeparators.FromVariables(_variables);
+                if (separators.IsEmpty)
                     origin = PartOrigin.ExpansionWithProtectedSpaces;
                 else
                     _current.HasUnquotedSpaces = true;
@@ -401,7 +403,7 @@ internal sealed class ExpandedWordBuilder
                     ? CaseQuoteBytes.Expansion : CaseQuoteBytes.None;
             var quoteBytes = quoteOrigin == CaseQuoteBytes.None ? CaseQuoteBytes.None : GetCaseQuoteBytes(value.Bytes.Span);
             var raw = quoteBytes != CaseQuoteBytes.None
-                ? quoteOrigin | (quoteBytes & FieldSeparators.FromVariables(_variables).CaseQuoteDelimiters)
+                ? quoteOrigin | (quoteBytes & (separators ?? FieldSeparators.FromVariables(_variables)).CaseQuoteDelimiters)
                 : Purpose == ExpansionPurpose.CasePattern ? CaseQuoteBytes.Captured : CaseQuoteBytes.None;
             if (origin == PartOrigin.ExpansionWithProtectedSpaces)
                 raw |= spaceProtection;

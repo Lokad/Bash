@@ -11,6 +11,64 @@ namespace Lokad.Bash.Tests;
 public sealed class CommandSubstitutionCaptureTests
 {
     [Theory]
+    [InlineData(false, "accept", nameof(SubstitutionInputCopyOutcome.ReachedEof))]
+    [InlineData(true, "accept", nameof(SubstitutionInputCopyOutcome.ReadFailed))]
+    [InlineData(false, "fail", nameof(SubstitutionInputCopyOutcome.WriteFailed))]
+    [InlineData(true, "fail", nameof(SubstitutionInputCopyOutcome.WriteFailed))]
+    [InlineData(false, "close", nameof(SubstitutionInputCopyOutcome.DownstreamClosed))]
+    [InlineData(false, "already-closed", nameof(SubstitutionInputCopyOutcome.DownstreamClosed))]
+    public async Task SubstitutionInputCopySettlesTheBorrowAtTheReachedTransferOutcome(
+        bool readFails, string outputBehavior, string expectedOutcome)
+    {
+        var readError = new OperationError("copy input failed\n") { Kind = OperationErrorKind.PermissionDenied };
+        var writeError = new OperationError("copy output failed\n");
+        var input = new FileDescriptor(71);
+        var output = outputBehavior == "already-closed" ? FileDescriptor.Closed : new FileDescriptor(72);
+        var bytes = "prefix\r\n"u8.ToArray();
+        var commits = new List<int>();
+        var memory = new MemoryGovernor(TestMemoryBudget.EvaluationBytes);
+        var owner = new DescriptorReadBufferOwner(commits.Add, memory);
+        var read = readFails ? ByteReadResult.Failure(bytes.Length, readError, reachedEoF: false)
+            : ByteReadResult.Success(bytes.Length, reachedEoF: true);
+        var host = new TestOperationVisitor([])
+        {
+            RecordAppends = true,
+            MemoryBudget = memory,
+            ReadOverride = _ => ValueTask.FromResult(owner.Borrow(bytes, read, canRetain: false))
+        };
+        if (!output.IsClosed)
+            host.EnqueueAppendResult(outputBehavior switch
+            {
+                "accept" => DescriptorWriteResult.Open,
+                "fail" => DescriptorWriteResult.Failure(writeError),
+                "close" => DescriptorWriteResult.Closed,
+                _ => throw new InvalidOperationException("Unknown output behavior.")
+            });
+        var completion = new TaskCompletionSource<SubstitutionInputCopyResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var request = new CopySubstitutionInputOperation(completion, input, output);
+
+        await ShellOperationDispatcher.DispatchAsync(request, host, CancellationToken.None);
+        var result = await completion.Task;
+
+        Assert.Equal(expectedOutcome, result.Outcome.ToString());
+        Assert.Equal(result.Outcome switch
+        {
+            SubstitutionInputCopyOutcome.ReadFailed => readError,
+            SubstitutionInputCopyOutcome.WriteFailed => writeError,
+            _ => (OperationError?)null
+        }, result.Error);
+        Assert.Equal(output.IsClosed ? 0 : bytes.Length, Assert.Single(commits));
+        if (output.IsClosed)
+            Assert.Empty(host.Appends);
+        else
+        {
+            var write = Assert.Single(host.Appends);
+            Assert.Equal(output, write.Descriptor);
+            Assert.Equal(bytes, write.Content);
+        }
+    }
+
+    [Theory]
     [BothExecutionModes("$()", "<7:x7>")]
     [BothExecutionModes("$( \t\n )", "<7:x7>")]
     [BothExecutionModes("$(\\\n\t)", "<7:x7>")]
@@ -105,7 +163,7 @@ public sealed class CommandSubstitutionCaptureTests
         else
             Assert.Empty(host.Appends);
         Assert.Equal(pipe ? [new FileDescriptor(11), new FileDescriptor(10)] : new[] { new FileDescriptor(10) },
-            host.ClosedDescriptors);
+            host.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
         budget.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
@@ -131,7 +189,7 @@ public sealed class CommandSubstitutionCaptureTests
         Assert.Equal(new byte[] { 0xff }, state.Variables["value"].Bytes.ToArray());
         Assert.Empty(host.Appends);
         Assert.Equal(pipe ? [new FileDescriptor(11), new FileDescriptor(10)] : new[] { new FileDescriptor(10) },
-            host.ClosedDescriptors);
+            host.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
         budget.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
@@ -164,7 +222,7 @@ public sealed class CommandSubstitutionCaptureTests
             var reserved = await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.False(execution.IsCompleted);
             Assert.Equal(pipe ? [new FileDescriptor(11), new FileDescriptor(10)] : new[] { new FileDescriptor(10) },
-                host.ClosedDescriptors);
+                host.CloseRequests);
             Assert.False(state.Variables.ContainsKey("value"));
             Assert.True(reserved >= 4093 - nulCount);
             Assert.Equal(reserved, governor.ReservedBytes);
@@ -235,7 +293,7 @@ public sealed class CommandSubstitutionCaptureTests
             Assert.Equal(pipe ? 7 : 0, state.LastExitCode);
             Assert.Equal(new byte[] { 0xff }, state.Variables["value"].Bytes.ToArray());
             Assert.Equal(pipe ? [new FileDescriptor(11), new FileDescriptor(10)] : new[] { new FileDescriptor(10) },
-                host.ClosedDescriptors);
+                host.CloseRequests);
             Assert.Empty(state.GetDescriptorsForCleanup());
             budget.Dispose();
             Assert.Equal(0, governor.ReservedBytes);
@@ -304,7 +362,7 @@ public sealed class CommandSubstitutionCaptureTests
                     Assert.Equal(ShellValue.FromText("7"), state.Variables["capture_status"]);
                     Assert.Equal(ShellValue.FromText("outer"), state.Variables["kept"]);
                     Assert.Equal(0, state.LastExitCode);
-                    Assert.Equal([new FileDescriptor(11), new FileDescriptor(10)], host.ClosedDescriptors);
+                    Assert.Equal([new FileDescriptor(11), new FileDescriptor(10)], host.CloseRequests);
                     Assert.Empty(state.GetDescriptorsForCleanup());
                     return pending;
                 }
@@ -353,7 +411,7 @@ public sealed class CommandSubstitutionCaptureTests
 
         Assert.Equal(7, state.LastExitCode);
         Assert.Equal(ShellValue.FromBytes(new byte[] { 0xff, 13 }), state.Variables["value"]);
-        Assert.Equal([new FileDescriptor(11), new FileDescriptor(10)], host.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(11), new FileDescriptor(10)], host.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -372,7 +430,7 @@ public sealed class CommandSubstitutionCaptureTests
 
         Assert.Equal(0, state.LastExitCode);
         Assert.Equal(new byte[] { 0xff, (byte)'a', 13 }, state.Variables["value"].Bytes.ToArray());
-        Assert.Equal([new FileDescriptor(10)], host.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(10)], host.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
         var warning = Assert.Single(host.Appends);
         Assert.Equal(FileDescriptor.StdErr, warning.Descriptor);
@@ -428,6 +486,59 @@ public sealed class CommandSubstitutionCaptureTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RepeatedPreparedInputKeepsCallerSelectionAcrossQuoteModeChanges(bool prepared)
+    {
+        const string script = """
+            shopt -u extquote
+            f() {
+                v=$(<unreached
+            printf unreached
+            <"$((i+=1))")
+                printf '<%s:%s:%s>' "$?" "$v" "$i"
+            }
+            i=0
+            shopt -s extquote
+            f
+            f
+            """;
+        await using var host = EndToEndHarness.BuildTree([("/1", "first\n"), ("/2", "second\n")]);
+        var exitCode = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal("<0:first:1><0:second:2>", host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Fact]
+    public void PreparedTerminalInputAndMarkerChecksObserveCancellationWhenReachedAgain()
+    {
+        var source = ShellSource.FromText("$(<path)");
+        var scan = new ShellScanContext { ExtendedQuotesDisabled = true };
+        Assert.Equal(ShellScanStatus.Complete, CommandSubstitutionScanner.ScanParsed(scan, source, 0,
+            doubleQuoted: false, out _, out var syntax, out _));
+        var capture = Assert.IsType<CommandSubstitutionSyntax.Parsed>(syntax);
+        var (terminal, readInCaller) = capture.SelectPreparedInput(CancellationToken.None);
+        Assert.Same(Assert.Single(capture.Script.Commands), terminal);
+        Assert.True(readInCaller);
+        Assert.False(capture.MayNeedExtendedQuoteReread(CancellationToken.None));
+        var clone = capture with { Source = ShellSource.FromText("<$'path'") };
+        Assert.True(clone.MayNeedExtendedQuoteReread(CancellationToken.None));
+        Assert.Same(terminal, clone.SelectPreparedInput(CancellationToken.None).Input);
+
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        Assert.Equal(cancellation.Token, Assert.Throws<OperationCanceledException>(
+            () => capture.SelectPreparedInput(cancellation.Token)).CancellationToken);
+        Assert.Equal(cancellation.Token, Assert.Throws<OperationCanceledException>(
+            () => capture.MayNeedExtendedQuoteReread(cancellation.Token)).CancellationToken);
+    }
+
     [Fact]
     public async Task FinalInputFileStreamsRawBytesBeforeTheChildExitAction()
     {
@@ -439,7 +550,7 @@ public sealed class CommandSubstitutionCaptureTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal<byte>([.. "prefix"u8, .. payload, .. "end"u8], host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -505,7 +616,7 @@ public sealed class CommandSubstitutionCaptureTests
         var acceptedBytes = acceptedWindows * windowLength;
         Assert.Equal(acceptedBytes, host.ReadBytesConsumed);
         Assert.Equal(payload[..acceptedBytes], host.ReadFileBytes("/selected"));
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         Assert.Equal(2, host.PipeCloses);
         Assert.Equal(0, governor.ReservedBytes);
@@ -609,7 +720,7 @@ public sealed class CommandSubstitutionCaptureTests
 
         Assert.Equal(1, state.LastExitCode);
         Assert.Equal(ShellValue.Empty, state.Variables["value"]);
-        Assert.Equal([new FileDescriptor(10)], host.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(10)], host.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
         var diagnostic = Assert.Single(host.Appends);
         Assert.Equal(FileDescriptor.StdErr, diagnostic.Descriptor);
@@ -634,7 +745,7 @@ public sealed class CommandSubstitutionCaptureTests
         var diagnostic = Assert.Single(host.Appends);
         Assert.Equal(FileDescriptor.StdErr, diagnostic.Descriptor);
         Assert.Equal("shell: close failed\n"u8.ToArray(), diagnostic.Content);
-        Assert.Equal([new FileDescriptor(10)], host.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(10)], host.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -698,7 +809,7 @@ public sealed class CommandSubstitutionCaptureTests
             settle.SetResult();
         }
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => evaluation);
-        Assert.Equal([new FileDescriptor(10)], host.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(10)], host.CloseRequests);
         Assert.Empty(state.GetDescriptorsForCleanup());
     }
 
@@ -742,7 +853,7 @@ public sealed class CommandSubstitutionCaptureTests
         }
 
         Assert.Equal(0, governor.ReservedBytes);
-        Assert.Equal([new FileDescriptor(10)], host.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(10)], host.CloseRequests);
         Assert.Equal(FileDescriptor.StdErr, Assert.Single(host.Appends).Descriptor);
     }
 }

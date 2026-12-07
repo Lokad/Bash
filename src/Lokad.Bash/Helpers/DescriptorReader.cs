@@ -81,74 +81,74 @@ public static class DescriptorReader
             retainImmutable, static batch => batch, cancellationToken);
 
     /// <summary>Fills the source destination through EOF. The result contains only the terminal outcome.</summary>
-    internal static async ValueTask<ReadResult> ReadSourceAsync<T>(T source,
+    internal static async ValueTask<ByteReadResult> ReadSourceAsync<T>(T source,
         Func<T, DescriptorReadRequest, CancellationToken, ValueTask<DescriptorReadBuffer>> read,
-        SourceReadDestination destination, IMemoryBudget stagingBudget, CancellationToken cancellationToken)
+        SourceReadDestination destination, CancellationToken cancellationToken)
     {
         var output = destination.Buffer;
-        var minimum = 1;
-        var examined = 0;
-        (DescriptorReadBufferOwner? Owner, long Offset) position = default;
+        var lookahead = default(ReadLookahead);
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            using var buffer = await read(source, WindowRequest(minimum, position, bounded: true), cancellationToken)
+            var buffer = await read(source, lookahead.Request(bounded: true), cancellationToken)
                 .ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
-            var result = buffer.Result;
-            if (result.Error is { } error)
-                return ReadResult.Failure(error);
-            var bytes = buffer.Content;
-            if (bytes.IsEmpty)
-                return ReadResult.EndOfFile;
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var result = buffer.Result;
+                if (result.Error is { } error)
+                    return ByteReadResult.Failure(0, error, reachedEoF: false);
+                var bytes = buffer.Content;
+                if (bytes.IsEmpty)
+                    return ByteReadResult.EndOfFile;
 
-            if (position != buffer.Position)
-                examined = 0;
-            var length = SourcePrefixLength(bytes.Span, examined, result.ReachedEoF);
-            var remaining = destination.MaximumBytes - output.Length;
-            if (length > remaining)
-            {
-                buffer.Consume(remaining + 1);
-                return ReadResult.TooLarge;
-            }
-            if (length == 0)
-            {
-                if (bytes.Length > ByteMemoryBuilder.MaxMemoryBuilderBytes)
-                    throw new ByteMemoryBuilder.LimitExceededException();
-                // Keep an incomplete record with the provider while looking ahead.
-                minimum = bytes.Length + 1;
-                examined = bytes.Length;
-                position = buffer.Position;
-                continue;
-            }
-
-            var reachedEof = result.ReachedEoF && length == bytes.Length;
-            var content = bytes[..length];
-            if (length <= output.Capacity - output.Length || (output.Length == 0 && reachedEof))
-            {
-                output.Append(content.Span, exactCapacity: reachedEof);
-                buffer.Consume(length);
-            }
-            else
-            {
-                // Let the provider release its window before admitting parser-buffer growth.
-                IMemoryReservation? staged = null;
-                try
+                var examined = lookahead.GetExaminedLength(buffer);
+                var length = SourcePrefixLength(bytes.Span, examined, result.ReachedEoF);
+                var remaining = destination.MaximumBytes - output.Length;
+                if (length > remaining)
                 {
-                    content = buffer.CanRetain ? buffer.Retain(length) : ScopedMemory.Copy(content, stagingBudget, out staged);
-                    buffer.Consume(length);
-                    buffer.Dispose();
-                    cancellationToken.ThrowIfCancellationRequested();
-                    output.Append(content.Span, exactCapacity: reachedEof);
+                    buffer.Consume(remaining + 1);
+                    return ByteReadResult.TooLarge;
                 }
-                finally { staged?.Dispose(); }
-            }
+                if (length == 0)
+                {
+                    if (bytes.Length > ByteMemoryBuilder.MaxMemoryBuilderBytes)
+                        throw new ByteMemoryBuilder.LimitExceededException();
+                    // Keep an incomplete record with the provider while looking ahead.
+                    lookahead = ReadLookahead.AfterExamining(buffer, bytes.Length);
+                    continue;
+                }
 
-            if (reachedEof)
-                return ReadResult.EndOfFile;
-            minimum = 1;
-            examined = 0;
-            position = default;
+                var reachedEof = result.ReachedEoF && length == bytes.Length;
+                var content = bytes[..length];
+                if (length <= output.Capacity - output.Length || (output.Length == 0 && reachedEof))
+                {
+                    output.Append(content.Span, exactCapacity: reachedEof);
+                    buffer.Consume(length);
+                }
+                else
+                {
+                    // Release the provider window before admitting parser-buffer growth.
+                    IMemoryReservation? staged = null;
+                    try
+                    {
+                        content = buffer.CanRetain ? buffer.Retain(length)
+                            : ScopedMemory.Copy(content, destination.StagingBudget, out staged);
+                        buffer.Consume(length);
+                        var window = buffer;
+                        buffer = default;
+                        window.Dispose();
+                        cancellationToken.ThrowIfCancellationRequested();
+                        output.Append(content.Span, exactCapacity: reachedEof);
+                    }
+                    finally { staged?.Dispose(); }
+                }
+
+                if (reachedEof)
+                    return ByteReadResult.EndOfFile;
+                lookahead = default;
+            }
+            finally { buffer.Dispose(); }
         }
 
         static int SourcePrefixLength(ReadOnlySpan<byte> bytes, int examined, bool reachedEof)
@@ -177,13 +177,11 @@ public static class DescriptorReader
     {
         if (limit <= 0)
             throw new ArgumentOutOfRangeException(nameof(limit));
-        var minimum = 1;
-        var examined = 0;
-        (DescriptorReadBufferOwner? Owner, long Offset) position = default;
+        var lookahead = default(ReadLookahead);
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            using var buffer = await read(source, WindowRequest(minimum, position, destinationBudget != null || reusableLine != null),
+            using var buffer = await read(source, lookahead.Request(bounded: destinationBudget != null || reusableLine != null),
                 cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             var result = buffer.Result;
@@ -193,9 +191,7 @@ public static class DescriptorReader
             var bytes = buffer.Content;
             if (bytes.IsEmpty)
                 return project(new DescriptorRecordBatch(default, Array.Empty<int>(), ByteReadResult.EndOfFile));
-            // Lookahead preserves the prefix. Scan it once unless another alias advanced the cursor.
-            if (position != buffer.Position)
-                examined = 0;
+            var examined = lookahead.GetExaminedLength(buffer);
             // A resumed batch may include following records from one transfer window of new bytes.
             var batchLimit = IsWideLookahead(examined, bytes.Length) ? 1 : limit;
             var length = ByteLines.FindCompleteRecords(bytes.Span, delimiter, batchLimit, examined, result.ReachedEoF,
@@ -228,20 +224,28 @@ public static class DescriptorReader
             }
             if (bytes.Length > ByteMemoryBuilder.MaxMemoryBuilderBytes)
                 throw new ByteMemoryBuilder.LimitExceededException();
-            minimum = bytes.Length + 1;
-            examined = bytes.Length;
-            position = buffer.Position;
+            lookahead = ReadLookahead.AfterExamining(buffer, bytes.Length);
         }
     }
 
-    private static DescriptorReadRequest WindowRequest(int minimum,
-        (DescriptorReadBufferOwner? Owner, long Offset) position, bool bounded)
+    private readonly struct ReadLookahead(int examinedLength, (DescriptorReadBufferOwner? Owner, long Offset) position)
     {
-        // Preserve bounded transfer windows while allowing lookahead for a long record.
-        // The extra byte distinguishes a record at the limit from an oversized one.
-        var maximum = bounded && minimum <= BufferSize ? BufferSize
-            : minimum == 1 ? int.MaxValue : ByteMemoryBuilder.MaxMemoryBuilderBytes + 1;
-        return new DescriptorReadRequest(minimum, maximum, position);
+        public DescriptorReadRequest Request(bool bounded)
+        {
+            // Preserve bounded transfer windows while allowing lookahead for a long record.
+            // The extra byte distinguishes a record at the limit from an oversized one.
+            var minimum = examinedLength + 1;
+            var maximum = bounded && minimum <= BufferSize ? BufferSize
+                : minimum == 1 ? int.MaxValue : ByteMemoryBuilder.MaxMemoryBuilderBytes + 1;
+            return new DescriptorReadRequest(minimum, maximum, position);
+        }
+
+        // Only skip the examined prefix if the provider returns the same cursor.
+        public int GetExaminedLength(in DescriptorReadBuffer buffer) =>
+            position == buffer.Position ? examinedLength : 0;
+
+        public static ReadLookahead AfterExamining(in DescriptorReadBuffer buffer, int length) =>
+            new(length, buffer.Position);
     }
 
     private static bool IsWideLookahead(int examined, int offered) =>
@@ -249,13 +253,11 @@ public static class DescriptorReader
 }
 
 /// <summary>Accepts descriptor windows into the parser's bounded source buffer.</summary>
-internal readonly record struct SourceReadDestination(ByteMemoryBuilder Buffer, int MaximumBytes);
+internal readonly record struct SourceReadDestination(ByteMemoryBuilder Buffer, int MaximumBytes, IMemoryBudget StagingBudget);
 
 /// <summary>A framed byte batch with starts after the first record, or a terminal read outcome.</summary>
 internal readonly record struct DescriptorRecordBatch(ReadOnlyMemory<byte> Content, int[] RecordStartOffsets, ByteReadResult Result)
 {
     /// <summary>Projects a batch scanned with LF to the public line result.</summary>
-    internal ReadResult AsLines() => Result.Error is { } error ? ReadResult.Failure(error)
-        : Content.IsEmpty ? ReadResult.EndOfFile
-        : ReadResult.FromValidatedLines(Content, RecordStartOffsets, Result.ReachedEoF);
+    internal ReadResult AsLines() => ReadResult.FromTrustedLineScan(Content, RecordStartOffsets, Result);
 }

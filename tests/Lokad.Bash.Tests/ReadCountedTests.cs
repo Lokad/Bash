@@ -14,11 +14,13 @@ public sealed class ReadCountedTests
     [InlineData("-rN2 -n3", "ab\ncd\n", "<0><ab\n><0><cd>")]
     [InlineData("-rN3", "ab", "<1><ab><1><>")]
     [InlineData("-rn0", "abcdef\n", "<0><><0><abcdef>")]
+    [InlineData("-r -d ''", "a\0bc\n", "<0><a><0><bc>")]
+    [InlineData("-r -d ''", "ab", "<1><ab><1><>")]
     [InlineData("-rn2 -d ''", "a\0bc\n", "<0><a><0><bc>")]
     [InlineData("-rn2", "a\0bc\n", "<0><ab><0><c>")]
     [InlineData("-n2", "a\\\nbcd\n", "<0><ab><0><cd>")]
     [InlineData("-n2", "a\\\0bc\n", "<0><a><0><bc>")]
-    public async Task ReadCountPreservesTheFollowingInput(string options, string data, string expected)
+    public async Task ReadStoppingRulePreservesTheFollowingInput(string options, string data, string expected)
     {
         var script = $"IFS= read {options} value; first=$?; IFS= read -r tail; "
             + """printf '<%s><%s><%s><%s>' "$first" "$value" "$?" "$tail" """;
@@ -162,12 +164,12 @@ public sealed class ReadCountedTests
                 + """printf '<%s:%s:%s>' "$?" "$first" "$second" """;
             var input = "abcdef\n"u8.ToArray();
             host.SetStandardInputBytes(input);
-            var status = prepared ? (await EndToEndHarness.RunScriptAsync(script, host, input)).ExitCode
+            var status = prepared ? (await EndToEndHarness.RunWithConfiguredInputAsync(script, host)).ExitCode
                 : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
             Assert.Equal(0, status);
             Assert.Equal("<0:abc:>", host.StandardOutput.TextContent);
-            Assert.Empty(host.StandardError.Content.ToArray());
+            ByteCaptureAssert.Empty(host.StandardError.Content);
             Assert.Equal(0, host.OpenFileCount);
             owner.Dispose();
             Assert.Equal(0, governor.ReservedBytes);
@@ -222,13 +224,13 @@ public sealed class ReadCountedTests
     [Fact]
     public async Task ReadCountUsesTheByteBoundaryInsideUtf8()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        var result = await EndToEndHarness.RunScriptBytesAsync(
             """IFS= read -rn1 value; IFS= read -r tail; printf '<%s><%s>' "$value" "$tail" """,
             EndToEndHarness.BuildTree([]), "éx\n"u8.ToArray());
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(new byte[] { (byte)'<', 0xc3, (byte)'>', (byte)'<', 0xa9, (byte)'x', (byte)'>' },
-            result.Host.StandardOutput.Content.ToArray());
+            result.StdOut);
         Assert.Empty(result.StdErr);
     }
 }

@@ -10,9 +10,10 @@
   take budgets or prepaid counts. Hosts admit argument copies under their own
   scopes and pass a shared `IMemoryBudget` to nested hosts. Live-memory admission,
   cancellation and structural guards replace cumulative execution quotas.
-- **Fresh hosts.** `ShellEvaluationStartup.CreateForNewHost` drops its parent
-  invocation parameter. Use `BashScript.RunAsync(host, source, options,
-  cancellationToken)` for a fresh host.
+- **Fresh hosts.** Drop the parent `CommandInvocation` argument from
+  `ShellEvaluationStartup.CreateForNewHost` and `BashScript.RunAsync`.
+  The new host supplies its own environment and descriptors. Give both hosts
+  the same `IMemoryBudget` when they share a memory allowance.
 - **Conditionals.** Remove `ConditionalEvaluation`. Execute conditionals through
   `BashScript` or parsed syntax and `Engine`. `ConditionalCommand` is an
   immutable class with a read-only `Expression` and a validating source
@@ -50,6 +51,14 @@
 
 - Add opt-in host scopes for filesystem lookups within a simple command,
   including argument and redirection expansion.
+- Enforce ordered host response counts, require owners for nonempty descriptor
+  reads, and reject closed or aliased handles where a successful acquisition
+  requires open descriptors. Use `DescriptorReadBufferOwner.Borrow` for reads
+  with bytes and the terminal factories for empty EOF or failure results.
+  Known file sizes must be nonnegative. `BoundedReadResult.Failed` requires a
+  descriptor read error.
+- Disposing a descriptor write stream stops further writes through that
+  adapter. The descriptor stays with its caller.
 - Share parsed syntax, binding and descriptor snapshots, and reusable
   workspaces. Avoid repeated traversal of unaffected entries. Keep memory
   charged through retained values, pending I/O and cleanup, then refund it

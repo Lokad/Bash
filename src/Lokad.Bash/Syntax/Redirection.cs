@@ -9,6 +9,8 @@ namespace Lokad.Bash.Syntax;
 /// </summary>
 public sealed class Redirection
 {
+    private readonly int _literalSourceDescriptor = -1;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="Redirection"/> class.
     /// </summary>
@@ -18,36 +20,35 @@ public sealed class Redirection
     /// <param name="variableName">The optional variable name for descriptor allocation.</param>
     /// <param name="hereDocumentDelimiter">The delimiter of a completed here-document; null otherwise.</param>
     public Redirection(RedirectionKind kind, int? fileDescriptor, Word target, string variableName, Word? hereDocumentDelimiter)
-        : this(kind, fileDescriptor, target, variableName, hereDocumentDelimiter, descriptorElement: null, memory: null)
+        : this(kind, fileDescriptor, target, variableName, hereDocumentDelimiter, descriptorTarget: null, memory: null)
     {
     }
 
     internal Redirection(RedirectionKind kind, int? fileDescriptor, Word target, string variableName,
-        Word? hereDocumentDelimiter, ShellSource? descriptorElement, MemoryCapacity? memory)
+        Word? hereDocumentDelimiter, ShellSource? descriptorTarget, MemoryCapacity? memory)
     {
         Kind = kind;
         FileDescriptor = fileDescriptor;
         Target = target;
         VariableName = variableName;
         HereDocumentDelimiter = hereDocumentDelimiter;
-        DescriptorElement = descriptorElement;
+        DescriptorTarget = descriptorTarget;
         DescriptorOperand = target;
         if (kind is RedirectionKind.DuplicateInput or RedirectionKind.DuplicateOutput)
         {
-            MovesDescriptor = TryTakeMoveSuffix(target, memory, out var operand);
-            DescriptorOperand = operand;
+            DescriptorOperand = WithoutMoveSuffix(target, memory);
+            _literalSourceDescriptor = ReadLiteralSourceDescriptor(target, MovesDescriptor);
         }
 
-        static bool TryTakeMoveSuffix(Word word, MemoryCapacity? memory, out Word operand)
+        static Word WithoutMoveSuffix(Word word, MemoryCapacity? memory)
         {
-            operand = word;
-            if (word.Parts.Count == 0) return false;
+            if (word.Parts.Count == 0) return word;
             var last = word.Parts[^1];
-            if (last.Kind is not (WordPartKind.Unquoted or WordPartKind.Escaped)) return false;
+            if (last.Kind is not (WordPartKind.Unquoted or WordPartKind.Escaped)) return word;
             var value = last.GetUnexpandedValue();
-            if (value.Bytes.IsEmpty || value.Bytes.Span[^1] != (byte)'-') return false;
+            if (value.Bytes.IsEmpty || value.Bytes.Span[^1] != (byte)'-') return word;
             if (word.Parts.Count == 1 && value.Bytes.Length == 1 && last.Kind == WordPartKind.Unquoted)
-                return false;
+                return word;
             memory?.Grow(checked(128L + 32L * word.Parts.Count));
             var parts = new List<WordPart>(word.Parts.Count);
             for (var index = 0; index < word.Parts.Count - 1; index++) parts.Add(word.Parts[index]);
@@ -55,8 +56,7 @@ public sealed class Redirection
                 parts.Add(last is SourceWordPart source
                     ? source.Slice(0, source.Source.Length - 1, memory)
                     : WordPart.FromValue(last.Kind, ShellValue.FromBytes(value.Bytes[..^1])));
-            operand = new Word(parts);
-            return true;
+            return new Word(parts);
         }
     }
 
@@ -93,28 +93,36 @@ public sealed class Redirection
 
     internal HereDocumentDelimiterSyntax? DelimiterSyntax { get; init; }
 
-    /// <summary>Retains the normalized name and bracketed selector as one byte range.</summary>
-    internal ShellSource? DescriptorElement { get; }
+    /// <summary>Retains the parsed ASCII name and any bracketed selector as one normalized byte range.</summary>
+    internal ShellSource? DescriptorTarget { get; }
+
+    internal ShellSource? DescriptorElement =>
+        DescriptorTarget is { } spelling && spelling.Length > VariableName.Length ? spelling : null;
 
     internal VariableReference DescriptorVariable => DescriptorElement is { } element
         ? VariableReference.ForElement(VariableName, element.Slice(VariableName.Length + 1, element.Length - VariableName.Length - 2))
         : VariableReference.ForName(VariableName);
 
-    internal ShellValue DescriptorVariableSpelling => DescriptorElement?.ToValue() ?? ShellValue.FromText(VariableName);
+    internal ShellValue DescriptorVariableSpelling => DescriptorTarget?.ToValue() ?? ShellValue.FromText(VariableName);
 
     /// <summary>Source-final move syntax is prepared once; expanded digits followed by '-' remain ordinary words.</summary>
-    internal bool MovesDescriptor { get; }
+    internal bool MovesDescriptor => !ReferenceEquals(Target, DescriptorOperand);
     internal Word DescriptorOperand { get; }
 
-    /// <summary>Reads the numeric source of a duplication or move written as an unquoted literal.</summary>
+    /// <summary>Gets the prepared numeric source of an authored duplication or move.</summary>
     internal bool TryGetLiteralDescriptor(out int descriptor)
     {
-        descriptor = 0;
-        if (!Parser.TryGetPlainUnquotedSource(Target, out var source))
-            return false;
+        descriptor = _literalSourceDescriptor < 0 ? 0 : _literalSourceDescriptor;
+        return _literalSourceDescriptor >= 0;
+    }
+
+    private static int ReadLiteralSourceDescriptor(Word target, bool movesDescriptor)
+    {
+        if (!Parser.TryGetPlainUnquotedSource(target, out var source))
+            return -1;
         var bytes = source.AsSpan();
-        if (MovesDescriptor)
+        if (movesDescriptor)
             bytes = bytes[..^1];
-        return !bytes.StartsWith("-"u8) && Integers.TryParseExitStatus(bytes, out descriptor);
+        return !bytes.StartsWith("-"u8) && Integers.TryParseExitStatus(bytes, out var descriptor) ? descriptor : -1;
     }
 }

@@ -166,19 +166,19 @@ public sealed class SourceCommandUnitTests
 
         Assert.Equal(expectedStatus, result.ExitCode);
         Assert.Equal(expectedOutput, result.StdOut);
-        Assert.Equal(hasDiagnostic, result.Host.StandardError.Content.Length > 0);
+        Assert.Equal(hasDiagnostic, result.StdErr.Length > 0);
     }
 
     [Fact]
     public async Task EarlierUnitPreservesRawBytesBeforeLaterSyntaxFailure()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        var result = await EndToEndHarness.RunScriptBytesAsync(
             "printf \"value='\\377\\r'\\n(\\n\" > /source; value=outer; source /source; printf '[%s]' \"$value\"",
             EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(new byte[] { (byte)'[', 0xff, 13, (byte)']' }, result.Host.StandardOutput.Content.ToArray());
-        Assert.NotEmpty(result.Host.StandardError.Content.ToArray());
+        Assert.Equal(new byte[] { (byte)'[', 0xff, 13, (byte)']' }, result.StdOut);
+        Assert.NotEmpty(result.StdErr);
     }
 
     [Fact]
@@ -434,6 +434,6 @@ public sealed class SourceCommandUnitTests
         Assert.Same(failure, error);
         Assert.Equal(ShellValue.FromText("changed"), state.Variables["value"]);
         Assert.Equal(["external"], host.CommandNames);
-        Assert.Equal([new FileDescriptor(10)], host.ClosedDescriptors);
+        Assert.Equal([new FileDescriptor(10)], host.CloseRequests);
     }
 }

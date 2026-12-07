@@ -39,7 +39,7 @@ public sealed class OperationDiagnosticTests
                 line.SetResult(ReadResult.Failure(error));
                 break;
             case ReadInputOperation input:
-                input.SetResult(new ReadInputResult(false, ReadBackslashMode.Preserve, error));
+                input.SetResult(ReadInputResult.Failure(error));
                 break;
             case WriteOperation output:
                 retiredOutputBytes = output.Content.Length;
@@ -77,12 +77,32 @@ public sealed class OperationDiagnosticTests
     }
 
     [Fact]
-    public void DescriptorReadExceptionPreservesItsDiagnosticAndEstablishedCause()
+    public void TypedExceptionsPreserveTheirDiagnosticAndEstablishedCause()
     {
         var error = new OperationError("provider: read refused \r\n\n")
             { Kind = OperationErrorKind.PermissionDenied };
 
         Assert.Equal(error, OperationError.FromException(new ShellDescriptorReadException(error)));
+        Assert.Equal(error, OperationError.FromException(new ShellDescriptorWriteException(FileDescriptor.StdOut, error)));
+        var path = new FilePathLookup(new ShellPath("/file"), FileLinkFollowing.Follow);
+        Assert.Equal(error, OperationError.FromException(new ShellPathInfoException(path, error)));
+    }
+
+    [Fact]
+    public async Task DefaultOperationErrorRemainsAFramedDiagnosticThroughDescriptorStream()
+    {
+        var host = new TestOperationVisitor([]);
+        host.EnqueueAppendResult(DescriptorWriteResult.Failure(default));
+        using var stream = host.CreateDescriptorWriteStream(FileDescriptor.StdOut, CancellationToken.None);
+
+        var failure = await Assert.ThrowsAsync<ShellDescriptorWriteException>(
+            () => stream.WriteAsync(new byte[] { 0xff }, CancellationToken.None).AsTask());
+
+        Assert.Equal("Write to descriptor 1 failed: Operation failed", failure.Message);
+        Assert.Equal("Operation failed\n", failure.Error.Message);
+        Assert.Equal(OperationErrorKind.Unknown, failure.Error.Kind);
+        Assert.Equal(new OperationError("Operation failed\n"), failure.Error);
+        Assert.Equal(new OperationError("Operation failed\n").GetHashCode(), failure.Error.GetHashCode());
     }
 
     [Theory]

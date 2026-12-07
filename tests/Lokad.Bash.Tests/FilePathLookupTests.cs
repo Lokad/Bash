@@ -3,6 +3,27 @@ namespace Lokad.Bash.Tests;
 
 public sealed class FilePathLookupTests
 {
+    [Fact]
+    public void PathBatchViewPreservesFirstSeenOrderAndIndices()
+    {
+        var batch = new PathLookupBatch<string>();
+        var paths = batch.Paths;
+
+        Assert.False(paths is IList<string> or System.Collections.IList);
+        Assert.False(paths is System.Collections.ICollection);
+        Assert.Empty(paths);
+        Assert.Equal(0, batch.Add("first"));
+        Assert.Equal(1, batch.Add("second"));
+        Assert.Equal(0, batch.Add("first"));
+        Assert.Equal(2, batch.Add("third"));
+
+        Assert.Same(paths, batch.Paths);
+        Assert.Equal(["first", "second", "third"], paths);
+        Assert.Equal("first", paths[batch["first"]]);
+        Assert.Equal("second", paths[batch["second"]]);
+        Assert.Equal("third", paths[batch["third"]]);
+    }
+
     [Theory]
     [InlineData("link/../file", "/work", "/work/link/../file")]
     [InlineData("link/", "/", "/link/")]
@@ -108,5 +129,40 @@ public sealed class FilePathLookupTests
     public void RejectsUnsupportedFollowingPolicy()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new FilePathLookup(ShellPath.Root, (FileLinkFollowing)99));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task SinglePathHelpersRejectMissingAndExtraResults(int count)
+    {
+        await using var host = new WrongPathCountHost(count);
+        var path = new FilePathLookup(new ShellPath("/path"), FileLinkFollowing.Follow);
+
+        var kind = await Assert.ThrowsAsync<InvalidOperationException>(() => host.GetPathKindAsync(path, CancellationToken.None));
+        var capture = await Assert.ThrowsAsync<InvalidOperationException>(() => host.ResolveFileAsync(path, CancellationToken.None));
+        var listing = await Assert.ThrowsAsync<InvalidOperationException>(() => host.ListDirectoryAsync(path, CancellationToken.None));
+
+        Assert.Equal("Host returned an unexpected number of path lookup results.", kind.Message);
+        Assert.Equal("Host returned an unexpected number of path lookup results.", capture.Message);
+        Assert.Equal("Host returned an unexpected number of directory listing results.", listing.Message);
+    }
+
+    private sealed class WrongPathCountHost(int count) : MockFileSystem, IBashHost
+    {
+        Task<IReadOnlyList<FilePathResolutionResult>> IBashHost.ResolvePathsAsync(IReadOnlyList<FilePathLookup> paths,
+            FilePathInfoRequest request, FileSnapshotRequest snapshots, CancellationToken cancellationToken)
+        {
+            Assert.Single(paths);
+            return Task.FromResult<IReadOnlyList<FilePathResolutionResult>>(new FilePathResolutionResult[count]);
+        }
+
+        Task<IReadOnlyList<DirectoryListingResult>> IBashHost.ListDirectoriesAsync(IReadOnlyList<FilePathLookup> paths,
+            DirectoryMetadataRequest metadata, DirectorySnapshotRequest snapshots, DirectoryAccessPattern accessPattern,
+            CancellationToken cancellationToken)
+        {
+            Assert.Single(paths);
+            return Task.FromResult<IReadOnlyList<DirectoryListingResult>>(new DirectoryListingResult[count]);
+        }
     }
 }

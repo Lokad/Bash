@@ -92,6 +92,23 @@ public sealed class EvaluationHelpTestsEndToEnd
     }
 
     [Theory]
+    [BothExecutionModes("'[abcdefghijklmnopqrstuvwxyz]rue' '[[:alpha:]]ype*' '*['",
+        "true: true\ntype: type [-aftpP] [--] [name ...]\n"
+        + "typeset: typeset [-aAcfFgiIlnprux] [name[=value] ...]\n[: [ expression ]\n")]
+    [BothExecutionModes("$'[a-\\377]rue' '[😀t]rue' '[t][y][p][e][s][e][t]'",
+        "true: true\ntrue: true\ntypeset: typeset [-aAcfFgiIlnprux] [name[=value] ...]\n")]
+    public async Task HelpMatchesSharedBracketPatternsWithExactBytesAndOrdering(bool prepared, string topics, string expected)
+    {
+        var source = "help -s " + topics;
+        await using var host = new TestHost();
+        var status = prepared ? (await EndToEndHarness.RunScriptAsync(source, host)).ExitCode
+            : (await host.RunAsync(source, CancellationToken.None)).ExitCode;
+        Assert.Equal(0, status);
+        Assert.Equal(expected, host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
+    }
+
+    [Theory]
     [InlineData("help -m mapfile", 0)]
     [InlineData("readarray --help", 2)]
     public async Task ArrayInputHelpDescribesTheInputDescriptorAndSkippedRecords(string source, int status)
@@ -229,11 +246,13 @@ public sealed class EvaluationHelpTestsEndToEnd
         Assert.Equal(0, evaluation.LastExitCode);
     }
 
-    [Fact]
-    public async Task MatchedHelpWithClosedStdoutPublishesOnlyTheDiagnostic()
+    [Theory]
+    [InlineData("*")]
+    [InlineData("[abcdefghijklmnopqrstuvwxyz]rue")]
+    public async Task MatchedHelpWithClosedStdoutPublishesOnlyTheDiagnostic(string topic)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var evaluation = new Eval(Parser.Parse("help -m missing '*' 1>&-"));
+        var evaluation = new Eval(Parser.Parse($"help -m missing '{topic}' 1>&-"));
 
         var write = Assert.IsType<WriteOperation>(await evaluation.GetNextStep(deadline.Token));
         try

@@ -16,7 +16,22 @@ public sealed record ListCommand : ICommand
     private bool _startsReaderUnit;
 
     public ICommand Left { get => _left; init { _left = value; _traversal = null; } }
-    public ListOperator Operator { get => _operator; init { _operator = value; _traversal = null; } }
+    public ListOperator Operator
+    {
+        get => _operator;
+        init
+        {
+            if (_operator == value)
+                return;
+            // The original separator describes only the original operator.
+            _operator = value;
+            _startsCommandUnit = false;
+            _startsReaderUnit = false;
+            HasNewlineConnector = false;
+            SeparatorSource = default;
+            _traversal = null;
+        }
+    }
     public ICommand Right { get => _right; init { _right = value; _traversal = null; } }
 
     /// <summary>The right operand begins a new complete unit in a prepared root script.</summary>
@@ -45,7 +60,6 @@ public sealed record ListCommand : ICommand
 
     public void Deconstruct(out ICommand Left, out ListOperator Operator, out ICommand Right) =>
         (Left, Operator, Right) = (this.Left, this.Operator, this.Right);
-    public bool Equals(ListCommand? other) => other != null && Equals(Left, other.Left)
-        && Operator == other.Operator && Equals(Right, other.Right);
-    public override int GetHashCode() => HashCode.Combine(Left, Operator, Right);
+    public bool Equals(ListCommand? other) => CommandTreeStructure.AreEqual(this, other);
+    public override int GetHashCode() => CommandTreeStructure.GetStructuralHashCode(this);
 }

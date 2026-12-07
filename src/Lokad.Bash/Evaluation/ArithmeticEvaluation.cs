@@ -17,6 +17,8 @@ namespace Lokad.Bash.Evaluation;
 /// </summary>
 public static partial class ArithmeticEvaluation
 {
+    private static readonly Action<string, long> IgnoreAssignments = static (_, _) => { };
+
     /// <summary>
     /// Evaluates a byte-valued arithmetic expression and returns its integer result.
     /// </summary>
@@ -24,7 +26,7 @@ public static partial class ArithmeticEvaluation
     /// <returns>The evaluated integer result, or 0 on invalid input.</returns>
     public static long Evaluate(ReadOnlySpan<byte> expression)
     {
-        return Evaluate(ShellValue.FromBytes(expression.ToArray()), static _ => 0, static (_, _) => { });
+        return Evaluate(ShellValue.FromBytes(expression.ToArray()), static _ => 0, IgnoreAssignments);
     }
 
     /// <summary>
@@ -34,7 +36,7 @@ public static partial class ArithmeticEvaluation
     /// <returns>The evaluated integer result, or 0 on invalid input.</returns>
     public static long Evaluate(ReadOnlySpan<char> expression)
     {
-        return Evaluate(expression, static _ => 0, static (_, _) => { });
+        return Evaluate(expression, static _ => 0, IgnoreAssignments);
     }
 
     /// <summary>
@@ -47,7 +49,7 @@ public static partial class ArithmeticEvaluation
         ReadOnlySpan<char> expression,
         Func<string, long> resolveVariable)
     {
-        return Evaluate(expression, resolveVariable, static (_, _) => { });
+        return Evaluate(expression, resolveVariable, IgnoreAssignments);
     }
 
     /// <summary>
@@ -70,8 +72,10 @@ public static partial class ArithmeticEvaluation
         Func<string, long> resolveVariable,
         Action<string, long> assignVariable)
     {
-        AssignmentLog? assignments = null;
-        if (!TryEvaluate(expression, ResolveStagedVariable, StageAssignment, out var value, out _))
+        StagedAssignments? assignments = null;
+        Func<string, long, ArithmeticError?> stageVariable =
+            ReferenceEquals(assignVariable, IgnoreAssignments) ? StageLocalAssignment : StagePublishedAssignment;
+        if (!TryEvaluate(expression, ResolveStagedVariable, stageVariable, out var value, out _))
             return 0;
 
         assignments?.Commit(assignVariable);
@@ -80,9 +84,13 @@ public static partial class ArithmeticEvaluation
         long ResolveStagedVariable(string name) =>
             assignments != null && assignments.TryResolve(name, out var staged) ? staged : resolveVariable(name);
 
-        ArithmeticError? StageAssignment(string name, long assigned)
+        ArithmeticError? StageLocalAssignment(string name, long assigned) => StageAssignment(name, assigned, retainOrder: false);
+
+        ArithmeticError? StagePublishedAssignment(string name, long assigned) => StageAssignment(name, assigned, retainOrder: true);
+
+        ArithmeticError? StageAssignment(string name, long assigned, bool retainOrder)
         {
-            (assignments ??= new AssignmentLog()).Add(name, assigned);
+            (assignments ??= new StagedAssignments(retainOrder)).Add(name, assigned);
             return null;
         }
     }
@@ -238,9 +246,6 @@ public static partial class ArithmeticEvaluation
     }
 
     /// <summary>Parses Bash integer constants modulo 2^64, without decoding byte-valued operands.</summary>
-    internal static bool TryParseIntegerLiteral<T>(ReadOnlySpan<T> text, out long value) where T : IBinaryInteger<T> =>
-        TryParseIntegerLiteral(text, CancellationToken.None, out value);
-
     internal static bool TryParseIntegerLiteral<T>(ReadOnlySpan<T> text, CancellationToken cancellationToken, out long value)
         where T : IBinaryInteger<T> => ReadIntegerLiteral(text, cancellationToken, out value) == null;
 
@@ -331,9 +336,9 @@ public static partial class ArithmeticEvaluation
         return true;
     }
 
-    private sealed class AssignmentLog
+    private sealed class StagedAssignments(bool retainOrder)
     {
-        private readonly List<Assignment> _ordered = [];
+        private readonly List<Assignment>? _ordered = retainOrder ? [] : null;
         private readonly Dictionary<string, long> _latest = new(StringComparer.Ordinal);
 
         public bool TryResolve(string name, out long value)
@@ -343,12 +348,14 @@ public static partial class ArithmeticEvaluation
 
         public void Add(string name, long value)
         {
-            _ordered.Add(new Assignment(name, value));
+            _ordered?.Add(new Assignment(name, value));
             _latest[name] = value;
         }
 
         public void Commit(Action<string, long> assignVariable)
         {
+            if (_ordered == null)
+                return;
             foreach (var assignment in _ordered)
             {
                 assignVariable(assignment.Name, assignment.Value);
@@ -451,35 +458,37 @@ public static partial class ArithmeticEvaluation
         public async ValueTask<ArithmeticResult> EvaluateAsync()
         {
             _cancellationToken.ThrowIfCancellationRequested();
-            var syntax = _operand.Syntax;
-            if (syntax?.LiteralValue is { } literal)
+            var prepared = _operand.Syntax?.Prepared ?? default;
+            if (prepared.LiteralValue is { } literal)
                 return new ArithmeticResult(literal, null);
-            var expandedAssignment = _operand.ExpandedAssignment;
-            if ((expandedAssignment?.Template ?? syntax?.Assignment) is { } assignment)
-                return await EvaluateNameAssignmentAsync(assignment, expandedAssignment?.Value ?? assignment.Operand)
+            if (_operand.ExpandedAssignment is { } expandedAssignment)
+                return await EvaluateNameAssignmentAsync(expandedAssignment.Template.Target, new AtomicRightOperand(expandedAssignment.Value))
                     .ConfigureAwait(false);
-            var binary = syntax?.Binary;
-            var update = syntax?.Update;
-            if ((syntax?.SingleName ?? binary?.Name ?? update?.Name) is { } name)
+            // The binary RHS shortcut requires effect-free integer reads. The
+            // grammar reevaluates both sides when that shortcut declines.
+            var operation = prepared.BindingOperation;
+            if (operation is NameAssignment.Atomic assignment)
+                return await EvaluateNameAssignmentAsync(assignment.Target, assignment.Operand)
+                    .ConfigureAwait(false);
+            if ((prepared.SingleName ?? (operation as PreparedNameOperation)?.Name) is { } name)
             {
                 // Prepared forms use the same binding and publication as the grammar driver.
                 var reference = new ArithmeticReference(VariableReference.ForName(name.Name), null, name);
                 var binding = await BindReferenceAsync(reference, ArithmeticReferenceUse.Read).ConfigureAwait(false);
                 _cancellationToken.ThrowIfCancellationRequested();
-                if (binding.Error is { } error)
+                if (!binding.TryGetSelection(out var selected, out var error))
                     return new ArithmeticResult(0, error);
-                var selected = binding.Selected;
-                var value = selected?.Value ?? 0;
-                if (update != null && selected is { } location)
+                var value = selected.Value;
+                if (operation is NameUpdate update)
                 {
                     if (!TryApplyBinary(update.Operator, value, 1, out var assigned))
                         return new ArithmeticResult(0, Error);
-                    var writeError = await AssignTargetAsync(reference, location.Target, assigned).ConfigureAwait(false);
+                    var writeError = await AssignTargetAsync(reference, selected.Target, assigned).ConfigureAwait(false);
                     _cancellationToken.ThrowIfCancellationRequested();
                     var updated = update.Postfix ? value : assigned;
                     return new ArithmeticResult(writeError == null ? updated : 0, writeError);
                 }
-                if (binary == null)
+                if (operation is not NameBinary binary)
                     return new ArithmeticResult(value, null);
                 var left = binary.ConstantFirst ? binary.Constant : value;
                 var right = binary.ConstantFirst ? value : binary.Constant;
@@ -544,9 +553,13 @@ public static partial class ArithmeticEvaluation
                             break;
                         case ParseStep.Bind:
                             var result = await BindReferenceAsync(_requestedReference, _requestedUse).ConfigureAwait(false);
-                            _bound = result.Selected;
-                            if (result.Error is { } bindingError)
+                            if (result.TryGetSelection(out var selection, out var bindingError))
+                                _bound = selection;
+                            else
+                            {
+                                _bound = null;
                                 Error = bindingError;
+                            }
                             break;
                         case ParseStep.Write when _writeBinding is { } binding:
                             _writeBinding = null;
@@ -718,25 +731,24 @@ public static partial class ArithmeticEvaluation
             yield break;
         }
 
-        private async ValueTask<ArithmeticResult> EvaluateNameAssignmentAsync(NameAssignment assignment, long operand)
+        private async ValueTask<ArithmeticResult> EvaluateNameAssignmentAsync(AssignmentTarget assignment, AtomicRightOperand right)
         {
             var reference = new ArithmeticReference(VariableReference.ForName(assignment.Name.Name), null, assignment.Name);
             var use = assignment.Operator == AssignmentOperator.Assign ? ArithmeticReferenceUse.Assign : ArithmeticReferenceUse.Read;
             var binding = await BindReferenceAsync(reference, use).ConfigureAwait(false);
             _cancellationToken.ThrowIfCancellationRequested();
-            if (binding.Error is { } error)
+            if (!binding.TryGetSelection(out var selected, out var error))
                 return new ArithmeticResult(0, error);
-
-            var selected = binding.Selected.GetValueOrDefault();
-            if (assignment.OperandName is { } name)
+            var operand = right.Number;
+            if (right.Name is { } name)
             {
                 // Read the RHS after capturing the left value, including any effects of a stored expression.
                 var rhsReference = new ArithmeticReference(VariableReference.ForName(name.Name), null, name);
                 var rhs = await BindReferenceAsync(rhsReference, ArithmeticReferenceUse.Read).ConfigureAwait(false);
                 _cancellationToken.ThrowIfCancellationRequested();
-                if (rhs.Error is { } rhsError)
+                if (!rhs.TryGetSelection(out var selectedRight, out var rhsError))
                     return new ArithmeticResult(0, rhsError);
-                operand = rhs.Selected.GetValueOrDefault().Value;
+                operand = selectedRight.Value;
             }
 
             if (!TryApplyAssignment(assignment.Operator, selected.Value, operand, out var value))

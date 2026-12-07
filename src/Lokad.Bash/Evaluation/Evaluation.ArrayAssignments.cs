@@ -17,7 +17,8 @@ public sealed partial class Evaluation
         if (kind == ArrayKind.Associative)
             return await ApplyAssociativeInitializerAsync(target, operation, scope, publicationScope, sourceName,
                 initializeReadonly, retainArrayNameref: false, items.Count == 0 ? null
-                    : accept => VisitAssociativeInitializerAsync(target.Name, items, context, scope, itemMemory: null, accept))
+                    : accept => VisitAssociativeInitializerAsync(target.Name, items, scope,
+                        AssociativeInitializerPolicy.ForStreaming(context), accept))
                 .ConfigureAwait(false);
 
         using var itemMemory = items.Count == 0 ? null : new MemoryCapacity(Memory.Budget, 0);
@@ -38,7 +39,8 @@ public sealed partial class Evaluation
         var expanded = new List<ExpandedArrayItem>();
         if (kind == ArrayKind.Associative)
         {
-            if (!await VisitAssociativeInitializerAsync(name, items, context, scope, itemMemory, StageItem)
+            if (!await VisitAssociativeInitializerAsync(name, items, scope,
+                    AssociativeInitializerPolicy.ForDeferredDeclaration(context, itemMemory), StageItem)
                     .ConfigureAwait(false))
                 return null;
         }
@@ -163,11 +165,35 @@ public sealed partial class Evaluation
         }
     }
 
+    private readonly struct AssociativeInitializerPolicy
+    {
+        private readonly MemoryCapacity? _spellingMemory;
+
+        private AssociativeInitializerPolicy(AssignmentContext context, bool deferDiagnostics, MemoryCapacity? spellingMemory)
+        {
+            Context = context;
+            DeferDiagnostics = deferDiagnostics;
+            _spellingMemory = spellingMemory;
+        }
+
+        internal AssignmentContext Context { get; }
+        internal bool DeferDiagnostics { get; }
+        internal MemoryCapacity SpellingMemory => _spellingMemory
+            ?? throw new InvalidOperationException("Deferred associative diagnostics require a spelling owner.");
+
+        internal static AssociativeInitializerPolicy ForStreaming(AssignmentContext context) =>
+            new(context, deferDiagnostics: false, spellingMemory: null);
+
+        internal static AssociativeInitializerPolicy ForDeferredDeclaration(AssignmentContext context, MemoryCapacity spellingMemory) =>
+            new(context, deferDiagnostics: true, spellingMemory);
+    }
+
     /// <summary>Expands one associative key and its value in initializer order.</summary>
     private async Task<bool> VisitAssociativeInitializerAsync(
-        BindingName name, IReadOnlyList<CompoundArrayItem> items, AssignmentContext context, ScopedEvaluation scope,
-        MemoryCapacity? itemMemory, Func<ExpandedArrayItem, ValueTask<bool>> accept)
+        BindingName name, IReadOnlyList<CompoundArrayItem> items, ScopedEvaluation scope,
+        AssociativeInitializerPolicy policy, Func<ExpandedArrayItem, ValueTask<bool>> accept)
     {
+        var context = policy.Context;
         // Direct assignments also classify malformed bracket words as explicit items.
         var explicitItems = items.Count != 0 && (context == AssignmentContext.Declaration
             ? items[0].Element != null
@@ -180,7 +206,7 @@ public sealed partial class Evaluation
             var element = explicitItems ? item.Element : null;
             if (explicitItems && element == null)
             {
-                if (itemMemory == null)
+                if (!policy.DeferDiagnostics)
                 {
                     await ReportExpansionDiagnosticAsync(name.ToValue(), ShellValue.FromText("must use subscript when assigning associative array"))
                         .ConfigureAwait(false);
@@ -188,8 +214,8 @@ public sealed partial class Evaluation
                 else
                 {
                     // A declaration preserves the spelling without expanding an unsubscripted item.
-                    using var spelling = new ByteMemoryBuilder(0, itemMemory);
-                    if (!FunctionDefinitionFormatter.TryAppendWordDisplay(item.Word, spelling, Memory.Budget, _cancellationToken))
+                    using var spelling = new ByteMemoryBuilder(0, policy.SpellingMemory);
+                    if (!SyntaxRenderer.TryAppendWordDiagnostic(item.Word, spelling, Memory.Budget, _cancellationToken))
                         throw new ByteMemoryBuilder.LimitExceededException();
                     if (!await accept(new ExpandedArrayItem(null, ShellValue.Empty, ShellValue.FromBytes(spelling.DetachSnapshot()),
                             AssignmentOperator.Replace, PrefixWithElementZero: false) { Shape = ExpandedArrayItemShape.UnsubscriptedWord })
@@ -205,7 +231,7 @@ public sealed partial class Evaluation
                 : await ExpandValueAsync(item.Word).ConfigureAwait(false);
             if (_state.HasPendingExpansionError)
                 return false;
-            if (key.IsEmpty && itemMemory == null)
+            if (key.IsEmpty && !policy.DeferDiagnostics)
             {
                 await ReportEmptyAssociativeKeyAsync(item.Word, scope).ConfigureAwait(false);
                 if (_state.HasPendingExpansionError)
@@ -232,7 +258,7 @@ public sealed partial class Evaluation
         async Task ReportEmptyAssociativeKeyAsync(Word word, ScopedEvaluation active)
         {
             using var spelling = new ByteMemoryBuilder(0, Memory.Budget);
-            if (!FunctionDefinitionFormatter.TryAppendWordDisplay(word, spelling, Memory.Budget, _cancellationToken))
+            if (!SyntaxRenderer.TryAppendWordDiagnostic(word, spelling, Memory.Budget, _cancellationToken))
                 throw new ByteMemoryBuilder.LimitExceededException();
             await ReportCompoundIndexFailureAsync([ShellValue.FromBytes(spelling.ToMemory())], aggregate: false, active)
                 .ConfigureAwait(false);
@@ -283,7 +309,7 @@ public sealed partial class Evaluation
         {
             if (index != 0)
                 rendered.Append((byte)' ');
-            if (!FunctionDefinitionFormatter.TryAppendWordDisplay(items[index].Word, rendered, Memory.Budget, _cancellationToken))
+            if (!SyntaxRenderer.TryAppendWordDiagnostic(items[index].Word, rendered, Memory.Budget, _cancellationToken))
                 throw new ByteMemoryBuilder.LimitExceededException();
         }
     }
@@ -322,7 +348,7 @@ public sealed partial class Evaluation
         {
             using var spelling = new ByteMemoryBuilder(0, Memory.Budget);
             using var workspace = new MemoryCapacity(Memory.Budget, 0);
-            if (!FunctionDefinitionFormatter.TryAppendWordDisplay(word, spelling, Memory.Budget, _cancellationToken))
+            if (!SyntaxRenderer.TryAppendWordDiagnostic(word, spelling, Memory.Budget, _cancellationToken))
                 throw new ByteMemoryBuilder.LimitExceededException();
             var source = ShellSource.FromBytes(spelling.ToMemory());
             var token = Tokenizer.ReadUnexpectedWordToken(source, new ShellScanContext { SyntaxMemory = workspace });
@@ -398,11 +424,10 @@ public sealed partial class Evaluation
                 return false;
         }
 
-        targetVariables.IndexedArrays[name].MarkInitialized();
+        var indexed = targetVariables.IndexedArrays[name];
+        indexed.MarkInitialized();
 
-        var lastIndex = append && targetVariables.IndexedArrays.TryGetValue(name, out var indexed)
-            ? indexed.MaxIndex ?? -1
-            : -1;
+        var lastIndex = append ? indexed.MaxIndex ?? -1 : -1;
         var write = initializeReadonly ? WordExpansion.DeclarationWrite.ReadonlyInitializer : WordExpansion.DeclarationWrite.Ordinary;
         foreach (var item in expanded)
         {

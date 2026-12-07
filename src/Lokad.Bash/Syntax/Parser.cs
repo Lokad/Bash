@@ -101,8 +101,8 @@ public static class Parser
     /// <summary>Measures text that fits the script limit before allocating its byte representation.</summary>
     internal static bool TryMeasureTextSource(string input, out int byteCount)
     {
-        // An oversized UTF-16 count already establishes that the bytes exceed the limit.
-        byteCount = input.Length > MaximumScriptBytes ? input.Length : Encoding.UTF8.GetByteCount(input);
+        // The UTF-16 length can rule out oversized input before validating its encoding.
+        byteCount = input.Length > MaximumScriptBytes ? input.Length : Utf8Text.StrictUtf8.GetByteCount(input);
         return byteCount <= MaximumScriptBytes;
     }
 
@@ -112,11 +112,21 @@ public static class Parser
     /// <param name="input">The script contents.</param>
     /// <returns>The parsed script AST.</returns>
     /// <exception cref="SyntaxException">Thrown for invalid syntax or exceeded source, syntax, or nesting limits.</exception>
+    /// <exception cref="EncoderFallbackException">The text has malformed UTF-16 and its length does not already exceed the source limit.</exception>
     public static ParsedScript Parse(string input) =>
         TryParse(input, out var script, out var error) ? script : throw error.ToException();
 
     /// <summary>Parses text without throwing for syntax errors; diagnostic offsets count UTF-16 characters.</summary>
+    /// <exception cref="EncoderFallbackException">The text has malformed UTF-16 and its length does not already exceed the source limit.</exception>
     public static bool TryParse(string input,
+        [NotNullWhen(true)] out ParsedScript? script, [NotNullWhen(false)] out SyntaxError? error) =>
+        TryParseText(input, displayOnly: false, out script, out error);
+
+    internal static bool TryParseDisplay(string input,
+        [NotNullWhen(true)] out ParsedScript? script, [NotNullWhen(false)] out SyntaxError? error) =>
+        TryParseText(input, displayOnly: true, out script, out error);
+
+    private static bool TryParseText(string input, bool displayOnly,
         [NotNullWhen(true)] out ParsedScript? script, [NotNullWhen(false)] out SyntaxError? error)
     {
         script = null;
@@ -127,7 +137,8 @@ public static class Parser
         }
 
         var source = ShellSource.FromMeasuredText(input, byteCount);
-        if (!TryParse(source.Bytes, out script, out var byteError))
+        var context = new ShellScanContext { RetainAuthoredReader = !displayOnly, DisplayOnly = displayOnly };
+        if (!TryParse(source.Bytes, context, out script, out var byteError))
         {
             // Text callers retain UTF-16 coordinates; the shared grammar uses byte offsets.
             error = byteError with { Offset = Encoding.UTF8.GetCharCount(source.Bytes.Span[..byteError.Offset]) };
@@ -185,7 +196,7 @@ public static class Parser
         }
         context.LegacyOrigin = LegacySubstitutionOrigin.Script;
         context.ScriptInput = ShellSource.FromBytes(input);
-        var tokenizer = new Tokenizer(context.ScriptInput, 0, context)
+        using var tokenizer = new Tokenizer(context.ScriptInput, 0, context)
         {
             TrackCommandLocations = true,
             TrackUnexpectedTokens = context.RetainCaptureEofDelimiter,
@@ -237,7 +248,7 @@ public static class Parser
 
         scanContext.LegacyOrigin = LegacySubstitutionOrigin.Script;
         scanContext.ScriptInput = ShellSource.FromBytes(input);
-        var tokenizer = new Tokenizer(scanContext.ScriptInput, 0, scanContext)
+        using var tokenizer = new Tokenizer(scanContext.ScriptInput, 0, scanContext)
         {
             TrackCommandLocations = true,
             TrackUnexpectedTokens = true,
@@ -253,6 +264,7 @@ public static class Parser
             {
                 tokenizer.NextTokenCore();
                 scanContext.ReaderEnd = PhysicalReaderEnd();
+                tokenizer.ReleaseCommandUnitScratch();
                 yield return new CommandUnitParseResult.Empty();
                 continue;
             }
@@ -261,8 +273,7 @@ public static class Parser
             var trailing = tokenizer.PeekTokenCore();
             if (trailing.Kind is not TokenKind.Newline and not TokenKind.EndOfInput)
                 tokenizer.RecordUnexpectedToken("Unexpected token after command list.", trailing, trailing.Source.Start.Value);
-            var diagnostics = new CommandReadDiagnostics(scanContext.TakeHereDocumentWarnings(tokenizer.HereDocuments?.Warnings),
-                scanContext.TakeCompoundItemDiagnostics()) { FunctionBraceLine = tokenizer.TakeFunctionBraceLine() };
+            var diagnostics = tokenizer.TakeCommandReadDiagnostics(tokenizer.HereDocuments?.Warnings);
 
             var quotedFailure = scanContext.ParsingLimitExceeded ? null : tokenizer.QuotedEndOfInputFailure;
             if ((quotedFailure ?? tokenizer.Failure) is { } failure)
@@ -277,7 +288,7 @@ public static class Parser
                     && failure is { Kind: ParserFailureKind.ArrayDelimiter, UnexpectedToken: { } rejected }
                     ? tokenizer.ArrayRecoveryStart(rejected.ReadPosition) : input.Length;
                 scanContext.ReaderEnd = PhysicalReaderEnd();
-                yield return new CommandUnitParseResult.Failed(failure)
+                var failed = new CommandUnitParseResult.Failed(failure)
                 {
                     CompletedPrefix = prefix,
                     Locations = prefix != null ? tokenizer.Locations : null,
@@ -297,6 +308,8 @@ public static class Parser
                     QuotedRecovery = recoverQuotedSuffix && failure.ArithmeticForHeader is { } recovery
                         ? tokenizer.ReadQuotedRecoveryDelimiter(recovery.BodyEnd) : null
                 };
+                tokenizer.ReleaseCommandUnitScratch();
+                yield return failed;
                 if (nextUnit == input.Length)
                     yield break;
                 tokenizer.ResumeCommandUnits(nextUnit);
@@ -313,6 +326,7 @@ public static class Parser
             if (trailing.Kind == TokenKind.Newline)
                 tokenizer.NextTokenCore();
             scanContext.ReaderEnd = PhysicalReaderEnd();
+            tokenizer.ReleaseCommandUnitScratch();
             yield return new CommandUnitParseResult.Parsed(completed)
             {
                 Locations = tokenizer.Locations,
@@ -326,7 +340,7 @@ public static class Parser
         {
             var end = Math.Max(tokenizer.Position, scanContext.HereDocumentReadAhead?.BufferedBodyEnd ?? 0);
             return end == 0 || end == input.Length || input.Span[end - 1] == (byte)'\n'
-                ? end : HereDocumentReadAhead.FindNextLineStart(scanContext.ScriptInput, end);
+                ? end : scanContext.ScriptInput.FindNextPhysicalLineStart(end);
         }
     }
 
@@ -367,7 +381,7 @@ public static class Parser
                 context.DetachedReaderInput = input;
             var readAheadBefore = context.HereDocumentReadAhead?.CaptureCount ?? 0;
             var documentsBefore = context.HereDocumentCount;
-            var tokenizer = new Tokenizer(input, payloadStart, context)
+            using var tokenizer = new Tokenizer(input, payloadStart, context)
             {
                 TrackCommandLocations = true,
                 TrackUnexpectedTokens = true,
@@ -475,7 +489,7 @@ public static class Parser
                         expectedEnd = projected.Source.Length;
                         lineAdjustments = InstallProjectedCaptures(locatedSource, projected.Captures, workspace);
                     }
-                    var located = new Tokenizer(locatedSource, locatedStart, context)
+                    using var located = new Tokenizer(locatedSource, locatedStart, context)
                     {
                         TrackCommandLocations = true,
                         AllowEofHereDocuments = tokenizer.AllowEofHereDocuments,
@@ -511,13 +525,13 @@ public static class Parser
                 return ShellScanStatus.Complete;
             }
 
-            var edits = FunctionDefinitionFormatter.ProjectCaptureLocations(parsed, context.SyntaxMemory,
+            var edits = SyntaxRenderer.ProjectCaptureLocations(parsed, context.SyntaxMemory,
                 collectOmittedSeparators: !adjacentParenthesis && !collectedAhead);
             if (edits == null)
                 return ShellScanStatus.Complete;
 
             // Keep positions on the original backing so delimiter lookahead can reuse nested parses.
-            var replay = new Tokenizer(input, payloadStart, context) { TrackCommandLocations = true, OmittedSeparators = edits };
+            using var replay = new Tokenizer(input, payloadStart, context) { TrackCommandLocations = true, OmittedSeparators = edits };
             status = ReadBody(replay, input, payloadStart, out var corrected, out var replayEnd, out var replayFailure);
             if (status == ShellScanStatus.Complete && replayEnd == closingParenthesisIndex
                 && replay.HereDocuments is not { HasPending: true })
@@ -529,7 +543,7 @@ public static class Parser
                 parsed.HasReadAheadHereDocuments = (context.HereDocumentReadAhead?.CaptureCount ?? 0) != readAheadBefore;
                 if (context.SubstitutionFailure != SubstitutionSyntaxFailure.None)
                     failure = ClassifyNestedFailure(context.SubstitutionFailure, adjacentParenthesis);
-                FunctionDefinitionFormatter.ProjectCaptureLocations(parsed, context.SyntaxMemory, collectOmittedSeparators: false);
+                SyntaxRenderer.ProjectCaptureLocations(parsed, context.SyntaxMemory, collectOmittedSeparators: false);
             }
             else if (replayFailure is { Kind: ParserFailureKind.Limit })
             {
@@ -1092,7 +1106,7 @@ public static class Parser
         var condition = ParseListUntilKeyword(tokenizer, [KeywordThen]);
         if (condition == null)
             return null;
-        if (!TryConsumeKeyword(tokenizer, KeywordThen, "then"))
+        if (!TryConsumeKeyword(tokenizer, KeywordThen))
             return null;
 
         ReadOnlySpan<string> bodyKeywords = [KeywordElif, KeywordElse, KeywordFi];
@@ -1103,12 +1117,12 @@ public static class Parser
         List<ElifClause>? elifClauses = null;
         while (IsKeyword(tokenizer.PeekTokenCore(), KeywordElif))
         {
-            if (!TryConsumeKeyword(tokenizer, KeywordElif, "elif"))
+            if (!TryConsumeKeyword(tokenizer, KeywordElif))
                 return null;
             var elifCondition = ParseListUntilKeyword(tokenizer, [KeywordThen]);
             if (elifCondition == null)
                 return null;
-            if (!TryConsumeKeyword(tokenizer, KeywordThen, "then"))
+            if (!TryConsumeKeyword(tokenizer, KeywordThen))
                 return null;
             var elifBody = ParseListUntilKeyword(tokenizer, bodyKeywords);
             if (elifBody == null)
@@ -1119,14 +1133,14 @@ public static class Parser
         ICommand? elseBody = null;
         if (IsKeyword(tokenizer.PeekTokenCore(), KeywordElse))
         {
-            if (!TryConsumeKeyword(tokenizer, KeywordElse, "else"))
+            if (!TryConsumeKeyword(tokenizer, KeywordElse))
                 return null;
             elseBody = ParseListUntilKeyword(tokenizer, [KeywordFi]);
             if (elseBody == null)
                 return null;
         }
 
-        if (!TryConsumeKeyword(tokenizer, KeywordFi, "fi"))
+        if (!TryConsumeKeyword(tokenizer, KeywordFi))
             return null;
         return new IfCommand(condition, thenBody, elifClauses is null ? Array.Empty<ElifClause>() : elifClauses, elseBody);
     }
@@ -1140,12 +1154,12 @@ public static class Parser
         var condition = ParseListUntilKeyword(tokenizer, [KeywordDo]);
         if (condition == null)
             return null;
-        if (!TryConsumeKeyword(tokenizer, KeywordDo, "do"))
+        if (!TryConsumeKeyword(tokenizer, KeywordDo))
             return null;
         var body = ParseListUntilKeyword(tokenizer, [KeywordDone]);
         if (body == null)
             return null;
-        if (!TryConsumeKeyword(tokenizer, KeywordDone, "done"))
+        if (!TryConsumeKeyword(tokenizer, KeywordDone))
             return null;
         return until ? new UntilCommand(condition, body) : new WhileCommand(condition, body);
     }
@@ -1246,10 +1260,10 @@ public static class Parser
             if (acceptsBraces && tokenizer.PeekTokenCore().Kind == TokenKind.OpenBrace)
                 return ParseBraceList(tokenizer);
 
-            if (!TryConsumeKeyword(tokenizer, KeywordDo, "do"))
+            if (!TryConsumeKeyword(tokenizer, KeywordDo))
                 return null;
             var list = ParseListUntilKeyword(tokenizer, [KeywordDone]);
-            return list != null && TryConsumeKeyword(tokenizer, KeywordDone, "done") ? list : null;
+            return list != null && TryConsumeKeyword(tokenizer, KeywordDone) ? list : null;
         }
     }
 
@@ -1303,7 +1317,7 @@ public static class Parser
 
         var subject = subjectWord.Word;
         SkipNewlines(tokenizer);
-        if (!TryConsumeKeyword(tokenizer, KeywordIn, "in"))
+        if (!TryConsumeKeyword(tokenizer, KeywordIn))
             return null;
 
         List<CaseItem>? items = null;
@@ -1370,7 +1384,7 @@ public static class Parser
             (items ??= new List<CaseItem>()).Add(item);
         }
 
-        if (!TryConsumeKeyword(tokenizer, KeywordEsac, "esac"))
+        if (!TryConsumeKeyword(tokenizer, KeywordEsac))
             return null;
         return new CaseCommand(subject, items is null ? Array.Empty<CaseItem>() : items);
 
@@ -1400,7 +1414,7 @@ public static class Parser
 
         // Assignment-shaped names are only valid with the function keyword.
         // Leave the raw parentheses unread so an array assignment can own them.
-        if (!tokenizer.TryReadFunctionName(new WordToken(first, word), out var name)
+        if (!tokenizer.TryReadFunctionName(new WordToken(first.Source, word), out var name)
             || name.Syntax.HasFlag(FunctionNameSyntax.KeywordOnly))
             return false;
 
@@ -1504,7 +1518,7 @@ public static class Parser
             error = new SyntaxError(ScriptSizeLimitMessage, 0);
             return false;
         }
-        var tokenizer = CreateCompoundInitializerTokenizer(source, memory, trackDiagnostics: false);
+        using var tokenizer = CreateCompoundInitializerTokenizer(source, memory, trackDiagnostics: false);
         items = ReadCompoundArrayValues(tokenizer, openingOffset: null, declaration: false);
         error = tokenizer.Error ?? tokenizer.QuotedEndOfInputFailure?.Error;
         return error == null;
@@ -1513,8 +1527,8 @@ public static class Parser
     /// <summary>Finds the first error in the rendered spelling of a reached initializer.</summary>
     internal static ParserFailure? ReadCompoundInitializerFailure(ShellSource source, MemoryCapacity memory, out int line)
     {
-        var tokenizer = CreateCompoundInitializerTokenizer(source, memory, trackDiagnostics: true);
-        ReadCompoundArrayValues(tokenizer, openingOffset: null, declaration: false);
+        using var tokenizer = CreateCompoundInitializerTokenizer(source, memory, trackDiagnostics: true);
+        ReadCompoundArrayValues(tokenizer, openingOffset: null, declaration: false, collectItems: false);
         var failure = tokenizer.Failure;
         line = failure?.UnexpectedToken is { } token
             ? tokenizer.GetLine(token.ReadPosition) + token.LineAdvance : tokenizer.GetLine(tokenizer.Position);
@@ -1528,7 +1542,8 @@ public static class Parser
             TrackUnexpectedTokens = trackDiagnostics
         };
 
-    private static IReadOnlyList<CompoundArrayItem> ReadCompoundArrayValues(Tokenizer tokenizer, int? openingOffset, bool declaration)
+    private static IReadOnlyList<CompoundArrayItem> ReadCompoundArrayValues(
+        Tokenizer tokenizer, int? openingOffset, bool declaration, bool collectItems = true)
     {
         var terminator = openingOffset.HasValue ? TokenKind.CloseParen : TokenKind.EndOfInput;
         List<CompoundArrayItem>? values = null;
@@ -1569,7 +1584,8 @@ public static class Parser
             if (!tokenizer.TryReadCompoundArrayItem(wordToken, declaration, out var item, out _))
                 break;
 
-            (values ??= []).Add(item);
+            if (collectItems)
+                (values ??= []).Add(item);
         }
         return values is null ? Array.Empty<CompoundArrayItem>() : values;
     }
@@ -1580,12 +1596,14 @@ public static class Parser
     private static SimpleCommand? ParseSimpleCommand(Tokenizer tokenizer, int startLine)
     {
         List<AssignmentWord>? assignments = null;
-        PreparedSimpleCommandWords? words = null;
+        List<Word>? words = null;
+        (ShellSource Spelling, BuiltinRegistration? Registration)? bareBuiltin = null;
         Dictionary<Word, AssignmentWord>? declarationAssignments = null;
         Dictionary<Word, ShellSource>? keywordArraySources = null;
         List<Redirection>? redirections = null;
         var allowAssignments = true;
         var allowDeclarationAssignments = false;
+        var displayOnly = tokenizer.ScanContext.DisplayOnly;
         var sawAny = false;
         var commandLine = 0;
         var trackNextTokenLine = false;
@@ -1645,16 +1663,11 @@ public static class Parser
             }
 
             var token = tokenizer.NextTokenCore();
-            var trackRedirectionLine = trackNextTokenLine;
             switch (token.Kind)
             {
                 case TokenKind.Redirection:
                     sawAny = true;
-                    if (trackRedirectionLine)
-                        RecordInitialRedirection(token, token.Source.Start.Value);
-                    var targetOffset = ReadRedirection(tokenizer, token, null, string.Empty, descriptorElement: null, ref redirections);
-                    if (trackRedirectionLine && targetOffset is { } targetStart)
-                        redirectionDiagnosticLine = tokenizer.GetLine(targetStart);
+                    ReadSimpleRedirection(new RedirectionPrefix(token), token.Source.Start.Value);
                     continue;
                 case TokenKind.Word:
                 case TokenKind.OpenBrace:
@@ -1666,23 +1679,9 @@ public static class Parser
                         return null;
                     }
 
-                    if (TryGetFileDescriptor(tokenizer, wordToken, out var fileDescriptor, out var redirectionToken))
+                    if (TryReadRedirectionPrefix(tokenizer, wordToken, out var prefix))
                     {
-                        if (trackRedirectionLine)
-                            RecordInitialRedirection(redirectionToken, token.Source.End.Value);
-                        ReadRedirection(tokenizer, redirectionToken, fileDescriptor, string.Empty, descriptorElement: null, ref redirections);
-                        continue;
-                    }
-
-                    if (TryGetAllocationVariable(tokenizer, wordToken.Token, out var variableName,
-                        out var descriptorElement, out var allocationToken))
-                    {
-                        if (trackRedirectionLine)
-                            RecordInitialRedirection(allocationToken, token.Source.End.Value);
-                        var operandOffset = ReadRedirection(tokenizer, allocationToken, null, variableName, descriptorElement, ref redirections);
-                        if (trackRedirectionLine && operandOffset is { } offset
-                            && allocationToken.RedirectionKind is RedirectionKind.Input or RedirectionKind.Output)
-                            redirectionDiagnosticLine = tokenizer.GetLine(offset);
+                        ReadSimpleRedirection(prefix, token.Source.End.Value);
                         continue;
                     }
 
@@ -1700,7 +1699,7 @@ public static class Parser
                         if (assignment.Value.Parts.Count == 0 && tokenizer.HasArrayAssignmentOpener(token))
                         {
                             var opening = tokenizer.NextTokenCore();
-                            if (!tokenizer.AreAdjacent(token, opening))
+                            if (!tokenizer.AreAdjacent(token.Source, opening.Source))
                             {
                                 tokenizer.RecordUnexpectedToken("An array assignment requires an adjacent parenthesis.",
                                     opening, opening.Source.Start.Value);
@@ -1751,10 +1750,15 @@ public static class Parser
                         // An initial word has a grammar lookahead for a possible function definition.
                         trackNextTokenLine = tokenizer.TrackCommandLocations && assignments == null && redirections == null;
                         if (TryGetPlainUnquotedSource(wordToken.Word, out var commandName))
-                            allowDeclarationAssignments = BuiltinClassification.TryResolve(commandName.AsSpan(), out var kind)
-                                && kind is BuiltinKind.Export or BuiltinKind.Readonly or BuiltinKind.Declare or BuiltinKind.Local;
+                        {
+                            var registration = BuiltinClassification.FindRegistration(commandName.AsSpan());
+                            if (!displayOnly)
+                                bareBuiltin = (commandName, registration);
+                            allowDeclarationAssignments = registration?.Kind
+                                is BuiltinKind.Export or BuiltinKind.Readonly or BuiltinKind.Declare or BuiltinKind.Local;
+                        }
                     }
-                    else if (tokenizer.TryGetKeywordArraySource(wordToken, out var keywordSource))
+                    else if (!displayOnly && tokenizer.TryGetKeywordArraySource(wordToken, out var keywordSource))
                     {
                         keywordArraySources ??= [];
                         tokenizer.ScanContext.SyntaxMemory?.PrepareDictionaryCapacity(keywordArraySources, bytesPerEntry: 48);
@@ -1787,12 +1791,22 @@ public static class Parser
             trackNextTokenLine = false;
         }
 
-        void RecordInitialRedirection(Token redirection, int position)
+        void ReadSimpleRedirection(in RedirectionPrefix prefix, int position)
         {
-            // Keep the word coordinate before diagnostic reads move through the operand.
-            lastWordLine = tokenizer.GetLine(lastWordEnd);
-            redirectionDiagnosticLine = redirectionOpenLine = tokenizer.GetLine(position);
-            RecordNextTokenLine(tokenizer.GetRedirectionLookaheadLine(redirection));
+            var trackRedirectionLine = trackNextTokenLine;
+            if (trackRedirectionLine)
+            {
+                // Keep the word coordinate before diagnostic reads move through the operand.
+                lastWordLine = tokenizer.GetLine(lastWordEnd);
+                redirectionDiagnosticLine = redirectionOpenLine = tokenizer.GetLine(position);
+                RecordNextTokenLine(tokenizer.GetRedirectionLookaheadLine(prefix.Operator));
+            }
+
+            var targetOffset = ReadRedirection(tokenizer, prefix, ref redirections);
+            // A bare operator uses the operand coordinate. Allocated redirects use it only for < and >.
+            if (trackRedirectionLine && targetOffset is { } offset && !prefix.Descriptor.HasValue
+                && (prefix.VariableName.Length == 0 || prefix.Operator.RedirectionKind is RedirectionKind.Input or RedirectionKind.Output))
+                redirectionDiagnosticLine = tokenizer.GetLine(offset);
         }
 
         SimpleCommand CreateCommand(Token trailing)
@@ -1803,7 +1817,8 @@ public static class Parser
                 if (position >= tokenizer.ConsumedPosition)
                     RecordNextTokenLine(tokenizer.GetCommandTerminatorLine(trailing));
             }
-            words?.Prepare(tokenizer.ScanContext.SyntaxMemory);
+            if (words is PreparedSimpleCommandWords prepared)
+                prepared.Prepare(bareBuiltin, tokenizer.ScanContext.SyntaxMemory);
             var command = new SimpleCommand(
                 assignments is null ? Array.Empty<AssignmentWord>() : assignments,
                 words is null ? Array.Empty<Word>() : words,
@@ -1833,76 +1848,56 @@ public static class Parser
 
         void AddWord(Word word)
         {
-            (words ??= []).Add(word);
+            (words ??= displayOnly ? new List<Word>() : new PreparedSimpleCommandWords()).Add(word);
             lastWordEnd = tokenizer.ConsumedPosition;
             lastWordLine = 0;
         }
     }
 
-    private static bool TryGetFileDescriptor(
-        Tokenizer tokenizer,
-        WordToken token,
-        out int? fileDescriptor,
-        out Token redirectionToken)
+    private readonly record struct RedirectionPrefix(
+        Token Operator, int? Descriptor = null, string VariableName = "", ShellSource? DescriptorTarget = null);
+
+    // Both command contexts consume the operator only after accepting the attached prefix.
+    private static bool TryReadRedirectionPrefix(Tokenizer tokenizer, WordToken token, out RedirectionPrefix prefix)
     {
-        fileDescriptor = null;
-        redirectionToken = Token.None();
+        prefix = default;
+        if (TryGetPlainUnquotedSource(token.Word, out var wordText) && !wordText.IsEmpty
+            && wordText.AsSpan().IndexOfAnyExceptInRange((byte)'0', (byte)'9') < 0)
+        {
+            var numericOperator = tokenizer.PeekTokenCore();
+            // An out-of-range number remains a word.
+            if (numericOperator.Kind == TokenKind.Redirection && tokenizer.AreAdjacent(token.Source, numericOperator.Source)
+                && Integers.TryParseExitStatus(wordText.AsSpan(), out var descriptor))
+            {
+                prefix = new RedirectionPrefix(tokenizer.NextTokenCore(), descriptor);
+                return true;
+            }
+        }
 
-        if (!TryGetPlainUnquotedSource(token.Word, out var wordText))
+        if (!tokenizer.TryReadDescriptorTarget(token.Source, out var name, out var descriptorTarget))
             return false;
 
-        if (wordText.IsEmpty || wordText.AsSpan().IndexOfAnyExceptInRange((byte)'0', (byte)'9') >= 0)
+        var allocationOperator = tokenizer.PeekTokenCore();
+        if (allocationOperator.Kind != TokenKind.Redirection || !tokenizer.AreAdjacent(token.Source, allocationOperator.Source)
+            || allocationOperator.RedirectionKind is not (RedirectionKind.Input or RedirectionKind.Output
+                or RedirectionKind.OutputAppend or RedirectionKind.InputOutput or RedirectionKind.ForceOutput
+                or RedirectionKind.DuplicateInput or RedirectionKind.DuplicateOutput
+                or RedirectionKind.HereString or RedirectionKind.HereDocument or RedirectionKind.HereDocumentStripTabs))
             return false;
 
-        var peek = tokenizer.PeekTokenCore();
-        // An out-of-range number remains a word. Consume the operator only for a valid prefix.
-        if (peek.Kind != TokenKind.Redirection || !tokenizer.AreAdjacent(token.Token, peek)
-            || !Integers.TryParseExitStatus(wordText.AsSpan(), out var descriptor))
-            return false;
-
-        redirectionToken = tokenizer.NextTokenCore();
-        fileDescriptor = descriptor;
-        return true;
-    }
-
-    private static bool TryGetAllocationVariable(
-        Tokenizer tokenizer,
-        Token token,
-        out string variableName,
-        out ShellSource? descriptorElement,
-        out Token redirectionToken)
-    {
-        variableName = string.Empty;
-        redirectionToken = Token.None();
-
-        if (!tokenizer.TryReadDescriptorTarget(token, out var name, out descriptorElement))
-            return false;
-
-        var peek = tokenizer.PeekTokenCore();
-        if (peek.Kind != TokenKind.Redirection || !tokenizer.AreAdjacent(token, peek))
-            return false;
-
-        if (peek.RedirectionKind is not (RedirectionKind.Input or RedirectionKind.Output
-            or RedirectionKind.OutputAppend or RedirectionKind.InputOutput or RedirectionKind.ForceOutput
-            or RedirectionKind.DuplicateInput or RedirectionKind.DuplicateOutput
-            or RedirectionKind.HereString or RedirectionKind.HereDocument or RedirectionKind.HereDocumentStripTabs))
-            return false;
-
-        redirectionToken = tokenizer.NextTokenCore();
+        var operatorToken = tokenizer.NextTokenCore();
         tokenizer.ScanContext.SyntaxMemory?.Grow(checked(32L + 2L * name.Length));
-        variableName = name.ToUtf8String();
+        prefix = new RedirectionPrefix(operatorToken, VariableName: name.ToUtf8String(), DescriptorTarget: descriptorTarget);
         return true;
     }
 
     /// <summary>Reads a redirection and returns the source offset of its operand on success.</summary>
     private static int? ReadRedirection(
         Tokenizer tokenizer,
-        Token token,
-        int? fileDescriptor,
-        string variableName,
-        ShellSource? descriptorElement,
+        in RedirectionPrefix prefix,
         ref List<Redirection>? redirections)
     {
+        var (token, fileDescriptor, variableName, descriptorTarget) = prefix;
         if (token.RedirectionKind == null)
         {
             tokenizer.RecordError("Redirection token missing kind.", tokenizer.Position);
@@ -1927,7 +1922,7 @@ public static class Parser
         if (hereDocument)
         {
             var redirection = new Redirection(kind, fileDescriptor, targetWord.Word, variableName,
-                hereDocumentDelimiter: null, descriptorElement, tokenizer.ScanContext.SyntaxMemory)
+                hereDocumentDelimiter: null, descriptorTarget, tokenizer.ScanContext.SyntaxMemory)
             {
                 DelimiterSyntax = delimiter
             };
@@ -1962,12 +1957,12 @@ public static class Parser
                 : RedirectionKind.CloseInput;
             redirections.Add(new Redirection(kind, fileDescriptor,
                 new Word([WordPart.FromText(WordPartKind.Unquoted, "-")]), variableName,
-                hereDocumentDelimiter: null, descriptorElement, tokenizer.ScanContext.SyntaxMemory));
+                hereDocumentDelimiter: null, descriptorTarget, tokenizer.ScanContext.SyntaxMemory));
             return target.Source.Start.Value;
         }
 
         redirections.Add(new Redirection(kind, fileDescriptor, targetWord.Word, variableName,
-            hereDocumentDelimiter: null, descriptorElement, tokenizer.ScanContext.SyntaxMemory));
+            hereDocumentDelimiter: null, descriptorTarget, tokenizer.ScanContext.SyntaxMemory));
         return target.Source.Start.Value;
     }
 
@@ -1982,7 +1977,7 @@ public static class Parser
             {
                 case TokenKind.Redirection:
                     tokenizer.NextTokenCore();
-                    ReadRedirection(tokenizer, peek, null, string.Empty, descriptorElement: null, ref redirections);
+                    ReadRedirection(tokenizer, new RedirectionPrefix(peek), ref redirections);
                     continue;
                 case TokenKind.Word:
                     var token = tokenizer.NextTokenCore();
@@ -1992,16 +1987,9 @@ public static class Parser
                         return redirections;
                     }
 
-                    if (TryGetFileDescriptor(tokenizer, wordToken, out var fileDescriptor, out var redirectionToken))
+                    if (TryReadRedirectionPrefix(tokenizer, wordToken, out var prefix))
                     {
-                        ReadRedirection(tokenizer, redirectionToken, fileDescriptor, string.Empty, descriptorElement: null, ref redirections);
-                        continue;
-                    }
-
-                    if (TryGetAllocationVariable(tokenizer, wordToken.Token, out var variableName,
-                        out var descriptorElement, out var allocationToken))
-                    {
-                        ReadRedirection(tokenizer, allocationToken, null, variableName, descriptorElement, ref redirections);
+                        ReadRedirection(tokenizer, prefix, ref redirections);
                         continue;
                     }
 
@@ -2056,12 +2044,12 @@ public static class Parser
     /// <summary>
     /// Consumes a required reserved keyword or records its syntax failure.
     /// </summary>
-    private static bool TryConsumeKeyword(Tokenizer tokenizer, string keyword, string name)
+    private static bool TryConsumeKeyword(Tokenizer tokenizer, string keyword)
     {
         var token = tokenizer.PeekTokenCore();
         if (!IsKeyword(token, keyword))
         {
-            tokenizer.RecordUnexpectedToken($"Expected {name} keyword.", token, tokenizer.Position);
+            tokenizer.RecordUnexpectedToken($"Expected {keyword} keyword.", token, tokenizer.Position);
             return false;
         }
 
@@ -2207,9 +2195,7 @@ public static class Parser
             }
             if (unitMetadata != CommandUnitMetadata.All)
                 return;
-            var diagnostics = new CommandReadDiagnostics(
-                tokenizer.ScanContext.TakeHereDocumentWarnings(tokenizer.HereDocuments?.TakeWarnings()),
-                tokenizer.ScanContext.TakeCompoundItemDiagnostics()) { FunctionBraceLine = tokenizer.TakeFunctionBraceLine() };
+            var diagnostics = tokenizer.TakeCommandReadDiagnostics(tokenizer.HereDocuments?.TakeWarnings());
             if (diagnostics.IsEmpty)
                 return;
             // These messages precede the whole unit, including commands before a semicolon.

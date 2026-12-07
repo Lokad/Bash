@@ -33,7 +33,7 @@ internal readonly record struct BashCommandInheritance(DescriptorBindings.Snapsh
     {
         var bindings = inheritedBindings.WithStandardStreams(stdIn, stdOut, stdErr);
         // Select command-owned streams before adding handles that only the nested interpreter borrows.
-        var owned = CommandContext.BuildDescriptorsToClose(stdIn, stdOut, stdErr, borrowedDescriptors.Descriptors);
+        var owned = CommandContext.BuildDescriptorsToClose(stdIn, stdOut, stdErr, in borrowedDescriptors);
         bindings.AddReferencedHandlesTo(ref borrowedDescriptors);
         return new CommandInvocation(commandName, arguments, currentDirectory, environment, stdIn, stdOut, stdErr,
             new CommandContext<BashCommandInheritance>(owned, borrowedDescriptors.TakeList(),

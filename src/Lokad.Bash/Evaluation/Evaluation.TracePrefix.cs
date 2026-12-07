@@ -18,20 +18,26 @@ public sealed partial class Evaluation
     private static readonly SearchValues<byte> PromptLiteralBytes = SearchValues.Create(VisiblePromptBytes);
     private static readonly SearchValues<byte> PromptExpansionLiteralBytes = SearchValues.Create(VisiblePromptBytes[..^4]);
 
-    /// <summary>Finds where prompt processing begins and whether decoding can run during emission.</summary>
-    internal int? FindFirstNonLiteralPromptField(IEnumerable<ShellValue> fields, ScopedEvaluation scope, out bool decodeOnly)
+    internal readonly record struct PromptMarker(int Offset, bool ExpandVariables);
+
+    internal readonly record struct PromptFieldStart(int Index, ShellValue Field, PromptMarker? Marker)
     {
-        decodeOnly = false;
+        internal PromptMarker? MarkerFor(ShellValue field) => Field.Bytes.Equals(field.Bytes) ? Marker : null;
+    }
+
+    /// <summary>Finds where prompt processing begins and carries the reached field's marker.</summary>
+    internal PromptFieldStart? FindFirstNonLiteralPromptField(IEnumerable<ShellValue> fields, ScopedEvaluation scope)
+    {
         if (!CanReadPromptParameter(scope))
-            return 0;
+            return default(PromptFieldStart);
         var expandVariables = _state.HasOption(ShellOption.PromptVariables);
-        decodeOnly = !expandVariables;
         var index = 0;
         foreach (var field in fields)
         {
             CheckCancellation();
-            if (FindPromptMarker(field.Bytes.Span, expandVariables) >= 0)
-                return index;
+            var marker = FindPromptMarker(field.Bytes.Span, expandVariables);
+            if (marker >= 0)
+                return new PromptFieldStart(index, field, new PromptMarker(marker, expandVariables));
             index++;
         }
         return null;
@@ -41,17 +47,19 @@ public sealed partial class Evaluation
         scope.PromptParameterDepth < ShellSourceCursor.MaximumNestedExpansionDepth
         && RuntimeHelpers.TryEnsureSufficientExecutionStack();
 
-    internal ShellValue DecodePromptParameter(ShellValue value, ScopedEvaluation scope, MemoryCapacity storage)
+    internal ShellValue DecodePromptParameter(ShellValue value, ScopedEvaluation scope, MemoryCapacity storage,
+        PromptMarker? preparedMarker)
     {
         var bytes = value.Bytes.Span;
-        var firstEscape = FindPromptMarker(bytes, expandVariables: false);
+        var firstEscape = SelectPromptMarker(bytes, expandVariables: false, preparedMarker);
         if (firstEscape < 0)
             return value;
         using var decoded = DecodePromptString(bytes, firstEscape, scope, expandVariables: false, storage);
         return ShellValue.FromBytes(decoded.DetachSnapshot());
     }
 
-    internal async ValueTask<ShellValue> ExpandPromptParameterAsync(ShellValue value, ScopedEvaluation scope, MemoryCapacity storage)
+    internal async ValueTask<ShellValue> ExpandPromptParameterAsync(ShellValue value, ScopedEvaluation scope, MemoryCapacity storage,
+        PromptMarker? preparedMarker = null)
     {
         CheckCancellation();
         if (!CanReadPromptParameter(scope))
@@ -62,7 +70,7 @@ public sealed partial class Evaluation
             return value;
         }
 
-        using var decoded = PreparePromptString(value, scope, storage, out var expand);
+        using var decoded = PreparePromptString(value, scope, storage, out var expand, preparedMarker);
         var prompt = decoded == null ? value : ShellValue.FromBytes(decoded.ToMemory());
         if (!expand)
             return prompt;
@@ -108,11 +116,11 @@ public sealed partial class Evaluation
     }
 
     private ByteMemoryBuilder? PreparePromptString(ShellValue value, ScopedEvaluation scope, MemoryCapacity? storage,
-        out bool shouldExpand)
+        out bool shouldExpand, PromptMarker? preparedMarker = null)
     {
         var expandVariables = _state.HasOption(ShellOption.PromptVariables);
         var bytes = value.Bytes.Span;
-        var firstMarker = FindPromptMarker(bytes, expandVariables);
+        var firstMarker = SelectPromptMarker(bytes, expandVariables, preparedMarker);
         var firstEscape = firstMarker;
         shouldExpand = expandVariables && firstMarker >= 0 && bytes[firstMarker] != (byte)'\\';
         if (shouldExpand)
@@ -133,6 +141,10 @@ public sealed partial class Evaluation
 
     private static int FindPromptMarker(ReadOnlySpan<byte> bytes, bool expandVariables) =>
         expandVariables ? bytes.IndexOfAny("$`\\"u8) : bytes.IndexOf((byte)'\\');
+
+    private static int SelectPromptMarker(ReadOnlySpan<byte> bytes, bool expandVariables, PromptMarker? prepared) =>
+        prepared is { } marker && marker.ExpandVariables == expandVariables
+            ? marker.Offset : FindPromptMarker(bytes, expandVariables);
 
     private ByteMemoryBuilder DecodePromptString(ReadOnlySpan<byte> bytes, int firstEscape, ScopedEvaluation scope,
         bool expandVariables, MemoryCapacity? storage)

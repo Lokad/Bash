@@ -8,10 +8,12 @@ using Lokad.Bash.Memory;
 namespace Lokad.Bash.Syntax;
 
 /// <summary>Renders retained syntax and its line layout without evaluation.</summary>
-internal static class FunctionDefinitionFormatter
+internal static class SyntaxRenderer
 {
     private enum Format { Display, Export, ImportValidation, ImportCoordinates, BraceSource, SubstitutionSource, SubstitutionWord, SubstitutionDisplay, SubstitutionDiagnostic, Name, CaptureCoordinates, CaptureReader, BashCommand }
     private enum CaptureSpelling { Source, Word, Display, Diagnostic, Name }
+    private readonly record struct RenderObservers(LineCounter? Lines = null, CommandLocations? Locations = null,
+        RenderedCaptureInput? Replay = null, CaptureDocumentReads? Documents = null);
 
     /// <remarks>False leaves partial output; callers must discard it.</remarks>
     public static bool TryAppend(FunctionDefinition definition, ByteMemoryBuilder output) =>
@@ -24,20 +26,20 @@ internal static class FunctionDefinitionFormatter
 
     internal static bool TryAppendExport(FunctionDefinition definition, BoundedByteMemoryBuilder output, out bool hasDecodedNulCapture) =>
         TryAppend(new Step.Function(definition, 0, Nested: false), output, output.Budget, Format.Export,
-            CancellationToken.None, null, null, out hasDecodedNulCapture);
+            CancellationToken.None, default, null, out hasDecodedNulCapture);
 
     internal static bool TryAppendImportValidation(FunctionDefinition definition, BoundedByteMemoryBuilder output,
         CancellationToken cancellationToken) =>
         TryAppend(new Step.Function(definition, 0, Nested: false), output, output.Budget, Format.ImportValidation, cancellationToken);
 
     /// <summary>Projects the compact environment spelling onto an admitted, unpublished import.</summary>
-    /// <summary>Projects imported locations and returns the latest brace in the one-based layout.</summary>
+    /// <returns>The latest function brace in the one-based layout.</returns>
     internal static int ProjectImportLocations(FunctionDefinition definition, CommandLocations locations,
         IMemoryBudget budget, CancellationToken cancellationToken)
     {
         var lines = new LineCounter(false, null) { ProjectsImportBraces = true };
         TryAppend(new Step.Function(definition, 0, Nested: false), lines, budget,
-            Format.ImportCoordinates, cancellationToken, locations);
+            Format.ImportCoordinates, cancellationToken, new RenderObservers(lines, locations));
         return lines.FunctionBraceLine;
     }
 
@@ -49,7 +51,7 @@ internal static class FunctionDefinitionFormatter
     internal static bool TryAppendForHeaderSource(ForCommand command, ByteMemoryBuilder output, CancellationToken cancellationToken) =>
         TryAppend(new Step.ForHeader(command), output, output.Budget, Format.BraceSource, cancellationToken);
 
-    internal static bool TryAppendWordDisplay(Word word, IByteMemoryWriter output, IMemoryBudget? budget,
+    internal static bool TryAppendWordDiagnostic(Word word, IByteMemoryWriter output, IMemoryBudget? budget,
         CancellationToken cancellationToken) =>
         TryAppend(new Step.Word(word), output, budget, Format.SubstitutionDiagnostic, cancellationToken);
 
@@ -92,7 +94,8 @@ internal static class FunctionDefinitionFormatter
         }
 
         var counter = new LineCounter(collectOmittedSeparators, memory);
-        TryAppend(new Step.Commands(script.Commands), counter, memory?.Budget, Format.CaptureCoordinates, CancellationToken.None, locations);
+        TryAppend(new Step.Commands(script.Commands), counter, memory?.Budget, Format.CaptureCoordinates, CancellationToken.None,
+            new RenderObservers(counter, locations));
         script.RenderedLineBreaks = counter.Line - 1;
         script.RenderedFunctionBraceLine = counter.FunctionBraceLine;
         script.HasDecodedNulWord = counter.HasDecodedNulWord;
@@ -106,19 +109,20 @@ internal static class FunctionDefinitionFormatter
     /// <summary>Renders the reached child's command text and records its complete reader units.</summary>
     internal static bool TryAppendCaptureInput(ParsedScript script, RenderedCaptureInput input,
         CancellationToken cancellationToken) =>
-        TryAppend(new Step.Commands(script.Commands), input, input.Budget, Format.CaptureReader, cancellationToken);
+        TryAppend(new Step.Commands(script.Commands), input, input.Budget, Format.CaptureReader, cancellationToken,
+            new RenderObservers(Replay: input));
 
     internal static void CollectCaptureDocuments(CommandSubstitutionSyntax.Parsed capture, CaptureDocumentReads output,
         CancellationToken cancellationToken) =>
         TryAppend(new Step.Commands(capture.Script.AuthoredCaptureCommands ?? capture.Script.Commands),
-            output, output.Budget, Format.SubstitutionSource, cancellationToken);
+            output, output.Budget, Format.SubstitutionSource, cancellationToken, new RenderObservers(Documents: output));
 
     /// <summary>Renders substitution spelling for an expansion that can read part of it as word text.</summary>
     internal static bool TryAppendSubstitutionWord(
         CommandSubstitutionSyntax substitution, IByteMemoryWriter output, IMemoryBudget budget,
         CancellationToken cancellationToken) => TryAppendSubstitution(substitution, output, budget, cancellationToken, CaptureSpelling.Word);
 
-    internal static bool TryAppendSubstitutionDisplay(
+    internal static bool TryAppendSubstitutionDiagnostic(
         CommandSubstitutionSyntax substitution, IByteMemoryWriter output, IMemoryBudget? budget,
         CancellationToken cancellationToken) => TryAppendSubstitution(substitution, output, budget, cancellationToken, CaptureSpelling.Diagnostic);
 
@@ -126,7 +130,7 @@ internal static class FunctionDefinitionFormatter
         AppendSpelling(spelling, 0, output, budget, CancellationToken.None, CaptureSpelling.Diagnostic);
 
     private static bool TryAppendSubstitution(CommandSubstitutionSyntax substitution, IByteMemoryWriter output,
-        IMemoryBudget? budget, CancellationToken cancellationToken, CaptureSpelling style)
+        IMemoryBudget? budget, CancellationToken cancellationToken, CaptureSpelling style, RenderObservers observers = default)
     {
         if (substitution is CommandSubstitutionSyntax.Legacy legacy)
             return style is CaptureSpelling.Word or CaptureSpelling.Name
@@ -143,11 +147,12 @@ internal static class FunctionDefinitionFormatter
         {
             if (substitution is CommandSubstitutionSyntax.Parsed { AdjacentSpelling: { } spelling } adjacent
                 && (style is CaptureSpelling.Display or CaptureSpelling.Diagnostic or CaptureSpelling.Name || !adjacent.PreserveAdjacentOpening))
-                return output.TryAppend("$("u8) && AppendSpelling(spelling, 0, output, budget, cancellationToken, style)
+                return output.TryAppend("$("u8) && AppendSpelling(spelling, 0, output, budget, cancellationToken, style, observers)
                     && (spelling.EndsAtDecodedNul || output.TryAppend((byte)')'));
             if (substitution is CommandSubstitutionSyntax.Parsed parsed && CanRender(parsed, style))
             {
                 var commands = parsed.Script.AuthoredCaptureCommands ?? parsed.Script.Commands;
+                // Nested spelling contributes to the active observers without writing into the enclosing location table.
                 return output.TryAppend(StartsWithParenthesis(commands) ? "$( "u8 : "$("u8)
                     && TryAppend(new Step.Commands(commands), output, budget, style switch
                     {
@@ -156,7 +161,7 @@ internal static class FunctionDefinitionFormatter
                         CaptureSpelling.Name => Format.Name,
                         CaptureSpelling.Word => Format.SubstitutionWord,
                         _ => Format.SubstitutionSource
-                    }, cancellationToken)
+                    }, cancellationToken, observers with { Locations = null })
                     && output.TryAppend((byte)')');
             }
             return output.TryAppend("$("u8) && output.TryAppend(substitution.Source.AsSpan()) && output.TryAppend((byte)')');
@@ -189,7 +194,7 @@ internal static class FunctionDefinitionFormatter
                 && !parsed.PreserveAdjacentOpening && parsed.HasDiagnosticSpelling;
 
     private static bool AppendSpelling(SourceSpelling spelling, int sourceOffset, IByteMemoryWriter output,
-        IMemoryBudget? budget, CancellationToken cancellationToken, CaptureSpelling style)
+        IMemoryBudget? budget, CancellationToken cancellationToken, CaptureSpelling style, RenderObservers observers = default)
     {
         var source = spelling.Source.AsSpan();
         var written = 0;
@@ -198,11 +203,10 @@ internal static class FunctionDefinitionFormatter
             {
                 if (substitution.DocumentRead != CaptureDocumentRead.Ordinary)
                     continue;
-                var offset = substitution.Offset - sourceOffset;
-                if (offset < 0 || offset + substitution.Length > source.Length)
+                if (!substitution.TryGetOffsetIn(sourceOffset, source.Length, out var offset))
                     continue;
                 if (!output.TryAppend(source[written..offset])
-                    || !TryAppendSubstitution(substitution.Syntax, output, budget, cancellationToken, style))
+                    || !TryAppendSubstitution(substitution.Syntax, output, budget, cancellationToken, style, observers))
                     return false;
                 written = offset + substitution.Length;
             }
@@ -210,11 +214,11 @@ internal static class FunctionDefinitionFormatter
     }
 
     private static bool TryAppend(Step initial, IByteMemoryWriter output, IMemoryBudget? budget, Format format,
-        CancellationToken cancellationToken, CommandLocations? locations = null, ShellScanContext? captures = null) =>
-        TryAppend(initial, output, budget, format, cancellationToken, locations, captures, out _);
+        CancellationToken cancellationToken, RenderObservers observers = default, ShellScanContext? captures = null) =>
+        TryAppend(initial, output, budget, format, cancellationToken, observers, captures, out _);
 
     private static bool TryAppend(Step initial, IByteMemoryWriter output, IMemoryBudget? budget, Format format,
-        CancellationToken cancellationToken, CommandLocations? locations, ShellScanContext? captures, out bool hasDecodedNulCapture)
+        CancellationToken cancellationToken, RenderObservers observers, ShellScanContext? captures, out bool hasDecodedNulCapture)
     {
         hasDecodedNulCapture = false;
         var importCoordinates = format == Format.ImportCoordinates;
@@ -234,9 +238,10 @@ internal static class FunctionDefinitionFormatter
         var displayRedirections = display || substitutionSource || bashCommand;
         var displayHereDocumentDelimiters = display || format is Format.SubstitutionDisplay or Format.SubstitutionDiagnostic or Format.Name;
         var inlineSource = format == Format.BraceSource || substitutionSource || bashCommand;
-        var lines = output as LineCounter;
+        var lines = observers.Lines;
+        var locations = observers.Locations;
         var capture = format == Format.CaptureCoordinates;
-        var renderedInput = output as RenderedCaptureInput;
+        var renderedInput = observers.Replay;
         var reader = format == Format.CaptureReader ? renderedInput : null;
         var importedOuterGroup = importCoordinates && initial is Step.Function { Value.Body: var importedBody }
             ? importedBody is RedirectedCommand rootRedirection ? rootRedirection.Body : importedBody : null;
@@ -288,9 +293,9 @@ internal static class FunctionDefinitionFormatter
                     break;
                 case Step.LeaveFunction(var completedFunction, var resetHereDocuments):
                     functionDepth--;
-                    if ((capture || importCoordinates) && lines != null
-                        && locations?.TryGet(completedFunction, out var definitionLocation) == true)
-                        locations.Update(completedFunction, definitionLocation with { FunctionBraceLine = lines.FunctionBraceLine });
+                    if ((capture || importCoordinates) && lines != null)
+                        locations?.UpdateExisting(completedFunction, lines.FunctionBraceLine,
+                            static (location, brace) => location with { FunctionBraceLine = brace });
                     if (resetHereDocuments) flushedHereDocuments = false;
                     break;
                 case Step.FlushDocuments:
@@ -307,15 +312,16 @@ internal static class FunctionDefinitionFormatter
                 case Step.Location(var command, var edge):
                     if (edge == LocationEdge.ReaderEnd)
                         readerDepth--;
-                    if (lines != null && locations?.TryGet(command, out var location) == true)
-                        locations.Update(command, edge switch
+                    if (lines != null)
+                        locations?.UpdateExisting(command, (Edge: edge, lines.Line, Conditional: command is ConditionalCommand),
+                            static (location, state) => state.Edge switch
                         {
-                            LocationEdge.FirstElement => location with { CommandLine = lines.Line },
-                            LocationEdge.LastWord => location with { LastWordLine = lines.Line },
-                            LocationEdge.RedirectionOpen => location with { RedirectionOpenLine = lines.Line },
-                            LocationEdge.CommandEnd when command is ConditionalCommand =>
-                                location with { CommandLine = lines.Line, EndLine = lines.Line },
-                            _ => location with { EndLine = lines.Line }
+                            LocationEdge.FirstElement => location with { CommandLine = state.Line },
+                            LocationEdge.LastWord => location with { LastWordLine = state.Line },
+                            LocationEdge.RedirectionOpen => location with { RedirectionOpenLine = state.Line },
+                            LocationEdge.CommandEnd when state.Conditional =>
+                                location with { CommandLine = state.Line, EndLine = state.Line },
+                            _ => location with { EndLine = state.Line }
                         });
                     break;
                 case Step.Word(var word):
@@ -618,10 +624,10 @@ internal static class FunctionDefinitionFormatter
                     }
                     if (lines != null && command is not (ListCommand or NegatedCommand))
                         unitFirstCommand ??= command;
-                    if (lines != null && locations?.TryGet(command, out var physical) == true)
+                    if (lines != null && locations?.UpdateExisting(command, (lines.Line, Capture: capture),
+                        static (location, state) => new CommandLocation(state.Line, state.Line, state.Line)
+                        { UnitReadLine = state.Capture ? location.UnitReadLine : 0 }) is { } physical)
                     {
-                        locations.Update(command, new CommandLocation(lines.Line, lines.Line, lines.Line)
-                            { UnitReadLine = capture ? physical.UnitReadLine : 0 });
                         var opensReader = command is GroupCommand or SubshellCommand or IfCommand or CaseCommand
                             or ForCommand or ArithmeticForCommand or WhileCommand or UntilCommand;
                         if (opensReader)
@@ -679,7 +685,7 @@ internal static class FunctionDefinitionFormatter
                             }
                             break;
                         case ListCommand list:
-                            PushThreeSteps(new Step.Command(list.Left, indent), list.Operator == ListOperator.Sequence
+                            Push(new Step.Command(list.Left, indent), list.Operator == ListOperator.Sequence
                                     ? display || inlineSource || capture || importValidation
                                         ? new Step.CommandSeparator(list.HasNewlineConnector, list.SeparatorSource, indent,
                                             list.Left is ListCommand or PipelineCommand or TimedCommand { Inner: PipelineCommand })
@@ -733,7 +739,7 @@ internal static class FunctionDefinitionFormatter
                             break;
                         case PipelineCommand pipeline:
                             if (pipeline.Negated && !Append("! ")) return false;
-                            PushThreeSteps(new Step.Command(pipeline.Left, indent), new Step.Pipe(pipeline.Operator),
+                            Push(new Step.Command(pipeline.Left, indent), new Step.Pipe(pipeline.Operator),
                                 new Step.Command(pipeline.Right, indent));
                             break;
                         case IfCommand conditional:
@@ -772,7 +778,8 @@ internal static class FunctionDefinitionFormatter
                                         break;
                                     }
                             if (capture) PushStep(new Step.Condition(conditional.Condition));
-                            else if (!Append("[[ ") || !AppendSpelling(conditional.Spelling, 0, output, budget, cancellationToken, captureSpelling)
+                            else if (!Append("[[ ") || !AppendSpelling(conditional.Spelling, 0, output, budget, cancellationToken,
+                                    captureSpelling, observers)
                                 || !Append(" ]]"))
                                 return false;
                             break;
@@ -843,8 +850,8 @@ internal static class FunctionDefinitionFormatter
             {
                 lines.RecordUnitFunctionBrace(locations, first);
                 var anchor = CommandLocations.UnitLocationAnchor(first);
-                if (locations.TryGet(anchor, out var location) && location.UnitReadLine != 0)
-                    locations.Update(anchor, location with { UnitReadLine = readLine });
+                locations.UpdateExisting(anchor, readLine, static (location, line) => location.UnitReadLine != 0
+                    ? location with { UnitReadLine = line } : location);
             }
             unitFirstCommand = null;
         }
@@ -855,8 +862,7 @@ internal static class FunctionDefinitionFormatter
             if (locations == null || compoundDocumentLocations == null)
                 return;
             foreach (var command in compoundDocumentLocations)
-                if (locations.TryGet(command, out var location))
-                    locations.Update(command, location with { CompoundHereDocumentLine = line });
+                locations.UpdateExisting(command, line, static (location, value) => location with { CompoundHereDocumentLine = value });
             compoundDocumentLocations.Clear();
         }
 
@@ -917,9 +923,9 @@ internal static class FunctionDefinitionFormatter
                     WordPartKind.Unquoted or WordPartKind.DoubleQuoted when !capture && part is SourceWordPart
                         { SpellingCaptures: { } nested } projected =>
                         AppendSpelling(new SourceSpelling(projected.Source.Slice(offset), nested), projected.SourceOffset + offset,
-                            output, budget, cancellationToken, captureSpelling),
+                            output, budget, cancellationToken, captureSpelling, observers),
                     WordPartKind.Unquoted or WordPartKind.DoubleQuoted when captures != null && part is SourceWordPart source =>
-                        TryAppendSourceWithCaptures(source.Source, captures, output, budget, cancellationToken),
+                        TryAppendSourceWithCaptures(source.Source, captures, output, budget, cancellationToken, observers),
                     WordPartKind.Unquoted => output.TryAppend(content),
                     // ANSI-C quoting keeps embedded apostrophes in one literal part on import.
                     WordPartKind.SingleQuoted when (format == Format.Export || importValidation) && content.Contains((byte)'\'') =>
@@ -939,7 +945,7 @@ internal static class FunctionDefinitionFormatter
                                 or CommandSubstitutionSyntax.Parsed { AdjacentSpelling: not null }
                                 or CommandSubstitutionSyntax.Parsed { PreserveAdjacentOpening: true }
                                 or CommandSubstitutionSyntax.Parsed { Script.HasReadAheadHereDocuments: true }) =>
-                        TryAppendSubstitution(command.Substitution, output, budget, cancellationToken, captureSpelling),
+                        TryAppendSubstitution(command.Substitution, output, budget, cancellationToken, captureSpelling, observers),
                     WordPartKind.CommandSubstitution or WordPartKind.CommandSubstitutionQuoted =>
                         AppendCommandSubstitution(content),
                     _ => throw new InvalidOperationException("A here-document body is not an ordinary word.")
@@ -969,14 +975,14 @@ internal static class FunctionDefinitionFormatter
             if (part.SpellingCaptures is { } captures)
                 foreach (var nested in captures)
                 {
-                    var offset = nested.Offset - part.SourceOffset - start;
-                    if (nested.DocumentRead == CaptureDocumentRead.Ordinary && offset >= 0 && nested.Length <= source.Length - offset)
+                    if (nested.DocumentRead == CaptureDocumentRead.Ordinary
+                        && nested.TryGetOffsetIn(part.SourceOffset + start, source.Length, out var offset))
                         context.StoreCommandSubstitution(source, offset, nested.Length, nested.Syntax);
                 }
             try
             {
                 var spelling = ShellSourceCursor.ReadNameWordSpelling(context, source, doubleQuoted);
-                return AppendSpelling(spelling, 0, output, budget, cancellationToken, CaptureSpelling.Name);
+                return AppendSpelling(spelling, 0, output, budget, cancellationToken, CaptureSpelling.Name, observers);
             }
             catch (ByteMemoryBuilder.LimitExceededException)
             {
@@ -1054,8 +1060,7 @@ internal static class FunctionDefinitionFormatter
             {
                 if (capture.DocumentRead != CaptureDocumentRead.Ordinary)
                     continue;
-                var offset = capture.Offset - word.SourceOffset;
-                if (offset < written || offset + capture.Length > source.Length)
+                if (!word.TryGetCaptureOffset(capture, out var offset) || offset < written)
                     continue;
                 line += source[written..offset].Count((byte)'\n');
                 written = offset + capture.Length;
@@ -1095,7 +1100,7 @@ internal static class FunctionDefinitionFormatter
                 flushedHereDocuments = true;
             while (hereDocuments.TryDequeue(out var redirection))
             {
-                if (output is CaptureDocumentReads documentReads)
+                if (observers.Documents is { } documentReads)
                 {
                     documentReads.Add(redirection);
                     continue;
@@ -1155,18 +1160,10 @@ internal static class FunctionDefinitionFormatter
             ? ShellArgumentEscaping.TryAppendSingleQuotedContent(output, bytes)
             : output.TryAppend(bytes);
 
-        void Push(params Step[] steps)
+        void Push(params ReadOnlySpan<Step> steps)
         {
             PrepareWork(steps.Length);
             for (var index = steps.Length - 1; index >= 0; index--) work.Push(steps[index]);
-        }
-
-        void PushThreeSteps(Step first, Step second, Step third)
-        {
-            PrepareWork(3);
-            work.Push(third);
-            work.Push(second);
-            work.Push(first);
         }
 
         void PushStep(Step step)
@@ -1215,7 +1212,11 @@ internal static class FunctionDefinitionFormatter
 
     /// <summary>Appends source with cached command substitutions rendered at their original positions.</summary>
     internal static bool TryAppendSourceWithCaptures(ShellSource source, ShellScanContext captures,
-        IByteMemoryWriter output, IMemoryBudget? budget, CancellationToken cancellationToken)
+        IByteMemoryWriter output, IMemoryBudget? budget, CancellationToken cancellationToken) =>
+        TryAppendSourceWithCaptures(source, captures, output, budget, cancellationToken, default);
+
+    private static bool TryAppendSourceWithCaptures(ShellSource source, ShellScanContext captures,
+        IByteMemoryWriter output, IMemoryBudget? budget, CancellationToken cancellationToken, RenderObservers observers)
     {
         var bytes = source.AsSpan();
         var written = 0;
@@ -1225,7 +1226,7 @@ internal static class FunctionDefinitionFormatter
             if (index < 0)
                 return output.TryAppend(bytes[written..]);
             if (!output.TryAppend(bytes[written..index])
-                || !TryAppendSubstitutionSource(parsed.Substitution, output, budget, cancellationToken))
+                || !TryAppendSubstitution(parsed.Substitution, output, budget, cancellationToken, CaptureSpelling.Source, observers))
                 return false;
             written = index + parsed.Length;
         }

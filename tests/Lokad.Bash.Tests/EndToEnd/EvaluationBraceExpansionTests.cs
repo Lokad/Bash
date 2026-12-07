@@ -249,6 +249,25 @@ public sealed class EvaluationBraceExpansionTests
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Fact]
+    public void QuoteRereadReleasesTheFirstScanBeforeExpandingTheSelectedSpelling()
+    {
+        const string script = """printf '%s' {left,"${x:-"a,b"}",right}{1,2}""";
+        var command = Assert.IsType<SimpleCommand>(Assert.Single(Parser.Parse(script).Commands));
+        var governor = new MemoryGovernor(15 * 1024);
+        using var owner = governor.CreateScope();
+        using var retained = owner.Reserve(4096);
+
+        var expanded = BraceExpansion.Expand(command.Words[^1], new EvaluationMemory(owner), CancellationToken.None);
+
+        Assert.Equal(["left1", "left2", "\"${x:-\"a1", "\"${x:-\"a2", "b}1", "b}2", "right1", "right2"],
+            expanded.Select(static word => string.Concat(word.Parts.Select(static part => part.GetUtf8Text()))));
+        Assert.Equal(WordPartKind.DoubleQuoted, expanded[4].Parts[1].Kind);
+        Assert.Equal(4096, retained.Bytes);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Theory]
     [InlineData(4095)]
     [InlineData(4096)]

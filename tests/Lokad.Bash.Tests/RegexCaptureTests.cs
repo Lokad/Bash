@@ -148,7 +148,7 @@ public sealed class RegexCaptureTests
         var result = await host.RunAsync(script, CancellationToken.None);
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(fits ? "0:101:<" + value + ">" : "1:2:<o>", host.StandardOutput.TextContent);
-        if (fits) Assert.Empty(host.StandardError.Content.ToArray());
+        if (fits) ByteCaptureAssert.Empty(host.StandardError.Content);
         else Assert.Contains("memory", host.StandardError.TextContent, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(0, governor.ReservedBytes);
     }
@@ -164,7 +164,7 @@ public sealed class RegexCaptureTests
         using var cancellation = new CancellationTokenSource();
         await using var host = new TestHost { MemoryBudget = budget };
         using var owner = budget.CreateScope();
-        budget.AdmissionSucceeded += () =>
+        budget.ReservationUpdated += () =>
         {
             // Only the second match's capture admission reaches this threshold.
             if (governor.ReservedBytes >= 64 * 1024)
@@ -192,7 +192,7 @@ public sealed class RegexCaptureTests
         var result = await host.RunAsync(script, CancellationToken.None);
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -510,7 +510,7 @@ public sealed class RegexCaptureTests
         var result = await host.RunAsync(script, CancellationToken.None);
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("2:<a a>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Theory]
@@ -563,6 +563,6 @@ public sealed class RegexCaptureTests
         var result = await host.RunAsync(script, CancellationToken.None);
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("0:1", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 }

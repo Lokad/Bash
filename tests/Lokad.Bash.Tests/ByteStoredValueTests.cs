@@ -87,7 +87,7 @@ public sealed class ByteStoredValueTests
         var result = await new Engine().RunAsync(evaluation, host, owner, cancellation.Token);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         var value = evaluation.Variables[name];
         Assert.Equal(kind == "joined" ? "xy" : "x", value.ToUtf8String());
         Assert.True(MemoryMarshal.TryGetArray(value.Bytes, out var storage));
@@ -173,23 +173,23 @@ public sealed class ByteStoredValueTests
     [InlineData("set -- $'\\377' $'\\376'; cat <<EOF\n${value:-\"$@\"}\ntail\nEOF\n", "FF20FE0A7461696C0A")]
     public async Task Evaluation_PreservesStoredBytes(string script, string outputHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Empty(result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Empty(result.StdErr);
     }
 
     [Fact]
     public async Task Source_RetainsByteArgumentsAndRestoresCallerPositionals()
     {
         var tree = EndToEndHarness.BuildTree([("/script", "printf '<%s>' \"$1\"")]);
-        var result = await EndToEndHarness.RunScriptAsync(
+        var result = await EndToEndHarness.RunScriptBytesAsync(
             "set -- $'\\376'; source /script $'\\377'; printf '<%s>' \"$1\"", tree);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString("3CFF3E3CFE3E"), result.Host.StandardOutput.Content.ToArray());
-        Assert.Empty(result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString("3CFF3E3CFE3E"), result.StdOut);
+        Assert.Empty(result.StdErr);
     }
 
     [Theory]
@@ -242,7 +242,7 @@ public sealed class ByteStoredValueTests
         Assert.Equal(ShellValue.FromText("a"), evaluation.Variables["value"]);
         Assert.Equal(ShellValue.FromText("1"), evaluation.Variables["before"]);
         Assert.Equal(ShellValue.FromText("524290"), evaluation.Variables["after"]);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, memory.ReservedBytes);
@@ -289,7 +289,7 @@ public sealed class ByteStoredValueTests
         var result = await new Engine().RunAsync(evaluation, host, owner, cancel.Token);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         var stored = evaluation.Variables["value"];
         Assert.Equal(Convert.FromHexString(expectedHex), stored.Bytes.ToArray());
         Assert.True(MemoryMarshal.TryGetArray(stored.Bytes, out var storage));
@@ -323,7 +323,7 @@ public sealed class ByteStoredValueTests
         var result = await new Engine().RunAsync(evaluation, host, owner, cancel.Token);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         var backing = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
         for (var index = 0; index < Count; index++)
         {
@@ -375,7 +375,7 @@ public sealed class ByteStoredValueTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(Convert.FromHexString(outputHex), host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -416,7 +416,7 @@ public sealed class ByteStoredValueTests
         Assert.Equal(0, result.ExitCode);
         byte[] expected = [.. "<first"u8, 0xff, .. "><second value>"u8];
         Assert.Equal(expected, host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -436,7 +436,7 @@ public sealed class ByteStoredValueTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(Convert.FromHexString(outputHex), host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -460,7 +460,7 @@ public sealed class ByteStoredValueTests
         Assert.Equal(new byte[] { 0xc3 }, stored[1].Bytes.ToArray());
         Assert.True(stored[2].IsEmpty);
         Assert.Equal("y"u8.ToArray(), stored[3].Bytes.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -477,7 +477,7 @@ public sealed class ByteStoredValueTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(Convert.FromHexString(outputHex), host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -513,7 +513,7 @@ public sealed class ByteStoredValueTests
         using (var scratch = new MemoryCapacity(owner, 0))
         {
             var options = new ReadBuiltinOptions(FieldSeparators.FromVariables(variables),
-                input.FieldBackslashMode, ReadFieldMode.Split);
+                input.FieldBackslashMode, ReadFieldMode.SplitWithRemainder);
             var fields = ReadFieldSplitter.Split(borrowed ?? content.ToMemory(), 2,
                 options, scratch, variables, memory, CancellationToken.None);
 

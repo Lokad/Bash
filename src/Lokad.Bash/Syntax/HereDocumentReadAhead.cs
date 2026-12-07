@@ -17,14 +17,8 @@ internal sealed class HereDocumentReadAhead(ShellSource source)
     internal int FindBodyStart(int afterCloser)
     {
         if (_headerEnd <= afterCloser)
-            _headerEnd = FindNextLineStart(source, afterCloser);
+            _headerEnd = source.FindNextPhysicalLineStart(afterCloser);
         return SkipBodies(_headerEnd);
-    }
-
-    internal static int FindNextLineStart(ShellSource input, int position)
-    {
-        var newline = input.AsSpan()[position..].IndexOf((byte)'\n');
-        return newline < 0 ? input.Length : position + newline + 1;
     }
 
     internal void Add(int afterCloser, int beginning, int end, int lineFeeds, MemoryCapacity? memory)
@@ -151,8 +145,20 @@ internal sealed class HereDocumentReadAhead(ShellSource source)
 
     private int SkipBodies(int position)
     {
-        var first = FindFirstBodyEndingAfter(position);
-        return first < _bodies.Count && _bodies[first].Start.Value <= position ? _bodies[first].End.Value : position;
+        var count = _bodies.Count;
+        if (count == 0)
+            return position;
+
+        var first = _bodies[0];
+        if (position < first.Start.Value)
+            return position;
+        if (position < first.End.Value)
+            return first.End.Value;
+        if (count == 1 || position >= _bodies[^1].End.Value)
+            return position;
+
+        var body = _bodies[FindFirstBodyEndingAfter(position)];
+        return position < body.Start.Value ? position : body.End.Value;
     }
 
     private int FindFirstBodyEndingAfter(int position)

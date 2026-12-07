@@ -10,8 +10,9 @@ using Lokad.Bash.Files;
 namespace Lokad.Bash;
 
 /// <summary>
-/// Wraps an <see cref="IBashHost"/> and logs every method call with elapsed time.
+/// Logs the start and elapsed time of host operations and scoped file operations.
 /// </summary>
+/// <remarks>Service properties and file lookup scope creation and disposal delegate directly to the inner host or scope.</remarks>
 public class LoggingBashHost(IBashHost inner) : IBashHost
 {
     private readonly IBashHost _inner = inner;
@@ -65,12 +66,12 @@ public class LoggingBashHost(IBashHost inner) : IBashHost
 
     public async Task<OperationError?> CloseDescriptorAsync(FileDescriptor descriptor)
     {
-        var started = Stopwatch.StartNew();
+        var started = Stopwatch.GetTimestamp();
         ExceptionDispatchInfo? loggingFailure = null;
         Log("start");
         // Tracing failures cannot prevent terminal cleanup or replace its exception.
         var result = await ShellDescriptorCleanup.TryCloseOwnedAsync(_inner, descriptor).ConfigureAwait(false);
-        Log($"end ({started.Elapsed})");
+        Log($"end ({Stopwatch.GetElapsedTime(started)})");
         result.Exception?.Throw();
         if (result.Error == null)
             loggingFailure?.Throw();
@@ -165,7 +166,7 @@ public class LoggingBashHost(IBashHost inner) : IBashHost
         Func<TState, ValueTask<T>> action,
         Func<T, ValueTask> discardResult)
     {
-        var started = Stopwatch.StartNew();
+        var started = Stopwatch.GetTimestamp();
         Console.WriteLine($"IBashHost.{name} start");
         T result;
         try
@@ -174,13 +175,13 @@ public class LoggingBashHost(IBashHost inner) : IBashHost
         }
         catch
         {
-            try { Console.WriteLine($"IBashHost.{name} end ({started.Elapsed})"); }
+            try { Console.WriteLine($"IBashHost.{name} end ({Stopwatch.GetElapsedTime(started)})"); }
             catch { /* Preserve the operation failure. */ }
             throw;
         }
         try
         {
-            Console.WriteLine($"IBashHost.{name} end ({started.Elapsed})");
+            Console.WriteLine($"IBashHost.{name} end ({Stopwatch.GetElapsedTime(started)})");
             return result;
         }
         catch

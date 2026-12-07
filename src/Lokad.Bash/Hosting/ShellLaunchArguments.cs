@@ -4,13 +4,14 @@ using Lokad.Bash.Evaluation;
 
 namespace Lokad.Bash;
 
-/// <summary>Selects the reader and options for the supported same-host launch forms.</summary>
-internal readonly record struct ShellLaunchArguments(
-    int ReaderIndex, bool CommandString, ShellOption EnabledOptions,
-    ShellLaunchError Error, ShellValue ErrorOperand)
+/// <summary>Selects the reader and options, or reports why launch arguments were rejected.</summary>
+internal readonly struct ShellLaunchArguments
 {
-    internal int ErrorExitCode { get; init; }
-    internal byte ErrorFlag { get; init; }
+    internal ShellLaunchReader? Reader { get; }
+    internal ShellLaunchRejection? Rejection { get; }
+
+    private ShellLaunchArguments(ShellLaunchReader reader) => Reader = reader;
+    private ShellLaunchArguments(ShellLaunchRejection rejection) => Rejection = rejection;
 
     internal static ShellLaunchArguments Parse(IReadOnlyList<ShellValue> arguments)
     {
@@ -41,7 +42,7 @@ internal readonly record struct ShellLaunchArguments(
         }
 
         ShellValue? invalidShoptName = null;
-        ShellLaunchArguments? unsupportedFlag = null;
+        ShellLaunchRejection? unsupportedFlag = null;
         while (index < arguments.Count)
         {
             var group = arguments[index].Bytes.Span;
@@ -88,8 +89,8 @@ internal readonly record struct ShellLaunchArguments(
                         // These Bash flags are outside the hosted profile. Keep reading so a
                         // later malformed flag still gets the short-option diagnostic.
                         if (!"hkmpsirlDCEHPT"u8.Contains(flag))
-                            return Failure(ShellLaunchError.InvalidFlag, spelling, EarlyErrorStatus()) with { ErrorFlag = flag };
-                        unsupportedFlag ??= Failure(ShellLaunchError.UnsupportedFlag, spelling, 2) with { ErrorFlag = flag };
+                            return Failure(ShellLaunchError.InvalidFlag, spelling, EarlyErrorStatus(), flag);
+                        unsupportedFlag ??= new ShellLaunchRejection(ShellLaunchError.UnsupportedFlag, spelling, 2, flag);
                         continue;
                     }
                 }
@@ -103,18 +104,26 @@ internal readonly record struct ShellLaunchArguments(
         if (invalidShoptName is { } invalid)
             return Failure(ShellLaunchError.InvalidOptionName, invalid, 2);
         if (unsupportedFlag is { } unavailable)
-            return unavailable;
-        return new ShellLaunchArguments(index, commandString, enabledOptions, ShellLaunchError.None, ShellValue.Empty);
+            return new ShellLaunchArguments(unavailable);
+        var kind = commandString ? ShellLaunchReaderKind.CommandString
+            : index < arguments.Count ? ShellLaunchReaderKind.ScriptFile : ShellLaunchReaderKind.Absent;
+        return new ShellLaunchArguments(new ShellLaunchReader(kind, index, enabledOptions));
 
         int EarlyErrorStatus() => (enabledOptions & ShellOption.Errexit) != 0 ? 1 : 2;
 
-        static ShellLaunchArguments Failure(ShellLaunchError error, ShellValue operand, int status) =>
-            new(0, false, ShellOptions.Default, error, operand) { ErrorExitCode = status };
+        static ShellLaunchArguments Failure(ShellLaunchError error, ShellValue operand, int status, byte? flag = null) =>
+            new(new ShellLaunchRejection(error, operand, status, flag));
     }
 }
 
+internal enum ShellLaunchReaderKind { Absent, ScriptFile, CommandString }
+
+internal readonly record struct ShellLaunchReader(ShellLaunchReaderKind Kind, int ArgumentIndex, ShellOption EnabledOptions);
+
+internal readonly record struct ShellLaunchRejection(ShellLaunchError Kind, ShellValue Operand, int ExitCode, byte? Flag);
+
 internal enum ShellLaunchError
 {
-    None, MissingCommandString, MissingOptionName, InvalidOptionName, InvalidSetOptionName,
+    MissingCommandString, MissingOptionName, InvalidOptionName, InvalidSetOptionName,
     InvalidFlag, UnsupportedFlag, InvalidLongOption
 }

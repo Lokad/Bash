@@ -35,7 +35,7 @@ public sealed class EvaluationMapfileByteTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("0:<first>:<second>:<standard>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -51,7 +51,7 @@ public sealed class EvaluationMapfileByteTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<0><0>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.ReadCallCount);
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -118,7 +118,9 @@ public sealed class EvaluationMapfileByteTests
     {
         const long MemoryBudgetBytes = 384 * 1024;
         var governor = new MemoryGovernor(MemoryBudgetBytes);
-        var host = EndToEndHarness.WithMemoryBudget(EndToEndHarness.ConfigureHost(host => { host.AddFile("/input", new string(delimiter, 1024)); }), governor);
+        await using var host = new TestHost();
+        host.AddFile("/input", new string(delimiter, 1024));
+        host.MemoryBudget = governor;
         var state = new Eval(Parser.Parse($"mapfile -t{option} first </input; second=(old); mapfile -t{option} second </input; status=$?"));
 
         await new Engine().RunAsync(state, host);
@@ -306,7 +308,7 @@ public sealed class EvaluationMapfileByteTests
         }
 
         Assert.Equal(new byte[] { 0xFF }, Assert.Single(state.IndexedArrays["arr"]).Bytes.ToArray());
-        Assert.Empty(host.ClosedDescriptors);
+        Assert.Empty(host.CloseRequests);
     }
 
     [Fact]
@@ -328,7 +330,7 @@ public sealed class EvaluationMapfileByteTests
         Assert.Equal(ShellValue.FromText("64"), state.Variables["status"]);
         Assert.Equal(ShellValue.FromText(input[..^1]), state.IndexedArrays["a"][0]);
         Assert.Equal(ShellValue.FromText("keep"), state.IndexedArrays["a"][8]);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);

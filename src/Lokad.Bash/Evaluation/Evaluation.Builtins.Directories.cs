@@ -48,7 +48,7 @@ public sealed partial class Evaluation
             await WriteInvalidShortOptionUnlessStderrClosedAsync(name, ShellValue.FromText("-"), options.InvalidFlag,
                     BuiltinKind.Pwd, "pwd", GetBuiltinDiagnosticPrefix(context))
                 .ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(2), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(2), negated);
         }
         if (options.RequestedHelp)
             return await WriteBuiltinHelpUnlessStdoutClosedAsync(name, BuiltinKind.Pwd, "pwd", negated)
@@ -57,7 +57,7 @@ public sealed partial class Evaluation
         var output = await WriteDirectoryStackAsync("pwd", 0, DirectoryStackLayout.Compact, ShellValue.Empty, context)
             .ConfigureAwait(false);
         var exitCode = output.IsError ? 1 : 0;
-        return await FinalizeResultAsync(EvaluationResult.FromExitCode(exitCode), negated);
+        return FinalizeResult(EvaluationResult.FromExitCode(exitCode), negated);
     }
 
     /// <summary>
@@ -100,19 +100,19 @@ public sealed partial class Evaluation
         var result = await ChangeToDirectoryOperandAsync(
                 DirectoryChangeKind.ChangeDirectory, destination, selection, variables, bindings, context)
             .ConfigureAwait(false);
-        return await FinalizeResultAsync(result, negated).ConfigureAwait(false);
+        return FinalizeResult(result, negated);
 
         async Task<EvaluationResult> RejectOptionAsync(ReadOnlyMemory<byte> flag)
         {
             await WriteInvalidShortOptionUnlessStderrClosedAsync(words[0], ShellValue.FromText("-"), flag,
                     BuiltinKind.Cd, "cd", GetBuiltinDiagnosticPrefix(context)).ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(2), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(2), negated);
         }
 
         async Task<EvaluationResult> FailAsync(string message)
         {
             await ReportBuiltinDiagnosticAsync(ShellValue.FromText("cd"), message, context).ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
         }
     }
 
@@ -134,8 +134,7 @@ public sealed partial class Evaluation
         var clear = false;
         var fullPaths = false;
         var layout = DirectoryStackLayout.Compact;
-        int? index = null;
-        var selected = ShellValue.Empty;
+        DirectoryStackIndex index = default;
         for (var position = 1; position < words.Count; position++)
         {
             var operand = words[position];
@@ -158,26 +157,25 @@ public sealed partial class Evaluation
                 if (option is not [(byte)'+' or (byte)'-', ..])
                     return await ReportDirectoryStackUsageAsync("dirs", documentation, operand, ": invalid option", context, negated)
                         .ConfigureAwait(false);
-                if (!TryReadDirectoryStackIndex(option, _state.DirectoryStackCount, out var logicalIndex))
-                    return await ReportDirectoryStackUsageAsync("dirs", documentation, operand, ": invalid number", context, negated)
+                index = ReadDirectoryStackIndex(operand, _state.DirectoryStackCount);
+                if (index.Kind == DirectoryStackIndexKind.Malformed)
+                    return await ReportDirectoryStackUsageAsync("dirs", documentation, index.Operand, ": invalid number", context, negated)
                         .ConfigureAwait(false);
-                index = logicalIndex;
-                selected = operand;
             }
         }
         if (clear)
         {
             CheckCancellation();
             _state.ResetDirectoryStack();
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(0), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(0), negated);
         }
-        if (index is < 0)
-            return await ReportDirectoryStackIndexAsync("dirs", ShellValue.FromBytes(selected.Bytes[1..]), context, negated)
+        if (index.Kind == DirectoryStackIndexKind.OutOfRange)
+            return await ReportDirectoryStackIndexAsync("dirs", ShellValue.FromBytes(index.Operand.Bytes[1..]), context, negated)
                 .ConfigureAwait(false);
         var home = !fullPaths && variables.TryGetExpansionValue("HOME", out var value) ? value : ShellValue.Empty;
-        var output = await WriteDirectoryStackAsync("dirs", index, layout, home, context).ConfigureAwait(false);
-        return await FinalizeResultAsync(EvaluationResult.FromExitCode(output.IsError ? 1 : 0), negated)
-            .ConfigureAwait(false);
+        var output = await WriteDirectoryStackAsync("dirs", index.Kind == DirectoryStackIndexKind.Selected ? index.Position : null,
+            layout, home, context).ConfigureAwait(false);
+        return FinalizeResult(EvaluationResult.FromExitCode(output.IsError ? 1 : 0), negated);
     }
 
     /// <summary>
@@ -192,35 +190,35 @@ public sealed partial class Evaluation
         bool negated)
     {
         var operands = ReadDirectoryStackOperands(words, BuiltinKind.Pushd);
-        if (operands.Outcome != DirectoryStackOperandOutcome.Run)
+        if (operands.RequiresOptionHandling)
             return await FinishDirectoryStackOperandsAsync(BuiltinKind.Pushd, operands, words, context, negated).ConfigureAwait(false);
-        if (operands.Index is { } index)
+        if (operands.Index.Kind == DirectoryStackIndexKind.OutOfRange)
+            return await ReportDirectoryStackIndexAsync("pushd", operands.Index.Operand, context, negated).ConfigureAwait(false);
+        if (operands.Index.Kind == DirectoryStackIndexKind.Selected)
         {
-            if (index < 0)
-                return await ReportDirectoryStackIndexAsync("pushd", operands.IndexOperand, context, negated).ConfigureAwait(false);
             CheckCancellation();
-            var target = _state.RotateSavedDirectories(index, Memory);
+            var target = _state.RotateSavedDirectories(operands.Index.Position, Memory);
             if (operands.KeepDirectory)
-                return await FinalizeResultAsync(EvaluationResult.FromExitCode(0), negated).ConfigureAwait(false);
+                return FinalizeResult(EvaluationResult.FromExitCode(0), negated);
 
             var rotated = await ChangeToSavedDirectoryAsync(DirectoryChangeKind.RotateDirectories, target, variables, bindings, context)
                 .ConfigureAwait(false);
-            return await FinalizeResultAsync(rotated, negated).ConfigureAwait(false);
+            return FinalizeResult(rotated, negated);
         }
 
         if (operands.NextOperand == words.Count)
         {
             if (operands.KeepDirectory)
-                return await FinalizeResultAsync(EvaluationResult.FromExitCode(0), negated).ConfigureAwait(false);
+                return FinalizeResult(EvaluationResult.FromExitCode(0), negated);
             if (_state.DirectoryStackCount < 2)
             {
                 await ReportBuiltinDiagnosticAsync(ShellValue.FromText("pushd"), "no other directory", context).ConfigureAwait(false);
-                return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated);
+                return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
             }
 
             var result = await ChangeToSavedDirectoryAsync(DirectoryChangeKind.SwapDirectories,
                 _state.GetDirectoryStackEntry(1), variables, bindings, context).ConfigureAwait(false);
-            return await FinalizeResultAsync(result, negated).ConfigureAwait(false);
+            return FinalizeResult(result, negated);
         }
 
         var operand = words[operands.NextOperand];
@@ -234,7 +232,7 @@ public sealed partial class Evaluation
         var pushResult = await ChangeToDirectoryOperandAsync(DirectoryChangeKind.PushDirectory, operand,
                 ClassifyDirectoryOperand(operand), variables, bindings, context)
             .ConfigureAwait(false);
-        return await FinalizeResultAsync(pushResult, negated).ConfigureAwait(false);
+        return FinalizeResult(pushResult, negated);
     }
 
     /// <summary>
@@ -245,44 +243,66 @@ public sealed partial class Evaluation
         IReadOnlyList<ShellValue> words, Variables variables, Variables.CommandBindings? bindings, EvaluationContext context, bool negated)
     {
         var operands = ReadDirectoryStackOperands(words, BuiltinKind.Popd);
-        if (operands.Outcome != DirectoryStackOperandOutcome.Run)
+        if (operands.RequiresOptionHandling)
             return await FinishDirectoryStackOperandsAsync(BuiltinKind.Popd, operands, words, context, negated).ConfigureAwait(false);
         if (_state.DirectoryStackCount < 2)
         {
             await ReportBuiltinDiagnosticAsync(ShellValue.FromText("popd"), "directory stack empty", context).ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated);
+            return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
         }
 
-        var index = operands.Index ?? 0;
-        if (index < 0)
-            return await ReportDirectoryStackIndexAsync("popd", operands.IndexOperand, context, negated).ConfigureAwait(false);
-        if (index > 0 || operands.KeepDirectory)
+        if (operands.Index.Kind == DirectoryStackIndexKind.OutOfRange)
+            return await ReportDirectoryStackIndexAsync("popd", operands.Index.Operand, context, negated).ConfigureAwait(false);
+        var position = operands.Index.Kind == DirectoryStackIndexKind.Selected ? operands.Index.Position : 0;
+        if (position > 0 || operands.KeepDirectory)
         {
             CheckCancellation();
-            _state.RemoveSavedDirectory(Math.Max(1, index));
+            _state.RemoveSavedDirectory(Math.Max(1, position));
             return await FinishStackEditAsync("popd", variables, context, negated).ConfigureAwait(false);
         }
 
         var result = await ChangeToSavedDirectoryAsync(DirectoryChangeKind.PopDirectory,
             _state.GetDirectoryStackEntry(1), variables, bindings, context).ConfigureAwait(false);
-        return await FinalizeResultAsync(result, negated).ConfigureAwait(false);
+        return FinalizeResult(result, negated);
     }
 
-    private enum DirectoryStackOperandOutcome { Run, Help, InvalidArgument, InvalidNumber, TooManyArguments }
+    private enum DirectoryStackIndexKind { Absent, Selected, Malformed, OutOfRange }
+
+    private readonly struct DirectoryStackIndex
+    {
+        private DirectoryStackIndex(DirectoryStackIndexKind kind, int position, ShellValue operand)
+        {
+            Kind = kind;
+            Position = position;
+            Operand = operand;
+        }
+
+        public DirectoryStackIndexKind Kind { get; }
+        public int Position { get; }
+        public ShellValue Operand { get; }
+
+        public static DirectoryStackIndex Selected(int position, ShellValue operand) => new(DirectoryStackIndexKind.Selected, position, operand);
+        public static DirectoryStackIndex Malformed(ShellValue operand) => new(DirectoryStackIndexKind.Malformed, 0, operand);
+        public static DirectoryStackIndex OutOfRange(ShellValue operand) => new(DirectoryStackIndexKind.OutOfRange, 0, operand);
+    }
+
+    private enum DirectoryStackOperandOutcome { Parsed, Help, InvalidArgument, TooManyArguments }
 
     private readonly record struct DirectoryStackOperands(
-        int NextOperand, bool KeepDirectory, int? Index, ShellValue IndexOperand, DirectoryStackOperandOutcome Outcome);
+        int NextOperand, bool KeepDirectory, DirectoryStackIndex Index, DirectoryStackOperandOutcome Outcome)
+    {
+        public bool RequiresOptionHandling => Outcome != DirectoryStackOperandOutcome.Parsed || Index.Kind == DirectoryStackIndexKind.Malformed;
+    }
 
     private DirectoryStackOperands ReadDirectoryStackOperands(IReadOnlyList<ShellValue> words, BuiltinKind kind)
     {
         if (words.Count > 1 && words[1].Bytes.Span.SequenceEqual("--help"u8))
-            return new DirectoryStackOperands(1, false, null, ShellValue.Empty, DirectoryStackOperandOutcome.Help);
+            return new DirectoryStackOperands(1, false, default, DirectoryStackOperandOutcome.Help);
 
         var push = kind == BuiltinKind.Pushd;
         var size = _state.DirectoryStackCount;
         var keep = false;
-        int? index = null;
-        var selected = ShellValue.Empty;
+        DirectoryStackIndex index = default;
         var next = 1;
         for (; next < words.Count; next++)
         {
@@ -300,43 +320,39 @@ public sealed partial class Evaluation
             if (!push && operand.IsEmpty)
             {
                 // An empty popd operand ends scanning and selects a saved entry from the bottom.
-                if (index == null)
-                    index = size - 1;
-                else if (index >= 0 && selected.Bytes.Span[0] == (byte)'+')
-                    index = size - index.Value - 1;
-                if (index == 0)
-                    index = -1;
+                if (index.Kind == DirectoryStackIndexKind.Absent)
+                    index = DirectoryStackIndex.Selected(size - 1, ShellValue.Empty);
+                else if (index.Kind == DirectoryStackIndexKind.Selected && index.Operand.Bytes.Span[0] == (byte)'+')
+                    index = DirectoryStackIndex.Selected(size - index.Position - 1, index.Operand);
+                if (index.Kind == DirectoryStackIndexKind.Selected && index.Position == 0)
+                    index = DirectoryStackIndex.OutOfRange(index.Operand);
                 break;
             }
             if (operand.Bytes.Span is not [(byte)'+' or (byte)'-', ..]
                 || push && operand.Bytes.Span.SequenceEqual("-"u8))
             {
                 if (!push)
-                    return new DirectoryStackOperands(next, keep, index, selected, DirectoryStackOperandOutcome.InvalidArgument);
+                    return new DirectoryStackOperands(next, keep, index, DirectoryStackOperandOutcome.InvalidArgument);
                 break;
             }
-            if (!TryReadDirectoryStackIndex(operand.Bytes.Span, size, out var logicalIndex))
-                return new DirectoryStackOperands(next, keep, index, selected, DirectoryStackOperandOutcome.InvalidNumber);
-
-            index = logicalIndex;
-            selected = operand;
-            if (push && logicalIndex < 0)
+            index = ReadDirectoryStackIndex(operand, size);
+            if (index.Kind == DirectoryStackIndexKind.Malformed || push && index.Kind == DirectoryStackIndexKind.OutOfRange)
                 break;
         }
-        var outcome = push && !keep && !index.HasValue && words.Count - next > 1
-            ? DirectoryStackOperandOutcome.TooManyArguments : DirectoryStackOperandOutcome.Run;
-        return new DirectoryStackOperands(next, keep, index, selected, outcome);
+        var outcome = push && !keep && index.Kind == DirectoryStackIndexKind.Absent && words.Count - next > 1
+            ? DirectoryStackOperandOutcome.TooManyArguments : DirectoryStackOperandOutcome.Parsed;
+        return new DirectoryStackOperands(next, keep, index, outcome);
     }
 
-    private static bool TryReadDirectoryStackIndex(ReadOnlySpan<byte> operand, int size, out int index)
+    private static DirectoryStackIndex ReadDirectoryStackIndex(ShellValue operand, int size)
     {
-        if (!Integers.TryParseBuiltinNumber(operand[1..], out var count))
-        {
-            index = -1;
-            return false;
-        }
-        index = count < 0 || count >= size ? -1 : operand[0] == (byte)'-' ? size - (int)count - 1 : (int)count;
-        return true;
+        var bytes = operand.Bytes.Span;
+        if (!Integers.TryParseBuiltinNumber(bytes[1..], out var count))
+            return DirectoryStackIndex.Malformed(operand);
+        if (count < 0 || count >= size)
+            return DirectoryStackIndex.OutOfRange(operand);
+        var position = bytes[0] == (byte)'-' ? size - (int)count - 1 : (int)count;
+        return DirectoryStackIndex.Selected(position, operand);
     }
 
     private async Task<EvaluationResult> FinishDirectoryStackOperandsAsync(
@@ -349,12 +365,13 @@ public sealed partial class Evaluation
         if (operands.Outcome == DirectoryStackOperandOutcome.TooManyArguments)
         {
             await ReportBuiltinDiagnosticAsync(words[0], "too many arguments", context).ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
         }
 
-        var reason = operands.Outcome == DirectoryStackOperandOutcome.InvalidNumber ? ": invalid number" : ": invalid argument";
-        return await ReportDirectoryStackUsageAsync(name, BuiltinDocumentation.For(kind),
-            words[operands.NextOperand], reason, context, negated).ConfigureAwait(false);
+        var malformedIndex = operands.Index.Kind == DirectoryStackIndexKind.Malformed;
+        var operand = malformedIndex ? operands.Index.Operand : words[operands.NextOperand];
+        return await ReportDirectoryStackUsageAsync(name, BuiltinDocumentation.For(kind), operand,
+            malformedIndex ? ": invalid number" : ": invalid argument", context, negated).ConfigureAwait(false);
     }
 
     private async Task<EvaluationResult> ReportDirectoryStackUsageAsync(string name, BuiltinDocumentation documentation,
@@ -367,7 +384,7 @@ public sealed partial class Evaluation
         await WriteDiagnosticUnlessStderrClosedAsync([command],
                 [ShellValue.FromText("usage: "), ShellValue.FromText(documentation.Synopsis(name))], _builtinDiagnostics)
             .ConfigureAwait(false);
-        return await FinalizeResultAsync(EvaluationResult.FromExitCode(2), negated).ConfigureAwait(false);
+        return FinalizeResult(EvaluationResult.FromExitCode(2), negated);
     }
 
     private async Task<EvaluationResult> ReportDirectoryStackIndexAsync(string name, ShellValue operand,
@@ -379,13 +396,13 @@ public sealed partial class Evaluation
         else
             await ReportBuiltinDiagnosticAsync([command], [operand, ShellValue.FromText(": directory stack index out of range")], context)
                 .ConfigureAwait(false);
-        return await FinalizeResultAsync(EvaluationResult.FromExitCode(1), negated).ConfigureAwait(false);
+        return FinalizeResult(EvaluationResult.FromExitCode(1), negated);
     }
 
     private async Task<EvaluationResult> FinishStackEditAsync(string name, Variables variables, EvaluationContext context, bool negated)
     {
         await WriteDirectoryStackAsync(name, variables, context).ConfigureAwait(false);
-        return await FinalizeResultAsync(EvaluationResult.FromExitCode(0), negated).ConfigureAwait(false);
+        return FinalizeResult(EvaluationResult.FromExitCode(0), negated);
     }
 
     private enum DirectoryOperandKind { Explicit, Home, Previous }
@@ -490,8 +507,9 @@ public sealed partial class Evaluation
                     ReadOnlyMemory<byte> output = default;
                     if (!component.IsEmpty)
                     {
-                        Memory.Charge(lookupMemory, checked(33L + Utf8Text.StrictUtf8.GetByteCount(path.Path)));
-                        output = Utf8Text.EncodeLine(path.Path);
+                        var byteCount = Utf8Text.StrictUtf8.GetByteCount(path.Path);
+                        Memory.Charge(lookupMemory, checked(33L + byteCount));
+                        output = Utf8Text.EncodeLine(path.Path, byteCount);
                     }
                     // The command holds the new retained head after the candidate workspace is retired.
                     Memory.PrepareRetainedStorage(checked(48L + 2L * path.Path.Length));

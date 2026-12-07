@@ -57,6 +57,7 @@ public sealed class BindingNameTests
         foreach (var spelling in spellings)
         {
             var name = BindingName.FromValue(ShellValue.FromBytes(Convert.FromHexString(spelling)));
+            Assert.Equal(spelling.Length / 2, name.ByteLength);
             var exported = Assert.Single(exports, entry => entry.Name == name);
             Assert.Equal(spelling, Convert.ToHexString(exported.Name.ToValue().Bytes.Span));
             Assert.Equal("outer", exported.Value.ToUtf8String());
@@ -64,16 +65,20 @@ public sealed class BindingNameTests
     }
 
     [Theory]
-    [InlineData("")]
-    [InlineData("ordinary")]
-    [InlineData("a[é]")]
-    public void TextAndByteSpellingsHaveTheSameIdentity(string text)
+    [InlineData("", 0)]
+    [InlineData("ordinary", 8)]
+    [InlineData("a[é]", 5)]
+    [InlineData("a[é🙂]", 9)]
+    public void TextAndByteSpellingsHaveTheSameIdentity(string text, int length)
     {
         BindingName name = text;
         var parsed = BindingName.FromValue(ShellValue.FromText(text));
         Assert.Equal(name, parsed);
         Assert.Equal(name.GetHashCode(), parsed.GetHashCode());
         Assert.Equal(ShellValue.FromText(text), parsed.ToValue());
+        Assert.Equal(length, name.ByteLength);
+        Assert.Equal(length, parsed.ByteLength);
+        Assert.Equal(length, name.WithEncodedSpelling().ByteLength);
         if (text.Length == 0) Assert.Equal(BindingName.Empty, parsed);
     }
 }

@@ -29,12 +29,12 @@ public partial class Evaluation
     }
 
     /// <summary> Represents the exit code and flow-control outcome of evaluating a node. </summary>
-    private readonly struct EvaluationResult(int exitCode, FlowControlKind flow, int level, bool testedStatus)
+    private readonly struct EvaluationResult(int exitCode, FlowControlKind flow, int flowDetail, bool testedStatus)
     {
         public RedirectionScope? DeferredErrexit { get; private init; }
         public int ExitCode { get; private init; } = exitCode;
         // Loop unwinding and here-document recovery use this field on different flow outcomes.
-        private int FlowDetail { get; init; } = level;
+        private int FlowDetail { get; init; } = flowDetail;
 
         /// <summary>
         /// Gets the flow-control outcome emitted by the evaluated node.
@@ -42,7 +42,7 @@ public partial class Evaluation
         /// <remarks>
         /// This indicates whether evaluation should continue normally (<see cref="FlowControlKind.None"/>) or
         /// unwind control flow for break/continue/return/exit. Break and continue propagate through nested
-        /// evaluators using <see cref="Level"/> (see loop evaluators such as
+        /// evaluators using <see cref="RemainingLoopLevels"/> (see loop evaluators such as
         /// <see cref="Evaluation.EvaluateLoopAsync"/>, <see cref="Evaluation.EvaluateForAsync"/>, and
         /// <see cref="Evaluation.EvaluateArithmeticForAsync"/>). Return and exit bypass loop handling and
         /// propagate to the function/evaluation boundary where they are finalized.
@@ -50,7 +50,7 @@ public partial class Evaluation
         public FlowControlKind Flow { get; } = flow;
 
         /// <summary>
-        /// Gets the remaining loop levels to apply for break/continue flow control.
+        /// Gets the remaining levels on a break or continue result.
         /// </summary>
         /// <remarks>
         /// The value is only meaningful when <see cref="Flow"/> is <see cref="FlowControlKind.Break"/> or
@@ -61,10 +61,12 @@ public partial class Evaluation
         /// (see <see cref="Evaluation.EvaluateLoopAsync"/>, <see cref="Evaluation.EvaluateForAsync"/>, and
         /// <see cref="Evaluation.EvaluateArithmeticForAsync"/>). When the level reaches 1, the current loop
         /// consumes the flow according to its condition/body phase. A value greater
-        /// than 1 indicates the flow must propagate outward to enclosing loops; a value of 0 is used for
-        /// non-loop flow kinds (return/exit/none).
+        /// than 1 indicates the flow must propagate outward to enclosing loops.
         /// </remarks>
-        private int Level => FlowDetail;
+        private int RemainingLoopLevels => FlowDetail;
+
+        /// <summary>Gets the rejected command's line, or zero when no position was saved.</summary>
+        private int RejectedHereDocumentCommandLine => DiscardsHereDocumentUnit ? FlowDetail : 0;
 
         /// <summary>A compound command can finish with a failure whose status was already tested.</summary>
         public bool TestedStatus { get; private init; } = testedStatus;
@@ -88,8 +90,11 @@ public partial class Evaluation
         public bool ResetsReaderStatus => Cause == ExitCause.HereDocumentWordSyntax;
 
         /// <summary>A reached simple command can leave its reader at an earlier line than the completed unit.</summary>
-        public int ReaderLineAdjustment(int unitEndLine) => DiscardsHereDocumentUnit && FlowDetail != 0 && unitEndLine != 0
-            ? Math.Min(0, FlowDetail - unitEndLine) : 0;
+        public int ReaderLineAdjustment(int unitEndLine)
+        {
+            var rejectedLine = RejectedHereDocumentCommandLine;
+            return rejectedLine != 0 && unitEndLine != 0 ? Math.Min(0, rejectedLine - unitEndLine) : 0;
+        }
 
         /// <summary>Runs EXIT after restoring the inner reader of a direct pipeline builtin.</summary>
         public bool ExitsNestedPipelineReader => Cause == ExitCause.NestedPipelineReader;
@@ -115,9 +120,9 @@ public partial class Evaluation
             outward = this;
             if (Flow is FlowControlKind.Break or FlowControlKind.Continue)
             {
-                if (Level <= 1)
+                if (RemainingLoopLevels <= 1)
                     return false;
-                outward = this with { FlowDetail = Level - 1 };
+                outward = this with { FlowDetail = RemainingLoopLevels - 1 };
                 return true;
             }
             return Flow != FlowControlKind.None;

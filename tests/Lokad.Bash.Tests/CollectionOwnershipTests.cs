@@ -602,6 +602,71 @@ public sealed class CollectionOwnershipTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DirectoryListingRollbackOnlyInvalidatesRestoredSlots(bool callbackOverwritesStagedPath)
+    {
+        const int savedCount = 4096;
+        var state = new EvaluationState(Parser.Parse(":"), ShellPath.Root, inheritedDescriptorTable: null);
+        var governor = new MemoryGovernor(8 * 1024 * 1024);
+        var budget = new CountingMemoryBudget(governor);
+        var memory = new EvaluationMemory(budget);
+        state.SetShellMemory(memory);
+        var originalPath = ShellValue.FromText("/original");
+        var stagedPath = ShellValue.FromText("/last-stage");
+        var callbackPath = ShellValue.FromText("/callback");
+        var stagedIndex = IndexedArrayIndex.FromUnsigned(1);
+        var callbackIndex = IndexedArrayIndex.FromUnsigned(2);
+        try
+        {
+            for (var position = 0; position < savedCount; position++)
+                state.PushDeferredDirectory(originalPath, memory);
+            var original = state.GetDirectoryStackEntry(1);
+            state.SetSavedDirectory(stagedIndex, ShellValue.FromText("/first-stage"), memory);
+            var firstWrite = state.GetDirectoryStackEntry(1);
+            state.SetSavedDirectory(stagedIndex, stagedPath, memory);
+            var lastWrite = state.GetDirectoryStackEntry(1);
+            var writes = new Dictionary<object, EvaluationState.DirectoryStackEntry>(ReferenceEqualityComparer.Instance)
+            {
+                [firstWrite.PathIdentity] = original,
+                [lastWrite.PathIdentity] = firstWrite,
+            };
+
+            state.SetSavedDirectory(callbackIndex, callbackPath, memory);
+            if (callbackOverwritesStagedPath)
+                state.SetSavedDirectory(stagedIndex, callbackPath, memory);
+            var cached = state.ReadDirectoryStackListing(previousRead: null);
+
+            var admissions = budget.AdmissionCalls;
+            var beforeRollback = GC.GetAllocatedBytesForCurrentThread();
+            state.RestoreSavedDirectoryWrites(writes);
+            var rollbackAllocation = GC.GetAllocatedBytesForCurrentThread() - beforeRollback;
+            Assert.Equal(0, rollbackAllocation);
+            Assert.Equal(admissions, budget.AdmissionCalls);
+
+            var beforeRead = GC.GetAllocatedBytesForCurrentThread();
+            var updated = state.ReadDirectoryStackListing(cached);
+            var readAllocation = GC.GetAllocatedBytesForCurrentThread() - beforeRead;
+            if (callbackOverwritesStagedPath)
+                Assert.Same(cached, updated);
+            else
+            {
+                Assert.NotSame(cached, updated);
+                Assert.InRange(readAllocation, 1, 16 * 1024);
+            }
+            Assert.Equal(savedCount + 1, updated.Values.Count);
+            Assert.Equal(ShellValue.FromText("/"), updated.Values[0]);
+            Assert.Equal(callbackOverwritesStagedPath ? callbackPath : stagedPath, cached.Values[1]);
+            Assert.Equal(callbackOverwritesStagedPath ? callbackPath : originalPath, updated.Values[1]);
+            Assert.Equal(callbackPath, updated.Values[2]);
+            Assert.Equal(originalPath, updated.Values[^1]);
+            Assert.Same(updated, state.ReadDirectoryStackListing(updated));
+        }
+        finally { memory.Finish(retainVariables: false); }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
     [InlineData(true, false, false)]
     [InlineData(false, false, false)]
     [InlineData(true, true, false)]

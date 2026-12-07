@@ -15,18 +15,9 @@ public sealed class NamerefInspectionTestsEndToEnd
     [InlineData("declare -n ref; printf '<%s>\\n' \"${!ref}\"", "", 1, "ref: invalid indirect expansion")]
     [InlineData("declare -n a=b; declare -n b=a; printf '<%s>\\n' \"${!a}\"; printf after", "", 1, "a: invalid indirect expansion")]
     [InlineData("declare target; declare -n ref=target; declare -n chain=ref; printf '%s\\n' \"${!chain}\"", "target\n", 0, "")]
-    public async Task IndirectExpansion_InspectsTheTerminalNamerefWithoutEvaluatingItsSelector(
-        string script, string expectedOutput, int expectedStatus, string diagnostic)
-    {
-        var result = await EvaluationTestHelper.RunAsync(script);
-
-        Assert.Equal(expectedOutput, result.StdOut);
-        Assert.Equal(expectedStatus, result.ExitCode);
-        if (diagnostic.Length == 0)
-            Assert.Empty(result.StdErr);
-        else
-            Assert.Contains(diagnostic, result.StdErr, StringComparison.Ordinal);
-    }
+    public Task IndirectExpansion_InspectsTheTerminalNamerefWithoutEvaluatingItsSelector(
+        string script, string expectedOutput, int expectedStatus, string diagnostic) =>
+        EvaluationTestHelper.AssertTextOutcomeAsync(script, expectedOutput, expectedStatus, diagnostic);
 
     [Theory]
     [InlineData("""v=([3]='one two' [7]=''); declare -n r='v[@]'; IFS=:; show "$r"; show "${r}"; show "${!r}" "${#r}" """,
@@ -62,7 +53,7 @@ public sealed class NamerefInspectionTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         Assert.Equal(0, memory.ReservedBytes);
     }

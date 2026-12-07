@@ -25,10 +25,17 @@ public sealed class Word
         if (LiteralFields != null)
             return;
         var hasHash = false;
+        var singlePart = parts.Count == 1;
         for (var index = 0; index < parts.Count; index++)
         {
             var part = parts[index];
-            hasHash = hasHash || part.GetUnexpandedValue().Bytes.Span.Contains((byte)'#');
+            if (!hasHash)
+            {
+                var bytes = part.GetUnexpandedValue().Bytes.Span;
+                hasHash = bytes.Contains((byte)'#');
+                if (hasHash && singlePart)
+                    HasBraceDelimiterCandidate = bytes.Contains((byte)'{') && HasArithmeticOpening(bytes);
+            }
             if (part is CommandSubstitutionWordPart { Substitution: CommandSubstitutionSyntax.Parsed direct })
             {
                 HasCaptureDocuments |= direct.Script.HasHereDocuments;
@@ -42,8 +49,7 @@ public sealed class Word
                     continue;
                 foreach (var capture in captures)
                 {
-                    var offset = capture.Offset - source.SourceOffset;
-                    if (offset < 0 || capture.Length > source.Source.Length - offset
+                    if (!source.TryGetCaptureOffset(capture, out _)
                         || capture.Syntax is not CommandSubstitutionSyntax.Parsed parsed)
                         continue;
                     HasRejectedCaptureSpelling |= parsed.HasRejectedDisplaySpelling;
@@ -54,7 +60,8 @@ public sealed class Word
                 }
             }
         }
-        HasBraceDelimiterCandidate = hasHash && HasArithmeticAndOpeningBrace(parts);
+        if (hasHash && !singlePart)
+            HasBraceDelimiterCandidate = HasArithmeticAndOpeningBrace(parts);
 
         static bool HasArithmeticAndOpeningBrace(IReadOnlyList<WordPart> parts)
         {
@@ -64,13 +71,16 @@ public sealed class Word
             {
                 var bytes = parts[index].GetUnexpandedValue().Bytes.Span;
                 hasBrace = hasBrace || bytes.Contains((byte)'{');
-                hasArithmetic = hasArithmetic || bytes.IndexOf("$(("u8) >= 0
-                    || bytes.IndexOf("\\\n"u8) >= 0 && bytes.Contains((byte)'$') && bytes.Contains((byte)'(');
+                hasArithmetic = hasArithmetic || HasArithmeticOpening(bytes);
                 if (hasBrace && hasArithmetic)
                     return true;
             }
             return false;
         }
+
+        static bool HasArithmeticOpening(ReadOnlySpan<byte> bytes) =>
+            bytes.IndexOf("$(("u8) >= 0
+            || bytes.IndexOf("\\\n"u8) >= 0 && bytes.Contains((byte)'$') && bytes.Contains((byte)'(');
 
         static IReadOnlyList<ExpandedWord>? PrepareLiteral(IReadOnlyList<WordPart> parts)
         {
@@ -128,15 +138,18 @@ public sealed class Word
     internal bool HasCaptureDocuments { get; }
 
     /// <summary>Freezes a reached command word's spelling while the parser owns the word.</summary>
-    internal void PrepareBuiltin()
+    internal void PrepareBuiltin((ShellSource Spelling, BuiltinRegistration? Registration)? bareBuiltin)
     {
-        if (PreparedBuiltin != null || LiteralFields is not [var field]
-            || field.Segments is not [var segment]
-            || BuiltinClassification.FindRegistration(segment.Content.Bytes.Span) is not { } entry
-            || GlobPattern.RequiresExpansion(field))
+        if (PreparedBuiltin != null || LiteralFields is not [var field] || field.Segments is not [var segment])
             return;
 
-        PreparedBuiltin = entry;
+        var bytes = segment.Content.Bytes;
+        // A missing registration is reusable only for the spelling checked by the parser.
+        var registration = bareBuiltin is { } lookup && bytes.Equals(lookup.Spelling.Bytes)
+            ? lookup.Registration
+            : BuiltinClassification.FindRegistration(bytes.Span);
+        if (registration != null && !GlobPattern.RequiresExpansion(field))
+            PreparedBuiltin = registration;
     }
 
     /// <summary>Removes an assignment prefix while retaining the already tokenized suffix.</summary>

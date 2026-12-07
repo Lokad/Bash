@@ -45,7 +45,8 @@ public static class BashHostIOExtensions
     public static async Task<FilePathInfo> GetPathInfoAsync(
         this IBashHost host, FilePathLookup path, FilePathInfoRequest request, CancellationToken cancellationToken)
     {
-        var result = (await host.ResolvePathsAsync([path], request, FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false))[0];
+        var results = await host.ResolvePathsAsync([path], request, FileSnapshotRequest.None, cancellationToken).ConfigureAwait(false);
+        var result = HostResults.Single(results, "path lookup");
         if (result.Error is { } error)
             throw new ShellPathInfoException(path, error);
         return result.Info;
@@ -82,7 +83,7 @@ public static class BashHostIOExtensions
         var results = scope != null
             ? scope.ListDirectoriesAsync(paths, metadata, snapshots, accessPattern, cancellationToken)
             : host.ListDirectoriesAsync(paths, metadata, snapshots, accessPattern, cancellationToken);
-        return (await results.ConfigureAwait(false))[0];
+        return HostResults.Single(await results.ConfigureAwait(false), "directory listing");
     }
 
     /// <summary>Captures one content version and retains its path information through the host's batched operation.</summary>
@@ -97,7 +98,7 @@ public static class BashHostIOExtensions
         var results = scope != null
             ? scope.ResolvePathsAsync(paths, FilePathInfoRequest.KindOnly, FileSnapshotRequest.Capture, cancellationToken)
             : host.ResolvePathsAsync(paths, FilePathInfoRequest.KindOnly, FileSnapshotRequest.Capture, cancellationToken);
-        var result = (await results.ConfigureAwait(false))[0];
+        var result = HostResults.Single(await results.ConfigureAwait(false), "path lookup");
         if (result.File == null)
             throw new InvalidOperationException("The host did not return the requested snapshot result.");
         return result;
@@ -157,11 +158,28 @@ public static class BashHostIOExtensions
     /// <param name="destinationBudget">A caller-owned scope that stays alive through consumption of the completed bytes.</param>
     /// <param name="cancellationToken">Cancellation for every read and publication of the completed result.</param>
     /// <returns>Complete bytes after EOF, the original descriptor failure, or a size rejection without partial output.</returns>
-    public static async ValueTask<BoundedReadResult> TryReadAllBytesAsync(
+    public static ValueTask<BoundedReadResult> TryReadAllBytesAsync(
         this IBashHost host,
         FileDescriptor descriptor,
         int maximumBytes,
         Action<int> chargeRead,
+        IMemoryBudget destinationBudget,
+        CancellationToken cancellationToken) =>
+        ReadAllBytesCoreAsync(host, descriptor, maximumBytes, chargeRead, destinationBudget, cancellationToken);
+
+    internal static ValueTask<BoundedReadResult> TryReadAllBytesAsync(
+        this IBashHost host,
+        FileDescriptor descriptor,
+        int maximumBytes,
+        IMemoryBudget destinationBudget,
+        CancellationToken cancellationToken) =>
+        ReadAllBytesCoreAsync(host, descriptor, maximumBytes, chargeRead: null, destinationBudget, cancellationToken);
+
+    private static async ValueTask<BoundedReadResult> ReadAllBytesCoreAsync(
+        IBashHost host,
+        FileDescriptor descriptor,
+        int maximumBytes,
+        Action<int>? chargeRead,
         IMemoryBudget destinationBudget,
         CancellationToken cancellationToken)
     {
@@ -187,7 +205,7 @@ public static class BashHostIOExtensions
                 if (read.IsError)
                     return new BoundedReadResult.Failed(read);
 
-                chargeRead(read.BytesRead);
+                chargeRead?.Invoke(read.BytesRead);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (read.BytesRead > remaining)
                     return new BoundedReadResult.TooLarge();
@@ -315,7 +333,12 @@ public static class BashHostIOExtensions
     }
 
     /// <summary>Reads the remaining descriptor bytes using the shared memory allowance.</summary>
-    /// <remarks>The caller retains descriptor ownership. Failures discard partial output.</remarks>
+    /// <remarks>
+    /// The caller retains descriptor ownership. Failures discard partial output.
+    /// Completed bytes stay charged to <see cref="IBashHost.MemoryBudget"/> for the lifetime of its owning scope.
+    /// To refund each result after consumption, pass a caller-owned scope to
+    /// <see cref="ReadToEndAsync(IBashHost, FileDescriptor, IMemoryBudget, CancellationToken)"/>.
+    /// </remarks>
     public static ValueTask<ReadOnlyMemory<byte>> ReadToEndAsync(
         this IBashHost host,
         FileDescriptor descriptor,
@@ -330,7 +353,7 @@ public static class BashHostIOExtensions
         CancellationToken cancellationToken)
     {
         var result = await host.TryReadAllBytesAsync(descriptor,
-            ByteMemoryBuilder.MaxMemoryBuilderBytes - 1, static _ => { }, destinationBudget, cancellationToken).ConfigureAwait(false);
+            ByteMemoryBuilder.MaxMemoryBuilderBytes - 1, destinationBudget, cancellationToken).ConfigureAwait(false);
         return result.GetContentOrThrow();
     }
 
@@ -338,7 +361,12 @@ public static class BashHostIOExtensions
     /// Reads the full text contents of a file from the host.
     /// Throws when the file cannot be opened.
     /// </summary>
-    /// <remarks>Reserves input capacity and decoded text from the shared governor.</remarks>
+    /// <remarks>
+    /// Decodes UTF-8 with replacement fallback. The returned text stays charged to
+    /// <see cref="IBashHost.MemoryBudget"/> for the lifetime of its owning scope.
+    /// To refund each result after consumption, pass a caller-owned scope to
+    /// <see cref="ReadFileAsync(IBashHost, FilePathLookup, IMemoryBudget, CancellationToken)"/>.
+    /// </remarks>
     public static Task<string> ReadFileAsync(
         this IBashHost host,
         FilePathLookup path,
@@ -353,11 +381,15 @@ public static class BashHostIOExtensions
         CancellationToken cancel)
     {
         var result = await host.TryReadFileAsync(path, destinationBudget, cancel).ConfigureAwait(false);
-        result.ThrowIfReadFailed();
-        return result.Content ?? throw new ArgumentException($"Cannot open file '{path.Path}'", nameof(path));
+        return RequireTextFileContent(result, path);
     }
 
     /// <summary>Reads a captured resolution using the host's memory allowance.</summary>
+    /// <remarks>
+    /// The returned text stays charged to <see cref="IBashHost.MemoryBudget"/> for the lifetime of its owning scope.
+    /// For an independently refundable result, pass a caller-owned scope to
+    /// <see cref="ReadFileAsync(IBashHost, FilePathLookup, FilePathResolutionResult, IMemoryBudget, CancellationToken)"/>.
+    /// </remarks>
     public static Task<string> ReadFileAsync(
         this IBashHost host, FilePathLookup path, FilePathResolutionResult resolved, CancellationToken cancel) =>
         host.ReadFileAsync(path, resolved, host.MemoryBudget, cancel);
@@ -368,14 +400,22 @@ public static class BashHostIOExtensions
         IMemoryBudget destinationBudget, CancellationToken cancel)
     {
         var result = await host.TryReadFileAsync(path, resolved, destinationBudget, cancel).ConfigureAwait(false);
+        return RequireTextFileContent(result, path);
+    }
+
+    private static string RequireTextFileContent(TextFileReadResult result, FilePathLookup path)
+    {
         result.ThrowIfReadFailed();
         return result.Content ?? throw new ArgumentException($"Cannot open file '{path.Path}'", nameof(path));
     }
 
     /// <summary>Reads a complete text file, returning null only for a known absent or non-file path.</summary>
     /// <remarks>
-    /// Uses the shared memory allowance. Open, read, size, cancellation and cleanup failures
-    /// propagate instead of becoming absence.
+    /// Open, read, size, cancellation and cleanup failures propagate.
+    /// The returned text stays charged to <see cref="IBashHost.MemoryBudget"/> for the lifetime of its owning scope.
+    /// For optional reads with a caller-owned result scope, use
+    /// <see cref="TryReadFileAsync(IBashHost, FilePathLookup, IMemoryBudget, CancellationToken)"/> and inspect
+    /// <see cref="TextFileReadResult.Outcome"/> to distinguish <see cref="TextFileReadOutcome.NotFile"/> from failure.
     /// </remarks>
     public static async Task<string?> ReadFileIfExistsAsync(
         this IBashHost host,
@@ -391,9 +431,13 @@ public static class BashHostIOExtensions
 
     /// <summary>Reads a complete text file without throwing for returned open/descriptor failures or size rejection.</summary>
     /// <remarks>
-    /// Input capacity and decoded text use the shared memory allowance.
-    /// Partial text is discarded. Provider exceptions and cancellation propagate;
-    /// cleanup failures propagate only when there is no earlier read or size failure.
+    /// Decodes UTF-8 with replacement fallback. Partial text is discarded.
+    /// Completed text stays charged to <see cref="IBashHost.MemoryBudget"/> for the lifetime of its owning scope.
+    /// To refund each result after consumption, pass a caller-owned scope to
+    /// <see cref="TryReadFileAsync(IBashHost, FilePathLookup, IMemoryBudget, CancellationToken)"/>.
+    /// Provider exceptions and cancellation propagate.
+    /// Cleanup failures propagate only when there is no earlier read or size failure.
+    /// Descriptor cleanup runs to completion without cancellation after the read settles.
     /// </remarks>
     public static Task<TextFileReadResult> TryReadFileAsync(
         this IBashHost host,
@@ -402,6 +446,7 @@ public static class BashHostIOExtensions
         host.TryReadFileAsync(path, host.MemoryBudget, cancel);
 
     /// <summary>Reads decoded text under an explicit owner, preserving read and cleanup failures.</summary>
+    /// <remarks>Keep the destination scope alive until all consumers of the returned text finish.</remarks>
     public static async Task<TextFileReadResult> TryReadFileAsync(
         this IBashHost host,
         FilePathLookup path,
@@ -414,11 +459,17 @@ public static class BashHostIOExtensions
     }
 
     /// <summary>Reads a captured resolution without retrying its path, with the same limits and cleanup as the path overload.</summary>
+    /// <remarks>
+    /// Completed text stays charged to <see cref="IBashHost.MemoryBudget"/> for the lifetime of its owning scope.
+    /// For an independently refundable result, pass a caller-owned scope to
+    /// <see cref="TryReadFileAsync(IBashHost, FilePathLookup, FilePathResolutionResult, IMemoryBudget, CancellationToken)"/>.
+    /// </remarks>
     public static Task<TextFileReadResult> TryReadFileAsync(
         this IBashHost host, FilePathLookup path, FilePathResolutionResult resolved, CancellationToken cancel) =>
         host.TryReadFileAsync(path, resolved, host.MemoryBudget, cancel);
 
     /// <summary>Reads a captured version into the supplied owner, without resolving its path again.</summary>
+    /// <remarks>Keep the destination scope alive until all consumers of the returned text finish.</remarks>
     public static async Task<TextFileReadResult> TryReadFileAsync(
         this IBashHost host, FilePathLookup path, FilePathResolutionResult resolved,
         IMemoryBudget destinationBudget, CancellationToken cancel)
@@ -437,7 +488,7 @@ public static class BashHostIOExtensions
         if (opened.FileDescriptor is not { } descriptor)
         {
             cancel.ThrowIfCancellationRequested();
-            return TextFileReadResult.OpenFailed(opened.Error ?? new OperationError($"Cannot open file '{path.Path}'\n"));
+            return TextFileReadResult.OpenFailed(opened.Error.GetValueOrDefault());
         }
 
         var readFailed = false;
@@ -449,7 +500,7 @@ public static class BashHostIOExtensions
         {
             using var inputMemory = destinationBudget.CreateScope();
             var result = await host.TryReadAllBytesAsync(descriptor,
-                ByteMemoryBuilder.MaxMemoryBuilderBytes - 1, static _ => { }, inputMemory, cancel).ConfigureAwait(false);
+                ByteMemoryBuilder.MaxMemoryBuilderBytes - 1, inputMemory, cancel).ConfigureAwait(false);
             readFailed = result is not BoundedReadResult.Complete;
             text = result switch
             {
@@ -511,8 +562,9 @@ public static class BashHostIOExtensions
     /// <remarks>
     /// Uses IBashHost.OpenWritableFileAsync to validate traversal and creation policy before reading input.
     /// Selects FileWriteRetention.ReleaseOnClose so completed outputs do not accumulate in host file buffers.
-    /// Borrows the input without closing it, copies with bounded transfer buffers, and awaits output cleanup.
-    /// Input may read from the same host. Failure can leave a partial file; input, storage and cancellation
+    /// Borrows the input and awaits output cleanup. The input's
+    /// <see cref="Stream.CopyToAsync(Stream, CancellationToken)"/> implementation controls transfer buffer sizes.
+    /// Input may read from the same host. Failure can leave a partial file. Input, storage and cancellation
     /// exceptions propagate, and cleanup preserves an earlier failure.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">The creation mode is unsupported.</exception>
@@ -528,7 +580,7 @@ public static class BashHostIOExtensions
         var opened = await host.OpenWritableFileAsync(path, WritableFileOpenMode.WriteTruncate, mode,
             FileWriteRetention.ReleaseOnClose, cancel).ConfigureAwait(false);
         if (opened.FileDescriptor is not { } descriptor)
-            return opened.Error ?? new OperationError("Cannot create\n");
+            return opened.Error.GetValueOrDefault();
 
         Exception? failure = null;
         OperationError? closeError = null;
@@ -557,10 +609,12 @@ public static class BashHostIOExtensions
     ///     or <see cref="IOException"/> when the descriptor rejects the write.
     ///     Synchronous span writes charge copies above the short-buffer allowance to the host
     ///     until the write settles. Refused admission throws <see cref="MemoryBudgetExceededException"/>.
+    ///     Disposing the stream retires the adapter. The caller owns the descriptor.
     /// </remarks>
     public static Stream CreateDescriptorWriteStream(this IBashHost host, int descriptor, CancellationToken cancel) =>
         new HostDescriptorWriteStream((content, token) => host.WriteAsync(descriptor, content, token), descriptor, cancel, host);
 
+    /// <summary>Wraps a descriptor writer in a write-only stream without taking descriptor ownership.</summary>
     public static Stream CreateDescriptorWriteStream(
         FileDescriptor descriptor,
         Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask<DescriptorWriteResult>> write,
@@ -576,6 +630,7 @@ public static class BashHostIOExtensions
         private readonly CancellationToken _cancel;
         private readonly IBashHost? _host;
         private DescriptorWriteResult _result = DescriptorWriteResult.Open;
+        private bool _disposed;
 
         public HostDescriptorWriteStream(
             Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask<DescriptorWriteResult>> write,
@@ -589,7 +644,7 @@ public static class BashHostIOExtensions
 
         public override bool CanRead => false;
         public override bool CanSeek => false;
-        public override bool CanWrite => true;
+        public override bool CanWrite => !Volatile.Read(ref _disposed);
         public override long Length => throw new NotSupportedException();
         public override long Position
         {
@@ -597,9 +652,20 @@ public static class BashHostIOExtensions
             set => throw new NotSupportedException();
         }
 
-        public override void Flush() { }
+        public override void Flush() => ObjectDisposedException.ThrowIf(!CanWrite, this);
 
-        public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public override Task FlushAsync(CancellationToken cancellationToken)
+        {
+            Flush();
+            return Task.CompletedTask;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                Volatile.Write(ref _disposed, true);
+            base.Dispose(disposing);
+        }
 
         public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
@@ -609,11 +675,23 @@ public static class BashHostIOExtensions
 
         public override void Write(byte[] buffer, int offset, int count)
         {
-            WriteAsync(buffer.AsMemory(offset, count), CancellationToken.None).AsTask().GetAwaiter().GetResult();
+            WriteAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            ValidateBufferArguments(buffer, offset, count);
+            if (cancellationToken.IsCancellationRequested)
+            {
+                ObjectDisposedException.ThrowIf(!CanWrite, this);
+                return Task.FromCanceled(cancellationToken);
+            }
+            return WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
         }
 
         public override void Write(ReadOnlySpan<byte> buffer)
         {
+            ObjectDisposedException.ThrowIf(!CanWrite, this);
             if (buffer.IsEmpty)
                 return;
 
@@ -627,6 +705,7 @@ public static class BashHostIOExtensions
 
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken)
         {
+            ObjectDisposedException.ThrowIf(!CanWrite, this);
             if (buffer.Length == 0)
                 return;
 

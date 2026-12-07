@@ -39,6 +39,7 @@ internal readonly record struct FilePredicateKind
     public bool IsTerminal { get; private init; }
     public bool IsNonEmpty { get; private init; }
     public bool ComparesIdentity { get; private init; }
+    public bool HasTwoPaths => ComparesIdentity || TimeComparison.HasValue;
     public FileMetadataPredicate? MetadataPredicate { get; }
 
     /// <summary>For a path-kind predicate, null means any existing path.</summary>

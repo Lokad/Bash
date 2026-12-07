@@ -1,6 +1,7 @@
 using Lokad.Bash.Commands;
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Files;
+using Lokad.Bash.Helpers;
 using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
 using Lokad.Bash.Tests.EndToEnd;
@@ -10,6 +11,429 @@ namespace Lokad.Bash.Tests;
 
 public sealed class PrefixScopeOwnershipTests
 {
+    [Theory]
+    [InlineData("LINENO")]
+    [InlineData("BASH_SUBSHELL")]
+    public void DynamicScalarReadsDetachBorrowedCachesAndObserveLaterOwnedValues(string name)
+    {
+        var caller = Variables.CreateEmpty();
+        caller.InitializeLineNumber();
+        caller.InitializeSubshellLevel();
+        Assert.True(caller.TrySetScalar(name, ShellValue.FromInteger(123)));
+        Assert.True(caller.TrySetNameref("reference", ShellValue.FromText(name)));
+        Assert.True(caller.TryGetScalar(name, out var first));
+        Assert.Equal(ShellValue.FromInteger(123), first);
+
+        var governor = new MemoryGovernor(64 * 1024);
+        var memory = new EvaluationMemory(governor);
+        using var cancellation = new CancellationTokenSource();
+        try
+        {
+            var middle = Variables.CreateCommandScope(caller, memory, cancellation.Token);
+            var child = Variables.CreateCommandScope(middle, memory, CancellationToken.None);
+            var workspace = memory.Workspace.Bytes;
+            Assert.True(child.TryGetExpansionValue("reference", out var inherited));
+            Assert.Equal(first, inherited);
+            Assert.False(middle.IsBorrowedBinding(name));
+            Assert.False(child.IsBorrowedBinding(name));
+            Assert.True(memory.Workspace.Bytes > workspace);
+
+            Assert.True(child.TrySetScalar(name, ShellValue.FromInteger(456)));
+            Assert.True(child.TryGetScalar("reference", out var changed));
+            Assert.Equal(ShellValue.FromInteger(456), changed);
+            Assert.True(middle.TryReadResolvedExpansionValue(name, out var retained));
+            Assert.Equal(first, retained);
+            Assert.True(caller.TryGetScalar(name, out var original));
+            Assert.Equal(first, original);
+
+            var untouched = Variables.CreateCommandScope(caller, memory, cancellation.Token);
+            workspace = memory.Workspace.Bytes;
+            cancellation.Cancel();
+            var error = Assert.Throws<OperationCanceledException>(() => untouched.TryReadResolvedExpansionValue(name, out _));
+            Assert.Equal(cancellation.Token, error.CancellationToken);
+            Assert.True(untouched.IsBorrowedBinding(name));
+            Assert.Equal(workspace, memory.Workspace.Bytes);
+        }
+        finally { memory.Finish(retainVariables: false); }
+
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void IndirectBindingClassificationKeepsBorrowedValuesAndLocalMasks()
+    {
+        var caller = Variables.CreateEmpty();
+        Assert.True(caller.TrySetScalar("scalar", ShellValue.FromText("value")));
+        caller.SetExported("attributes", true);
+        Assert.True(caller.TryAssignArray("indexed", [ShellValue.FromText("one")], ArrayKind.Indexed));
+        Assert.True(caller.TryAssignArray("map", [ShellValue.FromText("one")], ArrayKind.Associative));
+        Assert.True(caller.TrySetScalar("masked", ShellValue.FromText("caller")));
+        var governor = new MemoryGovernor(64 * 1024);
+        var memory = new EvaluationMemory(governor);
+        using var cancellation = new CancellationTokenSource();
+        try
+        {
+            var middle = Variables.CreateCommandScope(caller, memory, cancellation.Token);
+            Assert.True(middle.TryUnset("masked"));
+            var child = Variables.CreateCommandScope(middle, memory, CancellationToken.None);
+            var workspace = memory.Workspace.Bytes;
+
+            Assert.Equal((true, false), child.ClassifyExpansionBinding("scalar"));
+            Assert.Equal((true, true), child.ClassifyExpansionBinding("indexed"));
+            Assert.Equal((true, true), child.ClassifyExpansionBinding("map"));
+            Assert.Equal((false, false), child.ClassifyExpansionBinding("attributes"));
+            Assert.Equal((false, false), child.ClassifyExpansionBinding("missing"));
+            Assert.Equal((false, false), child.ClassifyExpansionBinding("masked"));
+            Assert.Equal(workspace, memory.Workspace.Bytes);
+            Assert.True(middle.IsBorrowedBinding("indexed"));
+            Assert.True(child.IsBorrowedBinding("map"));
+
+            cancellation.Cancel();
+            var error = Assert.Throws<OperationCanceledException>(() => child.ClassifyExpansionBinding("scalar"));
+            Assert.Equal(cancellation.Token, error.CancellationToken);
+            Assert.Equal((false, false), child.ClassifyExpansionBinding("masked"));
+            Assert.Equal(workspace, memory.Workspace.Bytes);
+        }
+        finally { memory.Finish(retainVariables: false); }
+
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void TypedEnumerationProjectsOwnedRowsAndStillDetachesReachedBorrowedRows()
+    {
+        var caller = Variables.CreateEmpty();
+        var value = ShellValue.FromByte(0xff);
+        Assert.True(caller.TryAssignArray("owned", [value], ArrayKind.Indexed));
+        Assert.True(caller.TrySetScalar("scalar", value));
+        Assert.True(caller.TryAssignArray("borrowed", [value], ArrayKind.Indexed));
+        var ownerRows = caller.IndexedArrays.ToArray();
+        Assert.Equal([(BindingName)"owned", (BindingName)"borrowed"], ownerRows.Select(row => row.Key));
+        Assert.Same(caller.IndexedArrays["owned"], ownerRows[0].Value);
+        Assert.Same(caller.IndexedArrays["borrowed"], ownerRows[1].Value);
+
+        var governor = new MemoryGovernor(64 * 1024);
+        var memory = new EvaluationMemory(governor);
+        using var cancellation = new CancellationTokenSource();
+        try
+        {
+            var child = Variables.CreateCommandScope(caller, memory, cancellation.Token);
+            Assert.True(child.TryAssignArray("local", [value], ArrayKind.Indexed));
+            Assert.True(child.TryUnset("owned"));
+            using var pending = child.IndexedArrays.GetEnumerator();
+            Assert.True(pending.MoveNext());
+            Assert.Equal((BindingName)"local", pending.Current.Key);
+            var workspace = memory.Workspace.Bytes;
+            cancellation.Cancel();
+            var error = Assert.Throws<OperationCanceledException>(() => pending.MoveNext());
+            Assert.Equal(cancellation.Token, error.CancellationToken);
+            Assert.True(child.IsBorrowedBinding("borrowed"));
+            Assert.Equal(workspace, memory.Workspace.Bytes);
+
+            var active = Variables.CreateCommandScope(caller, memory, CancellationToken.None);
+            workspace = memory.Workspace.Bytes;
+            using var live = active.IndexedArrays.GetEnumerator();
+            Assert.True(live.MoveNext());
+            Assert.Equal((BindingName)"owned", live.Current.Key);
+            Assert.NotSame(ownerRows[0].Value, live.Current.Value);
+            Assert.False(active.IsBorrowedBinding("owned"));
+            Assert.True(active.IsBorrowedBinding("borrowed"));
+            Assert.True(memory.Workspace.Bytes > workspace);
+        }
+        finally { memory.Finish(retainVariables: false); }
+
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WrongKindArrayLookupKeepsTheScalarBorrowed(bool exhaustBudget)
+    {
+        var caller = Variables.CreateEmpty();
+        Assert.True(caller.TrySetScalar("item", ShellValue.FromText("original")));
+        Assert.False(caller.TryGetArray("item", out _));
+        var governor = new MemoryGovernor(64 * 1024);
+        var memory = new EvaluationMemory(governor);
+        try
+        {
+            var parent = Variables.CreateCommandScope(caller, memory, CancellationToken.None);
+            var child = Variables.CreateCommandScope(parent, memory, CancellationToken.None);
+            memory.ReleaseUnusedCapacity();
+            using var fill = exhaustBudget ? governor.Reserve(governor.LimitBytes - governor.ReservedBytes) : null;
+            var workspace = memory.Workspace.Bytes;
+            var reserved = governor.ReservedBytes;
+
+            Assert.False(child.TryGetArray("item", out _));
+            Assert.Equal(workspace, memory.Workspace.Bytes);
+            Assert.Equal(reserved, governor.ReservedBytes);
+            Assert.True(parent.IsBorrowedBinding("item"));
+            Assert.True(child.IsBorrowedBinding("item"));
+
+            var replacement = ShellValue.FromByte(0xff);
+            Assert.True(caller.TrySetScalar("item", replacement));
+            Assert.True(child.TryReadPlainScalar("item", out var observed));
+            Assert.Equal(replacement, observed);
+        }
+        finally { memory.Finish(retainVariables: false); }
+
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(ArrayKind.Indexed)]
+    [InlineData(ArrayKind.Associative)]
+    public void MatchingTypedArrayLookupDetachesAnIsolatedCopy(ArrayKind kind)
+    {
+        var caller = Variables.CreateEmpty();
+        var initial = ShellValue.FromByte(0xff);
+        var replacement = ShellValue.FromText("child");
+        ShellValue[] entries = kind == ArrayKind.Indexed ? [initial] : [ShellValue.FromText("0"), initial];
+        Assert.True(caller.TryAssignArray("item", entries, kind));
+        var governor = new MemoryGovernor(64 * 1024);
+        var memory = new EvaluationMemory(governor);
+        try
+        {
+            var child = Variables.CreateRedirectionScope(caller, memory, CancellationToken.None);
+            var workspace = memory.Workspace.Bytes;
+            if (kind == ArrayKind.Indexed)
+            {
+                var copy = child.IndexedArrays["item"];
+                Assert.NotSame(caller.IndexedArrays["item"], copy);
+                copy.Set(default, replacement);
+            }
+            else
+            {
+                var copy = child.AssociativeArrays["item"];
+                Assert.NotSame(caller.AssociativeArrays["item"], copy);
+                copy.Set(AssociativeArrayKey.Zero, replacement);
+            }
+
+            Assert.False(child.IsBorrowedBinding("item"));
+            Assert.True(memory.Workspace.Bytes > workspace);
+            Assert.True(child.TryGetExpansionValue("item", out var childValue));
+            Assert.Equal(replacement, childValue);
+            Assert.True(caller.TryGetExpansionValue("item", out var callerValue));
+            Assert.Equal(initial, callerValue);
+        }
+        finally { memory.Finish(retainVariables: false); }
+
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void TypedLookupPreservesTheIsolatedDirectoryStackCapture()
+    {
+        var caller = Variables.CreateEmpty();
+        var state = new EvaluationState(Parser.Parse(":"), ShellPath.Root, inheritedDescriptorTable: null);
+        caller.InitializeDirectoryStack(state);
+        var initial = ShellValue.FromText("saved");
+        var replacement = ShellValue.FromText("updated");
+        var governor = new MemoryGovernor(64 * 1024);
+        var memory = new EvaluationMemory(governor);
+        try
+        {
+            state.PushDeferredDirectory(initial, memory);
+            var child = Variables.CreateRedirectionScope(caller, memory, CancellationToken.None);
+            var workspace = memory.Workspace.Bytes;
+            var saved = IndexedArrayIndex.FromUnsigned(1);
+
+            Assert.False(child.Scalars.TryGetValue("DIRSTACK", out _));
+            Assert.True(child.IsBorrowedBinding("DIRSTACK"));
+            Assert.Equal(workspace, memory.Workspace.Bytes);
+            var copy = child.IndexedArrays["DIRSTACK"];
+            Assert.Null(copy.DirectoryStack);
+            copy.Set(saved, replacement);
+            Assert.False(child.IsBorrowedBinding("DIRSTACK"));
+            Assert.True(copy.TryGet(saved, out var childValue));
+            Assert.Equal(replacement, childValue);
+            Assert.Equal(initial, state.GetDirectoryStackEntry(1).Value);
+        }
+        finally { memory.Finish(retainVariables: false); }
+
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void WrongKindTypedLookupObservesBorrowCancellationButRespectsAMask()
+    {
+        var caller = Variables.CreateEmpty();
+        Assert.True(caller.TrySetScalar("item", ShellValue.FromText("value")));
+        Assert.True(caller.TryAssignArray("masked", [ShellValue.FromText("value")], ArrayKind.Indexed));
+        var governor = new MemoryGovernor(64 * 1024);
+        var memory = new EvaluationMemory(governor);
+        using var parentCancellation = new CancellationTokenSource();
+        using var childCancellation = new CancellationTokenSource();
+        try
+        {
+            var parent = Variables.CreateCommandScope(caller, memory, parentCancellation.Token);
+            Assert.True(parent.TryUnset("masked"));
+            var child = Variables.CreateCommandScope(parent, memory, childCancellation.Token);
+            var workspace = memory.Workspace.Bytes;
+            parentCancellation.Cancel();
+            childCancellation.Cancel();
+
+            var error = Assert.Throws<OperationCanceledException>(() => child.IndexedArrays.TryGetValue("item", out _));
+            Assert.Equal(parentCancellation.Token, error.CancellationToken);
+            Assert.True(parent.IsBorrowedBinding("item"));
+            Assert.True(child.IsBorrowedBinding("item"));
+            Assert.False(child.IndexedArrays.TryGetValue("masked", out _));
+            Assert.Equal(workspace, memory.Workspace.Bytes);
+        }
+        finally { memory.Finish(retainVariables: false); }
+
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void CallerArrayCopiesKeepSeparateBorrowedOwnersAndNameVisibility()
+    {
+        var caller = Variables.CreateEmpty();
+        caller.InitializeCallerArrays();
+        var first = ShellValue.FromText("first");
+        var last = ShellValue.FromByte(0xff);
+        caller.PositionalParameters = [first, last];
+        var governor = new MemoryGovernor(64 * 1024);
+        var memory = new EvaluationMemory(governor);
+        try
+        {
+            var arguments = Variables.CreateRedirectionScope(caller, memory, CancellationToken.None);
+            arguments.InitializeCallerArgumentSnapshot("BASH_ARGV", memory);
+            Assert.Equal(0, caller.GetCallerArrayCount(CallerArrayKind.ArgumentValues));
+            Assert.True(caller.TryShiftPositionalParameters(2));
+            var middle = Variables.CreateCommandScope(arguments, memory, CancellationToken.None);
+            var child = Variables.CreateCommandScope(middle, memory, CancellationToken.None);
+            using var file = caller.EnterCaller(first, 9, CallerFrameKind.File, default, memory);
+            var names = child.IndexedArrays["FUNCNAME"];
+            Assert.Empty(names.CaptureDenseValues());
+
+            using (caller.EnterCaller(last, 12, CallerFrameKind.Function, last, memory))
+            {
+                Assert.Equal([last, first], child.IndexedArrays["BASH_SOURCE"].CaptureDenseValues());
+                Assert.Equal([ShellValue.FromText("12"), ShellValue.FromText("9")],
+                    child.IndexedArrays["BASH_LINENO"].CaptureDenseValues());
+                Assert.Equal([ShellValue.FromText("2")], child.IndexedArrays["BASH_ARGC"].CaptureDenseValues());
+                Assert.Equal([last, first], child.IndexedArrays["BASH_ARGV"].CaptureDenseValues());
+                Assert.Equal([last, ShellValue.FromText("main")], names.CaptureDenseValues());
+
+                names.RemoveFunctionName(default, memory);
+                Assert.Equal([ShellValue.Empty, ShellValue.FromText("main")], names.CaptureDenseValues());
+                Assert.Equal([last, ShellValue.FromText("main")], caller.IndexedArrays["FUNCNAME"].CaptureDenseValues());
+            }
+
+            Assert.Empty(names.CaptureDenseValues());
+            Assert.Equal([last, first], child.IndexedArrays["BASH_ARGV"].CaptureDenseValues());
+        }
+        finally { memory.Finish(retainVariables: false); }
+
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void LazyCallerArrayReadsCanFollowTheOwnerBetweenEntries()
+    {
+        var caller = Variables.CreateEmpty();
+        caller.InitializeCallerArrays();
+        var first = ShellValue.FromText("first");
+        var second = ShellValue.FromByte(0xff);
+        var governor = new MemoryGovernor(64 * 1024);
+        var memory = new EvaluationMemory(governor);
+        try
+        {
+            var child = Variables.CreateCommandScope(caller, memory, CancellationToken.None);
+            using var file = caller.EnterCaller(first, 1, CallerFrameKind.File, default, memory);
+            using var source = caller.EnterCaller(second, 2, CallerFrameKind.Source, default, memory);
+            var sources = child.IndexedArrays["BASH_SOURCE"];
+            using var values = sources.ValuesFrom(default, 2).GetEnumerator();
+            using var entries = sources.EntriesByPosition.GetEnumerator();
+            Assert.True(values.MoveNext());
+            Assert.True(entries.MoveNext());
+            Assert.Equal(second, values.Current);
+            Assert.Equal(second, entries.Current.Value);
+
+            using var nested = child.EnterCaller(ShellValue.FromText("nested"), 3, CallerFrameKind.Source, default, memory);
+            Assert.True(values.MoveNext());
+            Assert.True(entries.MoveNext());
+            Assert.Equal(second, values.Current);
+            Assert.Equal(KeyValuePair.Create(1L, (ShellValue?)second), entries.Current);
+            Assert.False(values.MoveNext());
+            Assert.False(entries.MoveNext());
+        }
+        finally { memory.Finish(retainVariables: false); }
+
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void CallerFrameAndArgumentSnapshotsSelectTheirOwnBorrowedOwners()
+    {
+        var caller = Variables.CreateEmpty();
+        caller.InitializeCallerArrays();
+        caller.PositionalParameters = [ShellValue.FromText("first"), ShellValue.FromByte(0xff)];
+        var governor = new MemoryGovernor(64 * 1024);
+        var memory = new EvaluationMemory(governor);
+        try
+        {
+            var prefix = Variables.CreateCommandScope(caller, memory, CancellationToken.None);
+            var borrowed = Variables.CreateCommandScope(prefix, memory, CancellationToken.None);
+            borrowed.InitializeCallerArgumentSnapshot("BASH_ARGV", memory);
+
+            var name = ShellValue.FromText("function");
+            Variables clone;
+            using (prefix.EnterCaller(ShellValue.FromText("source"), 12, CallerFrameKind.Function, name, memory))
+            {
+                Assert.Equal(0, caller.CallerCount);
+                Assert.Equal(name, borrowed.GetCallerEntry(0, CallerArrayKind.FunctionName));
+                clone = borrowed.Clone();
+                prefix.RetainCallerNameVisibilityOnDiscard();
+            }
+
+            using (caller.EnterCaller(ShellValue.FromText("caller"), 34, CallerFrameKind.File, default, memory))
+            {
+                Assert.Equal(1, caller.CallerCount);
+                Assert.Equal(0, borrowed.CallerCount);
+                Assert.True(borrowed.CallerNamesVisible);
+                Assert.Equal(ShellValue.FromText("12"), clone.GetCallerEntry(0, CallerArrayKind.Line));
+            }
+
+            Assert.True(caller.TryShiftPositionalParameters(2));
+            Assert.Equal(2, borrowed.GetCallerArrayCount(CallerArrayKind.ArgumentValues));
+            Assert.Equal(ShellValue.FromByte(0xff), clone.GetCallerEntry(0, CallerArrayKind.ArgumentValues));
+            Assert.Equal(ShellValue.FromText("first"), clone.GetCallerEntry(1, CallerArrayKind.ArgumentValues));
+        }
+        finally { memory.Finish(retainVariables: false); }
+
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(ArrayKind.Indexed)]
+    [InlineData(ArrayKind.Associative)]
+    public void ArrayNamerefDiagnosticReadsSpellingWithoutDetachingTheVisibleSlot(ArrayKind kind)
+    {
+        var caller = Variables.CreateEmpty();
+        var value = ShellValue.FromText("value");
+        ShellValue[] entries = kind == ArrayKind.Indexed ? [value, value] : [ShellValue.FromText("key"), value];
+        Assert.True(caller.TryAssignArray("array", entries, kind));
+        caller.UpdateBindingAttributes("array", Variables.BindingAttributes.ArrayNameref, Variables.BindingAttributes.None);
+        var governor = new MemoryGovernor(64 * 1024);
+        var memory = new EvaluationMemory(governor);
+        try
+        {
+            var view = Variables.CreateRedirectionScope(caller, memory, CancellationToken.None);
+            var binding = new VariableBinding(VariableReference.ForName("array"), view);
+            var workspace = memory.Workspace.Bytes;
+            var expected = kind == ArrayKind.Indexed ? ShellValue.FromByte(1) : ShellValue.FromText("array");
+
+            Assert.Equal(expected, WordExpansion.GetArrayNamerefDiagnosticSubject(binding));
+            Assert.True(view.IsBorrowedBinding("array"));
+            Assert.Equal(workspace, memory.Workspace.Bytes);
+        }
+        finally { memory.Finish(retainVariables: false); }
+
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Fact]
     public void CapturePrefixAdmissionRefusalPreservesSavedAndVisibleBindings()
     {
@@ -244,6 +668,76 @@ public sealed class PrefixScopeOwnershipTests
     }
 
     [Fact]
+    public void BashCommandExportTicketIgnoresAReplacedBorrowedSlot()
+    {
+        var caller = Variables.CreateEmpty();
+        caller.InitializeBashCommand();
+        Assert.True(caller.TrySetScalar("BASH_COMMAND", ShellValue.FromText("first")));
+        caller.SetExported("BASH_COMMAND", true);
+        var governor = new MemoryGovernor(64 * 1024);
+        var memory = new EvaluationMemory(governor);
+        using var cancellation = new CancellationTokenSource();
+        try
+        {
+            var middle = Variables.CreateCommandScope(caller, memory, cancellation.Token);
+            var inner = Variables.CreateCommandScope(middle, memory, CancellationToken.None);
+            var workspace = memory.Workspace.Bytes;
+
+            Assert.True(inner.HasPendingBashCommandExport);
+            var first = inner.StageBashCommandExport();
+            Assert.True(first.IsPending);
+            Assert.True(inner.IsBorrowedBinding("BASH_COMMAND"));
+            Assert.True(middle.IsBorrowedBinding("BASH_COMMAND"));
+            Assert.Equal(workspace, memory.Workspace.Bytes);
+
+            caller.InitializeBashCommand();
+            var replacement = ShellValue.FromText("replacement");
+            Assert.True(caller.TrySetScalar("BASH_COMMAND", replacement));
+            caller.SetExported("BASH_COMMAND", true);
+            first.Publish();
+            Assert.True(inner.HasPendingBashCommandExport);
+            Assert.Equal(replacement, Assert.Single(inner.BuildExportedEnvironment()).Value);
+
+            inner.StageBashCommandExport().Publish();
+            Assert.False(inner.HasPendingBashCommandExport);
+            Assert.Equal(replacement, Assert.Single(caller.BuildExportedEnvironment()).Value);
+
+            cancellation.Cancel();
+            var error = Assert.Throws<OperationCanceledException>(() => _ = inner.HasPendingBashCommandExport);
+            Assert.Equal(cancellation.Token, error.CancellationToken);
+        }
+        finally { memory.Finish(retainVariables: false); }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public void LineNumberExportTicketPublishesOnlyIntoItsSelectedRevision()
+    {
+        var state = new EvaluationState(Parser.Parse(":"), ShellPath.Root, inheritedDescriptorTable: null);
+        var caller = Variables.CreateEmpty();
+        caller.RebindShellState(state);
+        caller.InitializeLineNumber();
+        caller.SetExported("LINENO", true);
+
+        Assert.Equal("4", Select(4, out var first));
+        Assert.True(first.IsPending);
+        state.InvalidateExportEnvironment();
+        first.Publish();
+        Assert.True(caller.HasPendingLineNumberExport);
+
+        Assert.Equal("9", Select(9, out var second));
+        second.Publish();
+        Assert.False(caller.HasPendingLineNumberExport);
+        Assert.Equal("9", Select(11, out var current));
+        Assert.False(current.IsPending);
+
+        string Select(int line, out Variables.EnvironmentPublication publication) =>
+            Assert.Single(Variables.BuildExportedEnvironment(caller.ExportedBindings, resultOwner: null,
+                selectionMemory: null, CancellationToken.None, replacement: null,
+                state.ExportEnvironmentRevision, line, out publication)).Value.ToUtf8String();
+    }
+
+    [Fact]
     public void BorrowedExportProjectionObservesCancellation()
     {
         var caller = Variables.CreateEmpty();
@@ -403,8 +897,10 @@ public sealed class PrefixScopeOwnershipTests
         Assert.Equal(0, governor.ReservedBytes);
     }
 
-    [Fact]
-    public void BindingCopyOwnsAnIndependentArrayWhileLeavingTheSourceBorrowed()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BindingCopyOwnsAnIndependentArrayWhileLeavingTheSourceBorrowed(bool nested)
     {
         var caller = Variables.CreateEmpty();
         var value = ShellValue.FromBytes(new byte[] { 0xff, 0x20 });
@@ -413,14 +909,18 @@ public sealed class PrefixScopeOwnershipTests
         var destination = Variables.CreateEmpty();
         var governor = new MemoryGovernor(64 * 1024);
         var memory = new EvaluationMemory(governor);
+        var intermediateMemory = new EvaluationMemory(governor);
         try
         {
-            var source = Variables.CreateCommandScope(caller, memory, CancellationToken.None);
+            var parent = nested ? Variables.CreateCommandScope(caller, intermediateMemory, CancellationToken.None) : caller;
+            var source = Variables.CreateCommandScope(parent, memory, CancellationToken.None);
+            var intermediate = intermediateMemory.Workspace.Bytes;
             var workspace = memory.Workspace.Bytes;
 
             destination.CopyBindingFrom(source, "x");
 
             Assert.True(source.IsBorrowedBinding("x"));
+            Assert.Equal(intermediate, intermediateMemory.Workspace.Bytes);
             Assert.Equal(workspace + caller.EstimateBindingBytes("x"), memory.Workspace.Bytes);
             Assert.Contains((BindingName)"x", destination.ExportedNames);
             Assert.Equal(32, destination.GetArrayMetadata("x")?.Count);
@@ -430,6 +930,47 @@ public sealed class PrefixScopeOwnershipTests
             Assert.True(destination.TrySetArrayElement("x", default(IndexedArrayIndex), changed));
             Assert.True(source.TryGetExpansionValue("x", out var retained));
             Assert.Equal(value, retained);
+        }
+        finally
+        {
+            memory.Finish(retainVariables: false);
+            intermediateMemory.Finish(retainVariables: false);
+        }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(ArrayKind.Indexed, true)]
+    [InlineData(ArrayKind.Indexed, false)]
+    [InlineData(ArrayKind.Associative, true)]
+    [InlineData(ArrayKind.Associative, false)]
+    public void ArrayDeclarationUsesTheSelectedScalarAndItsPromotionPolicy(ArrayKind kind, bool preserve)
+    {
+        var caller = Variables.CreateEmpty();
+        var value = ShellValue.FromBytes(new byte[] { 0xff, (byte)'x' });
+        Assert.True(caller.TrySetScalar("item", value));
+        caller.SetExported("item", true);
+        var governor = new MemoryGovernor(64 * 1024);
+        var memory = new EvaluationMemory(governor);
+        try
+        {
+            var command = Variables.CreateCommandScope(caller, memory, CancellationToken.None);
+            var workspace = memory.Workspace.Bytes;
+            var promotion = preserve ? ScalarArrayPromotion.RetainValue : ScalarArrayPromotion.DiscardValue;
+
+            Assert.True(command.TryDeclareResolvedArray("item", kind, promotion));
+
+            Assert.Equal(workspace + (preserve ? caller.EstimateBindingBytes("item") : 0), memory.Workspace.Bytes);
+            Assert.False(command.IsBorrowedBinding("item"));
+            Assert.Contains((BindingName)"item", command.ExportedNames);
+            Assert.Equal(preserve ? 1 : 0, command.GetArrayMetadata("item")?.Count);
+            if (preserve)
+            {
+                Assert.True(command.TryGetExpansionValue("item", out var promoted));
+                Assert.Equal(value, promoted);
+            }
+            Assert.True(caller.TryGetScalar("item", out var original));
+            Assert.Equal(value, original);
         }
         finally { memory.Finish(retainVariables: false); }
         Assert.Equal(0, governor.ReservedBytes);
@@ -628,6 +1169,12 @@ public sealed class PrefixScopeOwnershipTests
         AssertSelectedCommandArrayWriteAsync(kind, "${array[@]:0+0:$((array[0]=23,1))}", "23");
 
     [Theory]
+    [InlineData(ArrayKind.Indexed)]
+    [InlineData(ArrayKind.Associative)]
+    public Task ComputedSliceAppliesOffsetEffectsBeforeSelectingTheOriginAndLength(ArrayKind kind) =>
+        AssertSelectedCommandArrayWriteAsync(kind, "${array[@]: $((array[2]=23,-1)):$((array[2]+=5,1))}", "28");
+
+    [Theory]
     [InlineData(ArrayKind.Indexed, "#$((array[0]=72,7))", "2")]
     [InlineData(ArrayKind.Associative, "^^$((array[0]=72,7))", "72")]
     [InlineData(ArrayKind.Indexed, "/7/$((array[0]=72,3))", "32")]
@@ -655,6 +1202,7 @@ public sealed class PrefixScopeOwnershipTests
             Assert.Equal(ShellValue.FromText(expected), Assert.Single(fields).ToValue(evaluation.Memory));
             Assert.True(caller.TryGetExpansionValue("array", out var retained));
             Assert.Equal(initial, retained);
+            Assert.Equal(1, caller.GetArrayMetadata("array")?.Count);
         }
         finally { evaluation.Memory.Finish(retainVariables: false); }
         Assert.Equal(0, governor.ReservedBytes);
@@ -884,7 +1432,7 @@ public sealed class PrefixScopeOwnershipTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("4096:value:outer:unset", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, governor.ReservedBytes);
         Assert.InRange(governor.PeakBytes, 1, governor.LimitBytes);
     }
@@ -906,7 +1454,7 @@ public sealed class PrefixScopeOwnershipTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("0:inner/4096:outer:missing", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, governor.ReservedBytes);
     }
 
@@ -923,7 +1471,7 @@ public sealed class PrefixScopeOwnershipTests
         try
         {
             var command = Variables.CreateCommandScope(caller, memory, cancellation.Token);
-            admissions.AdmissionSucceeded += cancellation.Cancel;
+            admissions.ReservationUpdated += cancellation.Cancel;
             var failure = Assert.ThrowsAny<OperationCanceledException>(() =>
                 command.TrySetArrayElement("array", default(IndexedArrayIndex), ShellValue.FromText("changed")));
             Assert.Equal(cancellation.Token, failure.CancellationToken);
@@ -1002,7 +1550,7 @@ public sealed class PrefixScopeOwnershipTests
         {
             if (cancelAtAdmission)
             {
-                counted.AdmissionSucceeded += cancellation.Cancel;
+                counted.ReservationUpdated += cancellation.Cancel;
                 var error = Assert.ThrowsAny<OperationCanceledException>(() =>
                     new Variables.CommandBindings(caller, prepared, names,
                         suppressTemporaryLookup: false, memory, cancellation.Token));
@@ -1066,6 +1614,139 @@ public sealed class PrefixScopeOwnershipTests
         Assert.True(array.TryGet(default, out var restored));
         Assert.Equal(element, restored);
         Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    [Fact]
+    public void CancellingRetainedStagingAtAdmissionLeavesTheSavedBindingAvailable()
+    {
+        var caller = Variables.CreateEmpty();
+        var value = ShellValue.FromText("saved");
+        Assert.True(caller.TryAssignArray("x", Enumerable.Repeat(value, 512).ToArray(), ArrayKind.Indexed));
+        var original = caller.IndexedArrays["x"];
+        var prepared = Variables.CreateEmpty();
+        var replacement = ShellValue.FromText("prefix");
+        Assert.True(prepared.TrySetScalar("x", replacement));
+        var governor = new MemoryGovernor(1024 * 1024);
+        var budget = new CountingMemoryBudget(governor);
+        var memory = new EvaluationMemory(budget);
+        using var cancellation = new CancellationTokenSource();
+        try
+        {
+            using var bindings = new Variables.CommandBindings(caller, prepared, new HashSet<BindingName> { "x" },
+                suppressTemporaryLookup: false, memory, CancellationToken.None);
+            memory.ReleaseUnusedCapacity();
+            budget.ReservationUpdated += cancellation.Cancel;
+            var error = Assert.ThrowsAny<OperationCanceledException>(() =>
+                bindings.SelectOutputVariables("x", memory, cancellation.Token));
+            Assert.Equal(cancellation.Token, error.CancellationToken);
+            budget.ReservationUpdated -= cancellation.Cancel;
+
+            Assert.Same(original, bindings.SavedVariables.IndexedArrays["x"]);
+            Assert.Equal(replacement, caller.Scalars["x"]);
+            var retained = Assert.IsType<Variables>(bindings.SelectOutputVariables("x", memory, CancellationToken.None));
+            Assert.NotSame(original, retained.IndexedArrays["x"]);
+            Assert.True(retained.IndexedArrays["x"].TryGet(default, out var restored));
+            Assert.Equal(value, restored);
+        }
+        finally { memory.Finish(retainVariables: false); }
+        Assert.Same(original, caller.IndexedArrays["x"]);
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RetainedScalarOutputPublishesOnlyAfterAdmissionAndRestoration(bool cancelAtAdmission)
+    {
+        var caller = Variables.CreateEmpty();
+        var saved = ShellValue.FromText("saved");
+        Assert.True(caller.TrySetScalar("x", saved));
+        caller.SetExported("x", true);
+        var prepared = Variables.CreateEmpty();
+        var prefix = ShellValue.FromText("prefix");
+        Assert.True(prepared.TrySetScalar("x", prefix));
+        var output = ShellValue.FromByte(0xff);
+        var governor = new MemoryGovernor(64 * 1024);
+        var budget = new CountingMemoryBudget(governor);
+        var memory = new EvaluationMemory(budget);
+        using var cancellation = new CancellationTokenSource();
+        try
+        {
+            using var bindings = new Variables.CommandBindings(caller, prepared, new HashSet<BindingName> { "x" },
+                suppressTemporaryLookup: false, memory, CancellationToken.None);
+            memory.ReleaseUnusedCapacity();
+            if (cancelAtAdmission)
+            {
+                budget.ReservationUpdated += cancellation.Cancel;
+                var error = Assert.ThrowsAny<OperationCanceledException>(() =>
+                    bindings.TryReplaceOwnedScalarOutput(caller, "x", output, memory, cancellation.Token, export: false));
+                Assert.Equal(cancellation.Token, error.CancellationToken);
+                budget.ReservationUpdated -= cancellation.Cancel;
+            }
+            else
+            {
+                using var hold = governor.Reserve(governor.LimitBytes - governor.ReservedBytes);
+                Assert.Throws<MemoryBudgetExceededException>(() =>
+                    bindings.TryReplaceOwnedScalarOutput(caller, "x", output, memory, CancellationToken.None, export: false));
+            }
+            Assert.False(bindings.RetainsBinding("x"));
+            Assert.Equal(saved, bindings.SavedVariables.Scalars["x"]);
+            Assert.Equal(prefix, caller.Scalars["x"]);
+
+            Assert.True(bindings.TryReplaceOwnedScalarOutput(caller, "x", output, memory, CancellationToken.None, export: false));
+            Assert.True(bindings.RetainsBinding("x"));
+            Assert.Equal(saved, bindings.SavedVariables.Scalars["x"]);
+            Assert.Equal(prefix, caller.Scalars["x"]);
+        }
+        finally { memory.Finish(retainVariables: false); }
+        Assert.Equal(output, caller.Scalars["x"]);
+        Assert.True(caller.IsExported("x"));
+        Assert.False(caller.IsTemporaryBinding("x"));
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StagedScalarOutputCanBeUpdatedThroughTheVariableViewOrDiscardedOnExposure(bool expose)
+    {
+        var caller = Variables.CreateEmpty();
+        var saved = ShellValue.FromText("saved");
+        Assert.True(caller.TrySetScalar("x", saved));
+        caller.UpdateBindingAttributes("x", Variables.BindingAttributes.Temporary, Variables.BindingAttributes.None);
+        var prepared = Variables.CreateEmpty();
+        var prefix = ShellValue.FromText("prefix");
+        Assert.True(prepared.TrySetScalar("x", prefix));
+        var first = ShellValue.FromText("first");
+        var second = ShellValue.FromText("second");
+        var governor = new MemoryGovernor(64 * 1024);
+        var memory = new EvaluationMemory(governor);
+        try
+        {
+            using var bindings = new Variables.CommandBindings(caller, prepared, new HashSet<BindingName> { "x" },
+                suppressTemporaryLookup: false, memory, CancellationToken.None);
+            Assert.True(bindings.TryReplaceOwnedScalarOutput(caller, "x", first, memory, CancellationToken.None, export: false));
+            if (expose)
+            {
+                bindings.ExposeBinding("x", bindings.SavedVariables);
+                Assert.False(bindings.RetainsBinding("x"));
+                Assert.Equal(saved, caller.Scalars["x"]);
+            }
+            else
+            {
+                var destination = bindings.SelectOutputVariables("x", memory, CancellationToken.None);
+                Assert.Equal(first, destination.Scalars["x"]);
+                Assert.True(bindings.TryReplaceOwnedScalarOutput(caller, "x", second, memory, CancellationToken.None, export: true));
+                Assert.Equal(second, destination.Scalars["x"]);
+                Assert.Equal(prefix, caller.Scalars["x"]);
+                Assert.Equal(saved, bindings.SavedVariables.Scalars["x"]);
+            }
+        }
+        finally { memory.Finish(retainVariables: false); }
+        Assert.Equal(expose ? saved : second, caller.Scalars["x"]);
+        Assert.Equal(!expose, caller.IsExported("x"));
+        Assert.True(caller.IsTemporaryBinding("x"));
+        Assert.Equal(0, governor.ReservedBytes);
     }
 
     [Fact]
@@ -1259,6 +1940,69 @@ public sealed class PrefixScopeOwnershipTests
             }
         }
         finally { evaluation.Memory.Finish(retainVariables: false); }
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task RejectedForwardedDeclarationKeepsThePrimaryIndexedDeclaration()
+    {
+        var caller = Variables.CreateEmpty();
+        var primary = Variables.CreateEmpty();
+        var original = ShellValue.FromByte(0xff);
+        Assert.True(caller.TrySetArrayElement("items", ShellValue.FromText("kept"), original, ArrayKind.Associative));
+        var forwarded = caller.AssociativeArrays["items"];
+        Assert.True(primary.TrySetScalar("hidden", original));
+        Assert.True(primary.TrySetNameref("items", ShellValue.FromText("hidden")));
+        Assert.True(primary.TrySetNameref("reference", ShellValue.FromText("items[i++]")));
+        Assert.True(primary.TrySetScalar("i", ShellValue.FromInteger(7)));
+
+        var governor = new MemoryGovernor(64 * 1024);
+        var diagnostics = new List<(string Text, bool IsNameref, ArrayKind? Kind)>();
+        var evaluation = new Eval(Parser.Parse(":"), EvaluationDescriptorSetup.Standard,
+            publishNextStep: operation =>
+            {
+                var write = Assert.IsType<WriteOperation>(operation);
+                try
+                {
+                    Assert.Equal(FileDescriptor.StdErr, write.FileDescriptor);
+                    diagnostics.Add((Utf8Text.Decode(write.Content), primary.TryGetNameref("items", out _),
+                        primary.GetArrayMetadata("items")?.Kind));
+                }
+                finally { write.SetResult(DescriptorWriteResult.Open); }
+            },
+            onComplete: null, EvaluationOptions.Default, governor, sourceMemory: null);
+        try
+        {
+            var scope = new ScopedEvaluation(evaluation, primary, default)
+            {
+                ExpansionWriteTarget = new ScopedEvaluation.ExpansionBindings(caller, new HashSet<BindingName> { "reference" })
+            };
+            Assert.Same(caller, scope.GetExpansionWriteTarget("reference"));
+
+            var resolved = await WordExpansion.ResolveDeclarationReferenceAsync(
+                VariableReference.ForName("reference"), scope, primary, primary);
+
+            Assert.Null(resolved);
+            Assert.Equal(
+                [("warning: items: removing nameref attribute\n", true, null),
+                    ("items: readonly variable\n", false, ArrayKind.Indexed)],
+                diagnostics);
+            Assert.True(primary.IndexedArrays.TryGetValue("items", out var declared));
+            Assert.False(declared.IsInitialized);
+            Assert.Equal(0, declared.Count);
+            Assert.True(primary.TryGetScalar("hidden", out var hidden));
+            Assert.Equal(original, hidden);
+            Assert.True(primary.TryGetScalar("i", out var selector));
+            Assert.Equal(ShellValue.FromInteger(7), selector);
+
+            Assert.Same(forwarded, caller.AssociativeArrays["items"]);
+            Assert.Equal(1, forwarded.Count);
+            Assert.True(AssociativeArrayKey.TryCreate(ShellValue.FromText("kept"), out var key));
+            Assert.True(forwarded.TryGet(key, out var saved));
+            Assert.Equal(original, saved);
+        }
+        finally { evaluation.Memory.Finish(retainVariables: false); }
+
         Assert.Equal(0, governor.ReservedBytes);
     }
 

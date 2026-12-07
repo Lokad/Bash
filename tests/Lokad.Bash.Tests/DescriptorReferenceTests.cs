@@ -199,8 +199,7 @@ public sealed class DescriptorReferenceTests
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            var state = Field(evaluation, "_state");
-            var table = Assert.IsType<DescriptorTable>(state.GetType().GetProperty("CurrentRedirectionTable")?.GetValue(state));
+            var table = Assert.IsType<DescriptorTable>(EvaluationInspection.State(evaluation).CurrentRedirectionTable);
             var bindings = Assert.IsType<DescriptorBindings>(Field(table, "_bindings"));
             var changes = Changes(bindings);
             Assert.True(changes.EnsureCapacity(0) >= Count);
@@ -225,7 +224,7 @@ public sealed class DescriptorReferenceTests
             Assert.Equal(0, (await running).ExitCode);
             Assert.Equal("ready", host.StandardOutput.TextContent);
         }
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         Assert.True(governor.ReservedBytes >= payload);
         var entries = host.CaptureEntries();

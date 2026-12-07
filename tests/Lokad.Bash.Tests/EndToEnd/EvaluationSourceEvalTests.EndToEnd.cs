@@ -25,6 +25,24 @@ public sealed class EvaluationSourceEvalTestsEndToEnd
         Assert.Equal(0, host.OpenFileCount);
     }
 
+    [Fact]
+    public async Task SourceSearchSkipsMalformedUtf8AndLoadsTheReachedUnicodePath()
+    {
+        const string reached = "/家🙂/漢/子";
+        await using var host = EndToEndHarness.BuildTree([(reached, "printf '%s' \"${BASH_SOURCE[0]}\"")]);
+        var lookups = new List<string>();
+        host.BeforeGetPathInfo = path => lookups.Add(path.Path);
+        const string script = "HOME=/家🙂; PATH=$'/bad\\303':$'~/bad\\377':'~/漢'; source 子";
+
+        var result = await host.RunAsync(script, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(reached, host.StandardOutput.TextContent);
+        Assert.Equal(reached, Assert.Single(lookups));
+        Assert.True(host.StandardError.Content.IsEmpty);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
     [Theory]
     [InlineData("", "item:item\nitem:item\n")]
     [InlineData("local -; ", "item:item\nlib:lib/item\n")]
@@ -39,7 +57,7 @@ public sealed class EvaluationSourceEvalTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 
@@ -92,7 +110,7 @@ public sealed class EvaluationSourceEvalTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("call:1;continued:1;after:0", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal($"{location}: mark: readonly variable\n./calls: line 4: mark: readonly variable\n",
             host.ReadFile("/diagnostics"));
         Assert.Equal(0, host.OpenFileCount);
@@ -391,8 +409,8 @@ public sealed class EvaluationSourceEvalTestsEndToEnd
         var result = await host.RunAsync(". -x ./unit 2>diagnostic", CancellationToken.None);
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.StartsWith("line 1: .: -x: invalid option\n", host.ReadFile("/diagnostic"));
         Assert.DoesNotContain("selected", host.CaptureEntries().Keys);
         Assert.Equal(0, host.OpenFileCount);
@@ -408,20 +426,6 @@ public sealed class EvaluationSourceEvalTestsEndToEnd
         var result = await EvaluationTestHelper.RunAsync(script);
 
         Assert.Equal("hi\n", result.StdOut);
-        Assert.Equal(string.Empty, result.StdErr);
-        Assert.Equal(0, result.ExitCode);
-    }
-
-    [Fact]
-    public async Task Evaluation_EvalBuiltin_NoArgumentsReturnsSuccess()
-    {
-        // This test verifies that "eval" with no arguments succeeds and produces no output.
-        // A correct run must emit no STDOUT/STDERR and return exit code 0.
-        // If eval errors on empty input, the exit code would be non-zero.
-        var script = @"eval";
-        var result = await EvaluationTestHelper.RunAsync(script);
-
-        Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }

@@ -20,7 +20,7 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
 
         Assert.Equal(0, run.ExitCode);
         Assert.Equal("<0>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("<body><2147483648>", host.ReadFile("/result"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -160,7 +160,7 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
             : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
         Assert.Equal(1, exitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal(error, host.StandardError.TextContent);
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -233,7 +233,7 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
             : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
 
         Assert.Equal(1, status);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal($"line {expected}: f*: ambiguous redirect\n", host.StandardError.TextContent);
         Assert.Empty(host.ReadFile("/final"));
         Assert.Empty(host.ReadFile("/first"));
@@ -291,7 +291,7 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
         var result = await host.RunAsync("TIMEFORMAT=; " + script, deadline.Token);
 
         Assert.Equal(output, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(script.StartsWith("time !", StringComparison.Ordinal) ? 1 : 0, result.ExitCode);
     }
 
@@ -331,7 +331,7 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
         var definition = "outer(){ " + script + (script.EndsWith('\n') ? "" : ";") + "\n}";
         var function = Assert.IsType<FunctionDefinition>(Assert.Single(Parser.Parse(definition).Commands));
         using var output = new ByteMemoryBuilder(0, new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes));
-        Assert.True(FunctionDefinitionFormatter.TryAppend(function, output));
+        Assert.True(SyntaxRenderer.TryAppend(function, output));
         var replay = await EndToEndHarness.RunScriptAsync(Utf8Text.Decode(output.ToMemory()) + "outer",
             EndToEndHarness.BuildTree(Array.Empty<(string Path, string Content)>()));
         Assert.Equal(expectedStatus, replay.ExitCode);
@@ -339,7 +339,7 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
         Assert.Equal(string.Empty, replay.StdErr);
 
         using var exported = new BoundedByteMemoryBuilder(0, 8192, new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes));
-        Assert.True(FunctionDefinitionFormatter.TryAppendExport(function, exported));
+        Assert.True(SyntaxRenderer.TryAppendExport(function, exported));
         var child = await EndToEndHarness.RunScriptAsync(Utf8Text.Decode(exported.ToMemory()) + "\nouter",
             EndToEndHarness.BuildTree(Array.Empty<(string Path, string Content)>()));
         Assert.Equal(expectedStatus, child.ExitCode);
@@ -371,7 +371,7 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
         Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("hi\n", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal("hi\n", result.Host.ReadFile("/out"));
     }
 
     [Fact]
@@ -387,7 +387,7 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
         Assert.Equal("err\n", result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("out\n", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal("out\n", result.Host.ReadFile("/out"));
     }
 
     [Fact]
@@ -402,7 +402,7 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
         Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("input\n", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal("input\n", result.Host.ReadFile("/out"));
     }
 
     [Fact]
@@ -428,7 +428,7 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
         Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("out\nerr\n", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal("out\nerr\n", result.Host.ReadFile("/out"));
     }
 
     [Fact]
@@ -443,7 +443,7 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
         Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("out\nerr\n", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal("out\nerr\n", result.Host.ReadFile("/out"));
     }
 
     [Fact]
@@ -505,7 +505,7 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
         Assert.Equal("status:1\n", result.StdOut);
         Assert.Equal("line 3: 3: Bad file descriptor\n", result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("old\n", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal("old\n", result.Host.ReadFile("/out"));
     }
 
     [Fact]
@@ -517,7 +517,7 @@ public sealed partial class EvaluationRedirectionTestsEndToEnd
         Assert.Equal("status:1\n", result.StdOut);
         Assert.Equal("after\n", result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("line 2: 3: Bad file descriptor\n", await EndToEndHarness.ReadFileAsync(result.Host, "/errors"));
+        Assert.Equal("line 2: 3: Bad file descriptor\n", result.Host.ReadFile("/errors"));
     }
 
     [Fact]
@@ -668,7 +668,7 @@ cat /out".Replace("\r\n", "\n", StringComparison.Ordinal);
         Assert.Equal("hi\n", result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("hi\n", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal("hi\n", result.Host.ReadFile("/out"));
     }
 
     [Fact]
@@ -684,7 +684,7 @@ cat /out".Replace("\r\n", "\n", StringComparison.Ordinal);
         Assert.Matches("^\\d+\\n$", result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("data\n", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal("data\n", result.Host.ReadFile("/out"));
     }
 
     [Theory]
@@ -843,7 +843,7 @@ if test -t 4; then echo open; else echo closed; fi".Replace("\r\n", "\n", String
         Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("kept\n", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal("kept\n", result.Host.ReadFile("/out"));
     }
 
     [Fact]
@@ -855,7 +855,7 @@ if test -t 4; then echo open; else echo closed; fi".Replace("\r\n", "\n", String
         Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("kept\n", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal("kept\n", result.Host.ReadFile("/out"));
     }
 
     [Fact]
@@ -867,7 +867,7 @@ if test -t 4; then echo open; else echo closed; fi".Replace("\r\n", "\n", String
         Assert.Equal(string.Empty, result.StdOut);
         Assert.Equal(string.Empty, result.StdErr);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("kept\n", await EndToEndHarness.ReadFileAsync(result.Host, "/out"));
+        Assert.Equal("kept\n", result.Host.ReadFile("/out"));
     }
 
     [Fact]

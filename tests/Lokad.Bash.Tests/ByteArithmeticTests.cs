@@ -23,11 +23,11 @@ public sealed class ByteArithmeticTests
     public async Task Evaluation_ArithmeticConsumersRetainBytesAndEffects(
         string script, string outputHex, int exitCode, string errorSubjectHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(exitCode, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        var error = result.Host.StandardError.Content;
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        var error = result.StdErr.AsMemory();
         if (errorSubjectHex.Length == 0)
             Assert.True(error.IsEmpty);
         else
@@ -68,7 +68,7 @@ public sealed class ByteArithmeticTests
     [InlineData("EFBC91")]
     public void TryParseIntegerLiteral_RejectsNonDigitsWithoutTextDecoding(string valueHex)
     {
-        Assert.False(ArithmeticEvaluation.TryParseIntegerLiteral(Convert.FromHexString(valueHex), out var value));
+        Assert.False(ArithmeticEvaluation.TryParseIntegerLiteral(Convert.FromHexString(valueHex), CancellationToken.None, out var value));
         Assert.Equal(0, value);
     }
 }

@@ -29,7 +29,7 @@ public sealed class FieldSeparatorMemoryTests
         var result = await new Engine().RunAsync(state, host, owner, deadline.Token);
 
         Assert.Equal(distinct ? 1 : 0, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal(distinct, host.StandardError.TextContent.Contains("shared memory", StringComparison.Ordinal));
         Assert.Empty(host.CaptureEntries());
         var cache = variables.CachedFieldSeparators;
@@ -85,7 +85,7 @@ public sealed class FieldSeparatorMemoryTests
         Assert.True(variables.TryUnset("IFS", UnsetFlags.None));
         Assert.True(variables.EstimatedMemoryBytes >= payload);
         Assert.True(cache.Contains(new Rune(0x100)));
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
     }
@@ -106,7 +106,7 @@ public sealed class FieldSeparatorMemoryTests
         Assert.Equal(0, result.ExitCode);
         Assert.Same(parent, variables.CachedFieldSeparators);
         Assert.Null(CharacterIndex(parent));
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Empty(host.CaptureEntries());
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
@@ -149,7 +149,7 @@ public sealed class FieldSeparatorMemoryTests
         var admission = new CountingMemoryBudget(governor);
         var memory = new EvaluationMemory(admission);
         using var cancellation = new CancellationTokenSource();
-        admission.AdmissionSucceeded += () =>
+        admission.ReservationUpdated += () =>
         {
             if (!duringGrowth || governor.ReservedBytes >= 4096) cancellation.Cancel();
         };
@@ -183,14 +183,14 @@ public sealed class FieldSeparatorMemoryTests
             if (hasScalarIndex)
                 original = original.PrepareCharacters(variables, memory, CancellationToken.None);
             var before = memory.Workspace.Bytes;
-            counted.AdmissionSucceeded += cancellation.Cancel;
+            counted.ReservationUpdated += cancellation.Cancel;
             try
             {
                 var error = Assert.ThrowsAny<OperationCanceledException>(() =>
                     original.PrepareBytes(variables, memory, cancellation.Token));
                 Assert.Equal(cancellation.Token, error.CancellationToken);
             }
-            finally { counted.AdmissionSucceeded -= cancellation.Cancel; }
+            finally { counted.ReservationUpdated -= cancellation.Cancel; }
 
             Assert.Equal(before, memory.Workspace.Bytes);
             Assert.Same(original, variables.CachedFieldSeparators);
@@ -323,7 +323,7 @@ public sealed class FieldSeparatorMemoryTests
             Assert.Equal(ShellValue.FromText(expected), value);
         }
         Assert.Contains("shared memory", host.StandardError.TextContent, StringComparison.Ordinal);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);

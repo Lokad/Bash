@@ -49,10 +49,10 @@ public sealed partial class Evaluation
         {
             await ReportBuiltinDiagnosticAsync(ShellValue.FromText("return"),
                 "can only `return' from a function or sourced script", scope.Context).ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(2), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(2), negated);
         }
 
-        return await FinalizeResultAsync(EvaluationResult.Return(exitCode), negated).ConfigureAwait(false);
+        return FinalizeResult(EvaluationResult.Return(exitCode), negated);
     }
 
     /// <summary>Validates a reached loop-control builtin and preserves its distinct failure flows.</summary>
@@ -67,7 +67,7 @@ public sealed partial class Evaluation
         {
             await ReportBuiltinDiagnosticAsync(name,
                 "only meaningful in a `for', `while', or `until' loop", scope.Context).ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(0), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(0), negated);
         }
         var first = words.Count > 1 && words[1].Bytes.Span.SequenceEqual("--"u8) ? 2 : 1;
         var count = 1L;
@@ -90,12 +90,12 @@ public sealed partial class Evaluation
                 await ReportBuiltinDiagnosticAsync([name], [words[1], ShellValue.FromText(": loop count out of range")], scope.Context)
                     .ConfigureAwait(false);
                 // Both builtins abandon every active loop after a nonpositive count.
-                return await FinalizeResultAsync(EvaluationResult.Break(scope.Context.LoopDepth, 1), negated).ConfigureAwait(false);
+                return FinalizeResult(EvaluationResult.Break(scope.Context.LoopDepth, 1), negated);
             }
         }
         var level = (int)Math.Min(count, scope.Context.LoopDepth);
-        return await FinalizeResultAsync(builtin == BuiltinKind.Break
-            ? EvaluationResult.Break(level, 0) : EvaluationResult.Continue(level, 0), negated).ConfigureAwait(false);
+        return FinalizeResult(builtin == BuiltinKind.Break
+            ? EvaluationResult.Break(level, 0) : EvaluationResult.Continue(level, 0), negated);
     }
 
     /// <summary>Validates exit arguments before unwinding through the existing EXIT/descriptor path.</summary>

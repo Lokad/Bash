@@ -157,7 +157,7 @@ public sealed class HostTextWriteTests
             }
         }
         Assert.Equal(0, memory.ReservedBytes);
-        Assert.Empty(host.ClosedDescriptors);
+        Assert.Empty(host.CloseRequests);
     }
 
     [Fact]
@@ -200,6 +200,71 @@ public sealed class HostTextWriteTests
         Assert.Equal(payload.AsSpan(5, 600).ToArray(), host.Appends[1].Content);
         Assert.Equal(payload.AsSpan(7, 700).ToArray(), host.Appends[2].Content);
         Assert.Equal(0, memory.PeakBytes);
+    }
+
+    [Fact]
+    public async Task DescriptorArrayWriteForwardsItsSliceAndPendingCancellation()
+    {
+        using var request = new CancellationTokenSource();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var entered = new TaskCompletionSource<(ReadOnlyMemory<byte> Bytes, CancellationToken Token)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stream = BashHostIOExtensions.CreateDescriptorWriteStream(new FileDescriptor(71), WriteAsync, CancellationToken.None);
+        byte[] bytes = [0x00, 0xff, 0xfe, 0x7f];
+
+        var pending = stream.WriteAsync(bytes, 1, 2, request.Token);
+        try
+        {
+            var observed = await entered.Task.WaitAsync(deadline.Token);
+            Assert.True(observed.Bytes.Equals(bytes.AsMemory(1, 2)));
+            Assert.Equal(request.Token, observed.Token);
+            Assert.False(pending.IsCompleted);
+        }
+        finally
+        {
+            request.Cancel();
+            var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(deadline.Token));
+            Assert.Equal(request.Token, error.CancellationToken);
+        }
+
+        async ValueTask<DescriptorWriteResult> WriteAsync(ReadOnlyMemory<byte> content, CancellationToken token)
+        {
+            entered.SetResult((content, token));
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return DescriptorWriteResult.Open;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DescriptorStreamDisposalRetiresWritesWithoutClosingTheHandle(bool useDelegate)
+    {
+        var host = new TestOperationVisitor([]) { RecordAppends = true };
+        var descriptor = new FileDescriptor(71);
+        using var stream = useDelegate
+            ? BashHostIOExtensions.CreateDescriptorWriteStream(descriptor,
+                (bytes, token) => host.WriteAsync(descriptor, bytes, token), CancellationToken.None)
+            : host.CreateDescriptorWriteStream(descriptor, CancellationToken.None);
+        byte[] payload = [0xff];
+        host.EnqueueAppendResult(DescriptorWriteResult.Open);
+        Assert.True(stream.CanWrite);
+        stream.Write(payload.AsSpan());
+
+        if (useDelegate)
+            await stream.DisposeAsync();
+        else
+            stream.Dispose();
+
+        Assert.False(stream.CanWrite);
+        Assert.Throws<ObjectDisposedException>(() => stream.Write(payload, 0, payload.Length));
+        Assert.Throws<ObjectDisposedException>(() => stream.Write(ReadOnlySpan<byte>.Empty));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => stream.WriteAsync(payload, 0, 0, CancellationToken.None));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => stream.WriteAsync(payload.AsMemory(), CancellationToken.None).AsTask());
+        Assert.Throws<ObjectDisposedException>(stream.Flush);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => stream.FlushAsync(CancellationToken.None));
+        Assert.Equal(descriptor, Assert.Single(host.Appends).Descriptor);
+        Assert.Empty(host.CloseRequests);
     }
 
     [Fact]

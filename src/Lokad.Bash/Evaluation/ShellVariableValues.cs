@@ -442,15 +442,18 @@ internal sealed class IndexedArray
     {
         if (!_editedCallerNames)
         {
-            if (!TryGet(index, out _))
+            if (_callerOwner is not { } owner)
+                throw new InvalidOperationException("Expected a caller name array.");
+            var names = owner.ReadCallerArray(CallerArrayKind.FunctionName);
+            var count = names.Count;
+            if (!names.NamesVisible || index.Value >= count)
                 return;
-            var count = CallerNameCount;
             memory.Charge((long)count * ElementMemoryBytes);
             var snapshot = new IndexedArray(isInitialized: true, capacity: count);
             for (var position = 0; position < count; position++)
             {
                 memory.CancellationToken.ThrowIfCancellationRequested();
-                snapshot.Set(position, ReadDense(position), memory, prepaidBytes: ElementMemoryBytes);
+                snapshot.Set(position, names[position], memory, prepaidBytes: ElementMemoryBytes);
             }
             snapshot.RemovePosition(index.Value - _positionOffset, memory.CancellationToken);
             _elements = snapshot._elements;
@@ -674,7 +677,9 @@ internal sealed class IndexedArray
     /// </remarks>
     public List<ShellValue> CaptureDenseValues()
     {
-        var denseCount = DenseCount;
+        var callerOwner = _editedCallerNames ? null : _callerOwner;
+        var caller = callerOwner == null ? default : callerOwner.ReadCallerArray(_callerKind);
+        var denseCount = callerOwner == null ? DenseCount : IsFunctionNames && !caller.NamesVisible ? 0 : caller.Count;
         int count;
         if (denseCount is { } length)
             count = length;
@@ -691,7 +696,12 @@ internal sealed class IndexedArray
         // The new backing array already contains ShellValue.Empty in each slot.
         CollectionsMarshal.SetCount(values, count);
         var destination = CollectionsMarshal.AsSpan(values);
-        if (denseCount.HasValue)
+        if (callerOwner != null)
+        {
+            for (var index = 0; index < destination.Length; index++)
+                destination[index] = caller[index];
+        }
+        else if (denseCount.HasValue)
         {
             for (var index = 0; index < destination.Length; index++)
                 destination[index] = ReadDense(index);

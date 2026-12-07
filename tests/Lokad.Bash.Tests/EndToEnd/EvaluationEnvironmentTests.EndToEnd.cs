@@ -278,7 +278,7 @@ sh -c 'printf ""unexported-child=<%s>\n"" ""${LK_EXPORT_PROBE-unset}""';".Replac
         Assert.Equal(destination == "stdout" ? error : string.Empty, result.StdOut);
         Assert.Equal(destination == "stderr" ? error : string.Empty, result.StdErr);
         if (destination == "file")
-            Assert.Equal(error, await EndToEndHarness.ReadFileAsync(result.Host, "/errors"));
+            Assert.Equal(error, result.Host.ReadFile("/errors"));
         else
             Assert.False(await EndToEndHarness.FileExistsAsync(result.Host, "/errors"));
     }

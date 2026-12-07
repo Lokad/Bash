@@ -42,7 +42,7 @@ internal static partial class WordExpansion
             if (syntax.IsPositionalCount)
                 return PrepareNumericParameter(source, 0, 2, scope.Variables.PositionalParameters.Count, assignment: null, scope);
             if (syntax.PositionalCountAssignment is { } countAssignment)
-                return PrepareNumericParameter(source, countAssignment.OperandStart, countAssignment.OperandStart + 2,
+                return PrepareNumericParameter(source, countAssignment.Target.OperandStart, countAssignment.Target.OperandStart + 2,
                     scope.Variables.PositionalParameters.Count, countAssignment, scope);
             if (syntax.LengthExpansion is { } length && scope.Variables.TryReadPlainScalar(length.Name, out var value))
                 return PrepareNumericParameter(source, length.Start, length.End,
@@ -56,7 +56,7 @@ internal static partial class WordExpansion
 
     private static ArithmeticOperand PrepareNumericParameter(
         ShellSource source, int start, int end, int count,
-        ArithmeticEvaluation.NameAssignment? assignment, ScopedEvaluation scope)
+        ArithmeticEvaluation.ParameterAssignment? assignment, ScopedEvaluation scope)
     {
         Span<byte> number = stackalloc byte[24];
         var digits = NumberFormatting.FormatNumber(count, number);
@@ -284,7 +284,7 @@ internal static partial class WordExpansion
         if (scope.Arithmetic is { } parent)
             return EnqueueNestedAsync(expression, scope, failureMode, assignOutput, command, parent);
 
-        if (assignOutput == null && expression.Syntax?.SingleName is { } name && scope.CanExpand
+        if (assignOutput == null && expression.Syntax?.Prepared.SingleName is { } name && scope.CanExpand
             && scope.Variables.TryReadPlainScalar(name.Name, out var stored))
         {
             var cancellation = scope.Effects.CancellationToken;
@@ -335,18 +335,27 @@ internal static partial class WordExpansion
 
     private static bool TryEvaluatePreparedOperation(ArithmeticOperand expression, in ScopedEvaluation scope, out long value)
     {
-        var syntax = expression.Syntax;
-        return syntax?.GuardedAssignment is { } conditional
-            ? TryEvaluateConditionalAssignment(conditional, scope, out value)
-            : TryApplyPreparedArithmetic(syntax?.Binary, syntax?.Update,
-                expression.ExpandedAssignment?.Template ?? syntax?.Assignment, expression.ExpandedAssignment?.Value, scope, out value);
+        value = 0;
+        if (!scope.CanExpand)
+            return false;
+        if (expression.ExpandedAssignment is { } expanded)
+            return TryApplyPreparedAtomicAssignment(expanded.Template.Target,
+                new ArithmeticEvaluation.AtomicRightOperand(expanded.Value), scope, out value);
+        return expression.Syntax?.Prepared.BindingOperation switch
+        {
+            ArithmeticEvaluation.NameBinary binary => TryEvaluatePreparedBinary(binary, scope, out value),
+            ArithmeticEvaluation.NameUpdate update => TryApplyPreparedUpdate(update, scope, out value),
+            ArithmeticEvaluation.NameAssignment assignment => TryApplyPreparedAssignment(assignment, scope, out value),
+            ArithmeticEvaluation.ConditionalAssignment conditional => TryEvaluateConditionalAssignment(conditional, scope, out value),
+            _ => false,
+        };
     }
 
     private static bool TryEvaluateConditionalAssignment(ArithmeticEvaluation.ConditionalAssignment conditional,
         in ScopedEvaluation scope, out long value)
     {
         value = 0;
-        if (!TryApplyPreparedArithmetic(conditional.Condition, null, null, null, scope, out var condition))
+        if (!TryEvaluatePreparedBinary(conditional.Condition, scope, out var condition))
             return false;
 
         // A plain scalar read has no effects. If the reached assignment needs the
@@ -354,71 +363,103 @@ internal static partial class WordExpansion
         var operand = 0L;
         var reachesAssignment = conditional.Operator == ArithmeticEvaluation.BinaryOperator.LogicalAnd
             ? condition != 0 : condition == 0;
-        if (reachesAssignment && !TryApplyPreparedArithmetic(null, null, conditional.Assignment, null, scope, out operand))
+        if (reachesAssignment && !TryApplyPreparedAssignment(conditional.Assignment, scope, out operand))
             return false;
         return ArithmeticEvaluation.TryApplyIntegerBinary(conditional.Operator, condition, operand, suppressed: false, out value);
     }
 
-    private static bool TryApplyPreparedArithmetic(ArithmeticEvaluation.NameBinary? binary, ArithmeticEvaluation.NameUpdate? update,
-        ArithmeticEvaluation.NameAssignment? assignment, long? expandedValue, in ScopedEvaluation scope, out long value)
+    private static bool TryApplyPreparedUpdate(ArithmeticEvaluation.NameUpdate update, in ScopedEvaluation scope, out long value)
     {
         value = 0;
-        var selected = binary?.Name ?? update?.Name ?? assignment?.Name;
-        if (selected == null || !scope.CanExpand)
+        if (!TrySelectPreparedWrite(update.Name.Name, readCurrent: true, scope, out var target, out var current)
+            || !ArithmeticEvaluation.TryApplyIntegerBinary(update.Operator, current, 1, suppressed: false, out var assigned))
             return false;
+        value = update.Postfix ? current : assigned;
+        PublishPreparedWrite(target, assigned, scope);
+        return true;
+    }
+
+    private static bool TryApplyPreparedAssignment(ArithmeticEvaluation.NameAssignment assignment, in ScopedEvaluation scope, out long value)
+    {
+        if (assignment is ArithmeticEvaluation.NameAssignment.Atomic atomic)
+            return TryApplyPreparedAtomicAssignment(atomic.Target, atomic.Operand, scope, out value);
+
+        value = 0;
+        var binding = assignment.Target;
+        if (assignment is not ArithmeticEvaluation.NameAssignment.WithBinaryOperand compound
+            || !TrySelectPreparedWrite(binding.Name.Name, readCurrent: true, scope, out var target, out var current)
+            || !TryEvaluatePreparedBinary(compound.Binary, scope.Variables, scope.Effects.CancellationToken, out var operand)
+            || !ArithmeticEvaluation.TryApplyIntegerAssignment(binding.Operator, current, operand, suppressed: false, out value))
+            return false;
+        PublishPreparedWrite(target, value, scope);
+        return true;
+    }
+
+    private static bool TryApplyPreparedAtomicAssignment(ArithmeticEvaluation.AssignmentTarget binding,
+        ArithmeticEvaluation.AtomicRightOperand right, in ScopedEvaluation scope, out long value)
+    {
+        value = 0;
+        // A plain assignment selects the destination without evaluating its old value.
+        if (!TrySelectPreparedWrite(binding.Name.Name, binding.Operator != ArithmeticEvaluation.AssignmentOperator.Assign,
+            scope, out var target, out var current))
+            return false;
+
+        var operand = right.Number;
+        var cancellation = scope.Effects.CancellationToken;
+        if (right.Name is { } operandName)
+        {
+            if (!TryReadPreparedInteger(scope.Variables, operandName.Name, cancellation, out operand))
+                return false;
+            cancellation.ThrowIfCancellationRequested();
+        }
+        if (!ArithmeticEvaluation.TryApplyIntegerAssignment(binding.Operator, current, operand, suppressed: false, out value))
+            return false;
+        PublishPreparedWrite(target, value, scope);
+        return true;
+    }
+
+    private static bool TrySelectPreparedWrite(BindingName name, bool readCurrent, in ScopedEvaluation scope,
+        out Variables.OwnedScalar target, out long current)
+    {
+        target = default;
+        current = 0;
         // A prepared write can complete here only when it has no separate bindings to publish.
-        if (binary == null && (scope.SelectorBindings != null || scope.ExpansionWriteTarget != null
-            || scope.AssignsCaptureArithmetic && scope.Context.CaptureEnvironment != null))
+        if (scope.SelectorBindings != null || scope.ExpansionWriteTarget != null
+            || scope.AssignsCaptureArithmetic && scope.Context.CaptureEnvironment != null)
             return false;
 
         var cancellation = scope.Effects.CancellationToken;
         cancellation.ThrowIfCancellationRequested();
-        var variables = scope.Variables;
-        if (binary != null)
-        {
-            if (!TryReadPreparedInteger(variables, selected.Name, cancellation, out var operand))
-                return false;
-            cancellation.ThrowIfCancellationRequested();
-            var left = binary.ConstantFirst ? binary.Constant : operand;
-            var right = binary.ConstantFirst ? operand : binary.Constant;
-            return ArithmeticEvaluation.TryApplyIntegerBinary(binary.Operator, left, right, suppressed: false, out value);
-        }
-
-        if (!Variables.OwnedScalar.TrySelect(variables, selected.Name, out var target))
+        if (!Variables.OwnedScalar.TrySelect(scope.Variables, name, out target)
+            || readCurrent && !TryReadStoredInteger(target.Value, cancellation, out current))
             return false;
-        // A plain assignment uses the prepared RHS without evaluating the old destination value.
-        var current = 0L;
-        if ((update != null || assignment?.Operator != ArithmeticEvaluation.AssignmentOperator.Assign)
-            && !TryReadStoredInteger(target.Value, cancellation, out current))
-            return false;
-        cancellation.ThrowIfCancellationRequested();
-
-        long assigned;
-        if (update != null)
-        {
-            if (!ArithmeticEvaluation.TryApplyIntegerBinary(update.Operator, current, 1, suppressed: false, out assigned))
-                return false;
-            value = update.Postfix ? current : assigned;
-        }
-        else if (assignment != null)
-        {
-            var operand = expandedValue ?? assignment.Operand;
-            if (assignment.OperandName is { } operandName)
-            {
-                if (!TryReadPreparedInteger(variables, operandName.Name, cancellation, out operand))
-                    return false;
-                cancellation.ThrowIfCancellationRequested();
-            }
-            if (!ArithmeticEvaluation.TryApplyIntegerAssignment(assignment.Operator, current, operand, suppressed: false, out assigned))
-                return false;
-            value = assigned;
-        }
-        else
-            return false;
-
-        target.Replace(ShellValue.FromInteger(assigned), scope.Effects.Memory, scope.Effects.AllexportEnabled);
         cancellation.ThrowIfCancellationRequested();
         return true;
+    }
+
+    private static void PublishPreparedWrite(Variables.OwnedScalar target, long value, in ScopedEvaluation scope)
+    {
+        target.Replace(ShellValue.FromInteger(value), scope.Effects.Memory, scope.Effects.AllexportEnabled);
+        scope.Effects.CancellationToken.ThrowIfCancellationRequested();
+    }
+
+    private static bool TryEvaluatePreparedBinary(ArithmeticEvaluation.NameBinary binary, in ScopedEvaluation scope, out long value)
+    {
+        var cancellation = scope.Effects.CancellationToken;
+        cancellation.ThrowIfCancellationRequested();
+        return TryEvaluatePreparedBinary(binary, scope.Variables, cancellation, out value);
+    }
+
+    private static bool TryEvaluatePreparedBinary(ArithmeticEvaluation.NameBinary binary, Variables variables,
+        CancellationToken cancellation, out long value)
+    {
+        value = 0;
+        if (!TryReadPreparedInteger(variables, binary.Name.Name, cancellation, out var operand))
+            return false;
+        cancellation.ThrowIfCancellationRequested();
+        var left = binary.ConstantFirst ? binary.Constant : operand;
+        var right = binary.ConstantFirst ? operand : binary.Constant;
+        return ArithmeticEvaluation.TryApplyIntegerBinary(binary.Operator, left, right, suppressed: false, out value);
     }
 
     private static bool TryReadPreparedInteger(Variables variables, BindingName name, CancellationToken cancellation, out long number)
@@ -659,7 +700,7 @@ internal static partial class WordExpansion
             if (_assignOutput == null)
                 target = target.SelectPrefixElementWrite(reference, _scope);
             var activeVariables = _scope.Variables;
-            var targetVariables = target.ReadOwner ?? activeVariables;
+            var targetVariables = target.BindingOwner ?? activeVariables;
             var recreatesBinding = target is ResolvedVariableReference.Indexed { RecreatesBinding: true };
             var sourceReadonly = activeVariables.IsReadonlyWriteTarget(reference.Name, out var sourceBinding);
             var sourceOwnsReadonly = sourceBinding is not { IsArrayNameref: true } marked
@@ -720,10 +761,7 @@ internal static partial class WordExpansion
                         if (previous is { } scalar)
                             destination.SetResolvedValuePreservingArray(target.Name, scalar, _scope.Effects.Memory);
                     }
-                    else if (!destination.TryDeclareResolvedArray(target.Name, ArrayKind.Indexed, ScalarArrayPromotion.DiscardValue))
-                        return new ArithmeticError(ArithmeticErrorKind.InvalidTarget, target.Name.ToValue());
-                    if (forwarded != null && !ReferenceEquals(forwarded, destination)
-                        && !forwarded.TryDeclareResolvedArray(target.Name, ArrayKind.Indexed, ScalarArrayPromotion.DiscardValue))
+                    else if (!TryDeclareIndexedArrayForReferenceWrite(destination, forwarded, target.Name))
                         return new ArithmeticError(ArithmeticErrorKind.InvalidTarget, target.Name.ToValue());
                 }
 
@@ -753,8 +791,8 @@ internal static partial class WordExpansion
             }
             var target = await ResolveReferenceAsync(reference,
                 use == ArithmeticReferenceUse.Read ? ReferenceUse.ArithmeticRead : ReferenceUse.ArithmeticAssign,
-                _scope, ExpansionPurpose.ArithmeticSource, null, _scope.Variables, _scope.Variables, selected.ExpandedSubscript,
-                _command, authoredName: default, savedProjection,
+                _scope, ExpansionPurpose.ArithmeticSource, targetVariables: _scope.Variables, indexVariables: _scope.Variables,
+                preparedSubscript: selected.ExpandedSubscript, command: _command, savedProjection: savedProjection,
                 literalAssociativeSubscript: _literalLetSelectors
                     && (use == ArithmeticReferenceUse.Read || reference.Kind != VariableReferenceKind.Name),
                 preparedScalar: _assignOutput == null ? selected.PreparedScalar : null)
@@ -800,7 +838,7 @@ internal static partial class WordExpansion
         private bool AssignExpansion(VariableReference reference, ResolvedVariableReference target,
             VariableBinding? sourceBinding, ShellValue value)
         {
-            if (target.ReadOwner is { } owner && !ReferenceEquals(owner, _scope.Variables))
+            if (target.BindingOwner is { } owner && !ReferenceEquals(owner, _scope.Variables))
                 return target.TryPublishValue(_scope with { Variables = owner, ExpansionWriteTarget = null, SelectorBindings = null },
                     reference.Name, value);
             // Whole-name writes retain scalar-prefix ownership and preserve the caller's array.

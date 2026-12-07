@@ -3,11 +3,11 @@ using System.Collections.Generic;
 
 namespace Lokad.Bash.Helpers;
 
-/// <summary>Tokenizes byte-valued command arguments without decoding their contents.</summary>
+/// <summary>Tokenizes already-expanded arguments as bytes for applications and host commands.</summary>
 /// <remarks>
 /// Supports grouped short options, long options with optional inline values, and
 /// the <c>--</c> terminator. Positional arguments do not stop option parsing.
-/// Commands consume required values explicitly through raw reads or group remainders.
+/// Callers define their option rules and consume required values through raw reads or group remainders.
 /// </remarks>
 public sealed class CommandLineOptionParser
 {

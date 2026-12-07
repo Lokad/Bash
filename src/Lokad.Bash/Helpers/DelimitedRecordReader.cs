@@ -18,7 +18,8 @@ public enum DelimitedRecordStorage
 /// <summary>Whether an oversized record is discarded or stops the read immediately.</summary>
 public enum DelimitedRecordOverflow { Discard, Stop }
 
-/// <summary>Reads byte records separated by a caller-selected terminator.</summary>
+/// <summary>Reads byte records from a host descriptor using a caller-selected terminator.</summary>
+/// <remarks>Applications and host commands can use this reader directly. The caller owns the descriptor.</remarks>
 public sealed class DelimitedRecordReader : IDisposable
 {
     public const int RawReadBufferSize = 64 * 1024;

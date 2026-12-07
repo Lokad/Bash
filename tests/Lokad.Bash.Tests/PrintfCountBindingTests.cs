@@ -63,10 +63,10 @@ public sealed class PrintfCountBindingTests
     public async Task CountWrites_InterleaveWithConversionsAndPreserveBindings(
         string script, string outputHex, string errorHex, int exitCode)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(exitCode, result.ExitCode);
-        Assert.Equal(outputHex, Convert.ToHexString(result.Host.StandardOutput.Content.Span));
-        Assert.Equal(Convert.FromHexString(errorHex), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(outputHex, Convert.ToHexString(result.StdOut.AsSpan()));
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
     }
 }

@@ -50,6 +50,23 @@ public sealed class ConditionalParserTests
     }
 
     [Theory]
+    [InlineData("! ! -\\\nn 'a b'", 'n', false)]
+    [InlineData("!\\\n -\\\nz 'a b'", 'z', true)]
+    public void ContinuedUnaryOperatorKeepsItsSpellingAfterNegationLookahead(
+        string source, char spelling, bool negated)
+    {
+        Assert.True(ConditionalParser.TryParse(ShellSource.FromText(source), out var expression, out _, out var error));
+        Assert.Null(error);
+        if (negated)
+            expression = Assert.IsType<ConditionalExpression.Negated>(expression).Inner;
+        var term = Assert.IsType<ConditionalExpression.Unary>(expression);
+        Assert.Equal(spelling == 'n' ? UnaryPredicateKind.StringLengthNonZero : UnaryPredicateKind.StringLengthZero,
+            term.Predicate.Operator);
+        Assert.Equal((uint)'-' | ((uint)spelling << 8), term.TraceOperator);
+        Assert.Equal(WordPartKind.SingleQuoted, Assert.Single(term.Operand.Parts).Kind);
+    }
+
+    [Theory]
     [InlineData("a<b")]
     [InlineData("1 < 2")]
     [InlineData("'1'<2")]
@@ -133,7 +150,7 @@ public sealed class ConditionalParserTests
         Assert.Equal(source, command.Expression.ToUtf8String());
         var definition = new FunctionDefinition(new FunctionName(ShellValue.FromText("f"), FunctionNameSyntax.Plain), command);
         using var output = new ByteMemoryBuilder(0, new MemoryGovernor(TestMemoryBudget.FunctionFormattingBytes));
-        Assert.True(FunctionDefinitionFormatter.TryAppend(definition, output));
+        Assert.True(SyntaxRenderer.TryAppend(definition, output));
         Assert.Contains("[[ " + expected + " ]]", Utf8Text.Decode(output.ToMemory()), StringComparison.Ordinal);
     }
 
@@ -143,6 +160,7 @@ public sealed class ConditionalParserTests
     [InlineData("[[ 'β' == 'β' # ignored\n&& ; ]]", ";")]
     [InlineData("[[ x == x && ]\\\n]", "]")]
     [InlineData("[[ -n > ]]", ">")]
+    [InlineData("[[ ! -\\\nn > ]]", ">")]
     [InlineData("[[ 'β' =~ a;b ]]", ";")]
     public void ConditionalErrorsUsePhysicalByteOffsets(string source, string marker)
     {

@@ -11,7 +11,7 @@ namespace Lokad.Bash.Syntax;
 /// <summary>
 /// Breaks shell source bytes into tokens used by command parsing.
 /// </summary>
-internal sealed class Tokenizer
+internal sealed class Tokenizer : IDisposable
 {
     /// <summary> Stores the script input to tokenize. </summary>
     private readonly ShellSource _input;
@@ -20,10 +20,12 @@ internal sealed class Tokenizer
     private readonly ShellScanContext _scanContext;
 
     private ArraySubscriptScanner.Lookahead? _arraySubscripts;
+    private MemoryCapacity? _arraySubscriptMemory;
     private SourceLineCursor _lines;
     private int _nextOmittedSeparator;
     private HereDocumentReadAhead? _readingAhead;
     private List<RedirectedCommand>? _compoundHereDocuments;
+    private MemoryCapacity? _compoundHereDocumentMemory;
     private bool _continuedAtEndOfInput;
     private bool _spacingContinuedAtEndOfInput;
     private bool _wordEndsWithUnframedBackslash;
@@ -49,16 +51,30 @@ internal sealed class Tokenizer
 
     internal void BeginCommandUnit()
     {
-        _arraySubscripts = null;
         Locations = null;
         _functionBraceLine = 0;
         _scanContext.FunctionBraceLine = 0;
         _scanContext.ClearCommandUnitLookahead();
     }
 
+    // Published units retain syntax and locations. These collections belong to the reader.
+    internal void ReleaseCommandUnitScratch()
+    {
+        _arraySubscripts = null;
+        _arraySubscriptMemory?.Dispose();
+        _arraySubscriptMemory = null;
+        ReleaseCompoundHereDocumentLocations();
+    }
+
+    public void Dispose() => ReleaseCommandUnitScratch();
+
+    private ArraySubscriptScanner.Lookahead GetArraySubscripts() =>
+        _arraySubscripts ??= new ArraySubscriptScanner.Lookahead(_input, _scanContext,
+            _scanContext.GetWorkspace(ref _arraySubscriptMemory));
+
     internal int ArrayRecoveryStart(int offset)
     {
-        var next = HereDocumentReadAhead.FindNextLineStart(_input, offset);
+        var next = _input.FindNextPhysicalLineStart(offset);
         return _scanContext.HereDocumentReadAhead?.SkipBodies(_input, next) ?? next;
     }
 
@@ -67,7 +83,8 @@ internal sealed class Tokenizer
     {
         Position = ConsumedPosition = position;
         _lastPhysicalNewline = position - 1;
-        _pushback.Clear();
+        _pendingToken = null;
+        _earlierPendingTokens?.Clear();
         HereDocuments = null;
         _failure = null;
         QuotedEndOfInputFailure = null;
@@ -91,12 +108,14 @@ internal sealed class Tokenizer
             _scanContext.FunctionBraceLine = IsCommandSubstitution ? _scanContext.GetScriptDiagnosticLine(offset) : _functionBraceLine;
     }
 
-    internal int TakeFunctionBraceLine()
+    internal CommandReadDiagnostics TakeCommandReadDiagnostics(IReadOnlyList<HereDocumentWarning>? trailingWarnings)
     {
+        var warnings = _scanContext.TakeHereDocumentWarnings(trailingWarnings);
+        var compoundItems = _scanContext.TakeCompoundItemDiagnostics();
         var line = FunctionBraceLine;
         _functionBraceLine = 0;
         _scanContext.FunctionBraceLine = 0;
-        return line;
+        return new(warnings, compoundItems) { FunctionBraceLine = line };
     }
 
     internal int GetLine(int offset)
@@ -151,8 +170,8 @@ internal sealed class Tokenizer
         if (Locations is not { } locations)
             return;
         var anchor = CommandLocations.UnitLocationAnchor(command);
-        if (locations.TryGet(anchor, out var location) && location.UnitReadLine == 0)
-            locations.Update(anchor, location with { UnitReadLine = CompletedUnitReadLine });
+        locations.UpdateExisting(anchor, this, static (location, tokenizer) => location.UnitReadLine == 0
+            ? location with { UnitReadLine = tokenizer.CompletedUnitReadLine } : location);
     }
 
     internal void RecordRedirectedCommandLocation(RedirectedCommand command, int startLine)
@@ -169,10 +188,10 @@ internal sealed class Tokenizer
             return;
         if (_compoundHereDocuments == null)
         {
-            _scanContext.SyntaxMemory?.Grow(32);
+            _scanContext.GetWorkspace(ref _compoundHereDocumentMemory)?.Grow(32);
             _compoundHereDocuments = [];
         }
-        _scanContext.SyntaxMemory?.PrepareListCapacity(_compoundHereDocuments, 1);
+        _compoundHereDocumentMemory?.PrepareListCapacity(_compoundHereDocuments, 1);
         _compoundHereDocuments.Add(command);
     }
 
@@ -183,11 +202,15 @@ internal sealed class Tokenizer
         // Position follows the last byte consumed while reading the command unit.
         var line = CompletedUnitReadLine;
         foreach (var command in _compoundHereDocuments)
-        {
-            if (Locations.TryGet(command, out var location))
-                Locations.Update(command, location with { CompoundHereDocumentLine = line });
-        }
+            Locations.UpdateExisting(command, line, static (location, value) => location with { CompoundHereDocumentLine = value });
+        ReleaseCompoundHereDocumentLocations();
+    }
+
+    private void ReleaseCompoundHereDocumentLocations()
+    {
         _compoundHereDocuments = null;
+        _compoundHereDocumentMemory?.Dispose();
+        _compoundHereDocumentMemory = null;
     }
 
     internal int GetHereDocumentWarningLine(int position) => _readingAhead?.GetLine(position) ?? GetLine(position);
@@ -216,7 +239,7 @@ internal sealed class Tokenizer
     internal int GetRedirectionLookaheadLine(Token token)
     {
         var end = token.Source.End.Value;
-        if (PeeksPastShellOperator(token))
+        if (token.LooksPastEnd)
             end = ShellSourceCursor.SkipLineContinuations(_input.AsSpan(), end);
         return GetLine(end);
     }
@@ -307,7 +330,7 @@ internal sealed class Tokenizer
     /// <summary>Collects the inner bodies and reports whether only trailing LFs follow the header.</summary>
     internal bool ReadHereDocumentExpansionCaptureBodies(HereDocumentReader pending, out Range read)
     {
-        Position = HereDocumentReadAhead.FindNextLineStart(_input, Position);
+        Position = _input.FindNextPhysicalLineStart(Position);
         var bodyStart = Position;
         pending.TryReadBodies(this);
         read = bodyStart..Position;
@@ -360,19 +383,7 @@ internal sealed class Tokenizer
                 return;
             }
 
-            var expression = ReadArithmeticDiagnosticExpression(token);
-            var end = token.Source.End.Value;
-            if (expression.AsSpan().IndexOfAnyExceptInRange((byte)0x20, (byte)0x7e) >= 0)
-            {
-                using var quoted = _scanContext.CreateByteBuilder(0);
-                if (!ShellArgumentEscaping.TryAppendArithmeticDiagnosticToken(quoted, expression.AsSpan()))
-                    throw new ByteMemoryBuilder.LimitExceededException();
-                expression = ShellSource.FromBytes(quoted.ToMemory());
-            }
-            RecordFailure(new ParserFailure(new SyntaxError(message, Position), ParserFailureKind.Grammar)
-            {
-                UnexpectedToken = new UnexpectedSyntax(expression, _input.GetPhysicalLine(end, out _), end)
-            });
+            RecordUnexpectedFunctionSpelling(message, ReadArithmeticDiagnosticExpression(token), token.Source.End.Value);
         }
         finally { _scanContext.RetainCaptureLookahead = retainLookahead; }
     }
@@ -401,7 +412,7 @@ internal sealed class Tokenizer
             ScriptInput = _input,
             SyntaxMemory = memory
         };
-        var suffix = new Tokenizer(_input, bodyEnd, context)
+        using var suffix = new Tokenizer(_input, bodyEnd, context)
         {
             AllowEofHereDocuments = AllowEofHereDocuments,
             TrackCommandLocations = true,
@@ -426,7 +437,7 @@ internal sealed class Tokenizer
             return spelling.Source;
 
         using var rendered = _scanContext.CreateByteBuilder(0);
-        if (!FunctionDefinitionFormatter.TryAppendDiagnosticSpelling(spelling, rendered, _scanContext.SyntaxMemory?.Budget))
+        if (!SyntaxRenderer.TryAppendDiagnosticSpelling(spelling, rendered, _scanContext.SyntaxMemory?.Budget))
             throw new ByteMemoryBuilder.LimitExceededException();
         return ShellSource.FromBytes(rendered.ToMemory());
     }
@@ -497,7 +508,7 @@ internal sealed class Tokenizer
     {
         if (!TrackUnexpectedTokens || Error != null || token.Kind != TokenKind.Word)
             return false;
-        var angle = GetDescriptorOperatorPosition(token);
+        var angle = GetDescriptorOperatorPosition(token.Source);
         if (angle < 0)
             return false;
 
@@ -589,8 +600,7 @@ internal sealed class Tokenizer
         var arrayOpener = TracksScriptDiagnostics && opener < _input.Length && _input[opener] == (byte)'(';
         if (PeekTokenCore(arrayOpener ? ArrayTokenRole.Opener : ArrayTokenRole.None).Kind == TokenKind.OpenParen)
             return true;
-        if (_arithmeticFailureStart >= 0
-            && ShellSourceCursor.SkipLineContinuations(_input.AsSpan(), assignment.Source.End.Value) == _arithmeticFailureStart)
+        if (opener == _arithmeticFailureStart)
             MarkCompoundArrayFailure();
         return false;
     }
@@ -617,7 +627,7 @@ internal sealed class Tokenizer
         if (Error != null || QuotedEndOfInputFailure != null || token.Word is not { } word)
             return false;
 
-        var wordToken = new WordToken(token, word);
+        var wordToken = new WordToken(token.Source, word);
         if (TryReadArrayAssignment(wordToken, groupSubscript: true, out assignment, out var subscriptEnd))
         {
             token = token with { Source = token.Source.Start..Position };
@@ -667,7 +677,7 @@ internal sealed class Tokenizer
         var bytes = source.AsSpan();
         if (bytes.IndexOf((byte)'$') < 0 && bytes.IndexOf("\\\n"u8) < 0)
         {
-            RecordUnexpectedFunctionBodySpelling(message, source);
+            RecordUnexpectedFunctionSpelling(message, source, Position);
             return;
         }
 
@@ -675,14 +685,14 @@ internal sealed class Tokenizer
             token.Source.End.Value, _scanContext.SyntaxMemory, prepareReplay: false, out _, out _, out _);
         if (spelling.Captures == null)
         {
-            RecordUnexpectedFunctionBodySpelling(message, spelling.Source);
+            RecordUnexpectedFunctionSpelling(message, spelling.Source, Position);
             return;
         }
 
         using var rendered = _scanContext.CreateByteBuilder(0);
-        if (!FunctionDefinitionFormatter.TryAppendDiagnosticSpelling(spelling, rendered, _scanContext.SyntaxMemory?.Budget))
+        if (!SyntaxRenderer.TryAppendDiagnosticSpelling(spelling, rendered, _scanContext.SyntaxMemory?.Budget))
             throw new ByteMemoryBuilder.LimitExceededException();
-        RecordUnexpectedFunctionBodySpelling(message, ShellSource.FromBytes(rendered.ToMemory()));
+        RecordUnexpectedFunctionSpelling(message, ShellSource.FromBytes(rendered.ToMemory()), Position);
     }
 
     internal void RecordUnexpectedFunctionBodyArray(string message, AssignmentWord assignment, Word? suffix)
@@ -697,13 +707,13 @@ internal sealed class Tokenizer
 
         using var spelling = _scanContext.CreateByteBuilder(0);
         var budget = _scanContext.SyntaxMemory?.Budget;
-        if (!FunctionDefinitionFormatter.TryAppendAssignmentDiagnostic(assignment, spelling, budget)
-            || suffix != null && !FunctionDefinitionFormatter.TryAppendWordDisplay(suffix, spelling, budget, CancellationToken.None))
+        if (!SyntaxRenderer.TryAppendAssignmentDiagnostic(assignment, spelling, budget)
+            || suffix != null && !SyntaxRenderer.TryAppendWordDiagnostic(suffix, spelling, budget, CancellationToken.None))
             throw new ByteMemoryBuilder.LimitExceededException();
-        RecordUnexpectedFunctionBodySpelling(message, ShellSource.FromBytes(spelling.ToMemory()));
+        RecordUnexpectedFunctionSpelling(message, ShellSource.FromBytes(spelling.ToMemory()), Position);
     }
 
-    private void RecordUnexpectedFunctionBodySpelling(string message, ShellSource token)
+    private void RecordUnexpectedFunctionSpelling(string message, ShellSource token, int tokenEnd)
     {
         if (token.AsSpan().IndexOfAnyExceptInRange((byte)0x20, (byte)0x7e) >= 0)
         {
@@ -714,7 +724,7 @@ internal sealed class Tokenizer
         }
         RecordFailure(new ParserFailure(new SyntaxError(message, Position), ParserFailureKind.Grammar)
         {
-            UnexpectedToken = new UnexpectedSyntax(token, _input.GetPhysicalLine(Position, out _), Position)
+            UnexpectedToken = new UnexpectedSyntax(token, _input.GetPhysicalLine(tokenEnd, out _), tokenEnd)
         });
     }
 
@@ -760,8 +770,9 @@ internal sealed class Tokenizer
         return true;
     }
 
-    /// <summary> Holds a stack of pushed-back tokens to be read before consuming new input. </summary>
-    private readonly Stack<Token> _pushback = new();
+    // Ordinary lookahead keeps one token. Only multiple pending tokens need a stack.
+    private Token? _pendingToken;
+    private Stack<Token>? _earlierPendingTokens;
 
     /// <summary>One lexical queue spans pipelines, lists and compound-command redirections.</summary>
     internal HereDocumentReader? HereDocuments { get; set; }
@@ -802,36 +813,31 @@ internal sealed class Tokenizer
 
     /// <summary>Gets whether parser lookahead has left a closing parenthesis unconsumed.</summary>
     internal bool HasPendingClosingParenthesis =>
-        _pushback.TryPeek(out var token) && token.Kind == TokenKind.CloseParen;
+        _pendingToken is { Kind: TokenKind.CloseParen };
 
     /// <summary>Tests token adjacency after removing only backslash-LF pairs.</summary>
-    internal bool AreAdjacent(Token left, Token right) =>
-        ShellSourceCursor.SkipLineContinuations(_input.AsSpan(), left.Source.End.Value) == right.Source.Start.Value;
+    internal bool AreAdjacent(Range left, Range right) =>
+        ShellSourceCursor.SkipLineContinuations(_input.AsSpan(), left.End.Value) == right.Start.Value;
 
     /// <summary>Reads the descriptor variable preceding a redirection operator.</summary>
-    internal bool TryReadDescriptorTarget(Token token, out ShellSource name, out ShellSource? element)
+    internal bool TryReadDescriptorTarget(Range sourceRange, out ShellSource name, out ShellSource spelling)
     {
         name = default;
-        element = null;
-        if (GetDescriptorOperatorPosition(token) < 0
-            || !VariableReference.TryReadDescriptorTarget(_scanContext, _input[token.Source], out var spelling, out var hasSelector))
+        spelling = default;
+        if (GetDescriptorOperatorPosition(sourceRange) < 0
+            || !VariableReference.TryReadDescriptorTarget(_scanContext, _input[sourceRange], out spelling, out var hasSelector))
             return false;
         if (hasSelector)
-            spelling = FunctionDefinitionFormatter.RenderReadAheadCaptures(spelling, _scanContext);
+            spelling = SyntaxRenderer.RenderReadAheadCaptures(spelling, _scanContext);
         spelling = ShellSourceCursor.RemoveLineContinuations(_scanContext, spelling);
-        name = spelling;
-        if (hasSelector)
-        {
-            name = spelling.Slice(0, spelling.AsSpan().IndexOf((byte)'['));
-            element = spelling;
-        }
+        name = hasSelector ? spelling.Slice(0, spelling.AsSpan().IndexOf((byte)'[')) : spelling;
         return true;
     }
 
-    private int GetDescriptorOperatorPosition(Token token)
+    private int GetDescriptorOperatorPosition(Range sourceRange)
     {
         var source = _input.AsSpan();
-        var (start, end) = (token.Source.Start.Value, token.Source.End.Value);
+        var (start, end) = (sourceRange.Start.Value, sourceRange.End.Value);
         if (start == end || source[start] != (byte)'{')
             return -1;
 
@@ -841,7 +847,7 @@ internal sealed class Tokenizer
 
     /// <summary>Tests the logical boundary immediately after a consumed token.</summary>
     internal bool IsAtWordBoundary() =>
-        _pushback.Count == 0 && IsWordBoundary(_input.AsSpan(), Position);
+        !_pendingToken.HasValue && IsWordBoundary(_input.AsSpan(), Position);
 
     /// <summary>Checks function punctuation without advancing past a possible array-assignment word.</summary>
     internal bool IsFollowedByFunctionParentheses(Token token)
@@ -858,7 +864,7 @@ internal sealed class Tokenizer
     internal bool TryReadFunctionName(WordToken token, [NotNullWhen(true)] out FunctionName? name)
     {
         name = null;
-        var text = ShellSourceCursor.RemoveLineContinuations(_scanContext, _input[token.Token.Source]);
+        var text = ShellSourceCursor.RemoveLineContinuations(_scanContext, _input[token.Source]);
         var syntax = FunctionNameSyntax.Plain;
         var hasLegacyContinuation = false;
         foreach (var part in token.Word.Parts)
@@ -881,7 +887,7 @@ internal sealed class Tokenizer
 
         if (Parser.IsSupportedKeyword(text.AsSpan())
             || AssignmentWord.TrySplitOperand(text, _scanContext.SyntaxMemory, out var target, out _, out _)
-                && VariableReference.TryParseSource(target, _scanContext.SyntaxMemory, out _))
+                && VariableReference.IsReferenceSpelling(target, _scanContext.SyntaxMemory))
             syntax |= FunctionNameSyntax.KeywordOnly;
         var canonical = hasLegacyContinuation || syntax.HasFlag(FunctionNameSyntax.Invalid)
             ? ReadNameSpelling(token, text, "Function name exceeds the output limit.")
@@ -894,7 +900,7 @@ internal sealed class Tokenizer
 
     /// <summary>Retains a loop name as a word spelling without expanding it.</summary>
     internal ShellValue ReadForNameSpelling(WordToken token) =>
-        ReadNameSpelling(token, ShellSourceCursor.RemoveLineContinuations(_scanContext, _input[token.Token.Source]),
+        ReadNameSpelling(token, ShellSourceCursor.RemoveLineContinuations(_scanContext, _input[token.Source]),
             "For loop name exceeds the output limit.");
 
     private ShellValue ReadNameSpelling(WordToken token, ShellSource text, string outputLimitError)
@@ -904,9 +910,9 @@ internal sealed class Tokenizer
                 && source.Source.Bytes.Equals(text.Bytes))
             return text.ToValue();
         var output = _scanContext.CreateBoundedByteBuilder(0, ByteMemoryBuilder.MaxMemoryBuilderBytes - 1);
-        if (FunctionDefinitionFormatter.TryAppendNameSpelling(token.Word, output, _scanContext.SyntaxMemory?.Budget))
+        if (SyntaxRenderer.TryAppendNameSpelling(token.Word, output, _scanContext.SyntaxMemory?.Budget))
             return ShellValue.FromBytes(output.ToMemory());
-        RecordError(outputLimitError, token.Token.Source.Start.Value);
+        RecordError(outputLimitError, token.Source.Start.Value);
         return default;
     }
 
@@ -925,7 +931,7 @@ internal sealed class Tokenizer
             || !first.Source.AsSpan().Contains((byte)'['))
             return false;
         var source = _input.AsSpan();
-        var position = ShellSourceCursor.SkipLineContinuations(source, token.Token.Source.Start.Value);
+        var position = ShellSourceCursor.SkipLineContinuations(source, token.Source.Start.Value);
         if (position >= source.Length || !VariableNames.IsNameStart((char)source[position]))
             return false;
 
@@ -941,8 +947,7 @@ internal sealed class Tokenizer
         int closing;
         if (groupSubscript)
         {
-            _arraySubscripts ??= new ArraySubscriptScanner.Lookahead(_input, _scanContext);
-            var status = _arraySubscripts.ScanAssignment(position, out closing, out var failure);
+            var status = GetArraySubscripts().ScanAssignment(position, out closing, out var failure);
             if (status != ShellScanStatus.Complete)
             {
                 if (failure != null)
@@ -957,7 +962,7 @@ internal sealed class Tokenizer
                 return false;
             }
         }
-        else if (!ArraySubscriptScanner.TryScanWord(_scanContext, _input, position, token.Token.Source.End.Value, out closing))
+        else if (!ArraySubscriptScanner.TryScanWord(_scanContext, _input, position, token.Source.End.Value, out closing))
             return false;
 
         subscriptEnd = closing + 1;
@@ -992,8 +997,8 @@ internal sealed class Tokenizer
             return false;
         if (!HasKeywordArrayPrefix(first))
             return false;
-        var start = token.Token.Source.Start.Value;
-        var spelling = _input.Slice(start, token.Token.Source.End.Value - start);
+        var start = token.Source.Start.Value;
+        var spelling = _input.Slice(start, token.Source.End.Value - start);
         if (!spelling.AsSpan().Contains((byte)'='))
             return false;
         source = spelling;
@@ -1012,9 +1017,9 @@ internal sealed class Tokenizer
             source = first.Source;
         }
         var context = new ShellScanContext { SyntaxMemory = memory, ExtendedQuotesDisabled = extendedQuotesDisabled };
-        var tokenizer = new Tokenizer(source, source.Length, context);
+        using var tokenizer = new Tokenizer(source, source.Length, context);
         var token = Token.FromWord(word) with { Source = 0..source.Length };
-        return tokenizer.TryReadArrayAssignment(new WordToken(token, word), groupSubscript: false, out assignment);
+        return tokenizer.TryReadArrayAssignment(new WordToken(token.Source, word), groupSubscript: false, out assignment);
     }
 
     private static bool HasKeywordArrayPrefix(SourceWordPart leading)
@@ -1030,27 +1035,31 @@ internal sealed class Tokenizer
     {
         var parsed = ReadItem(token);
         error = Error;
-        item = error == null ? parsed : null;
-        return error == null;
-
-        CompoundArrayItem ReadItem(WordToken token)
+        if (error != null)
         {
-            var start = token.Token.Source.Start.Value;
+            item = null;
+            return false;
+        }
+        item = parsed ?? throw new InvalidOperationException("A compound array item needs a value or a diagnostic.");
+        return true;
+
+        CompoundArrayItem? ReadItem(WordToken token)
+        {
+            var start = token.Source.Start.Value;
             if (_input[start] != (byte)'[')
                 return new CompoundArrayItem(token.Word, null);
 
-            _arraySubscripts ??= new ArraySubscriptScanner.Lookahead(_input, _scanContext);
-            if (_arraySubscripts.Scan(start, out var closing, out var quotedCapture) != ShellScanStatus.Complete)
+            if (GetArraySubscripts().Scan(start, out var closing, out var quotedCapture) != ShellScanStatus.Complete)
             {
                 RecordError("Invalid bracketed array item.", start);
-                return new CompoundArrayItem(new Word([]), null);
+                return null;
             }
 
             if (!TryReadSubscriptAssignment(token, start, closing, out var element, out var assignmentPrefixEnd))
             {
-                if (token.Token.Source.End.Value > closing)
+                if (token.Source.End.Value > closing)
                 {
-                    CollectDiagnostic(token.Word, token.Token.Source.End.Value, 0);
+                    CollectDiagnostic(token.Word, token.Source.End.Value, 0);
                     return new CompoundArrayItem(token.Word, null);
                 }
 
@@ -1062,9 +1071,9 @@ internal sealed class Tokenizer
             }
 
             var word = token.Word;
-            if (token.Token.Source.End.Value != Position)
+            if (token.Source.End.Value != Position)
             {
-                var child = new Tokenizer(_input.Slice(start, Position - start), 0, _scanContext);
+                using var child = new Tokenizer(_input.Slice(start, Position - start), 0, _scanContext);
                 word = child.ReadWord(_input.AsSpan(start, Position - start), Position - start,
                     ExpansionWordSyntax.Parameter, ShellQuoteKind.None);
                 if (child.Error is { } error)
@@ -1110,20 +1119,20 @@ internal sealed class Tokenizer
             value = new Word([]);
         else
         {
-            var prefix = source[token.Token.Source.Start.Value..Position];
+            var prefix = source[token.Source.Start.Value..Position];
             // Require an intact prefix in the first unquoted part. A dollar
             // expansion in the selector can contribute metadata before the RHS.
-            if (Position <= token.Token.Source.End.Value
+            if (Position <= token.Source.End.Value
                 && token.Word.Parts is [SourceWordPart { Kind: WordPartKind.Unquoted } leading, ..]
                 && leading.Source.AsSpan().StartsWith(prefix) && !prefix.Contains((byte)'$'))
             {
                 value = token.Word.AfterSourcePrefix(leading, prefix.Length, _scanContext.SyntaxMemory);
-                Position = token.Token.Source.End.Value;
+                Position = token.Source.End.Value;
             }
             else
                 value = ReadWord(source);
         }
-        var selector = FunctionDefinitionFormatter.RenderReadAheadCaptures(
+        var selector = SyntaxRenderer.RenderReadAheadCaptures(
             _input.Slice(opening + 1, closing - opening - 1), _scanContext);
         element = new CompoundArrayElement(selector, value, operation);
         return true;
@@ -1148,13 +1157,11 @@ internal sealed class Tokenizer
     {
         if (Error != null)
             return Token.EndOfInput();
-        if (_pushback.Count > 0)
-        {
-            return _pushback.Peek();
-        }
+        if (_pendingToken is { } pending)
+            return pending;
 
         var token = ReadToken(forHeader: false, arrayRole, out _);
-        _pushback.Push(token);
+        _pendingToken = token;
         return token;
     }
 
@@ -1194,9 +1201,10 @@ internal sealed class Tokenizer
         separators = default;
         if (Error != null)
             return Token.EndOfInput();
-        if (_pushback.Count > 0)
+        if (_pendingToken is { } buffered)
         {
-            return _pushback.Pop();
+            _pendingToken = _earlierPendingTokens != null && _earlierPendingTokens.TryPop(out var earlier) ? earlier : null;
+            return buffered;
         }
         if (QuotedEndOfInputFailure != null)
             return Token.EndOfInput();
@@ -1283,20 +1291,19 @@ internal sealed class Tokenizer
                     return Located(Token.OpenParen());
                 }
                 var status = forHeader
-                    ? ArithmeticExpansionScanner.ScanForHeader(_scanContext, _input, Position,
-                        out var arithmeticEnd, out var expression, out separators, out var error)
-                    : ArithmeticExpansionScanner.ScanCommand(_scanContext, _input, Position,
-                        out arithmeticEnd, out expression, out error);
+                    ? ArithmeticExpansionScanner.ScanForHeader(_scanContext, _input, Position, out var arithmetic)
+                    : ArithmeticExpansionScanner.ScanCommand(_scanContext, _input, Position, out arithmetic);
+                separators = arithmetic.ForSeparators;
                 if (status == ShellScanStatus.Complete)
                 {
-                    Position = arithmeticEnd + 1;
-                    return Located(Token.ArithmeticCommand(expression));
+                    Position = arithmetic.EndIndex + 1;
+                    return Located(Token.ArithmeticCommand(arithmetic.Expression.Source));
                 }
 
                 if (status != ShellScanStatus.NotFound)
                 {
                     _arithmeticFailureStart = Position;
-                    if (error != null)
+                    if (arithmetic.Failure is { } error)
                     {
                         if (error.Kind == ParserFailureKind.ContinuedArithmeticCloser)
                             error = ReadContinuedArithmeticCloser(error.Error);
@@ -1310,7 +1317,7 @@ internal sealed class Tokenizer
                             ? "Unterminated arithmetic command." : "Invalid arithmetic command.", Position);
                     return Located(Token.EndOfInput());
                 }
-                _arithmeticFallbackAtFileEnd |= arithmeticEnd > Position;
+                _arithmeticFallbackAtFileEnd |= arithmetic.EndIndex > Position;
 
                 Position++;
                 return Located(Token.OpenParen());
@@ -1411,31 +1418,34 @@ internal sealed class Tokenizer
 
     public void PushBack(Token token)
     {
-        _pushback.Push(token);
+        if (_pendingToken is { } pending)
+            (_earlierPendingTokens ??= new Stack<Token>(2)).Push(pending);
+        _pendingToken = token;
     }
 
     /// <summary>Reads a brace token as a literal when the grammar expects a word.</summary>
-    internal bool TryGetOperandWord(Token token, [NotNullWhen(true)] out WordToken? wordToken)
+    internal bool TryGetOperandWord(Token token, out WordToken wordToken)
     {
         if (token.Kind is TokenKind.OpenBrace or TokenKind.CloseBrace)
         {
             if (!TryReserveSyntax())
             {
-                wordToken = null;
+                wordToken = default;
                 return false;
             }
 
             // Match the compact storage of an ordinary unquoted part.
             var literal = ShellSource.FromBytes(_input[token.Source].Bytes.ToArray());
             var word = new Word([WordPart.FromSource(WordPartKind.Unquoted, literal, _scanContext.SyntaxMemory)]);
-            token = Token.FromWord(word) with { Source = token.Source };
+            wordToken = new WordToken(token.Source, word);
+            return true;
         }
 
         return token.TryGetWordToken(out wordToken);
     }
 
     internal bool TryReadRedirectionWord(bool hereDocument, out Token token,
-        [NotNullWhen(true)] out WordToken? word, out HereDocumentDelimiterSyntax? delimiter)
+        out WordToken word, out HereDocumentDelimiterSyntax? delimiter)
     {
         delimiter = null;
         if (!hereDocument)
@@ -1452,7 +1462,7 @@ internal sealed class Tokenizer
             token = NextTokenCore();
             if (!TryGetOperandWord(token, out word))
                 return false;
-            delimiter = HereDocumentDelimiterSyntax.Prepare(word.Word, _input[word.Token.Source], _scanContext);
+            delimiter = HereDocumentDelimiterSyntax.Prepare(word.Word, _input[word.Source], _scanContext);
             return true;
         }
         finally { _scanContext.PreserveDelimiterLookahead = previous; }
@@ -1605,31 +1615,31 @@ internal sealed class Tokenizer
         var third = (first, second) is ((byte)';', (byte)';') or ((byte)'<', (byte)'<') or ((byte)'&', (byte)'>')
             ? ReadNext(secondEnd, out thirdEnd)
             : (byte)0;
-        var (token, end) = (first, second, third) switch
+        var (token, end, looksPastEnd) = (first, second, third) switch
         {
-            ((byte)';', (byte)';', (byte)'&') => (Token.CaseTerminator(CaseContinuation.Retest), thirdEnd),
-            ((byte)';', (byte)'&', _) => (Token.CaseTerminator(CaseContinuation.FallThrough), secondEnd),
-            ((byte)';', (byte)';', _) => (Token.CaseTerminator(CaseContinuation.Stop), secondEnd),
-            ((byte)';', _, _) => (Token.Semicolon(), firstEnd),
-            ((byte)'&', (byte)'&', _) => (Token.FromListOperator(ListOperator.And), secondEnd),
-            ((byte)'&', (byte)'>', (byte)'>') => (Token.Redirection(RedirectionKind.OutputAndErrorAppend), thirdEnd),
-            ((byte)'&', (byte)'>', _) => (Token.Redirection(RedirectionKind.OutputAndError), secondEnd),
-            ((byte)'|', (byte)'|', _) => (Token.FromListOperator(ListOperator.Or), secondEnd),
-            ((byte)'|', (byte)'&', _) => (Token.FromPipelineOperator(PipelineOperator.PipeAndError), secondEnd),
-            ((byte)'|', _, _) => (Token.FromPipelineOperator(PipelineOperator.Pipe), firstEnd),
-            ((byte)'<', (byte)'&', _) => (Token.Redirection(RedirectionKind.DuplicateInput), secondEnd),
-            ((byte)'<', (byte)'<', (byte)'-') => (Token.Redirection(RedirectionKind.HereDocumentStripTabs), thirdEnd),
-            ((byte)'<', (byte)'<', (byte)'<') => (Token.Redirection(RedirectionKind.HereString), thirdEnd),
-            ((byte)'<', (byte)'<', _) => (Token.Redirection(RedirectionKind.HereDocument), secondEnd),
-            ((byte)'<', (byte)'>', _) => (Token.Redirection(RedirectionKind.InputOutput), secondEnd),
-            ((byte)'<', _, _) => (Token.Redirection(RedirectionKind.Input), firstEnd),
-            ((byte)'>', (byte)'|', _) => (Token.Redirection(RedirectionKind.ForceOutput), secondEnd),
-            ((byte)'>', (byte)'&', _) => (Token.Redirection(RedirectionKind.DuplicateOutput), secondEnd),
-            ((byte)'>', (byte)'>', _) => (Token.Redirection(RedirectionKind.OutputAppend), secondEnd),
-            ((byte)'>', _, _) => (Token.Redirection(RedirectionKind.Output), firstEnd),
-            _ => (Token.None(), start)
+            ((byte)';', (byte)';', (byte)'&') => (Token.CaseTerminator(CaseContinuation.Retest), thirdEnd, false),
+            ((byte)';', (byte)'&', _) => (Token.CaseTerminator(CaseContinuation.FallThrough), secondEnd, false),
+            ((byte)';', (byte)';', _) => (Token.CaseTerminator(CaseContinuation.Stop), secondEnd, true),
+            ((byte)';', _, _) => (Token.Semicolon(), firstEnd, true),
+            ((byte)'&', (byte)'&', _) => (Token.FromListOperator(ListOperator.And), secondEnd, false),
+            ((byte)'&', (byte)'>', (byte)'>') => (Token.Redirection(RedirectionKind.OutputAndErrorAppend), thirdEnd, false),
+            ((byte)'&', (byte)'>', _) => (Token.Redirection(RedirectionKind.OutputAndError), secondEnd, true),
+            ((byte)'|', (byte)'|', _) => (Token.FromListOperator(ListOperator.Or), secondEnd, false),
+            ((byte)'|', (byte)'&', _) => (Token.FromPipelineOperator(PipelineOperator.PipeAndError), secondEnd, false),
+            ((byte)'|', _, _) => (Token.FromPipelineOperator(PipelineOperator.Pipe), firstEnd, true),
+            ((byte)'<', (byte)'&', _) => (Token.Redirection(RedirectionKind.DuplicateInput), secondEnd, false),
+            ((byte)'<', (byte)'<', (byte)'-') => (Token.Redirection(RedirectionKind.HereDocumentStripTabs), thirdEnd, false),
+            ((byte)'<', (byte)'<', (byte)'<') => (Token.Redirection(RedirectionKind.HereString), thirdEnd, false),
+            ((byte)'<', (byte)'<', _) => (Token.Redirection(RedirectionKind.HereDocument), secondEnd, true),
+            ((byte)'<', (byte)'>', _) => (Token.Redirection(RedirectionKind.InputOutput), secondEnd, false),
+            ((byte)'<', _, _) => (Token.Redirection(RedirectionKind.Input), firstEnd, true),
+            ((byte)'>', (byte)'|', _) => (Token.Redirection(RedirectionKind.ForceOutput), secondEnd, false),
+            ((byte)'>', (byte)'&', _) => (Token.Redirection(RedirectionKind.DuplicateOutput), secondEnd, false),
+            ((byte)'>', (byte)'>', _) => (Token.Redirection(RedirectionKind.OutputAppend), secondEnd, false),
+            ((byte)'>', _, _) => (Token.Redirection(RedirectionKind.Output), firstEnd, true),
+            _ => (Token.None(), start, false)
         };
-        return token with { Source = start..end };
+        return token with { Source = start..end, LooksPastEnd = looksPastEnd };
 
         byte ReadNext(int position, out int end)
         {
@@ -1644,14 +1654,6 @@ internal sealed class Tokenizer
         }
     }
 
-
-    /// <summary>Identifies operators whose reader checks for a longer spelling.</summary>
-    internal static bool PeeksPastShellOperator(Token token) => token is
-        { Kind: TokenKind.Semicolon }
-        or { Kind: TokenKind.CaseTerminator, CaseContinuation: CaseContinuation.Stop }
-        or { PipelineOperator: PipelineOperator.Pipe }
-        or { RedirectionKind: RedirectionKind.Input or RedirectionKind.Output
-            or RedirectionKind.HereDocument or RedirectionKind.OutputAndError };
 
     /// <summary>
     /// Parses through the conditional grammar's closing ]] with the caller's scan context.
@@ -1701,7 +1703,7 @@ internal sealed class Tokenizer
         }
         else if (wordStart < source.Length && !IsWordDelimiter(source[wordStart]))
         {
-            var wordReader = new Tokenizer(_input, wordStart, _scanContext);
+            using var wordReader = new Tokenizer(_input, wordStart, _scanContext);
             wordReader.ReadWord(source);
             if (wordReader.Failure is { } wordFailure)
                 return wordFailure;
@@ -1758,7 +1760,7 @@ internal sealed class Tokenizer
         ShellScanContext context, ConditionalParser.OperandSpelling spelling, FinalBackslash finalBackslash,
         [NotNullWhen(true)] out Word? word, [NotNullWhen(false)] out SyntaxError? error)
     {
-        var tokenizer = new Tokenizer(content, 0, context) { _isExpansionOperand = true, _finalBackslash = finalBackslash };
+        using var tokenizer = new Tokenizer(content, 0, context) { _isExpansionOperand = true, _finalBackslash = finalBackslash };
         var parsed = tokenizer.ReadWord(content.AsSpan(), delimiterStart: content.Length, syntax, outerQuote, spelling);
         error = tokenizer.Error;
         word = error == null ? parsed : null;
@@ -1768,14 +1770,14 @@ internal sealed class Tokenizer
     /// <summary>Retains direct selectors for the arithmetic consumer to prepare separately.</summary>
     internal static Word ReadArithmeticWord(ShellSource content, ExpansionWordSyntax syntax, ShellScanContext context)
     {
-        var tokenizer = new Tokenizer(content, 0, context) { _retainArithmeticSubscripts = true, _isExpansionOperand = true };
+        using var tokenizer = new Tokenizer(content, 0, context) { _retainArithmeticSubscripts = true, _isExpansionOperand = true };
         var word = tokenizer.ReadWord(content.AsSpan(), delimiterStart: content.Length, syntax, ShellQuoteKind.None);
         return tokenizer.Error is { } error ? throw error.ToException() : word;
     }
 
     internal static UnexpectedSyntax? ReadUnexpectedWordToken(ShellSource content, ShellScanContext context)
     {
-        var tokenizer = new Tokenizer(content, 0, context) { TrackUnexpectedTokens = true };
+        using var tokenizer = new Tokenizer(content, 0, context) { TrackUnexpectedTokens = true };
         tokenizer.ReadWord(content.AsSpan(), content.Length, ExpansionWordSyntax.Parameter, ShellQuoteKind.None);
         return tokenizer.Failure?.UnexpectedToken;
     }
@@ -1793,7 +1795,7 @@ internal sealed class Tokenizer
 
     internal static Word ReadGeneratedWord(ShellSource content, ShellScanContext context, bool reportMissingParameterBrace)
     {
-        var tokenizer = new Tokenizer(content, 0, context)
+        using var tokenizer = new Tokenizer(content, 0, context)
         {
             _isExpansionOperand = true,
             _reportMissingGeneratedParameterBrace = reportMissingParameterBrace,
@@ -1811,8 +1813,7 @@ internal sealed class Tokenizer
         part = null;
         if (!_retainArithmeticSubscripts || _input.AsSpan()[Position] != (byte)'[')
             return false;
-        _arraySubscripts ??= new ArraySubscriptScanner.Lookahead(_input, _scanContext);
-        if (_arraySubscripts.Scan(Position, out var closing) != ShellScanStatus.Complete)
+        if (GetArraySubscripts().Scan(Position, out var closing) != ShellScanStatus.Complete)
             return false;
         if (!TryReserveSyntax())
             return false;
@@ -1861,27 +1862,12 @@ internal sealed class Tokenizer
         void FlushUnquoted()
         {
             if (unquoted.Length == 0)
-            {
                 return;
-            }
 
-            if (!TryReserveSyntax())
-                return;
-            var part = unquoted.TakeSource(out var arithmetic);
-            AddPart(new SourceWordPart(
-                quotedOperand ? WordPartKind.DoubleQuoted : WordPartKind.Unquoted, part.Source,
-                _scanContext.SyntaxMemory, _scanContext.ExtendedQuotesDisabled, arithmetic)
-            {
-                IsBraceExpanded = braceExpanded,
-                RenderedLineAdjustment = renderedLineAdjustment,
-                ParameterSubscriptFailure = subscriptFailure,
-                HasExpandedParameterQuoteSyntax = expandedParameterQuoteSyntax,
-                EndsAtDecodedNul = part.EndsAtDecodedNul,
-                SpellingCaptures = part.Captures
-            });
-            renderedLineAdjustment = 0;
-            subscriptFailure = ParameterSubscriptFailure.None;
-            expandedParameterQuoteSyntax = false;
+            var kind = quotedOperand ? WordPartKind.DoubleQuoted : WordPartKind.Unquoted;
+            if (TakeBufferedWordPart(ref unquoted, kind, braceExpanded, ref renderedLineAdjustment,
+                ref subscriptFailure, ref expandedParameterQuoteSyntax) is { } part)
+                AddPart(part);
         }
 
         var continuationEnd = -1;
@@ -1918,18 +1904,19 @@ internal sealed class Tokenizer
             }
 
             UnclosedDelimiter? arithmeticOpening = null;
-            if (current == (byte)'$' && ArithmeticExpansionScanner.HasPrefix(_input, Position)
-                && TryReadArithmeticExpansion(ref unquoted, quotedOperand, ref renderedLineAdjustment, out arithmeticOpening))
+            var arithmeticOpener = current == (byte)'$' ? ArithmeticExpansionScanner.ReadExpansionOpener(_input, Position) : default;
+            if (arithmeticOpener.IsArithmetic
+                && TryReadArithmeticExpansion(ref unquoted, arithmeticOpener, quotedOperand, ref renderedLineAdjustment, out arithmeticOpening))
                 continue;
 
-            if (current == (byte)'$' && CommandSubstitutionScanner.HasPrefix(_input, Position)
+            if (arithmeticOpener.CommandEnd != null
                 || current == (byte)'`' && (!braceExpanded || Position + 1 < span.Length))
             {
                 FlushUnquoted();
                 // An inherited quote protects the capture's result. Its body keeps the operand's escapes.
                 if (ReadCommandSubstitutionPart(
                         quotedOperand ? WordPartKind.CommandSubstitutionQuoted : WordPartKind.CommandSubstitution,
-                        syntax, spelling, arithmeticOpening, doubleQuoted: false) is not { } substitution)
+                        syntax, spelling, arithmeticOpening, doubleQuoted: false, arithmeticOpener.CommandEnd ?? Position + 1) is not { } substitution)
                     return new Word([]);
                 AddPart(substitution);
                 continue;
@@ -1965,7 +1952,7 @@ internal sealed class Tokenizer
                     }
                     // Decoding another fragment must not reset the shared syntax/nesting allowance.
                     var decoded = ShellSource.FromBytes(quoted.ToMemory());
-                    var tokenizer = new Tokenizer(decoded, 0, _scanContext)
+                    using var tokenizer = new Tokenizer(decoded, 0, _scanContext)
                     {
                         _retainArithmeticSubscripts = _retainArithmeticSubscripts,
                         _isExpansionOperand = true
@@ -2111,33 +2098,34 @@ internal sealed class Tokenizer
     /// <summary>
     /// Captures canonical arithmetic-expansion syntax while retaining physical cursor offsets.
     /// </summary>
-    private bool TryReadArithmeticExpansion(ref WordPartBuffer content, bool quoted, ref int renderedLineAdjustment,
+    private bool TryReadArithmeticExpansion(ref WordPartBuffer content, ArithmeticExpansionScanner.Opener opener,
+        bool quoted, ref int renderedLineAdjustment,
         out UnclosedDelimiter? arithmeticOpening)
     {
         arithmeticOpening = null;
         var start = Position;
         if (_scanContext.TryGetCommandSubstitution(_input, start, out _))
             return false;
-        var status = ArithmeticExpansionScanner.Scan(
-            _scanContext, _input, start, out var endIndex, out var expression, out var containsCommandSubstitution, out var bracketed,
-            out var adjustment, out var error, trackRenderedLines: true, trackIncompleteDelimiter: TracksScriptDiagnostics);
+        var status = ArithmeticExpansionScanner.Scan(_scanContext, _input, start, out var arithmetic,
+            trackRenderedLines: true, trackIncompleteDelimiter: TracksScriptDiagnostics, opener);
         if (status == ShellScanStatus.NotFound)
         {
-            arithmeticOpening = error?.UnclosedDelimiter;
+            arithmeticOpening = arithmetic.Failure?.UnclosedDelimiter;
             return false;
         }
         if (status != ShellScanStatus.Complete)
         {
             if (status == ShellScanStatus.Incomplete)
-                RecordUnterminatedExpansion(error, "Unterminated arithmetic expansion.", start);
+                RecordUnterminatedExpansion(arithmetic.Failure, "Unterminated arithmetic expansion.", start);
             else
-                RecordExpansionFailure(error, quoted, "Unterminated arithmetic expansion.", start);
+                RecordExpansionFailure(arithmetic.Failure, quoted, "Unterminated arithmetic expansion.", start);
             return true;
         }
 
-        Position = endIndex + 1;
-        renderedLineAdjustment += adjustment;
-        content.AppendArithmeticExpansion(start, Position, expression, bracketed, quoted, containsCommandSubstitution);
+        Position = arithmetic.EndIndex + 1;
+        renderedLineAdjustment += arithmetic.RenderedLineAdjustment;
+        content.AppendArithmeticExpansion(start, Position, arithmetic.Expression, arithmetic.Bracketed, quoted,
+            arithmetic.ContainsCommandSubstitution);
         return true;
     }
 
@@ -2145,7 +2133,7 @@ internal sealed class Tokenizer
     /// Reads a substitution, retaining the tree built by parenthesized delimiter parsing.
     /// </summary>
     private WordPart? ReadCommandSubstitutionPart(WordPartKind kind, ExpansionWordSyntax syntax,
-        ConditionalParser.OperandSpelling spelling, UnclosedDelimiter? arithmeticOpening, bool doubleQuoted)
+        ConditionalParser.OperandSpelling spelling, UnclosedDelimiter? arithmeticOpening, bool doubleQuoted, int openerEnd)
     {
         if (!TryReserveSyntax())
             return null;
@@ -2157,9 +2145,9 @@ internal sealed class Tokenizer
                 doubleQuoted,
                 out var endIndex,
                 out var payload,
-                out var error);
-        if (_scanContext.LimitError == null
-            && ArithmeticExpansionScanner.TrySelectCommentedAdjacentSubshell(_input, start,
+                out var error, openerEnd);
+        if (_scanContext.LimitError == null && _input[start] != (byte)'`'
+            && ArithmeticExpansionScanner.TrySelectCommentedAdjacentSubshell(_input, start, openerEnd,
                 status == ShellScanStatus.Complete ? endIndex : null,
                 kind == WordPartKind.CommandSubstitutionQuoted, _scanContext.SyntaxMemory,
                 out var selectedEnd, out var selected))
@@ -2202,7 +2190,7 @@ internal sealed class Tokenizer
         ref bool expandedParameterQuoteSyntax, ref QuotedWordBounds quoteBounds, out bool hasShellIdentityOpener)
     {
         hasShellIdentityOpener = false;
-        if (!BracedParameterScanner.HasPrefix(_input, Position))
+        if (!BracedParameterScanner.TryReadOpener(_input, Position, out var openerEnd))
         {
             return false;
         }
@@ -2225,7 +2213,7 @@ internal sealed class Tokenizer
             out var incompleteSubscript,
             trackRenderedLines: true, quotes, resolveLateSubscripts: false, projectNameArithmetic: false, normalizeLegacyCaptures: false,
             out var hasSpellingEdits,
-            out var expandedQuotes, out var payloadWorkspace);
+            out var expandedQuotes, out var payloadWorkspace, openerEnd);
         using var workspace = payloadWorkspace;
         if (status == BracedParameterScanStatus.Found)
         {
@@ -2234,6 +2222,9 @@ internal sealed class Tokenizer
             try
             {
                 hasShellIdentityOpener = payload.HasShellIdentityOpener;
+                var canUseLexicalEndpoint = syntax == ExpansionWordSyntax.Parameter && !_isExpansionOperand
+                    && incompleteSubscript == ParameterSubscriptFailure.None && !hasSpellingEdits && !payload.ContainsCommandSubstitution
+                    && _scanContext.SubstitutionFailure == SubstitutionSyntaxFailure.None;
                 if (incompleteSubscript is ParameterSubscriptFailure.Direct or ParameterSubscriptFailure.Nested
                     && quoteBounds.IsActive)
                 {
@@ -2262,7 +2253,7 @@ internal sealed class Tokenizer
                     }
                 }
 
-                content.AppendExpansion(start, endIndex + 1, "${"u8, payload, "}"u8);
+                content.AppendBracedParameter(start, endIndex + 1, payload, canUseLexicalEndpoint);
                 if (hasSpellingEdits)
                 {
                     spelling.RecordParameter(start, endIndex + 1, payload, selectedWorkspace.RetainedBytes);
@@ -2340,21 +2331,9 @@ internal sealed class Tokenizer
                 return;
             }
 
-            if (!TryReserveSyntax())
-                return;
-            var part = content.TakeSource(out var arithmetic);
-            AddPart(new SourceWordPart(WordPartKind.DoubleQuoted, part.Source,
-                _scanContext.SyntaxMemory, _scanContext.ExtendedQuotesDisabled, arithmetic)
-            {
-                RenderedLineAdjustment = renderedLineAdjustment,
-                ParameterSubscriptFailure = subscriptFailure,
-                HasExpandedParameterQuoteSyntax = expandedParameterQuoteSyntax,
-                EndsAtDecodedNul = part.EndsAtDecodedNul,
-                SpellingCaptures = part.Captures
-            });
-            renderedLineAdjustment = 0;
-            subscriptFailure = ParameterSubscriptFailure.None;
-            expandedParameterQuoteSyntax = false;
+            if (TakeBufferedWordPart(ref content, WordPartKind.DoubleQuoted, isBraceExpanded: false,
+                ref renderedLineAdjustment, ref subscriptFailure, ref expandedParameterQuoteSyntax) is { } part)
+                AddPart(part);
         }
 
         while (Position < span.Length && Error == null)
@@ -2481,17 +2460,18 @@ internal sealed class Tokenizer
             }
 
             UnclosedDelimiter? arithmeticOpening = null;
-            if (current == (byte)'$' && ArithmeticExpansionScanner.HasPrefix(_input, Position)
-                && TryReadArithmeticExpansion(ref content, quoted: true, ref renderedLineAdjustment, out arithmeticOpening))
+            var arithmeticOpener = current == (byte)'$' ? ArithmeticExpansionScanner.ReadExpansionOpener(_input, Position) : default;
+            if (arithmeticOpener.IsArithmetic
+                && TryReadArithmeticExpansion(ref content, arithmeticOpener, quoted: true, ref renderedLineAdjustment, out arithmeticOpening))
                 continue;
 
-            if (current == (byte)'$' && CommandSubstitutionScanner.HasPrefix(_input, Position)
+            if (arithmeticOpener.CommandEnd != null
                 || current == (byte)'`' && (!braceExpanded || Position + 1 < span.Length))
             {
                 Flush(allowEmpty: false);
                 // Bash strips embedded quote delimiters from an already quoted parameter operand.
                 if (ReadCommandSubstitutionPart(WordPartKind.CommandSubstitutionQuoted, syntax, spelling, arithmeticOpening,
-                        doubleQuoted: !inheritsQuotes) is not { } substitution)
+                        doubleQuoted: !inheritsQuotes, arithmeticOpener.CommandEnd ?? Position + 1) is not { } substitution)
                     return parts;
                 AddPart(substitution);
                 continue;
@@ -2512,6 +2492,29 @@ internal sealed class Tokenizer
         }
         RecordUnclosedDelimiter('"', quoteStart, "Unterminated double-quoted string.", Position);
         return parts;
+    }
+
+    private SourceWordPart? TakeBufferedWordPart(ref WordPartBuffer buffer, WordPartKind kind, bool isBraceExpanded,
+        ref int renderedLineAdjustment, ref ParameterSubscriptFailure subscriptFailure, ref bool expandedParameterQuoteSyntax)
+    {
+        if (!TryReserveSyntax())
+            return null;
+
+        var spelling = buffer.TakeSource(out var arithmetic, out var displayCheckedPrefixLength);
+        var part = new SourceWordPart(kind, spelling.Source, _scanContext.SyntaxMemory, _scanContext.ExtendedQuotesDisabled, arithmetic)
+        {
+            IsBraceExpanded = isBraceExpanded,
+            RenderedLineAdjustment = renderedLineAdjustment,
+            ParameterSubscriptFailure = subscriptFailure,
+            HasExpandedParameterQuoteSyntax = expandedParameterQuoteSyntax,
+            EndsAtDecodedNul = spelling.EndsAtDecodedNul,
+            DisplayCheckedPrefixLength = displayCheckedPrefixLength,
+            SpellingCaptures = spelling.Captures
+        };
+        renderedLineAdjustment = 0;
+        subscriptFailure = ParameterSubscriptFailure.None;
+        expandedParameterQuoteSyntax = false;
+        return part;
     }
 
     private ShellNestedExpansionScan InspectQuotedExpansion(ShellSource source, bool withinParameter, out int end,
@@ -2550,15 +2553,18 @@ internal sealed class Tokenizer
             return false;
         var secondDollar = end - 1;
         // Double-quoted expansion still inspects an opener at the second dollar.
-        if (quoted && (BracedParameterScanner.HasPrefix(_input, secondDollar)
-            || ShellSourceCursor.TryMatchLogicalText(_input.AsSpan(), secondDollar, "$((", out _)))
-            return false;
-        if (quoted && CommandSubstitutionScanner.HasPrefix(_input, secondDollar))
+        if (quoted)
         {
-            if (CommandSubstitutionScanner.ScanParsedForLaterReuse(_scanContext, _input, secondDollar, doubleQuoted: true,
-                    out var close, out _, out _) != ShellScanStatus.Complete)
+            if (BracedParameterScanner.HasPrefix(_input, secondDollar))
                 return false;
-            literalQuotesEnd = close + 1;
+            var opener = ArithmeticExpansionScanner.ReadExpansionOpener(_input, secondDollar);
+            if (opener.CommandEnd is { } openerEnd)
+            {
+                if (opener.IsArithmetic || CommandSubstitutionScanner.ScanParsedForLaterReuse(_scanContext, _input,
+                        secondDollar, doubleQuoted: true, out var close, out _, out _, openerEnd) != ShellScanStatus.Complete)
+                    return false;
+                literalQuotesEnd = close + 1;
+            }
         }
         // Consume both dollars before the next byte can start another expansion.
         AppendShellIdentity(ref word, end);
@@ -2581,6 +2587,8 @@ internal sealed class Tokenizer
         private List<SpellingCapture>? _captures;
         private SourceWordPart.ArithmeticReads _arithmetic;
         private bool _endsAtDecodedNul;
+        private int _displayCheckedPrefixLength;
+        private bool _displayPrefixBlocked;
 
         public readonly int Length => _edited?.Length ?? _length;
 
@@ -2618,8 +2626,29 @@ internal sealed class Tokenizer
                 : ArithmeticExpansionScanner.ReadReachedArithmeticParentheses(context, source, start, end - 1,
                     containsCommandSubstitution, authoredSpelling: false).Subshell;
             var captures = containsCommandSubstitution && subshell == null ? ArithmeticSource.RetainCaptures(operand.Source, context) : null;
-            _arithmetic.Add(new SourceWordPart.ScannedArithmetic(offset, Length - 1, operand.Source.Length, bracketed, subshell, captures),
-                context.SyntaxMemory);
+            _arithmetic.Add(new SourceWordPart.ScannedArithmetic(offset, Length - 1, operand.Source.Length, bracketed, subshell,
+                captures, IsCaptureFree: !containsCommandSubstitution), context.SyntaxMemory);
+        }
+
+        public void AppendBracedParameter(int start, int end, SourceSpelling payload, bool canUseLexicalEndpoint)
+        {
+            var previousLength = Length;
+            if (!AppendExpansion(start, end, "${"u8, payload, "}"u8)
+                || _edited != null || _displayPrefixBlocked)
+                return;
+
+            // Display only looks for dollar and backtick markers between checked expansions.
+            var gap = source.AsSpan(_start + _displayCheckedPrefixLength, previousLength - _displayCheckedPrefixLength);
+            if (!canUseLexicalEndpoint || gap.ContainsAny((byte)'$', (byte)'`')
+                // Without these operand bytes, both scans select the same brace.
+                || payload.Source.AsSpan().ContainsAny("$`'\"\\[]{}\0\r\n"u8))
+            {
+                // Keep the checked prefix and stop trying to extend it beyond this expansion.
+                _displayPrefixBlocked = true;
+                return;
+            }
+
+            _displayCheckedPrefixLength = Length;
         }
 
         public bool AppendExpansion(int start, int end, ReadOnlySpan<byte> opening, SourceSpelling payload, ReadOnlySpan<byte> closing)
@@ -2645,9 +2674,12 @@ internal sealed class Tokenizer
             return false;
         }
 
-        public SourceSpelling TakeSource(out SourceWordPart.ArithmeticReads arithmetic)
+        public SourceSpelling TakeSource(out SourceWordPart.ArithmeticReads arithmetic, out int displayCheckedPrefixLength)
         {
             var memory = context.SyntaxMemory;
+            displayCheckedPrefixLength = _edited == null ? _displayCheckedPrefixLength : 0;
+            _displayCheckedPrefixLength = 0;
+            _displayPrefixBlocked = false;
             ReadOnlyMemory<byte> bytes;
             if (_edited != null)
                 bytes = _edited.TakeCompactMemory();
@@ -2722,7 +2754,7 @@ internal enum ExpansionWordSyntax
 }
 
 /// <summary>Identifies the type of token returned by the tokenizer.</summary>
-internal enum TokenKind
+internal enum TokenKind : byte
 {
     None,
     Word,
@@ -2780,17 +2812,17 @@ internal readonly struct Token
     /// <summary>
     /// Attempts to treat this token as a word token.
     /// </summary>
-    /// <param name="wordToken">The non-nullable word token when successful.</param>
+    /// <param name="wordToken">The word token when successful.</param>
     /// <returns>True when the token is a word with a non-null word value.</returns>
-    public bool TryGetWordToken([NotNullWhen(true)] out WordToken? wordToken)
+    public bool TryGetWordToken(out WordToken wordToken)
     {
         if (Kind == TokenKind.Word && Word != null)
         {
-            wordToken = new WordToken(this, Word);
+            wordToken = new WordToken(Source, Word);
             return true;
         }
 
-        wordToken = null;
+        wordToken = default;
         return false;
     }
 
@@ -2815,6 +2847,9 @@ internal readonly struct Token
     public ShellSource CommandExpression { get; }
 
     internal CaseContinuation CaseContinuation { get; private init; }
+
+    /// <summary>The operator scan checked for a longer spelling past the consumed range.</summary>
+    internal bool LooksPastEnd { get; init; }
 
     public static Token None() =>
         new(TokenKind.None, null, null, null, null, ShellSource.Empty);
@@ -2862,9 +2897,9 @@ internal readonly struct Token
 /// <summary>
 /// Represents a word token with a guaranteed non-null word value.
 /// </summary>
-internal sealed class WordToken(Token token, Word word)
+internal readonly struct WordToken(Range source, Word word)
 {
-    public Token Token { get; } = token;
+    public Range Source { get; } = source;
 
     public Word Word { get; } = word;
 }

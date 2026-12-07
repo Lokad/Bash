@@ -53,7 +53,7 @@ public sealed class DescriptorOwnershipLifetimeTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("ready", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(host.Opened, host.Closed);
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -82,7 +82,7 @@ public sealed class DescriptorOwnershipLifetimeTests
         var result = await new Engine().RunAsync(new Eval(Parser.Parse(script)), host, owner, deadline.Token);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("ready", host.ReadFile("/marker"));
         Assert.Equal("kept", host.ReadFile("/kept"));
         Assert.Equal("new", host.ReadFile("/replacement"));
@@ -353,7 +353,7 @@ public sealed class DescriptorOwnershipLifetimeTests
             Assert.Equal(host.Opened[0], host.ClosingHandle);
             cancellation.Cancel();
             Assert.False(running.IsCompleted);
-            Assert.Empty(host.StandardOutput.Content.ToArray());
+            ByteCaptureAssert.Empty(host.StandardOutput.Content);
         }
         finally
         {
@@ -413,7 +413,7 @@ public sealed class DescriptorOwnershipLifetimeTests
             await host.Entered.Task.WaitAsync(deadline.Token);
             cancellation.Cancel();
             Assert.False(running.IsCompleted);
-            Assert.Empty(host.StandardOutput.Content.ToArray());
+            ByteCaptureAssert.Empty(host.StandardOutput.Content);
         }
         finally
         {
@@ -481,7 +481,7 @@ public sealed class DescriptorOwnershipLifetimeTests
 
         Assert.Equal(0, (await running).ExitCode);
         Assert.Equal("ready", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Empty(Handles(evaluation));
         Assert.True(governor.ReservedBytes < during);
         Assert.Equal(1, host.Closes);
@@ -491,19 +491,13 @@ public sealed class DescriptorOwnershipLifetimeTests
     }
 
     // Observe the actual retained container without adding a production accessor.
-    private static IEnumerable<FileDescriptor> Handles(Eval evaluation)
-    {
-        var state = typeof(Eval).GetField("_state", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(evaluation)
-            ?? throw new InvalidOperationException();
-        var handles = state.GetType().GetProperty("CurrentRedirectionOpenedDescriptors")?.GetValue(state)
-            ?? throw new InvalidOperationException();
-        return Assert.IsAssignableFrom<IEnumerable<FileDescriptor>>(handles);
-    }
+    private static IEnumerable<FileDescriptor> Handles(Eval evaluation) =>
+        EvaluationInspection.State(evaluation).CurrentRedirectionOpenedDescriptors;
 
     private static object Frame(Eval evaluation)
     {
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
-        var state = typeof(Eval).GetField("_state", flags)?.GetValue(evaluation) ?? throw new InvalidOperationException();
+        var state = EvaluationInspection.State(evaluation);
         var redirections = state.GetType().GetField("_redirections", flags)?.GetValue(state) ?? throw new InvalidOperationException();
         var frames = redirections.GetType().GetField("_frames", flags)?.GetValue(redirections) ?? throw new InvalidOperationException();
         return frames.GetType().GetMethod("Peek")?.Invoke(frames, null) ?? throw new InvalidOperationException();

@@ -3,12 +3,14 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Lokad.Bash.Tests;
 
 public sealed class ExecutionDepthTests
 {
     internal const int CancellationAdmissionBytes = 2 * 1024 * 1024;
+    private static readonly JsonSerializerOptions ReceiptOptions = new() { RespectRequiredConstructorParameters = true };
 
     [Theory]
     [InlineData("recursive", false)]
@@ -39,7 +41,7 @@ public sealed class ExecutionDepthTests
             "recursive" => "f(){ ((n-- > 0)) && f; }; n=512; f; printf '%s' \"$n\"",
             "chain" => string.Join('\n', Enumerable.Range(0, Depth).Select(index =>
                 "f" + index + "(){ f" + (index + 1) + "; };"))
-                + "\nf512(){ :; }; f0; printf after",
+                + "\nf512(){ printf leaf; }; f0; printf after",
             "scopes" => "set -- caller; x=global; f(){ local x=$1; if ((n-- > 0)); then f inner; fi; "
                 + "[ \"$x\" = \"$1\" ] || exit 91; }; n=512; f outer; printf '%s:%s:%s' \"$x\" \"$1\" \"$n\"",
             "return" => "f(){ if ((n-- > 0)); then f; else return 7; fi; }; n=512; f; printf '%s:%s' \"$?\" \"$n\"",
@@ -54,7 +56,7 @@ public sealed class ExecutionDepthTests
         var observed = await RunAsync(source, prepared, 32 * 1024 * 1024, TestCancellation.None);
         var expected = scenario switch
         {
-            "chain" => "after",
+            "chain" => "leafafter",
             "scopes" => "global:caller:-1",
             "return" => "7:-1",
             "subshell" or "pipeline" or "capture" => "child:-1",
@@ -85,6 +87,7 @@ public sealed class ExecutionDepthTests
         Assert.Equal(Convert.ToHexString("before"u8), observed.OutputHex);
         Assert.Empty(observed.ErrorHex);
         Assert.True(observed.PeakBytes >= CancellationAdmissionBytes);
+        Assert.InRange(observed.ReservedAtCompletion, 0, CancellationAdmissionBytes - 1);
     }
 
     [Theory]
@@ -100,10 +103,54 @@ public sealed class ExecutionDepthTests
         Assert.Equal(1, observed.Status);
         Assert.Equal(Convert.ToHexString("before"u8), observed.OutputHex);
         Assert.Contains("shared memory budget exhausted", Encoding.UTF8.GetString(Convert.FromHexString(observed.ErrorHex)));
+        Assert.InRange(observed.ReservedAtCompletion, 0, observed.PeakBytes - 1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ContainmentReceiptRejectsEachMissingField(bool prepared)
+    {
+        var entry = prepared ? TestShellEntry.Prepared : TestShellEntry.Public;
+        var output = await RunChildAsync("printf receipt", entry, 1024 * 1024, TestCancellation.None);
+        var result = ReadReceipt(output);
+        Assert.Equal(entry, result.Entry);
+        Assert.Equal(0, result.Status);
+        Assert.Equal(Convert.ToHexString("receipt"u8), result.OutputHex);
+        Assert.Equal(prepared ? false : null, result.PreparedCommandActive);
+
+        var receipt = Assert.IsType<JsonObject>(JsonNode.Parse(output));
+        foreach (var (field, _) in receipt)
+        {
+            var incomplete = (JsonObject)receipt.DeepClone();
+            Assert.True(incomplete.Remove(field));
+            var error = Assert.Throws<JsonException>(() => ReadReceipt(incomplete.ToJsonString()));
+            Assert.Contains(field, error.Message, StringComparison.Ordinal);
+        }
     }
 
     private static async Task<TestProcessResult> RunAsync(
         string source, bool prepared, long allowance, TestCancellation cancellation)
+    {
+        var entry = prepared ? TestShellEntry.Prepared : TestShellEntry.Public;
+        var result = ReadReceipt(await RunChildAsync(source, entry, allowance, cancellation));
+        Assert.Equal(Environment.Version.Major, result.RuntimeMajor);
+        Assert.Equal(entry, result.Entry);
+        Assert.Equal(0, result.OpenFileCount);
+        Assert.Equal(0, result.OpenPipeCount);
+        Assert.Equal(prepared ? false : null, result.PreparedCommandActive);
+        if (!prepared)
+            Assert.Equal(0, result.ReservedAtCompletion);
+        Assert.Equal(0, result.ReservedAfterScopeRetirement);
+        return result;
+    }
+
+    private static TestProcessResult ReadReceipt(string output) =>
+        JsonSerializer.Deserialize<TestProcessResult>(output, ReceiptOptions)
+            ?? throw new InvalidDataException("Missing containment result.");
+
+    private static async Task<string> RunChildAsync(
+        string source, TestShellEntry entry, long allowance, TestCancellation cancellation)
     {
         var dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH")
             ?? Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..",
@@ -116,7 +163,7 @@ public sealed class ExecutionDepthTests
             RedirectStandardError = true
         };
         foreach (var argument in new[] { typeof(ExecutionDepthTests).Assembly.Location,
-            "--run-shell", prepared ? "prepared" : "public", source,
+            "--run-shell", entry.ToString(), source,
             allowance.ToString(CultureInfo.InvariantCulture), cancellation.ToString() })
             start.ArgumentList.Add(argument);
 
@@ -143,11 +190,6 @@ public sealed class ExecutionDepthTests
         }
         var stderr = await error;
         Assert.True(child.ExitCode == 0, $"Containment child exited {child.ExitCode}: {stderr[..Math.Min(stderr.Length, 2048)]}");
-        var result = JsonSerializer.Deserialize<TestProcessResult>(await output)
-            ?? throw new InvalidDataException("Missing containment result.");
-        Assert.Equal(Environment.Version.Major, result.RuntimeMajor);
-        Assert.Equal(0, result.OpenFileCount);
-        Assert.Equal(0, result.ReservedBytes);
-        return result;
+        return await output;
     }
 }

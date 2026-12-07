@@ -25,11 +25,13 @@ public static class ShellEvaluationStartup
         ParsedScript script,
         ShellValue argumentZero,
         IReadOnlyList<ShellValue> positionalParameters) =>
-        CreateInherited(command, script, argumentZero, positionalParameters, ShellLaunchArguments.Parse(command.Arguments));
+        CreateInherited(command, script, argumentZero, positionalParameters,
+            ShellLaunchArguments.Parse(command.Arguments).Reader
+            ?? new ShellLaunchReader(ShellLaunchReaderKind.Absent, 0, ShellOptions.Default));
 
     internal static ShellEvaluation CreateInherited(
         CommandInvocation command, ParsedScript script, ShellValue argumentZero,
-        IReadOnlyList<ShellValue> positionalParameters, ShellLaunchArguments launch)
+        IReadOnlyList<ShellValue> positionalParameters, ShellLaunchReader launch)
     {
         var bindings = (command.TryGetInheritance<BashCommandInheritance>(out var inherited)
                 ? inherited.Bindings : DescriptorBindings.Snapshot.Standard)
@@ -37,17 +39,17 @@ public static class ShellEvaluationStartup
         var evaluation = new ShellEvaluation(script, new EvaluationOptions(0, command.CurrentDirectory),
             new EvaluationDescriptorSetup(DescriptorTable.Snapshot.FromInheritedBindings(bindings), command.BorrowedDescriptors),
             command.CommandName, command.Environment, argumentZero, positionalParameters, launch.EnabledOptions,
-            launch.CommandString);
+            launch.Kind == ShellLaunchReaderKind.CommandString);
         if (inherited.ReplacementShellIdentity is { } identity)
             evaluation.InheritReplacementShellIdentity(identity);
         evaluation.SetInheritedFunctions(command.CommandName, command.Functions, inherited.Imports);
-        if (launch.Error == ShellLaunchError.None && launch.ReaderIndex < command.Arguments.Count)
+        if (launch.Kind != ShellLaunchReaderKind.Absent)
         {
-            var reader = command.Arguments[launch.ReaderIndex];
-            if (launch.CommandString)
+            var reader = command.Arguments[launch.ArgumentIndex];
+            if (launch.Kind == ShellLaunchReaderKind.CommandString)
                 evaluation.SetInheritedCommandString(argumentZero, reader);
             else if (!reader.IsEmpty && reader.Equals(argumentZero)
-                && (reader.Bytes.Span[0] != (byte)'-' || launch.ReaderIndex != 0))
+                && (reader.Bytes.Span[0] != (byte)'-' || launch.ArgumentIndex != 0))
                 evaluation.SetInheritedReader(reader, SourceMemory.ReaderKind.Script);
         }
         return evaluation;
@@ -58,11 +60,11 @@ public static class ShellEvaluationStartup
     public static ShellEvaluation CreateForNewHost(
         ParsedScript script,
         EvaluationOptions options) =>
-        CreateForNewHost(script, options, sourceMemory: null);
+        CreateForNewHost(script, options, new MemoryGovernor(long.MaxValue), sourceMemory: null);
 
-    /// <summary>Installs the public runner's admitted source owner before command-unit parsing.</summary>
+    /// <summary>Installs the fresh runner's workspace and source owners before command-unit parsing.</summary>
     internal static ShellEvaluation CreateForNewHost(
-        ParsedScript script, EvaluationOptions options, SourceMemory? sourceMemory) =>
+        ParsedScript script, EvaluationOptions options, IMemoryBudget memory, SourceMemory? sourceMemory) =>
         new(script, EvaluationDescriptorSetup.Standard, publishNextStep: null, onComplete: null,
-            options, new MemoryGovernor(long.MaxValue), sourceMemory);
+            options, memory, sourceMemory);
 }

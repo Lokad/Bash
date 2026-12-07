@@ -56,13 +56,13 @@ public sealed class ReadOptionDiagnosticTests
     public async Task InvalidOptionsRetainTheirDiagnosticBytesStatusAndEffects(
         string script, string outputHex, string optionHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
         byte[] diagnostic = [.. "line 1: read: -"u8, .. Convert.FromHexString(optionHex),
             .. ": invalid option\nread: usage: read [-ers] [-a array] [-d delim] [-i text] [-n count] [-N count] [-p prompt] [-u fd] [name ...]\n"u8];
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(diagnostic, result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(diagnostic, result.StdErr);
     }
 
     [Theory]
@@ -74,10 +74,10 @@ public sealed class ReadOptionDiagnosticTests
     public async Task SupportedOptionsAndOperandBoundariesRetainNativeBehavior(
         string script, string outputHex, string diagnosticHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(diagnosticHex), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(diagnosticHex), result.StdErr);
     }
 }

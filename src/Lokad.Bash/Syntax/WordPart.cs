@@ -74,17 +74,27 @@ public sealed class SourceWordPart : WordPart
     internal bool HasExpandedParameterQuoteSyntax { get; init; }
     internal bool ExtendedQuotesDisabled { get; }
     internal bool EndsAtDecodedNul { get; init; }
+    internal int DisplayCheckedPrefixLength { get; init; }
+
+    internal int GetDisplayCheckedPrefixLength() =>
+        IsBraceExpanded || ExtendedQuotesDisabled || EndsAtDecodedNul || HasExpandedParameterQuoteSyntax
+            ? 0
+            : DisplayCheckedPrefixLength;
     internal IReadOnlyList<SpellingCapture>? SpellingCaptures { get; init; }
     internal int SourceOffset { get; }
     internal string? ShortQuotedParameterName { get; }
 
+    internal bool TryGetCaptureOffset(SpellingCapture capture, out int offset) =>
+        capture.TryGetOffsetIn(SourceOffset, Source.Length, out offset);
+
     /// <summary>The selected lexical span and its reached arithmetic or adjacent subshell.</summary>
     internal readonly record struct ArithmeticExpansion(int End, int RequiredEnd, ArithmeticSource? Operand, bool Bracketed,
-        CommandSubstitutionSyntax.AdjacentSubshell? Subshell);
+        CommandSubstitutionSyntax.AdjacentSubshell? Subshell, bool HasCaptureFreeTokenizerSpelling);
 
     // Offsets in the word part being assembled. The final operand borrows its compact backing.
     internal readonly record struct ScannedArithmetic(int Start, int End, int OperandLength, bool Bracketed,
-        CommandSubstitutionSyntax.AdjacentSubshell? Subshell, IReadOnlyList<ShellScanContext.CaptureRead>? Captures);
+        CommandSubstitutionSyntax.AdjacentSubshell? Subshell, IReadOnlyList<ShellScanContext.CaptureRead>? Captures,
+        bool IsCaptureFree);
 
     internal struct ArithmeticReads
     {
@@ -163,8 +173,10 @@ public sealed class SourceWordPart : WordPart
             {
                 memory?.Grow(24L + 2L * identifier.Length);
                 ShortQuotedParameterName = source[1..].ToUtf8String();
+                _arithmetic = NoArithmetic;
             }
-            _arithmetic = PrepareArithmetic(kind, source, memory, extendedQuotesDisabled, scannedArithmetic);
+            else
+                _arithmetic = PrepareArithmetic(kind, source, memory, extendedQuotesDisabled, scannedArithmetic);
         }
         finally { scannedArithmetic.Release(memory); }
     }
@@ -211,6 +223,26 @@ public sealed class SourceWordPart : WordPart
         return false;
     }
 
+    /// <summary>Returns the tokenizer's closing position when display uses the same arithmetic spelling.</summary>
+    internal bool TryGetDisplayArithmeticEnd(int start, out int end)
+    {
+        end = 0;
+        if (IsBraceExpanded || ExtendedQuotesDisabled || EndsAtDecodedNul || HasExpandedParameterQuoteSyntax
+            || !TryGetArithmetic(start, out var expansion) || !expansion.HasCaptureFreeTokenizerSpelling)
+            return false;
+
+        // The unedited expansion survived publication. Keep the display scan for operands with
+        // quote, continuation, nested expansion, selector, or comment handling.
+        var openingLength = expansion.Bracketed ? 2 : 3;
+        var closingLength = expansion.Bracketed ? 1 : 2;
+        var operand = Source.AsSpan(start + openingLength, expansion.End - start + 1 - openingLength - closingLength);
+        if (operand.ContainsAny("$`'\"\\[]#\r\n"u8))
+            return false;
+
+        end = expansion.End;
+        return true;
+    }
+
     internal void ReuseArithmeticCapturesForSpelling(ShellScanContext context, ShellSource source)
     {
         if (_arithmetic.Count == 0)
@@ -248,17 +280,19 @@ public sealed class SourceWordPart : WordPart
                 var operandStart = index + (scanned.Bracketed ? 2 : 3);
                 Store(index, scanned.End, source.Slice(operandStart, scanned.OperandLength), scanned.Bracketed,
                     new ArithmeticExpansionScanner.ReachedParentheses(scanned.End, scanned.Subshell, false), invalidBracket: false,
-                    scanned.Captures);
+                    scanned.Captures, hasCaptureFreeTokenizerSpelling: scanned.IsCaptureFree);
                 continue;
             }
             if (!ArithmeticExpansionScanner.HasPrefix(source, index))
                 continue;
             var context = new ShellScanContext { SyntaxMemory = memory, ExtendedQuotesDisabled = extendedQuotesDisabled };
-            var status = ArithmeticExpansionScanner.Scan(context, source, index, out var end,
-                out var spelling, out var containsCommandSubstitution, out var bracketed, out _, out _);
+            var status = ArithmeticExpansionScanner.Scan(context, source, index, out var arithmetic);
             if (status != ShellScanStatus.Complete)
                 continue;
-            var expression = spelling.Source;
+            var expression = arithmetic.Expression.Source;
+            var end = arithmetic.EndIndex;
+            var containsCommandSubstitution = arithmetic.ContainsCommandSubstitution;
+            var bracketed = arithmetic.Bracketed;
             var reached = bracketed ? new ArithmeticExpansionScanner.ReachedParentheses(end, null, false)
                 : ArithmeticExpansionScanner.ReadReachedArithmeticParentheses(context, source, index, end, containsCommandSubstitution,
                     authoredSpelling: kind == WordPartKind.HereDocument);
@@ -266,13 +300,13 @@ public sealed class SourceWordPart : WordPart
                 && !ArithmeticExpansionScanner.TryPrepareDoubleQuotedBracketOperand(context, ref expression);
             var captures = kind != WordPartKind.HereDocument && containsCommandSubstitution && !invalidBracket
                 && !reached.Missing && reached.Subshell == null ? ArithmeticSource.RetainCaptures(expression, context) : null;
-            Store(index, end, expression, bracketed, reached, invalidBracket, captures);
+            Store(index, end, expression, bracketed, reached, invalidBracket, captures, hasCaptureFreeTokenizerSpelling: false);
         }
         return result ?? NoArithmetic;
 
         void Store(int index, int end, ShellSource expression, bool bracketed,
             ArithmeticExpansionScanner.ReachedParentheses reached, bool invalidBracket,
-            IReadOnlyList<ShellScanContext.CaptureRead>? captures)
+            IReadOnlyList<ShellScanContext.CaptureRead>? captures, bool hasCaptureFreeTokenizerSpelling)
         {
             memory?.Grow(256);
             var operand = invalidBracket || reached.Missing || reached.Subshell != null
@@ -280,7 +314,8 @@ public sealed class SourceWordPart : WordPart
                 : new ArithmeticSource(expression, memory) { ExtendedQuotesDisabled = extendedQuotesDisabled, Captures = captures };
             var requiredEnd = Math.Max(end, reached.End);
             (result ??= new Dictionary<int, ArithmeticExpansion>())
-                .Add(index, new ArithmeticExpansion(reached.End, requiredEnd, operand, bracketed, reached.Subshell));
+                .Add(index, new ArithmeticExpansion(reached.End, requiredEnd, operand, bracketed, reached.Subshell,
+                    hasCaptureFreeTokenizerSpelling));
             cursor = requiredEnd + 1;
         }
     }
@@ -317,7 +352,7 @@ internal sealed class BraceExpansionFailureWordPart(ShellValue message, bool mis
 
     internal static ShellValue FormatMissingDelimiter(ShellSource suffix, byte delimiter, MemoryCapacity memory)
     {
-        var message = new ShellScanContext { SyntaxMemory = memory }.CreateByteBuilder(0);
+        var message = ShellScanContext.CreateByteBuilder(0, memory);
         message.Append("no closing \""u8).Append(delimiter).Append("\" in "u8).Append(suffix.Bytes);
         return ShellValue.FromBytes(message.ToMemory());
     }

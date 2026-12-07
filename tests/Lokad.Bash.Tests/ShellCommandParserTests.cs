@@ -7,6 +7,55 @@ namespace Lokad.Bash.Tests;
 
 public class ShellCommandParserTests
 {
+    [Fact]
+    public void FullDisplayParseKeepsWordsWithoutExecutablePreparation()
+    {
+        const string source = "\nprintf '%04d' 7 | show a['κ']=value\n";
+        var executable = Parser.Parse(source);
+        Assert.True(Parser.TryParseDisplay(source, out var inspection, out var error));
+        Assert.Null(error);
+        Assert.NotNull(executable.Reader);
+        Assert.Null(inspection.Reader);
+
+        var executablePipeline = Assert.IsType<PipelineCommand>(Assert.Single(executable.Commands));
+        var inspectPipeline = Assert.IsType<PipelineCommand>(Assert.Single(inspection.Commands));
+        var executablePrintf = Assert.IsType<SimpleCommand>(executablePipeline.Left);
+        var inspectPrintf = Assert.IsType<SimpleCommand>(inspectPipeline.Left);
+        Assert.Equal(2, Assert.IsType<PreparedSimpleCommandWords>(executablePrintf.Words).PrintfOperands.Length);
+        Assert.IsType<List<Word>>(inspectPrintf.Words);
+        var executableShow = Assert.IsType<SimpleCommand>(executablePipeline.Right);
+        var inspectShow = Assert.IsType<SimpleCommand>(inspectPipeline.Right);
+        Assert.Single(Assert.IsAssignableFrom<IReadOnlyDictionary<Word, ShellSource>>(executableShow.KeywordArraySources));
+        Assert.Null(inspectShow.KeywordArraySources);
+        var stages = ShellCommandParser.TryParsePipeline(source);
+        Assert.NotNull(stages);
+        Assert.Collection(stages,
+            stage =>
+            {
+                Assert.Equal("printf", stage.Name);
+                Assert.Equal(new[] { "%04d", "7" }, stage.Arguments);
+            },
+            stage =>
+            {
+                Assert.Equal("show", stage.Name);
+                Assert.Equal("a[κ]=value", Assert.Single(stage.Arguments));
+            });
+    }
+
+    [Theory]
+    [InlineData("printf 'λ'; declare values=(one two")]
+    [InlineData("printf 'λ' | )")]
+    [InlineData("printf 'λ' ${name:-$(printf x}")]
+    public void FullDisplayParseKeepsTextSyntaxDiagnostics(string source)
+    {
+        Assert.False(Parser.TryParse(source, out _, out var executableError));
+        Assert.False(Parser.TryParseDisplay(source, out _, out var displayError));
+        Assert.Equal(executableError, displayError);
+        Assert.Null(ShellCommandParser.TryParse(source));
+        Assert.Null(ShellCommandParser.TryParsePipeline(source));
+        Assert.Null(ShellCommandParser.TryParseChain(source));
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
@@ -139,6 +188,7 @@ public class ShellCommandParserTests
     [InlineData("declare -a values=(one 'two words')", "values=(one two words)")]
     [InlineData("declare -a arr=(one two)", "arr=(one two)")]
     [InlineData("declare -a values=()", "values=()")]
+    [InlineData("declare -a values=('' $'\\303'\"\"$'\\251' '')", "values=( é )")]
     [InlineData("declare -a values+=([2]='two words')", "values+=([2]=two words)")]
     [InlineData("declare -a values=('$source' \"$source\" '$(echo hidden)')", "values=($source $source $(echo hidden))")]
     public void TryParse_CompoundDeclarationAssignment_ReturnsUnquotedArgument(string script, string argument)
@@ -163,6 +213,30 @@ public class ShellCommandParserTests
         var stages = chain[0].Stages;
         Assert.NotNull(stages);
         Assert.Equal(expected, Assert.Single(stages).Arguments);
+    }
+
+    [Theory]
+    [InlineData("declare -a values=($'\\303' $'\\251')")]
+    [InlineData("declare -a values=(good $'\\377')")]
+    [InlineData("declare -a values=('$literal' \"${missing:-$(printf hidden)}\")")]
+    public void InvalidCompoundDisplayKeepsTheNextChainSegment(string source)
+    {
+        Assert.Null(ShellCommandParser.TryParse(source));
+        Assert.Null(ShellCommandParser.TryParsePipeline(source + " | cat"));
+        var chain = ShellCommandParser.TryParseChain(source + "; next");
+        Assert.NotNull(chain);
+        Assert.Collection(chain,
+            segment =>
+            {
+                Assert.Equal(source, segment.Text);
+                Assert.Null(segment.Stages);
+            },
+            segment =>
+            {
+                Assert.Equal("next", segment.Text);
+                Assert.NotNull(segment.Stages);
+                Assert.Equal("next", Assert.Single(segment.Stages).Name);
+            });
     }
 
     [Theory]
@@ -347,6 +421,8 @@ public class ShellCommandParserTests
     [InlineData("show \"$\\\n((1+2))\"", "$((1+2))")]
     [InlineData("show \"$\\\n[1+2]\"", "$[1+2]")]
     [InlineData("show \"$\\\n{v:-fallback}\"", "${v:-fallback}")]
+    [InlineData("show \"pre${values[2]:-$((1+2))}post\"", "pre${values[2]:-$((1+2))}post")]
+    [InlineData("show \"pre$((1+2))${values[2]:-fallback}post\"", "pre$((1+2))${values[2]:-fallback}post")]
     [InlineData("show \"$name:$:$\"", "$name:$:$")]
     public void TryParseChain_KeepsDisplayWordsWithParameterAndArithmeticMarkers(string source, string expected)
     {
@@ -357,6 +433,87 @@ public class ShellCommandParserTests
         Assert.Equal(source, segment.Text);
         Assert.NotNull(segment.Stages);
         Assert.Equal(expected, Assert.Single(Assert.Single(segment.Stages).Arguments));
+    }
+
+    [Theory]
+    [InlineData("${name}", "${name}", 7)]
+    [InlineData("\"${name:-fallback}${other}tail\"", "${name:-fallback}${other}tail", 25)]
+    [InlineData("pre${name}", "pre${name}", 10)]
+    [InlineData("\"é${name}.${other}tail\"", "é${name}.${other}tail", 18)]
+    [InlineData("\"${name}:$value:${other}\"", "${name}:$value:${other}", 7)]
+    [InlineData("\"pre${name}.${missing:-$(show tucked)}:${third}\"", null, 10)]
+    [InlineData("\"$\\\n{name}\"", "${name}", 0)]
+    [InlineData("\"${name}${other:-${fallback}}\"", "${name}${other:-${fallback}}", 7)]
+    [InlineData("\"${name}${other:-$(show tucked)}\"", null, 7)]
+    public void DisplayReusesCheckedBracedExpansionsAcrossLiteralGaps(string source, string? expected, int prefixLength)
+    {
+        var script = "show " + source;
+        var command = Assert.IsType<SimpleCommand>(Assert.Single(Parser.Parse(script).Commands));
+        var part = Assert.IsType<SourceWordPart>(Assert.Single(command.Words[1].Parts));
+        Assert.Equal(prefixLength, part.GetDisplayCheckedPrefixLength());
+
+        var pipeline = ShellCommandParser.TryParsePipeline(script);
+        if (expected is null)
+        {
+            Assert.Null(pipeline);
+            return;
+        }
+        Assert.NotNull(pipeline);
+        Assert.Equal(expected, Assert.Single(Assert.Single(pipeline).Arguments));
+    }
+
+    [Theory]
+    [InlineData("pre$((1+(2)))tail", "pre$((1+(2)))tail", true)]
+    [InlineData("\"pre$[1+2]tail\"", "pre$[1+2]tail", true)]
+    [InlineData("\"pre$\\\n((1+2))tail\"", "pre$((1+2))tail", false)]
+    [InlineData("\"pre$((1+${count}))tail\"", "pre$((1+${count}))tail", false)]
+    public void ArithmeticDisplayReusesOnlyUneditedContextIndependentSpelling(string source, string expected, bool reusable)
+    {
+        var script = "show " + source;
+        var command = Assert.IsType<SimpleCommand>(Assert.Single(Parser.Parse(script).Commands));
+        var part = Assert.IsType<SourceWordPart>(Assert.Single(command.Words[1].Parts));
+        Assert.Equal(reusable, part.TryGetDisplayArithmeticEnd(3, out var end));
+        if (reusable)
+            Assert.Equal(expected.IndexOf("tail", StringComparison.Ordinal) - 1, end);
+
+        var pipeline = ShellCommandParser.TryParsePipeline(script);
+        Assert.NotNull(pipeline);
+        Assert.Equal(expected, Assert.Single(Assert.Single(pipeline).Arguments));
+    }
+
+    [Theory]
+    [InlineData("$\\\n((1+2))tail")]
+    [InlineData("$[1+2]tail")]
+    [InlineData("$((1 + $(printf hidden)))tail")]
+    [InlineData("$((1 + 2)")]
+    [InlineData("$((1 + 2) tail")]
+    public void ArithmeticDisplayShapeMatchesThePayloadScan(string spelling)
+    {
+        var source = ShellSource.FromText(spelling);
+        var payloadStatus = ArithmeticExpansionScanner.Scan(source, 0, out var end, out _, out var containsCommand);
+        var shapeStatus = ArithmeticExpansionScanner.ScanShape(new ShellScanContext(), source, 0, out var shape,
+            trackIncompleteDelimiter: false);
+
+        Assert.Equal(payloadStatus, shapeStatus);
+        Assert.Equal(end, shape.EndIndex);
+        Assert.Equal(containsCommand, shape.ContainsCommandSubstitution);
+    }
+
+    [Theory]
+    [InlineData("$\\\n{v:-$((1+2))}tail")]
+    [InlineData("${v:-${other:-fallback}}tail")]
+    [InlineData("${values[\"$(printf hidden)\"]:-fallback}tail")]
+    [InlineData("${values[\"slot\"]:-fallback}tail")]
+    [InlineData("${v:-$((1+2)")]
+    public void ParameterDisplayShapeMatchesThePayloadScan(string spelling)
+    {
+        var source = ShellSource.FromText(spelling);
+        var hasPayload = BracedParameterScanner.TryScan(source, 0, out var end, out _, out var containsCommand);
+        var shape = BracedParameterScanner.Scan(source, 0, out var shapeEnd, out _, out var shapeContainsCommand);
+
+        Assert.Equal(hasPayload, shape == BracedParameterScanStatus.Found);
+        Assert.Equal(end, shapeEnd);
+        Assert.Equal(containsCommand, shapeContainsCommand);
     }
 
     [Theory]
@@ -476,6 +633,33 @@ public class ShellCommandParserTests
     {
         var result = ShellCommandParser.TryParsePipeline("cat foo.tsv | sort $(echo x)");
         Assert.Null(result);
+    }
+
+    [Theory]
+    [InlineData("{ :; } |")]
+    [InlineData("cat |&")]
+    [InlineData("value=x |")]
+    public void IneligiblePipelineLeftEdgeKeepsTheChainSource(string left)
+    {
+        var pipeline = left + " printf '%s' alpha | sort | head -10";
+        Assert.Null(ShellCommandParser.TryParsePipeline(pipeline));
+
+        var chain = ShellCommandParser.TryParseChain("  " + pipeline + " ; printf '%s' tail\n");
+        Assert.NotNull(chain);
+        Assert.Collection(chain,
+            segment =>
+            {
+                Assert.Equal(pipeline, segment.Text);
+                Assert.Null(segment.Stages);
+            },
+            segment =>
+            {
+                Assert.Equal("printf '%s' tail", segment.Text);
+                Assert.NotNull(segment.Stages);
+                var stage = Assert.Single(segment.Stages);
+                Assert.Equal("printf", stage.Name);
+                Assert.Equal(new[] { "%s", "tail" }, stage.Arguments);
+            });
     }
 
     [Fact]

@@ -22,7 +22,11 @@ public sealed class ConditionalCommand : ICommand
         Spelling = spelling;
     }
 
-    /// <summary>The original, unexpanded conditional source.</summary>
+    /// <summary>The unexpanded spelling of the conditional expression.</summary>
+    /// <remarks>
+    /// Direct construction retains the supplied spelling. Script parsing trims space, tab, and LF at both
+    /// boundaries and omits continuations and comments recognized by the conditional reader.
+    /// </remarks>
     public ShellSource Expression { get; }
     /// <summary>Canonical conditional syntax for definition display and export.</summary>
     internal SourceSpelling Spelling { get; }

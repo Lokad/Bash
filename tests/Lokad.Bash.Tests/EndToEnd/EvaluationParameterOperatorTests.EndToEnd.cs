@@ -35,7 +35,7 @@ public sealed class EvaluationParameterOperatorTestsEndToEnd
 
         Assert.Equal(0, status);
         Assert.Equal(Convert.FromHexString("3C7801627F78FF3A01627F61FF3E0A"), host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     // Pattern operations preserve shell bytes and allow later operands to execute.
@@ -49,13 +49,13 @@ public sealed class EvaluationParameterOperatorTestsEndToEnd
     public async Task PatternRemoval_PreservesBytesAndLaterEffects(
         string setup, string expansion, string stdoutHex)
     {
-        var result = await EvaluationTestHelper.RunAsync(setup
+        var result = await EvaluationTestHelper.RunBytesAsync(setup
             + "; printf '%s' \"$(printf before >&2)\" \"" + expansion
             + "\" \"$(printf later >&2)\"; printf after");
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(stdoutHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal("beforelater", result.StdErr);
+        Assert.Equal(Convert.FromHexString(stdoutHex), result.StdOut);
+        Assert.Equal("beforelater", System.Text.Encoding.UTF8.GetString(result.StdErr));
     }
 
     [Fact]

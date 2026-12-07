@@ -65,7 +65,7 @@ public sealed class EvaluationLoopTestsEndToEnd
         var count = kind == "while" && flow == "continue" ? 4 : 2;
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<a><b>:after:0:" + count, host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
         Assert.Equal(0, memory.ReservedBytes);
     }
@@ -126,6 +126,27 @@ public sealed class EvaluationLoopTestsEndToEnd
     }
 
     [Theory]
+    [BothExecutionModes("for n in one two")]
+    [BothExecutionModes("for ((n=0;n<2;n++))")]
+    [BothExecutionModes("while ((i<2))")]
+    [BothExecutionModes("until ((i>=2))")]
+    public async Task NegatedLoopBodyPropagatesOutwardContinueAndSettlesLocalBreak(bool prepared, string header)
+    {
+        var source = "for outer in a b; do i=0; ! " + header + "; do "
+            + "i=$((i+1)); printf '%s%s' \"$outer\" \"$i\"; "
+            + "if [[ $outer == a ]]; then continue 2; fi; break; done; printf '<%s>' \"$?\"; done";
+        await using var host = new TestHost();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(source, host, ReadOnlyMemory<byte>.Empty, TimeSpan.FromSeconds(5))).ExitCode
+            : (await host.RunAsync(source, deadline.Token)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("a1b1<1>", host.StandardOutput.TextContent);
+        Assert.True(host.StandardError.Content.IsEmpty);
+    }
+
+    [Theory]
     [InlineData("while")]
     [InlineData("until")]
     public async Task AConditionBreakDoesNotEscapeItsEnclosingFunction(string kind)
@@ -151,7 +172,7 @@ public sealed class EvaluationLoopTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(expected.ToString(), host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, memory.ReservedBytes);
         Assert.Equal(0, host.OpenFileCount);
     }

@@ -1,16 +1,18 @@
 # Runtime contracts
 
-`Syntax.Parser` creates immutable syntax. `Evaluation.Evaluation` owns shell
-state and emits typed operations. `Engine` drives those operations through
-`IBashHost`. Nested evaluation, command substitution and pipeline stages use
-the same execution and cleanup path. The application controls external effects.
+`Syntax.Parser` prepares syntax for read-only reuse. Syntax can retain source
+storage and command collections supplied by the caller. Keep them unchanged
+and alive through their last use. `Evaluation.Evaluation` owns shell state and
+emits typed operations. `Engine` drives them through `IBashHost`. Nested
+evaluation, command substitution and pipeline stages use the same execution
+and cleanup path. The application controls external effects.
 
 ## Entry points
 
 | Use | Entry point |
 | --- | --- |
-| Execute source | `BashScript.RunAsync(host, source, options, cancellationToken)` runs a fresh script, owns its evaluation scope and returns exit status and final working directory. |
-| Inspect or reuse syntax | Use `Parser.TryParse` or `Parser.Parse` to prepare the complete input, then create an evaluator for each execution. Keep source storage immutable and live through all syntax users. |
+| Execute text source | `BashScript.RunAsync(host, source, options, cancellationToken)` takes a .NET string, runs a fresh script, owns its evaluation scope and returns exit status and final working directory. |
+| Inspect or reuse syntax | Use the text or `ReadOnlyMemory<byte>` overload of `Parser.TryParse` or `Parser.Parse` to prepare the complete input, then create an evaluator for each execution. |
 | Embed or step an evaluator | Drive the evaluator through `Engine.RunAsync` or consume its typed operations. A caller-owned evaluation scope can retain evaluator state after execution. Keep it alive through the last user. |
 
 The public script runner, hosted command strings, `source`, `eval` and reached
@@ -21,25 +23,42 @@ invalid syntax before execution. Diagnostics use the reached reader and active
 stderr mapping. Retained function definitions keep their original source
 owner and coordinates after the reader returns.
 
-Source and shell values preserve bytes. LF ends physical source lines. CR and
-malformed UTF-8 remain data until an operation requires validated text.
+Text entry points use strict UTF-8 encoding and throw `EncoderFallbackException`
+for malformed UTF-16 unless the string length already exceeds the source limit.
+`BashScript.RunAsync` checks for existing cancellation before sizing source.
+The byte parser overloads preserve literal source bytes, including malformed
+UTF-8, and report byte offsets. Text parser overloads report UTF-16 offsets.
+LF ends physical source lines and CR remains data.
+
+Standalone helpers for applications and host commands include
+`CommandLineOptionParser` for expanded byte arguments and
+`DelimitedRecordReader` for records from a host descriptor.
+`ResolvedPath.TryChild` builds a child path, and `PathResolution.PruneCreatePathsAsync`
+prepares a list of paths for a caller's creation operation.
 
 ## Host operations
 
 - `IBashHost` supplies command resolution and launch, filesystem queries and
   updates, descriptor I/O, pipes, timing and memory admission. It may also
   supply a monitored execution context. Scope that context to its descriptors
-  and keep it through cleanup.
+  and keep it through cleanup. The engine attempts monitor and timing disposal
+  in order after descriptor cleanup and propagates the first exception.
+  To monitor individual launches, the host calls
+  `ShellExecutionContext.BeginCommand` in `RunCommandAsync` and keeps the returned
+  scope through command cleanup.
 - `BeginCommandFileLookups` lets a host share filesystem lookup work within
   one simple command. The engine starts the scope at the first lookup,
   including lookups during argument and redirection expansion, and awaits
   disposal after command settlement. Nested commands and pipeline stages get
   independent scopes. Returned listings, snapshots and descriptors keep their
   usual contracts after the scope closes.
-- Resolve each requested command in order. An expected lookup failure belongs
-  to that operand, and a successful lookup leaves launch as a separate outcome.
+- Return one result per command, path, directory or terminal request, in input
+  order. The engine rejects batches with a different result count. An expected
+  lookup failure belongs to that operand, and launch has its own outcome.
   Use the invocation's working directory for relative paths independently of
   `PWD`. Preserve raw traversal and final-link policy when resolving paths.
+  `ResolvePathsAsync` uses `FilePathInfoRequest` to select kind, metadata or
+  metadata with exact size.
 - Keep established absence, typed provider failures, and completed command exit
   statuses distinct. Preserve failure detail for the component that reports it.
   The evaluator writes caller-reported launch diagnostics through the reached
@@ -50,10 +69,10 @@ malformed UTF-8 remain data until an operation requires validated text.
   budget before keeping them longer. A same-host child inherits the supplied
   invocation state. Fresh-host startup uses its own environment and descriptors.
 - Snapshot tokens identify immutable file versions without opening streams.
-  A read buffer is borrowed until disposal. Mark the consumed prefix before
-  disposal, which leaves unconsumed bytes available to aliases. Retain or copy
-  bytes before the buffer ends and dispose it before waiting on another
-  operation on that descriptor.
+  Use `DescriptorReadBufferOwner.Borrow` for reads with bytes. Mark the
+  consumed prefix before disposal, which leaves unconsumed bytes available
+  to aliases. Retain or copy bytes before the buffer ends and dispose it
+  before waiting on another operation on that descriptor.
 
 See the XML documentation on `IBashHost` for individual operation contracts.
 

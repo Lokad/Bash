@@ -19,7 +19,7 @@ public sealed partial class Evaluation
     {
         const int ReadBatchRecords = 128;
         using var diagnostics = BeginBuiltinDiagnostics();
-        DescriptorBinding? selectedInput = null;
+        InputDescriptorSelection? selectedInput = null;
         var delimiter = (byte)'\n';
         var trimDelimiter = false;
         uint count = 0;
@@ -48,13 +48,9 @@ public sealed partial class Evaluation
                 delimiter = operand.Bytes.IsEmpty ? (byte)0 : operand.Bytes.Span[0];
             else if (option == (byte)'u')
             {
-                var (number, binding) = ResolveInputDescriptorOperand(operand.Bytes.Span);
-                if (number == null || binding.Handle.IsClosed)
-                {
-                    await ReportInvalidInputDescriptorAsync(arguments[0], operand, number, scope.Context).ConfigureAwait(false);
-                    return await FinishAsync(1).ConfigureAwait(false);
-                }
-                selectedInput = binding;
+                selectedInput = await SelectExplicitInputDescriptorAsync(arguments[0], operand, scope.Context).ConfigureAwait(false);
+                if (selectedInput == null)
+                    return Finish(1);
             }
             else
             {
@@ -83,13 +79,13 @@ public sealed partial class Evaluation
         {
             await WriteDiagnosticUnlessStderrClosedAsync([arguments[0]], [ShellValue.FromText("empty array variable name")],
                 diagnostics, GetBuiltinDiagnosticPrefix(scope.Context)).ConfigureAwait(false);
-            return await FinishAsync(2).ConfigureAwait(false);
+            return Finish(2);
         }
-        var input = selectedInput ?? ResolveInputBinding(LogicalDescriptor.StdIn);
-        var (selected, targetStatus) = await SelectIndexedInputTargetAsync(arguments[0], targetValue, scope, warn: true)
+        var input = selectedInput?.Binding ?? ResolveDescriptorBinding(LogicalDescriptor.StdIn);
+        var selection = await SelectIndexedInputTargetAsync(arguments[0], targetValue, scope, warnOnUnresolvedNameref: true)
             .ConfigureAwait(false);
-        if (selected is not { } target)
-            return await FinishAsync(targetStatus).ConfigureAwait(false);
+        if (selection.Target is not { } target)
+            return Finish(selection.Outcome == IndexedInputSelectionOutcome.Rejected ? 1 : 0);
         var resolved = target.Name;
         var variables = target.Owner;
 
@@ -133,8 +129,7 @@ public sealed partial class Evaluation
                     IReadOnlyList<int> recordStarts;
                     if (delimiter == (byte)'\n')
                     {
-                        var batch = await ExecuteReadAsync(input.Handle, limit, readMemory, reusableLine: null,
-                            sourceDestination: null, retainImmutable).ConfigureAwait(false);
+                        var batch = await ExecuteReadBatchAsync(input.Handle, limit, readMemory, retainImmutable).ConfigureAwait(false);
                         batch.ThrowIfError();
                         content = batch.Content;
                         recordStarts = batch.LineStartOffsets;
@@ -175,7 +170,7 @@ public sealed partial class Evaluation
             if (values == null)
             {
                 StartCallbackAssignment().Commit();
-                return await FinishAsync(0).ConfigureAwait(false);
+                return Finish(0);
             }
             if (integer)
             {
@@ -185,17 +180,17 @@ public sealed partial class Evaluation
                 borrowedBatches = null;
                 integerInputMemory?.Dispose();
                 inputMemory?.Dispose();
-                return await FinishAsync(converted ? 0 : 1).ConfigureAwait(false);
+                return Finish(converted ? 0 : 1);
             }
 
             // Admit fresh storage before preparing a replacement binding. An ordinary origin
             // update admits its entries at the destination, where occupied positions are known.
             long prepaidEntryBytes = 0;
-            var usesDirectoryStack = !target.RecreatesBinding && variables.IsDirectoryStackBinding(resolved);
+            var usesDirectoryStack = !target.ReplacesArrayNameref && variables.IsDirectoryStackBinding(resolved);
             if (!usesDirectoryStack && (origin == null || target.Kind != IndexedInputTargetKind.ExistingOrNew))
             {
                 prepaidEntryBytes = (long)values.Count * IndexedArray.ElementMemoryBytes;
-                if (!target.RecreatesBinding && origin.HasValue && (target.NamerefValue.HasValue || variables.Scalars.ContainsKey(resolved)))
+                if (!target.ReplacesArrayNameref && origin.HasValue && (target.NamerefValue.HasValue || variables.Scalars.ContainsKey(resolved)))
                     prepaidEntryBytes += IndexedArray.ElementMemoryBytes;
                 Memory.Charge(prepaidEntryBytes);
                 stagedBytes += prepaidEntryBytes;
@@ -203,7 +198,7 @@ public sealed partial class Evaluation
 
             _cancellationToken.ThrowIfCancellationRequested();
             // Publish only after the requested records have been read and admitted.
-            if ((usesDirectoryStack || origin.HasValue) && !target.RecreatesBinding)
+            if ((usesDirectoryStack || origin.HasValue) && !target.ReplacesArrayNameref)
             {
                 using var suppressGlobIgnore = variables.SuppressGlobIgnoreRefresh(resolved);
                 target.PrepareForPublication();
@@ -221,7 +216,7 @@ public sealed partial class Evaluation
         }
         catch (ShellDescriptorReadException)
         {
-            return await FinishAsync(1).ConfigureAwait(false);
+            return Finish(1);
         }
         catch (Exception error) when (error is ByteMemoryBuilder.LimitExceededException or MemoryBudgetExceededException)
         {
@@ -245,13 +240,13 @@ public sealed partial class Evaluation
             return await RejectInputAsync().ConfigureAwait(false);
         }
         finally { callbackAssignment?.Dispose(); }
-        return await FinishAsync(assigned ? 0 : 1).ConfigureAwait(false);
+        return Finish(assigned ? 0 : 1);
 
         uint CollectedCount() => values != null ? (uint)values.Count : written;
 
         Variables.IndexedInputAssignment StartCallbackAssignment() =>
-            callbackAssignment ??= new Variables.IndexedInputAssignment(variables, resolved, origin.HasValue && !target.RecreatesBinding,
-                resetAttributes: target.RecreatesBinding || target.Kind == IndexedInputTargetKind.CircularNameref, target.NamerefValue, Memory);
+            callbackAssignment ??= new Variables.IndexedInputAssignment(variables, resolved, origin.HasValue && !target.ReplacesArrayNameref,
+                resetAttributes: target.ReplacesArrayNameref || target.Kind == IndexedInputTargetKind.CircularNameref, target.NamerefValue, Memory);
 
         async ValueTask<EvaluationResult?> AcceptBatchAsync(ReadOnlyMemory<byte> content, IReadOnlyList<int> recordStarts)
         {
@@ -353,7 +348,7 @@ public sealed partial class Evaluation
                 if (!coerced.HasValue)
                 {
                     assignment.Commit();
-                    return await FinishAsync(1).ConfigureAwait(false);
+                    return Finish(1);
                 }
                 CheckCancellation();
                 var prepaidBytes = global::Lokad.Bash.Evaluation.Variables.EstimateValueBytes(coerced.Value);
@@ -362,15 +357,15 @@ public sealed partial class Evaluation
             else
                 stored = assignment.TryStoreBorrowedRecord(index, value, Memory);
             if (!stored)
-                return await FinishAsync(1).ConfigureAwait(false);
+                return Finish(1);
             written++;
             return null;
         }
 
-        ValueTask<EvaluationResult> FinishAsync(int status)
+        EvaluationResult Finish(int status)
         {
             var exitCode = diagnostics.Result.IsError ? 1 : status;
-            return FinalizeResultAsync(pendingLoopControl?.WithExitCode(exitCode)
+            return FinalizeResult(pendingLoopControl?.WithExitCode(exitCode)
                 ?? EvaluationResult.FromExitCode(exitCode), negated);
         }
 
@@ -378,7 +373,7 @@ public sealed partial class Evaluation
         {
             await ReportExpansionDiagnosticAsync(arguments[0], ShellValue.FromText("shared memory budget exhausted"))
                 .ConfigureAwait(false);
-            return await FinishAsync(2).ConfigureAwait(false);
+            return Finish(2);
         }
 
         async Task<EvaluationResult> InvalidArgumentsAsync(ReadOnlyMemory<byte> option, string detail)
@@ -389,7 +384,7 @@ public sealed partial class Evaluation
                     commandName, ShellValue.FromText(": usage: "), commandName,
                     ShellValue.FromText(" " + BuiltinDocumentation.For(BuiltinKind.Mapfile).Arguments)], scope: null,
                 GetBuiltinDiagnosticPrefix(scope.Context)).ConfigureAwait(false);
-            return await FinalizeResultAsync(EvaluationResult.FromExitCode(result.IsError ? 1 : 2), negated).ConfigureAwait(false);
+            return FinalizeResult(EvaluationResult.FromExitCode(result.IsError ? 1 : 2), negated);
         }
 
         async Task<EvaluationResult> InvalidNumberAsync(ReadOnlyMemory<byte> operand, byte option)
@@ -402,7 +397,7 @@ public sealed partial class Evaluation
             };
             await ReportBuiltinDiagnosticAsync([arguments[0]], [ShellValue.FromBytes(operand),
                 ShellValue.FromText(detail)], scope.Context).ConfigureAwait(false);
-            return await FinishAsync(1).ConfigureAwait(false);
+            return Finish(1);
         }
     }
 
@@ -518,20 +513,20 @@ public sealed partial class Evaluation
         }
     }
 
-    private enum IndexedInputTargetKind { ExistingOrNew, CircularNameref, UnassignedNameref, RecreatedBinding }
+    private enum IndexedInputTargetKind { ExistingOrNew, CircularNameref, UnassignedNameref, ReplaceArrayNameref }
 
     private readonly record struct IndexedInputTarget(
         BindingName Name, Variables Owner, IndexedInputTargetKind Kind, ShellValue? NamerefValue)
     {
-        public bool RecreatesBinding => Kind == IndexedInputTargetKind.RecreatedBinding;
+        public bool ReplacesArrayNameref => Kind == IndexedInputTargetKind.ReplaceArrayNameref;
 
-        public BindingAttributes AssignmentAttributes => RecreatesBinding ? BindingAttributes.None : Owner.GetAssignmentAttributes(Name);
+        public BindingAttributes AssignmentAttributes => ReplacesArrayNameref ? BindingAttributes.None : Owner.GetAssignmentAttributes(Name);
 
         public bool TryPublish(IndexedArray array)
         {
             using var suppressGlobIgnore = Owner.SuppressGlobIgnoreRefresh(Name);
             PrepareForPublication();
-            return Owner.TryAssignResolvedIndexedArray(Name, array, RecreatesBinding);
+            return Owner.TryAssignResolvedIndexedArray(Name, array, ReplacesArrayNameref);
         }
 
         public void PrepareForPublication()
@@ -543,9 +538,26 @@ public sealed partial class Evaluation
         }
     }
 
-    /// <summary>Selects a whole indexed-array destination without altering its binding.</summary>
-    private async Task<(IndexedInputTarget? Target, int ExitCode)> SelectIndexedInputTargetAsync(
-        ShellValue command, ShellValue operand, ScopedEvaluation scope, bool warn)
+    private enum IndexedInputSelectionOutcome { Stopped, Rejected, Selected }
+
+    private readonly struct IndexedInputSelection
+    {
+        private IndexedInputSelection(IndexedInputSelectionOutcome outcome, IndexedInputTarget? target)
+        {
+            Outcome = outcome;
+            Target = target;
+        }
+
+        public IndexedInputSelectionOutcome Outcome { get; }
+        public IndexedInputTarget? Target { get; }
+        public static IndexedInputSelection Stopped => default;
+        public static IndexedInputSelection Rejected => new(IndexedInputSelectionOutcome.Rejected, null);
+        public static IndexedInputSelection Selected(IndexedInputTarget target) => new(IndexedInputSelectionOutcome.Selected, target);
+    }
+
+    /// <summary>Selects a whole indexed-array destination, removing an uninitialized array nameref when reached.</summary>
+    private async Task<IndexedInputSelection> SelectIndexedInputTargetAsync(
+        ShellValue command, ShellValue operand, ScopedEvaluation scope, bool warnOnUnresolvedNameref)
     {
         if (!VariableReference.TryParse(ShellSource.FromBytes(operand.Bytes), Memory, out var reference)
             || reference.Kind != VariableReferenceKind.Name)
@@ -554,29 +566,32 @@ public sealed partial class Evaluation
         var target = reference.Name;
         var resolvedBinding = scope.Variables.TryResolveBinding(target, selectOwner: null, out var binding);
         var projected = resolvedBinding && binding.IsArrayNameref;
-        if (projected)
-        {
-            if (!WordExpansion.TryFollowArrayNamerefProjections(ref binding, scope, BindingResolution.Referent,
+        if (projected && !WordExpansion.TryFollowArrayNamerefProjections(ref binding, scope, BindingResolution.Referent,
                 WordExpansion.MissingProjectedLiteral.RetainNameref))
-                return await InvalidTargetAsync(target.ToValue()).ConfigureAwait(false);
-            if (binding.IsArrayNameref && binding.Owner.GetArrayMetadata(binding.Name) is { IsInitialized: false })
+            return await InvalidTargetAsync(target.ToValue()).ConfigureAwait(false);
+        if (projected && binding.IsArrayNameref)
+        {
+            var array = binding.Owner.GetArrayMetadata(binding.Name);
+            if (array is { IsInitialized: false })
             {
                 await ReportRemovingNamerefAsync(target, GetCommandDiagnosticPrefix(scope)).ConfigureAwait(false);
                 if (!scope.CanExpand || !BuiltinDiagnosticsOpen)
-                    return (null, 0);
+                    return IndexedInputSelection.Stopped;
                 binding.Owner.UpdateBindingAttributes(binding.Name, BindingAttributes.None, BindingAttributes.ArrayNameref);
             }
-            else if (binding.IsArrayNameref)
+            else
             {
-                if (!WordExpansion.HasEmptyArrayNamerefProjection(binding))
-                    return await InvalidTargetAsync(WordExpansion.GetArrayNamerefDiagnosticSubject(binding)).ConfigureAwait(false);
+                var spelling = array is { Kind: ArrayKind.Indexed } indexed
+                    ? WordExpansion.GetIndexedArrayNamerefSpelling(indexed.MaxIndex) : binding.Name.ToValue();
+                if (array is not { Kind: ArrayKind.Indexed, MaxIndex: not null } || !spelling.IsEmpty)
+                    return await InvalidTargetAsync(spelling).ConfigureAwait(false);
                 var owner = scope.Context.GetGlobalBindingOwner(target, scope.Variables);
                 if (owner.IsReadonlyBinding(target))
                 {
                     await ReportBuiltinDiagnosticAsync(operand, "readonly variable", scope.Context).ConfigureAwait(false);
-                    return (null, 1);
+                    return IndexedInputSelection.Rejected;
                 }
-                return (new IndexedInputTarget(target, owner, IndexedInputTargetKind.RecreatedBinding, null), 0);
+                return IndexedInputSelection.Selected(new IndexedInputTarget(target, owner, IndexedInputTargetKind.ReplaceArrayNameref, null));
             }
         }
         var resolved = resolvedBinding ? binding.Name : target;
@@ -598,7 +613,7 @@ public sealed partial class Evaluation
                 : IndexedInputTargetKind.ExistingOrNew;
         ShellValue? namerefValue = !resolvedBinding && !recreatesCycle
             && variables.TryGetNameref(resolved, out var raw) && !raw.IsEmpty ? raw : null;
-        if (warn)
+        if (warnOnUnresolvedNameref)
         {
             if (!resolvedBinding)
                 await ReportCircularNameReferenceAsync(target, scope).ConfigureAwait(false);
@@ -606,29 +621,29 @@ public sealed partial class Evaluation
                 await ReportRemovingNamerefAsync(target).ConfigureAwait(false);
         }
         if (!BuiltinDiagnosticsOpen)
-            return (null, 0);
+            return IndexedInputSelection.Stopped;
 
         variables.RefreshDirectoryStackListing(resolved);
         // A cycle recreates the binding; otherwise readonly belongs to the selected array.
         if (!recreatesCycle && variables.IsReadonlyBinding(resolved))
         {
             await ReportBuiltinDiagnosticAsync(operand, "readonly variable", scope.Context).ConfigureAwait(false);
-            return (null, 1);
+            return IndexedInputSelection.Rejected;
         }
         if (variables.AssociativeArrays.ContainsKey(resolved))
         {
             await ReportBuiltinDiagnosticAsync([command],
                 [operand, ShellValue.FromText(": not an indexed array")], scope.Context).ConfigureAwait(false);
-            return (null, 1);
+            return IndexedInputSelection.Rejected;
         }
 
-        return (new IndexedInputTarget(resolved, variables, kind, namerefValue), 0);
+        return IndexedInputSelection.Selected(new IndexedInputTarget(resolved, variables, kind, namerefValue));
 
-        async Task<(IndexedInputTarget?, int)> InvalidTargetAsync(ShellValue name)
+        async Task<IndexedInputSelection> InvalidTargetAsync(ShellValue name)
         {
             await WriteInvalidIdentifierDiagnosticAsync(command, name, _builtinDiagnostics,
                 ClosedStderrHandling.AttemptWrite, GetBuiltinDiagnosticPrefix(scope.Context)).ConfigureAwait(false);
-            return (null, 1);
+            return IndexedInputSelection.Rejected;
         }
     }
 }

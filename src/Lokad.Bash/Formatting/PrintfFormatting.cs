@@ -14,7 +14,6 @@ namespace Lokad.Bash.Formatting;
 /// </summary>
 public static partial class PrintfFormatting
 {
-    private static readonly Func<PrintfVariableAssignment, ValueTask<bool>> IgnoreCount = static _ => ValueTask.FromResult(true);
     private static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
     private static readonly Encoding Utf8 = new UTF8Encoding(
         encoderShouldEmitUTF8Identifier: false,
@@ -36,6 +35,40 @@ public static partial class PrintfFormatting
     }
 
     internal static bool IsPlainStringFormat(ShellValue format) => format.Bytes.Span.SequenceEqual("%s"u8);
+
+    private static bool IsPlainStringLineFormat(ReadOnlySpan<byte> format) =>
+        format is [(byte)'%', (byte)'s', (byte)'\\', (byte)'n'] or [(byte)'%', (byte)'s', (byte)'\n'];
+
+    internal enum DirectStringOutput { None, Borrowed, Line }
+
+    internal enum CountAssignments : byte { Reject, Validate, Publish }
+
+    /// <summary>Selects direct stdout output from the first format word and at most one operand.</summary>
+    internal static DirectStringOutput SelectDirectStringOutput(IReadOnlyList<ShellValue> operands,
+        out ReadOnlyMemory<byte> argument)
+    {
+        argument = default;
+        var count = operands.Count;
+        if (count is < 1 or > 2)
+            return DirectStringOutput.None;
+
+        var format = operands[0].Bytes;
+        var output = format.Length switch
+        {
+            2 when format.Span.SequenceEqual("%s"u8) => DirectStringOutput.Borrowed,
+            3 or 4 when IsPlainStringLineFormat(format.Span) => DirectStringOutput.Line,
+            _ => DirectStringOutput.None
+        };
+        if (output == DirectStringOutput.None || count == 1)
+            return output;
+
+        var bytes = operands[1].Bytes;
+        var maximumArgumentBytes = output == DirectStringOutput.Line ? MaximumOutputBytes - 1 : MaximumOutputBytes;
+        if (bytes.Length > maximumArgumentBytes)
+            return DirectStringOutput.None;
+        argument = bytes;
+        return output;
+    }
 
     internal static bool TryBorrowStringArgument(ShellValue argument, out ReadOnlyMemory<byte> output)
     {
@@ -60,16 +93,7 @@ public static partial class PrintfFormatting
     /// whose calendar year cannot be represented in that profile falls back to the Unix epoch.
     /// </remarks>
     public static ReadOnlyMemory<byte> Format(ShellValue format, IReadOnlyList<ShellValue> arguments, IMemoryBudget memoryBudget) =>
-        RunSynchronously(format, arguments, DateTimeOffset.UnixEpoch, allowAssignments: true, memoryBudget,
-            IgnoreCount, reportDiagnostic: null).Output;
-
-    /// <summary>
-    /// Formats arguments and returns output, deferred variable assignments, and conversion diagnostics.
-    /// </summary>
-    internal static PrintfResult Evaluate(
-        ShellValue format,
-        IReadOnlyList<ShellValue> arguments,
-        DateTimeOffset timestamp, IMemoryBudget memoryBudget) => EvaluateSynchronously(format, arguments, timestamp, allowAssignments: true, memoryBudget);
+        RunSynchronously(format, arguments, CountAssignments.Validate, memoryBudget, reportDiagnostic: null).Output;
 
     /// <summary>Runs count writes and diagnostics in conversion order; false stops later formatting.</summary>
     /// <remarks>
@@ -80,7 +104,7 @@ public static partial class PrintfFormatting
         ShellValue format, IReadOnlyList<ShellValue> arguments, DateTimeOffset timestamp, bool assignOutput, IMemoryBudget memoryBudget,
         Func<PrintfVariableAssignment, ValueTask<bool>> assignCount,
         Func<Diagnostic, ValueTask<bool>>? reportDiagnostic, CancellationToken cancellationToken) =>
-        new CallbackFormatter(format, arguments, timestamp, allowAssignments: true, assignOutput,
+        new CallbackFormatter(format, arguments, timestamp, CountAssignments.Publish, assignOutput,
             memoryBudget, assignCount, reportDiagnostic, cancellationToken).RunAsync();
 
     /// <summary>Formats command output, rejecting the shell-only <c>%n</c> assignment.</summary>
@@ -89,49 +113,36 @@ public static partial class PrintfFormatting
     /// Keep it alive while consuming the output and diagnostics. Like <see cref="Format"/>,
     /// this method uses the Unix epoch for implicit timestamps.
     /// </remarks>
-    public static PrintfResult EvaluateCommand(ShellValue format, IReadOnlyList<ShellValue> arguments, IMemoryBudget memoryBudget) =>
-        EvaluateSynchronously(format, arguments, DateTimeOffset.UnixEpoch, allowAssignments: false, memoryBudget);
-
-    private static PrintfResult EvaluateSynchronously(
-        ShellValue format, IReadOnlyList<ShellValue> arguments, DateTimeOffset timestamp, bool allowAssignments, IMemoryBudget memoryBudget)
+    public static PrintfResult EvaluateCommand(ShellValue format, IReadOnlyList<ShellValue> arguments, IMemoryBudget memoryBudget)
     {
-        List<PrintfVariableAssignment>? assignments = null;
-        var diagnostics = new List<ShellValue>();
+        List<ShellValue>? diagnostics = null;
         using var resultMemory = new MemoryCapacity(memoryBudget, 0);
-        var result = RunSynchronously(format, arguments, timestamp, allowAssignments, memoryBudget,
-            allowAssignments ? CaptureCount : IgnoreCount, CaptureDiagnostic);
+        var result = RunSynchronously(format, arguments, CountAssignments.Reject, memoryBudget, CaptureDiagnostic);
         resultMemory.DetachReservation();
-        return new PrintfResult(result.Output, assignments is null ? Array.Empty<PrintfVariableAssignment>() : assignments,
-            diagnostics, result.ExitCode);
-
-        ValueTask<bool> CaptureCount(PrintfVariableAssignment assignment)
-        {
-            var records = assignments ??= [];
-            resultMemory.PrepareListCapacity(records, 1);
-            records.Add(assignment);
-            return ValueTask.FromResult(true);
-        }
+        return new PrintfResult(result.Output, Array.Empty<PrintfVariableAssignment>(),
+            diagnostics is null ? Array.Empty<ShellValue>() : diagnostics, result.ExitCode);
 
         ValueTask<bool> CaptureDiagnostic(Diagnostic diagnostic)
         {
+            var records = diagnostics ??= [];
             // Every admitted diagnostic leaves room to report a later refusal.
             if (diagnostic == Diagnostic.MemoryRefusal)
-                diagnostics.Add(Diagnostic.MemoryRefusalValue);
+                records.Add(Diagnostic.MemoryRefusalValue);
             else
             {
-                resultMemory.PrepareListCapacity(diagnostics, 2);
-                diagnostics.Add(diagnostic.ToValue(memoryBudget));
+                resultMemory.PrepareListCapacity(records, 2);
+                records.Add(diagnostic.ToValue(memoryBudget));
             }
             return ValueTask.FromResult(true);
         }
     }
 
     private static (ReadOnlyMemory<byte> Output, int ExitCode, bool DiscardedSuffix) RunSynchronously(
-        ShellValue format, IReadOnlyList<ShellValue> arguments, DateTimeOffset timestamp, bool allowAssignments, IMemoryBudget memoryBudget,
-        Func<PrintfVariableAssignment, ValueTask<bool>> assignCount, Func<Diagnostic, ValueTask<bool>>? reportDiagnostic)
+        ShellValue format, IReadOnlyList<ShellValue> arguments, CountAssignments countAssignments,
+        IMemoryBudget memoryBudget, Func<Diagnostic, ValueTask<bool>>? reportDiagnostic)
     {
-        var pending = new CallbackFormatter(format, arguments, timestamp, allowAssignments, assignOutput: false,
-            memoryBudget, assignCount, reportDiagnostic, CancellationToken.None).RunAsync();
+        var pending = new CallbackFormatter(format, arguments, DateTimeOffset.UnixEpoch, countAssignments, assignOutput: false,
+            memoryBudget, assignCount: null, reportDiagnostic, CancellationToken.None).RunAsync();
         // These callbacks never suspend; do not block the synchronous formatting API.
         if (!pending.IsCompleted)
             throw new InvalidOperationException("Synchronous printf callbacks must complete synchronously.");
@@ -263,13 +274,14 @@ public static partial class PrintfFormatting
     }
 
     private sealed class CallbackFormatter(ShellValue format, IReadOnlyList<ShellValue> arguments,
-        DateTimeOffset timestamp, bool allowAssignments, bool assignOutput, IMemoryBudget memoryBudget,
-        Func<PrintfVariableAssignment, ValueTask<bool>> assignCount,
+        DateTimeOffset timestamp, CountAssignments countAssignments, bool assignOutput, IMemoryBudget memoryBudget,
+        Func<PrintfVariableAssignment, ValueTask<bool>>? assignCount,
         Func<Diagnostic, ValueTask<bool>>? reportDiagnostic, CancellationToken cancellationToken)
-        : Formatter(format, arguments, firstArgument: 0, timestamp, allowAssignments, assignOutput, memoryBudget,
+        : Formatter(format, arguments, firstArgument: 0, timestamp, countAssignments, assignOutput, memoryBudget,
             reportDiagnostic != null, cancellationToken)
     {
-        protected override ValueTask<bool> AssignCountAsync(PrintfVariableAssignment assignment) => assignCount(assignment);
+        protected override ValueTask<bool> AssignCountAsync(PrintfVariableAssignment assignment) =>
+            (assignCount ?? throw new InvalidOperationException("Count publication requires an assignment callback."))(assignment);
 
         protected override ValueTask<bool> ReportDiagnosticAsync(Diagnostic diagnostic) =>
             reportDiagnostic?.Invoke(diagnostic) ?? ValueTask.FromResult(true);
@@ -292,18 +304,18 @@ public static partial class PrintfFormatting
         protected Formatter() { }
 
         protected Formatter(ShellValue format, IReadOnlyList<ShellValue> arguments, int firstArgument, DateTimeOffset timestamp,
-            bool allowAssignments, bool assignOutput, IMemoryBudget memoryBudget, bool hasDiagnosticSink,
+            CountAssignments countAssignments, bool assignOutput, IMemoryBudget memoryBudget, bool hasDiagnosticSink,
             CancellationToken cancellationToken) =>
-            BeginFormat(format, arguments, firstArgument, timestamp, allowAssignments, assignOutput, memoryBudget,
+            BeginFormat(format, arguments, firstArgument, timestamp, countAssignments, assignOutput, memoryBudget,
                 hasDiagnosticSink, cancellationToken);
 
         /// <summary>Installs the operands and output owner for one invocation.</summary>
         protected void BeginFormat(ShellValue format, IReadOnlyList<ShellValue> arguments, int firstArgument, DateTimeOffset timestamp,
-            bool allowAssignments, bool assignOutput, IMemoryBudget memoryBudget, bool hasDiagnosticSink,
+            CountAssignments countAssignments, bool assignOutput, IMemoryBudget memoryBudget, bool hasDiagnosticSink,
             CancellationToken cancellationToken)
         {
             Output.Begin(MaximumOutputBytes, assignOutput ? OutputRetention.BeforeNul : OutputRetention.All, memoryBudget);
-            _input = new FormatInput(format.Bytes, arguments, timestamp, allowAssignments, assignOutput, memoryBudget,
+            _input = new FormatInput(format.Bytes, arguments, timestamp, countAssignments, assignOutput, memoryBudget,
                 hasDiagnosticSink, cancellationToken);
             _argumentIndex = firstArgument;
         }
@@ -323,7 +335,7 @@ public static partial class PrintfFormatting
         }
 
         private readonly record struct FormatInput(ReadOnlyMemory<byte> Format, IReadOnlyList<ShellValue> Arguments,
-            DateTimeOffset Timestamp, bool AllowAssignments, bool AssignOutput, IMemoryBudget MemoryBudget,
+            DateTimeOffset Timestamp, CountAssignments CountAssignments, bool AssignOutput, IMemoryBudget MemoryBudget,
             bool HasDiagnosticSink, CancellationToken CancellationToken);
 
         /// <summary>Publishes a reached count assignment. Returning false stops conversion.</summary>

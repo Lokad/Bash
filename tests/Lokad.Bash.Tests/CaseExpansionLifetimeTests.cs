@@ -9,10 +9,10 @@ namespace Lokad.Bash.Tests;
 public sealed class CaseExpansionLifetimeTests
 {
     [Theory]
-    [InlineData("written")]
-    [InlineData("refused")]
-    [InlineData("cancelled")]
-    public async Task CaseRetiresSubjectPreparationBeforePatternDiagnostic(string settlement)
+    [InlineData(DiagnosticWriteSettlement.Written)]
+    [InlineData(DiagnosticWriteSettlement.Refused)]
+    [InlineData(DiagnosticWriteSettlement.Canceled)]
+    public async Task CaseRetiresSubjectPreparationBeforePatternDiagnostic(DiagnosticWriteSettlement settlement)
     {
         const int ArgumentCount = 128;
         const int ArgumentWidth = 64;
@@ -37,20 +37,10 @@ public sealed class CaseExpansionLifetimeTests
             Assert.Equal(ShellValue.FromText("kept"), state.Variables["earlier"]);
             Assert.False(state.Variables.ContainsKey("body"));
             Assert.False(state.Variables.ContainsKey("after"));
-            var pending = (governor.ReservedBytes, state.Memory.Workspace.Bytes);
-            if (settlement == "cancelled")
+            var pending = MeasurePending();
+            await SteppedDiagnosticWrite.SettleAsync(report, settlement, completion, cancellation, pending, MeasurePending);
+            if (settlement != DiagnosticWriteSettlement.Canceled)
             {
-                cancellation.Cancel();
-                var endedEarly = await Task.WhenAny(completion, Task.Delay(50)) == completion;
-                var stillPending = (governor.ReservedBytes, state.Memory.Workspace.Bytes);
-                report.SetResult(DescriptorWriteResult.Open);
-                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion);
-                Assert.False(endedEarly);
-                Assert.Equal(pending, stillPending);
-            }
-            else
-            {
-                report.SetResult(settlement == "refused" ? DescriptorWriteResult.WriteFailure : DescriptorWriteResult.Open);
                 Assert.Null(await state.GetNextStep(deadline.Token));
                 await completion;
                 Assert.Equal(1, state.LastExitCode);
@@ -59,6 +49,8 @@ public sealed class CaseExpansionLifetimeTests
             owner.Dispose();
             Assert.Equal(0, governor.ReservedBytes);
             return pending;
+
+            (long Reserved, long Logical) MeasurePending() => (governor.ReservedBytes, state.Memory.Workspace.Bytes);
         }
     }
 }

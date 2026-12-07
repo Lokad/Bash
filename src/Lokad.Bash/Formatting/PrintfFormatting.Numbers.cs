@@ -11,18 +11,12 @@ public static partial class PrintfFormatting
     {
         private long ParseSigned(ShellValue argument)
         {
-            if (argument.IsEmpty)
-                return 0;
-
-            if (TryParseCharacterConstant(argument, out var character))
-                return character;
+            if (TryReadImmediateNumber(argument, out var immediate))
+                return immediate;
 
             var parsed = ParseInteger(argument, out var negative, out var valid, out var overflow);
             var signedLimit = negative ? (ulong)long.MaxValue + 1 : (ulong)long.MaxValue;
-            if (!valid)
-                AddNumericDiagnostic(argument, NumericErrorSuffix(argument), warning: false);
-            else if (overflow || parsed > signedLimit)
-                AddNumericDiagnostic(argument, ": Numerical result out of range", warning: true);
+            ReportNumericConversion(argument, valid, overflow || parsed > signedLimit);
 
             if (negative)
             {
@@ -33,6 +27,18 @@ public static partial class PrintfFormatting
             }
 
             return parsed > (ulong)long.MaxValue ? long.MaxValue : (long)parsed;
+        }
+
+        private ulong ParseUnsigned(ShellValue argument)
+        {
+            if (TryReadImmediateNumber(argument, out var immediate))
+                return (ulong)immediate;
+
+            var parsed = ParseInteger(argument, out var negative, out var valid, out var overflow);
+            ReportNumericConversion(argument, valid, overflow);
+            if (overflow)
+                return ulong.MaxValue;
+            return negative ? unchecked(0UL - parsed) : parsed;
         }
 
         private ulong ParseInteger(
@@ -93,11 +99,14 @@ public static partial class PrintfFormatting
             return value;
         }
 
-        private static bool TryParseCharacterConstant(ShellValue argument, out long value)
+        private static bool TryReadImmediateNumber(ShellValue argument, out long value)
         {
             value = 0;
+            if (argument.IsEmpty)
+                return true;
+
             var bytes = argument.Bytes.Span;
-            if (bytes.IsEmpty || bytes[0] is not ((byte)'\'' or (byte)'"'))
+            if (bytes[0] is not ((byte)'\'' or (byte)'"'))
                 return false;
             if (bytes.Length == 1)
                 return true;
@@ -113,6 +122,14 @@ public static partial class PrintfFormatting
             [(byte)'0', >= (byte)'0' and <= (byte)'9', ..] => ": invalid octal number",
             _ => ": invalid number"
         };
+
+        private void ReportNumericConversion(ShellValue argument, bool valid, bool rangeError)
+        {
+            if (!valid)
+                AddNumericDiagnostic(argument, NumericErrorSuffix(argument), warning: false);
+            else if (rangeError)
+                AddNumericDiagnostic(argument, ": Numerical result out of range", warning: true);
+        }
 
         private void AddNumericDiagnostic(ShellValue argument, string suffix, bool warning)
         {

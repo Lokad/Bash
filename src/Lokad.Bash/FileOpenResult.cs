@@ -44,6 +44,8 @@ public readonly record struct FileOpenResult
     /// <summary>Reports a successful open with its optional, nonnegative read size.</summary>
     public static FileOpenResult Opened(FileDescriptor fileDescriptor, long? readSize)
     {
+        if (fileDescriptor.IsClosed)
+            throw new ArgumentException("A successful file open requires an open descriptor.", nameof(fileDescriptor));
         if (readSize < 0)
             throw new ArgumentOutOfRangeException(nameof(readSize));
         return new FileOpenResult(fileDescriptor, null, readSize);

@@ -27,7 +27,7 @@ public sealed class ByteArithmeticOperandTests
         string prefix, string suffix, string outputHex, int exitCode, string errorFragmentHex, string effectPrefixHex)
     {
         var host = EndToEndHarness.WithMemoryBudget(EndToEndHarness.BuildTree([]), new Lokad.Bash.Memory.MemoryGovernor(TestMemoryBudget.DefaultBytes));
-        var result = await EndToEndHarness.RunSourceAsync(BuildSource(prefix, suffix), host, TimeSpan.FromSeconds(5));
+        var result = await EndToEndHarness.RunSourceBytesAsync(BuildSource(prefix, suffix), host, TimeSpan.FromSeconds(5));
 
         AssertResult(result, outputHex, exitCode, errorFragmentHex, effectPrefixHex);
     }
@@ -41,7 +41,7 @@ public sealed class ByteArithmeticOperandTests
     public async Task Evaluation_PreparedOperandsRetainGeneratedBytes(
         string script, string outputHex, int exitCode, string errorFragmentHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         AssertResult(result, outputHex, exitCode, errorFragmentHex, "");
     }
@@ -87,19 +87,19 @@ public sealed class ByteArithmeticOperandTests
     }
 
     private static void AssertResult(
-        EndToEndHarness.ExecutionResult result,
+        EndToEndHarness.ByteExecutionResult result,
         string outputHex,
         int exitCode,
         string errorFragmentHex,
         string effectPrefixHex)
     {
         Assert.Equal(exitCode, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        var error = result.Host.StandardError.Content;
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        var error = (ReadOnlySpan<byte>)result.StdErr;
         if (errorFragmentHex.Length == 0)
             Assert.True(error.IsEmpty);
         else
-            Assert.True(error.Span.IndexOf(Convert.FromHexString(errorFragmentHex)) >= 0);
-        Assert.True(error.Span.StartsWith(Convert.FromHexString(effectPrefixHex)));
+            Assert.True(error.IndexOf(Convert.FromHexString(errorFragmentHex)) >= 0);
+        Assert.True(error.StartsWith(Convert.FromHexString(effectPrefixHex)));
     }
 }

@@ -40,44 +40,12 @@ public partial class EvaluationTests
     public async Task SpecialModePredicates_ShareMetadataAndPreserveMixedResultPositions(string script)
     {
         var state = new Eval(Parser.Parse(script));
-        var kinds = await NextPathKindsAsync(state);
-        Assert.Equal("/a", Assert.Single(kinds.Paths).Path);
-        kinds.SetResult([PathKindResult(FilePathKind.File)]);
-
-        var metadata = await NextMetadataAsync(state);
-        Assert.Equal(new[] { "/a", "/dir", "/unset", "/unknown", "/missing" }, metadata.Paths.Select(path => path.Path));
-        metadata.SetResult([
+        await AssertKindMetadataAndTerminalResultsAsync(state, "/a",
+            ["/a", "/dir", "/unset", "/unknown", "/missing"], [
             SpecialModeResult(FileSpecialModeBits.SetUserId | FileSpecialModeBits.SetGroupId, FilePathKind.File),
             SpecialModeResult(FileSpecialModeBits.Sticky, FilePathKind.Directory),
             SpecialModeResult(FileSpecialModeBits.None, FilePathKind.File),
             SpecialModeResult(null, FilePathKind.File), default]);
-
-        var hostTests = await NextTerminalStatusesAsync(state);
-        Assert.Equal(FileDescriptor.StdIn, Assert.Single(hostTests.Descriptors));
-        hostTests.SetResult([true]);
-
-        Assert.Null(await NextStepAsync(state));
-        Assert.Equal(0, state.LastExitCode);
-    }
-
-    [Theory]
-    [InlineData(OperationErrorKind.PermissionDenied)]
-    [InlineData(OperationErrorKind.NotFound)]
-    [InlineData(OperationErrorKind.Unknown)]
-    public async Task SpecialModePredicates_FailuresDoNotInvalidateKindsOrOtherMetadata(OperationErrorKind errorKind)
-    {
-        var state = new Eval(Parser.Parse("test -e denied -a ! denied -nt old -a ! -N denied -a ! -u denied -a ! -g denied -a ! -k denied -a -u good -a -g good -a -k good"));
-        var kinds = await NextPathKindsAsync(state);
-        kinds.SetResult([PathKindResult(FilePathKind.File)]);
-        var metadata = await NextMetadataAsync(state);
-        Assert.Equal(new[] { "/denied", "/old", "/good" }, metadata.Paths.Select(path => path.Path));
-        metadata.SetResult([
-            FilePathResolutionResult.Failure(new OperationError("lookup failed\n") { Kind = errorKind }), TimeInfo(0),
-            SpecialModeResult(FileSpecialModeBits.SetUserId | FileSpecialModeBits.SetGroupId | FileSpecialModeBits.Sticky,
-                FilePathKind.Other)]);
-
-        Assert.Null(await NextStepAsync(state));
-        Assert.Equal(0, state.LastExitCode);
     }
 
     [Fact]

@@ -31,14 +31,14 @@ public sealed class ByteValuedSubstitutionTests
     public async Task Substitution_PreservesBytesAndFieldBoundaries(
         string script, string outputHex, string expectedError)
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        var result = await EndToEndHarness.RunScriptBytesAsync(
             script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
         Assert.Equal(
             System.Text.Encoding.UTF8.GetBytes(expectedError),
-            result.Host.StandardError.Content.ToArray());
+            result.StdErr);
     }
 
     [Theory]

@@ -95,23 +95,24 @@ public sealed class ArithmeticArrayTestsEndToEnd
     [Fact]
     public async Task WideArithmeticExpression_PreservesSelectorAndWriteOrder()
     {
-        var result = await EvaluationTestHelper.RunAsync(BuildScript(800));
+        var result = await EvaluationTestHelper.RunPreparedWithoutFixturesAsync(BuildScript(800));
 
         Assert.Equal(0, result.ExitCode);
+        Assert.Equal("800:799:0:399:798", result.StdOut);
+        Assert.Empty(result.StdErr);
 
         static string BuildScript(int count)
         {
             var terms = new string[count];
-            terms[0] = "values[$key]";
+            terms[0] = "(start=counter, values[$key])";
             for (var index = 1; index < count; index++)
                 terms[index] = "(counter+=1, values[$key])";
+            terms[count / 2] = "(middle=counter, counter+=1, values[$key])";
+            terms[^1] = "(finish=counter, counter+=1, values[$key])";
 
             return "declare -A values=([key]=1); key=key; counter=0; result=$((counter=0, "
                    + string.Join('+', terms)
-                   + ")); test \"$result\" -eq "
-                   + count
-                   + " && test \"$counter\" -eq "
-                   + (count - 1);
+                   + ")); printf '%s:%s:%s:%s:%s' \"$result\" \"$counter\" \"$start\" \"$middle\" \"$finish\"";
         }
     }
 
@@ -459,18 +460,9 @@ public sealed class ArithmeticArrayTestsEndToEnd
     [InlineData("declare -n r=s s=r; ((r[(r[0]=3,1)]+=4)); declare -p r s", "declare -a r=([0]=\"3\" [1]=\"4\")\ndeclare -n s=\"r\"\n", 0, "circular name reference")]
     [InlineData("declare -n r=s s=r; i=0; ((r[(i++,r[3]=3,1)]++)); printf '%s' \"$i\"; declare -p r s", "1declare -a r=([1]=\"1\" [3]=\"3\")\ndeclare -n s=\"r\"\n", 0, "circular name reference")]
     [InlineData("declare -n r=s s=r; ((r[0]+= (s[2]=9,7))); declare -p r s", "declare -n r=\"s\"\ndeclare -a s=([0]=\"7\" [2]=\"9\")\n", 0, "circular name reference")]
-    public async Task ArithmeticArrays_PreserveSelectedEffectsAndConsumerStatus(
-        string script, string expectedOutput, int expectedStatus, string diagnostic)
-    {
-        var result = await EvaluationTestHelper.RunAsync(script);
-
-        Assert.Equal(expectedOutput, result.StdOut);
-        Assert.Equal(expectedStatus, result.ExitCode);
-        if (diagnostic.Length == 0)
-            Assert.Empty(result.StdErr);
-        else
-            Assert.Contains(diagnostic, result.StdErr, StringComparison.Ordinal);
-    }
+    public Task ArithmeticArrays_PreserveSelectedEffectsAndConsumerStatus(
+        string script, string expectedOutput, int expectedStatus, string diagnostic) =>
+        EvaluationTestHelper.AssertTextOutcomeAsync(script, expectedOutput, expectedStatus, diagnostic);
 
     [Theory]
     [InlineData("=", "<0>/<2>/<10 7 30>")]

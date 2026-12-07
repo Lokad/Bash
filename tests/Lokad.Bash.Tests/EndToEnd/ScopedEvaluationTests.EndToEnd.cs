@@ -43,7 +43,7 @@ public sealed class ScopedEvaluationTestsEndToEnd
             EndToEndHarness.BuildTree([]));
 
         // Persistent VFS writes are published when evaluation closes the descriptor.
-        Assert.Equal("hello", await EndToEndHarness.ReadFileAsync(result.Host, "/result"));
+        Assert.Equal("hello", result.Host.ReadFile("/result"));
         Assert.Empty(result.StdOut);
         Assert.Empty(result.StdErr);
         Assert.Equal(0, result.ExitCode);

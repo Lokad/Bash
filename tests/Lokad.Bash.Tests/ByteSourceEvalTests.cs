@@ -28,21 +28,21 @@ public sealed class ByteSourceEvalTests
     public async Task EvalPreservesSourceBytesFieldsAndStagedEffects(
         string script, int exitCode, string outputHex, string errorHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(exitCode, result.ExitCode);
-        Assert.Equal(Convert.FromHexString(outputHex), result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(errorHex), result.Host.StandardError.Content.ToArray());
+        Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);
+        Assert.Equal(Convert.FromHexString(errorHex), result.StdErr);
     }
 
     [Fact]
     public async Task EvalDefinesAFunctionFromRawSource()
     {
         const string Script = "saved=\"probe_f(){ printf '%s' '\"$'\\377'\"'; }\"; eval \"$saved\" && probe_f";
-        var result = await EndToEndHarness.RunScriptAsync(Script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(Script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(new byte[] { 0xff }, result.Host.StandardOutput.Content.ToArray());
+        Assert.Equal(new byte[] { 0xff }, result.StdOut);
         Assert.Empty(result.StdErr);
     }
 
@@ -53,7 +53,7 @@ public sealed class ByteSourceEvalTests
         var result = await host.RunAsync("eval -$'\\377'x 'printf wrong'", CancellationToken.None);
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Empty(host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardOutput.Content);
         var diagnostic = host.StandardError.Content.Span;
         var prefix = "line 1: eval: -"u8;
         Assert.True(diagnostic.StartsWith(prefix));
@@ -85,6 +85,6 @@ public sealed class ByteSourceEvalTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(Convert.FromHexString("FFFE3A6F757465723AFE"), host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 }

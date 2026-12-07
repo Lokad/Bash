@@ -19,7 +19,7 @@ public sealed class ByteSourceTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("2", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         byte[] expected = [.. "line 1: "u8, 0xff, .. ": ambiguous redirect\n"u8];
         Assert.Equal(expected, host.ReadFileBytes("/error"));
         Assert.Equal(0, host.OpenFileCount);
@@ -35,7 +35,7 @@ public sealed class ByteSourceTests
         Assert.Empty(result.StdOut);
         Assert.Empty(result.StdErr);
         Assert.Equal("shell: text value must be valid UTF-8\n",
-            await EndToEndHarness.ReadFileAsync(result.Host, "/errors"));
+            result.Host.ReadFile("/errors"));
     }
 
     [Theory]
@@ -64,7 +64,7 @@ public sealed class ByteSourceTests
         await new Engine().RunAsync(evaluation, host, cancellation.Token);
         Assert.Equal(0, evaluation.LastExitCode);
         Assert.Equal(Convert.FromHexString(outputHex), host.StandardOutput.Content.ToArray());
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
     }
 
     [Fact]

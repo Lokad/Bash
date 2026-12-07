@@ -12,7 +12,28 @@ internal static class ArithmeticExpansionScanner
 {
     /// <summary>Gets whether a position begins parenthesized or bracketed arithmetic.</summary>
     public static bool HasPrefix(ShellSource text, int startIndex) =>
-        startIndex >= 0 && TryReadExpansionPrefix(text.AsSpan(), startIndex, out _, out _);
+        ReadExpansionOpener(text, startIndex).IsArithmetic;
+
+    /// <summary>Physical ends of the arithmetic opener and its command-substitution prefix, if present.</summary>
+    internal readonly record struct Opener(int End, int? CommandEnd)
+    {
+        internal bool Bracketed => CommandEnd == null;
+        internal bool IsArithmetic => End > CommandEnd.GetValueOrDefault();
+    }
+
+    /// <summary>Classifies arithmetic and retains a matched command opener even when there is no second parenthesis.</summary>
+    internal static Opener ReadExpansionOpener(ShellSource text, int start)
+    {
+        if (start < 0)
+            return default;
+        var span = text.AsSpan();
+        if (ShellSourceCursor.TryMatchLogicalText(span, start, "$[", out var end))
+            return new Opener(end, CommandEnd: null);
+        if (!ShellSourceCursor.TryMatchLogicalText(span, start, "$(", out var commandEnd))
+            return default;
+        return ShellSourceCursor.TryMatchLogicalText(span, commandEnd, "(", out end)
+            ? new Opener(end, commandEnd) : new Opener(commandEnd, commandEnd);
+    }
 
     /// <summary>Scans a complete arithmetic expansion and returns its inclusive final delimiter.</summary>
     public static bool TryScan(
@@ -42,132 +63,69 @@ internal static class ArithmeticExpansionScanner
         out ShellSource expression,
         out bool containsCommandSubstitution)
     {
-        var status = Scan(new ShellScanContext(), text, startIndex, out endIndex, out var spelling,
-            out containsCommandSubstitution, out _, out _, out _);
-        expression = spelling.Source;
+        var status = Scan(new ShellScanContext(), text, startIndex, out var result);
+        endIndex = result.EndIndex;
+        expression = result.Expression.Source;
+        containsCommandSubstitution = result.ContainsCommandSubstitution;
         return status;
     }
 
-    internal static ShellScanStatus Scan(
-        ShellScanContext context,
-        ShellSource text,
-        int startIndex,
-        out int endIndex,
-        out SourceSpelling expression,
-        out bool containsCommandSubstitution,
-        out bool bracketed,
-        out int renderedLineAdjustment,
-        out ParserFailure? error,
-        bool trackRenderedLines = false) => Scan(context, text, startIndex, out endIndex, out expression,
-            out containsCommandSubstitution, out bracketed, out renderedLineAdjustment, out error, trackRenderedLines,
-            trackIncompleteDelimiter: false);
-
-    internal static ShellScanStatus Scan(
-        ShellScanContext context,
-        ShellSource text,
-        int startIndex,
-        out int endIndex,
-        out SourceSpelling expression,
-        out bool containsCommandSubstitution,
-        out bool bracketed,
-        out int renderedLineAdjustment,
-        out ParserFailure? error,
-        bool trackRenderedLines,
-        bool trackIncompleteDelimiter) =>
-        ScanCore(
-            context,
-            text,
-            startIndex,
-            out endIndex,
-            out expression,
-            out containsCommandSubstitution,
-            out _,
-            out bracketed,
-            out _,
-            out renderedLineAdjustment,
-            out error,
-            captureExpression: true,
-            form: ArithmeticForm.Expansion,
-            trackRenderedLines, trackIncompleteDelimiter);
-
-    internal static ShellScanStatus ScanShape(
-        ShellScanContext context,
-        ShellSource text,
-        int startIndex,
-        out int endIndex,
-        out bool containsCommandSubstitution,
-        out SubscriptDocumentReads documentReads,
-        out int renderedLineAdjustment,
-        out ParserFailure? error,
-        bool trackRenderedLines = false)
+    internal struct ScanResult
     {
-        var selector = default(SubscriptDelimiterSpans);
-        return ScanShape(context, text, startIndex, out endIndex, out containsCommandSubstitution, out documentReads,
-            out renderedLineAdjustment, out error, trackRenderedLines, ref selector);
+        public int EndIndex;
+        public SourceSpelling Expression;
+        public bool ContainsCommandSubstitution;
+        public SubscriptDocumentReads DocumentReads;
+        public bool Bracketed;
+        public ArithmeticForSeparators ForSeparators;
+        public int RenderedLineAdjustment;
+        public ParserFailure? Failure;
     }
 
-    internal static ShellScanStatus ScanShape(ShellScanContext context, ShellSource text, int startIndex, out int endIndex,
-        out bool containsCommandSubstitution, out SubscriptDocumentReads documentReads, out int renderedLineAdjustment,
-        out ParserFailure? error, bool trackRenderedLines, ref SubscriptDelimiterSpans selector) =>
-        ScanCore(
-            context,
-            text,
-            startIndex,
-            out endIndex,
-            out _,
-            out containsCommandSubstitution,
-            out documentReads,
-            out _,
-            out _,
-            out renderedLineAdjustment,
-            out error,
-            captureExpression: false,
-            form: ArithmeticForm.Expansion,
-            trackRenderedLines, trackIncompleteDelimiter: true, ref selector);
+    internal static ShellScanStatus Scan(ShellScanContext context, ShellSource text, int startIndex, out ScanResult result,
+        bool trackRenderedLines = false, bool trackIncompleteDelimiter = false, Opener? opener = null) =>
+        ScanCore(context, text, startIndex, out result, captureExpression: true, form: ArithmeticForm.Expansion,
+            trackRenderedLines, trackIncompleteDelimiter, opener);
+
+    internal static ShellScanStatus ScanShape(ShellScanContext context, ShellSource text, int startIndex, out ScanResult result,
+        bool trackIncompleteDelimiter = true, Opener? opener = null) =>
+        ScanCore(context, text, startIndex, out result, captureExpression: false, form: ArithmeticForm.Expansion,
+            trackRenderedLines: false, trackIncompleteDelimiter, opener);
+
+    internal static ShellScanStatus ScanShape(ShellScanContext context, ShellSource text, int startIndex, out ScanResult result,
+        bool trackRenderedLines, ref SubscriptDelimiterSpans selector, Opener opener) =>
+        ScanCore(context, text, startIndex, out result, captureExpression: false, form: ArithmeticForm.Expansion,
+            trackRenderedLines, trackIncompleteDelimiter: true, ref selector, opener);
 
     /// <summary>
     /// Scans a command with adjacent closers, sharing the tokenizer's nesting budget.
     /// NotFound leaves nested-subshell prefixes to the shell grammar and returns the
     /// first closer when the fallback consumed the last line break of a file.
     /// </summary>
-    internal static ShellScanStatus ScanCommand(
-        ShellScanContext context,
-        ShellSource text,
-        int startIndex,
-        out int endIndex,
-        out ShellSource expression,
-        out ParserFailure? error)
-    {
-        var status = ScanCore(context, text, startIndex, out endIndex, out var spelling, out _, out _, out _, out _, out _, out error,
-            captureExpression: true, form: ArithmeticForm.Command, trackRenderedLines: false, trackIncompleteDelimiter: false);
-        expression = spelling.Source;
-        return status;
-    }
+    internal static ShellScanStatus ScanCommand(ShellScanContext context, ShellSource text, int startIndex, out ScanResult result) =>
+        ScanCore(context, text, startIndex, out result, captureExpression: true, form: ArithmeticForm.Command,
+            trackRenderedLines: false, trackIncompleteDelimiter: false);
 
-    internal static ShellScanStatus ScanForHeader(
-        ShellScanContext context, ShellSource text, int startIndex,
-        out int endIndex, out ShellSource expression, out ArithmeticForSeparators separators, out ParserFailure? error)
-    {
-        var status = ScanCore(context, text, startIndex, out endIndex, out var spelling, out _, out _, out _, out separators, out _, out error,
-            captureExpression: true, form: ArithmeticForm.ForHeader, trackRenderedLines: false, trackIncompleteDelimiter: false);
-        expression = spelling.Source;
-        return status;
-    }
+    internal static ShellScanStatus ScanForHeader(ShellScanContext context, ShellSource text, int startIndex, out ScanResult result) =>
+        ScanCore(context, text, startIndex, out result, captureExpression: true, form: ArithmeticForm.ForHeader,
+            trackRenderedLines: false, trackIncompleteDelimiter: false);
 
     /// <summary>Bounds adjacent subshell spelling after arithmetic selection and a failed body parse.</summary>
-    internal static bool TryScanAdjacentSubshell(ShellScanContext context, ShellSource text, int startIndex,
-        out int endIndex) =>
-        ScanCore(context, text, startIndex, out endIndex, out _, out _, out _, out _, out _, out _, out _,
-            captureExpression: false, form: ArithmeticForm.AdjacentSubshell, trackRenderedLines: false,
-            trackIncompleteDelimiter: false) == ShellScanStatus.Complete;
+    internal static bool TryScanAdjacentSubshell(ShellScanContext context, ShellSource text, int startIndex, Opener opener,
+        out int endIndex)
+    {
+        var status = ScanCore(context, text, startIndex, out var result, captureExpression: false,
+            form: ArithmeticForm.AdjacentSubshell, trackRenderedLines: false, trackIncompleteDelimiter: false, opener);
+        endIndex = result.EndIndex;
+        return status == ShellScanStatus.Complete;
+    }
 
     // Reached readers can match parentheses without executing the command grammar.
     internal static ShellScanStatus ScanReachedParentheses(ShellScanContext context, ShellSource text, int startIndex,
-        out int endIndex, out bool containsCommandSubstitution, out SubscriptDocumentReads documentReads,
-        out int renderedLineAdjustment, out ParserFailure? error) =>
-        ScanCore(context, text, startIndex, out endIndex, out _, out containsCommandSubstitution, out documentReads, out _, out _,
-            out renderedLineAdjustment, out error, captureExpression: false, form: ArithmeticForm.ReachedParentheses,
-            trackRenderedLines: false, trackIncompleteDelimiter: true);
+        out ScanResult result, int? openerEnd = null) =>
+        ScanCore(context, text, startIndex, out result, captureExpression: false, form: ArithmeticForm.ReachedParentheses,
+            trackRenderedLines: false, trackIncompleteDelimiter: true,
+            openerEnd is { } end ? new Opener(end, end) : null);
 
     internal static bool HasPossibleExpansionComment(ReadOnlySpan<byte> source)
     {
@@ -210,12 +168,13 @@ internal static class ArithmeticExpansionScanner
     internal static bool HasMissingCaptureCloser(ShellSource source, int start, int end, bool quoted, MemoryCapacity? memory)
     {
         var spelling = source.AsSpan(start, end - start);
-        if (!ShellSourceCursor.TryMatchLogicalText(spelling, 0, quoted ? "$((" : "$(", out _)
+        if (!ShellSourceCursor.TryMatchLogicalText(spelling, 0, "$(", out var commandEnd)
+            || quoted && !ShellSourceCursor.TryMatchLogicalText(spelling, commandEnd, "(", out _)
             || !HasPossibleExpansionComment(spelling))
             return false;
 
         var context = new ShellScanContext { SyntaxMemory = memory, ReadArithmeticExpansionComments = true };
-        _ = ScanReachedParentheses(context, source[..end], start, out _, out _, out _, out _, out _);
+        _ = ScanReachedParentheses(context, source[..end], start, out _, start + commandEnd);
         return context.MissingReachedArithmeticParenthesis;
     }
 
@@ -262,7 +221,7 @@ internal static class ArithmeticExpansionScanner
 
         void RenderOperand(IByteMemoryWriter output)
         {
-            if (!FunctionDefinitionFormatter.TryAppendSourceWithCaptures(operand, context, output, scratch?.Budget, CancellationToken.None))
+            if (!SyntaxRenderer.TryAppendSourceWithCaptures(operand, context, output, scratch?.Budget, CancellationToken.None))
                 throw new ByteMemoryBuilder.LimitExceededException();
         }
     }
@@ -293,25 +252,25 @@ internal static class ArithmeticExpansionScanner
         public bool TryAppend(int count, byte value) => output.TryAppend(count, value);
     }
 
-    internal static bool TrySelectCommentedAdjacentSubshell(ShellSource text, int start, int? commandEnd, bool quoted,
+    internal static bool TrySelectCommentedAdjacentSubshell(ShellSource text, int start, int commandOpenerEnd, int? commandEnd, bool quoted,
         MemoryCapacity? memory, out int end,
         [NotNullWhen(true)] out CommandSubstitutionSyntax.AdjacentSubshell? substitution)
     {
         end = start;
         substitution = null;
-        if (!ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), start, "$((", out _))
+        if (!ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), commandOpenerEnd, "(", out var arithmeticOpenerEnd))
             return false;
         if (commandEnd is int completeEnd
             && !HasPossibleExpansionComment(text.AsSpan(start, completeEnd - start + 1)))
             return false;
 
         var context = new ShellScanContext { SyntaxMemory = memory };
-        if (!TryScanAdjacentSubshell(context, text, start, out var authoredEnd)
+        if (!TryScanAdjacentSubshell(context, text, start, new Opener(arithmeticOpenerEnd, commandOpenerEnd), out var authoredEnd)
             || !HasPossibleExpansionComment(text.AsSpan(start, authoredEnd - start + 1)))
             return false;
 
         var limit = authoredEnd + 1;
-        var reached = RescanReachedArithmeticParentheses(text[..limit], start, authoredEnd, memory, out var complete);
+        var reached = RescanReachedArithmeticParentheses(text[..limit], start, authoredEnd, memory, out var complete, commandOpenerEnd);
         // Only an unresolved span can need a later closer in the enclosing quote.
         if (quoted && !complete && limit < text.Length && text[limit] != (byte)'"')
         {
@@ -321,33 +280,35 @@ internal static class ArithmeticExpansionScanner
                     limit++;
                 limit++;
             }
-            reached = RescanReachedArithmeticParentheses(text[..limit], start, authoredEnd, memory, out _);
+            reached = RescanReachedArithmeticParentheses(text[..limit], start, authoredEnd, memory, out _, commandOpenerEnd);
         }
         if (!reached.Missing && reached.Subshell == null)
             return false;
 
         end = reached.End;
-        substitution = reached.Subshell ?? ReadAdjacentBody(text, start, end, memory) with { MissingReachedParenthesis = true };
+        substitution = reached.Subshell ?? ReadAdjacentBody(text, start, end, memory, commandOpenerEnd) with { MissingReachedParenthesis = true };
         return true;
     }
 
     private static ReachedParentheses RescanReachedArithmeticParentheses(ShellSource text, int start, int authoredEnd,
-        MemoryCapacity? memory, out bool complete)
+        MemoryCapacity? memory, out bool complete, int? commandOpenerEnd = null)
     {
         var context = new ShellScanContext { SyntaxMemory = memory, ReadArithmeticExpansionComments = true };
-        var status = ScanReachedParentheses(context, text, start, out var reachedEnd, out _, out _, out _, out _);
+        var status = ScanReachedParentheses(context, text, start, out var scan, commandOpenerEnd);
+        var reachedEnd = scan.EndIndex;
         complete = status == ShellScanStatus.Complete;
         if (context.MissingReachedArithmeticParenthesis)
             return new ReachedParentheses(authoredEnd, null, true);
         if (complete && reachedEnd != authoredEnd)
-            return new ReachedParentheses(reachedEnd, ReadAdjacentBody(text, start, reachedEnd, memory), false);
+            return new ReachedParentheses(reachedEnd, ReadAdjacentBody(text, start, reachedEnd, memory, commandOpenerEnd), false);
         return new ReachedParentheses(authoredEnd, null, false);
     }
 
     private static CommandSubstitutionSyntax.AdjacentSubshell ReadAdjacentBody(ShellSource text, int start, int end,
-        MemoryCapacity? memory)
+        MemoryCapacity? memory, int? commandOpenerEnd = null)
     {
-        _ = ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), start, "$(", out var bodyStart);
+        if (commandOpenerEnd is not { } bodyStart)
+            _ = ShellSourceCursor.TryMatchLogicalText(text.AsSpan(), start, "$(", out bodyStart);
         var context = new ShellScanContext { SyntaxMemory = memory };
         var body = ShellSourceCursor.RemoveLineContinuations(context, text.Slice(bodyStart, end - bodyStart));
         return new CommandSubstitutionSyntax.AdjacentSubshell(body);
@@ -404,51 +365,31 @@ internal static class ArithmeticExpansionScanner
         ShellScanContext context,
         ShellSource text,
         int startIndex,
-        out int endIndex,
-        out SourceSpelling expression,
-        out bool containsCommandSubstitution,
-        out SubscriptDocumentReads documentReads,
-        out bool bracketed,
-        out ArithmeticForSeparators separators,
-        out int renderedLineAdjustment,
-        out ParserFailure? error,
+        out ScanResult result,
         bool captureExpression,
         ArithmeticForm form,
         bool trackRenderedLines,
-        bool trackIncompleteDelimiter)
+        bool trackIncompleteDelimiter,
+        Opener? opener = null)
     {
         var selector = default(SubscriptDelimiterSpans);
-        return ScanCore(context, text, startIndex, out endIndex, out expression, out containsCommandSubstitution,
-            out documentReads, out bracketed, out separators, out renderedLineAdjustment, out error,
-            captureExpression, form, trackRenderedLines, trackIncompleteDelimiter, ref selector);
+        return ScanCore(context, text, startIndex, out result,
+            captureExpression, form, trackRenderedLines, trackIncompleteDelimiter, ref selector, opener);
     }
 
     private static ShellScanStatus ScanCore(
         ShellScanContext context,
         ShellSource text,
         int startIndex,
-        out int endIndex,
-        out SourceSpelling expression,
-        out bool containsCommandSubstitution,
-        out SubscriptDocumentReads documentReads,
-        out bool bracketed,
-        out ArithmeticForSeparators separators,
-        out int renderedLineAdjustment,
-        out ParserFailure? error,
+        out ScanResult result,
         bool captureExpression,
         ArithmeticForm form,
         bool trackRenderedLines,
         bool trackIncompleteDelimiter,
-        ref SubscriptDelimiterSpans selector)
+        ref SubscriptDelimiterSpans selector,
+        Opener? opener)
     {
-        endIndex = startIndex;
-        expression = default;
-        containsCommandSubstitution = false;
-        documentReads = SubscriptDocumentReads.None;
-        bracketed = false;
-        separators = default;
-        renderedLineAdjustment = 0;
-        error = null;
+        result = new ScanResult { EndIndex = startIndex };
         if (startIndex < 0)
             return ShellScanStatus.NotFound;
 
@@ -460,11 +401,20 @@ internal static class ArithmeticExpansionScanner
             && form is ArithmeticForm.Expansion or ArithmeticForm.ReachedParentheses;
         trackIncompleteDelimiter |= hereDocument;
         int expressionStart;
-        var hasPrefix = isCommand ? ShellSourceCursor.TryMatchLogicalText(span, startIndex, "((", out expressionStart)
-            : adjacentSubshell ? ShellSourceCursor.TryMatchLogicalText(span, startIndex, "$((", out expressionStart)
-            : reachedParentheses ? ShellSourceCursor.TryMatchLogicalText(span, startIndex, "$(", out expressionStart)
-            : TryReadExpansionPrefix(span, startIndex, out expressionStart, out bracketed);
-        if (!hasPrefix)
+        int? commandOpenerEnd = null;
+        if (form == ArithmeticForm.Expansion)
+        {
+            var expansion = opener ?? ReadExpansionOpener(text, startIndex);
+            if (!expansion.IsArithmetic)
+                return ShellScanStatus.NotFound;
+            expressionStart = expansion.End;
+            commandOpenerEnd = expansion.CommandEnd;
+            result.Bracketed = expansion.Bracketed;
+        }
+        else if (opener is { } known)
+            expressionStart = known.End;
+        else if (!ShellSourceCursor.TryMatchLogicalText(span, startIndex,
+            isCommand ? "((" : adjacentSubshell ? "$((" : "$(", out expressionStart))
             return ShellScanStatus.NotFound;
         if (!context.TryEnter())
             return ShellScanStatus.Invalid;
@@ -472,8 +422,8 @@ internal static class ArithmeticExpansionScanner
         try
         {
             var cursor = new ShellSourceCursor(text, expressionStart, context);
-            var opening = bracketed ? (byte)'[' : (byte)'(';
-            var closing = bracketed ? (byte)']' : (byte)')';
+            var opening = result.Bracketed ? (byte)'[' : (byte)'(';
+            var closing = result.Bracketed ? (byte)']' : (byte)')';
             var depth = adjacentSubshell ? 1 : 0;
             var readComments = reachedParentheses && context.ReadArithmeticExpansionComments;
             var sawComment = false;
@@ -496,11 +446,11 @@ internal static class ArithmeticExpansionScanner
                     BracedParameterScanner.LexicalQuotes.Preserve, ref nestedEdits, ref selector);
                 if (nestedResult is ShellNestedExpansionScan.Complete nested)
                 {
-                    containsCommandSubstitution |= nested.ContainsCommandSubstitution;
+                    result.ContainsCommandSubstitution |= nested.ContainsCommandSubstitution;
                     // Only parenthesized arithmetic rereads its captures as part of a selector's delimiters.
                     if (nested.DocumentReads != SubscriptDocumentReads.None)
-                        documentReads |= bracketed ? nested.DocumentReads : SubscriptDocumentReads.Delimiter;
-                    renderedLineAdjustment += nested.RenderedLineAdjustment;
+                        result.DocumentReads |= result.Bracketed ? nested.DocumentReads : SubscriptDocumentReads.Delimiter;
+                    result.RenderedLineAdjustment += nested.RenderedLineAdjustment;
                     continue;
                 }
 
@@ -510,14 +460,14 @@ internal static class ArithmeticExpansionScanner
                     {
                         // The unquoted arithmetic reader matches its own pair before expanding parameter operands.
                         var failure = incomplete.Failure;
-                        error = hereDocument || !cursor.IsQuoted && failure?.UnclosedDelimiter?.Delimiter == '}'
+                        result.Failure = hereDocument || !cursor.IsQuoted && failure?.UnclosedDelimiter?.Delimiter == '}'
                             ? ReadIncomplete() : failure ?? ReadIncomplete();
                     }
                     return ShellScanStatus.Incomplete;
                 }
                 if (nestedResult is ShellNestedExpansionScan.Invalid invalid)
                 {
-                    error = invalid.Failure;
+                    result.Failure = invalid.Failure;
                     return ShellScanStatus.Invalid;
                 }
 
@@ -549,51 +499,51 @@ internal static class ArithmeticExpansionScanner
 
                 if (adjacentSubshell || reachedParentheses)
                 {
-                    endIndex = cursor.Position;
+                    result.EndIndex = cursor.Position;
                     return ShellScanStatus.Complete;
                 }
 
                 // Brackets use a single closer. Expansion parentheses can cross a
                 // continuation, while arithmetic command closers must be adjacent.
-                var closingEnd = cursor.Position + (bracketed ? 1 : 2);
-                var closed = bracketed || (isCommand
+                var closingEnd = cursor.Position + (result.Bracketed ? 1 : 2);
+                var closed = result.Bracketed || (isCommand
                     ? span[cursor.Position..].StartsWith("))"u8)
                     : ShellSourceCursor.TryMatchLogicalText(text, context, cursor.Position, "))", out closingEnd));
                 if (!closed)
                 {
                     if (isCommand)
                     {
-                        error = ReadPartialCommandCloser(context, text, expressionStart, cursor.Position,
-                            form == ArithmeticForm.ForHeader, ref endIndex);
-                        return error == null ? ShellScanStatus.NotFound : ShellScanStatus.Invalid;
+                        result.Failure = ReadPartialCommandCloser(context, text, expressionStart, cursor.Position,
+                            form == ArithmeticForm.ForHeader, ref result.EndIndex);
+                        return result.Failure == null ? ShellScanStatus.NotFound : ShellScanStatus.Invalid;
                     }
 
                     // This closes the subshell opener in a command substitution.
                     // A later pair belongs to another lexical boundary.
                     if (hereDocument)
-                        return ReadHereDocumentAdjacentCloser(out error);
+                        return ReadHereDocumentAdjacentCloser(out result.Failure);
                     if (trackIncompleteDelimiter)
-                        error = ReadIncomplete();
+                        result.Failure = ReadIncomplete();
                     return ShellSourceCursor.SkipLineContinuations(span, cursor.Position + 1) == text.Length
                         ? ShellScanStatus.Incomplete
                         : ShellScanStatus.NotFound;
                 }
 
-                endIndex = closingEnd - 1;
+                result.EndIndex = closingEnd - 1;
                 if (captureExpression)
                 {
                     var source = text.Slice(expressionStart, cursor.Position - expressionStart);
-                    if (trackRenderedLines && containsCommandSubstitution && context.SubstitutionFailure is
+                    if (trackRenderedLines && result.ContainsCommandSubstitution && context.SubstitutionFailure is
                         SubstitutionSyntaxFailure.HereDocumentSeparator or SubstitutionSyntaxFailure.NestedHereDocumentSeparator
                         or SubstitutionSyntaxFailure.MissingPipelinePrefixCommand or SubstitutionSyntaxFailure.NestedPipelinePrefixCommand)
                     {
                         var edits = new BracedParameterScanner.ParameterSpellingEdits { EditedPayloadMemory = context.SyntaxMemory };
                         try
                         {
-                            FunctionDefinitionFormatter.AddDiagnosticCaptureEdits(source, 0, source.Length, context, ref edits);
-                            var normalized = edits.BuildPayload(context, source, 0, source.Length, ref renderedLineAdjustment,
+                            SyntaxRenderer.AddDiagnosticCaptureEdits(source, 0, source.Length, context, ref edits);
+                            var normalized = edits.BuildPayload(context, source, 0, source.Length, ref result.RenderedLineAdjustment,
                                 retainCaptures: true);
-                            expression = new SourceSpelling(normalized, edits.Captures);
+                            result.Expression = new SourceSpelling(normalized, edits.Captures);
                         }
                         finally { edits.Dispose(); }
                     }
@@ -601,19 +551,19 @@ internal static class ArithmeticExpansionScanner
                     {
                         var normalized = form == ArithmeticForm.ForHeader
                             ? ShellSourceCursor.ReadArithmeticForHeader(context,
-                                FunctionDefinitionFormatter.RenderReadAheadCaptures(source, context), out separators)
-                            : ShellSourceCursor.PrepareExpansionSource(context, source, ref renderedLineAdjustment);
-                        var captures = trackRenderedLines && containsCommandSubstitution && context.RetainCaptureLookahead
+                                SyntaxRenderer.RenderReadAheadCaptures(source, context), out result.ForSeparators)
+                            : ShellSourceCursor.PrepareExpansionSource(context, source, ref result.RenderedLineAdjustment);
+                        var captures = trackRenderedLines && result.ContainsCommandSubstitution && context.RetainCaptureLookahead
                             && normalized.Bytes.Equals(source.Bytes) && source.AsSpan().Contains((byte)'\n')
-                            ? FunctionDefinitionFormatter.RetainMultilineCaptures(source, context) : null;
-                        expression = new SourceSpelling(normalized, captures);
+                            ? SyntaxRenderer.RetainMultilineCaptures(source, context) : null;
+                        result.Expression = new SourceSpelling(normalized, captures);
                     }
                 }
                 return ShellScanStatus.Complete;
             }
 
             if (isCommand || trackIncompleteDelimiter)
-                error = ReadIncomplete();
+                result.Failure = ReadIncomplete();
             context.MissingReachedArithmeticParenthesis |= sawComment;
             return ShellScanStatus.Incomplete;
 
@@ -633,7 +583,8 @@ internal static class ArithmeticExpansionScanner
                 try
                 {
                     context.ReadArithmeticExpansionComments = true;
-                    var status = ScanReachedParentheses(context, text, startIndex, out _, out _, out _, out _, out failure);
+                    var status = ScanReachedParentheses(context, text, startIndex, out var reached, commandOpenerEnd);
+                    failure = reached.Failure;
                     return status == ShellScanStatus.Complete ? ShellScanStatus.NotFound : status;
                 }
                 finally { context.ReadArithmeticExpansionComments = comments; }
@@ -643,12 +594,6 @@ internal static class ArithmeticExpansionScanner
         {
             context.Exit();
         }
-    }
-
-    private static bool TryReadExpansionPrefix(ReadOnlySpan<byte> span, int start, out int end, out bool bracketed)
-    {
-        bracketed = ShellSourceCursor.TryMatchLogicalText(span, start, "$[", out end);
-        return bracketed || ShellSourceCursor.TryMatchLogicalText(span, start, "$((", out end);
     }
 
     /// <summary>Applies an enclosing double quote before expanding a bracketed operand.</summary>

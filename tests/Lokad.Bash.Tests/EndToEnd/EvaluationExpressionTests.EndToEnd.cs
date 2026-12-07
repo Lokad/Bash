@@ -59,9 +59,9 @@ public sealed class EvaluationExpressionTestsEndToEnd
         Assert.Equal(1, result.ExitCode);
         Assert.Empty(result.StdOut);
         Assert.Empty(result.StdErr);
-        Assert.Equal(diagnostic, await EndToEndHarness.ReadFileAsync(result.Host, "/errors"));
+        Assert.Equal(diagnostic, result.Host.ReadFile("/errors"));
         Assert.False(await EndToEndHarness.FileExistsAsync(result.Host, "/not-active"));
-        Assert.Equal("original", await EndToEndHarness.ReadFileAsync(result.Host, "/victim"));
+        Assert.Equal("original", result.Host.ReadFile("/victim"));
     }
 
     [Fact]
@@ -148,7 +148,7 @@ public sealed class EvaluationExpressionTestsEndToEnd
         }
         else
             Assert.Equal(After, output);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("reached", host.ReadFile("/effect"));
         Assert.Equal(0, host.OpenFileCount);
     }
@@ -163,7 +163,7 @@ public sealed class EvaluationExpressionTestsEndToEnd
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<1>", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal("once", host.ReadFile("/fact"));
         Assert.Equal("line 1: let: expression expected\n", host.ReadFile("/err"));
         Assert.Equal(0, host.OpenFileCount);

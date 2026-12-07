@@ -85,18 +85,33 @@ public sealed partial class Variables
     internal bool IsBorrowedBinding(BindingName name) => _commandSource != null && !_bindings.ContainsKey(name);
 
     // A read-only projection can follow the visible owner without taking a mutable copy.
-    private bool TryGetBinding(BindingName name, bool detachBorrowed, [NotNullWhen(true)] out VariableSlot? slot)
+    private bool TryGetBinding(BindingName name, bool detachBorrowed, [NotNullWhen(true)] out VariableSlot? slot) =>
+        TryGetBinding(name, detachBorrowed, out slot, out _);
+
+    private bool TryGetBinding(BindingName name, bool detachBorrowed, [NotNullWhen(true)] out VariableSlot? slot,
+        out CommandSource? borrow) =>
+        TryGetBinding<VariableSlot>(name, detachBorrowed, out slot, out borrow);
+
+    private bool TryGetBinding<TSlot>(BindingName name, bool detachBorrowed, [NotNullWhen(true)] out VariableSlot? slot,
+        out CommandSource? borrow)
+        where TSlot : VariableSlot
     {
+        borrow = null;
         if (_bindings.TryGetValue(name, out slot))
             return slot is not MissingSlot;
-        if (_commandSource is not { } source || !source.Variables.TryGetBinding(name, detachBorrowed, out slot))
+        if (_commandSource is not { } source
+            || !source.Variables.TryGetBinding<TSlot>(name, detachBorrowed, out slot, out _))
         {
             slot = null;
             return false;
         }
         source.CancellationToken.ThrowIfCancellationRequested();
-        if (!detachBorrowed)
+        // A wrong-kind slot is still visible for cancellation and masks deeper bindings.
+        if (!detachBorrowed || slot is not TSlot)
+        {
+            borrow = source;
             return true;
+        }
         source.Memory.Charge(EstimateSlotBytes(name, slot));
         source.CancellationToken.ThrowIfCancellationRequested();
         slot = _isolatedRedirections && slot is IndexedSlot { Value.DirectoryStack: not null } indexed

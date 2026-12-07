@@ -122,7 +122,7 @@ public sealed class OperationAcceptanceTests
             () => ShellOperationDispatcher.DispatchAsync(operation, visitor, CancellationToken.None));
 
         Assert.Equal("An evaluation operation can be accepted only once.", exception.Message);
-        Assert.Equal(new[] { descriptor }, visitor.ClosedDescriptors);
+        Assert.Equal(new[] { descriptor }, visitor.CloseRequests);
     }
 
     [Theory]

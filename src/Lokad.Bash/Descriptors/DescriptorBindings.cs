@@ -52,45 +52,47 @@ public partial struct DescriptorBindings
     internal bool Set(LogicalDescriptor descriptor, DescriptorBinding binding) =>
         Set(descriptor, binding, memory: null);
 
-    internal bool Set(LogicalDescriptor descriptor, DescriptorBinding binding, MemoryCapacity? memory)
+    internal bool Set(LogicalDescriptor descriptor, DescriptorBinding binding, MemoryCapacity? memory) =>
+        PublishSet(descriptor, binding, PrepareSet(descriptor, binding, memory));
+
+    internal readonly record struct PreparedWrite(FileDescriptor Previous, int Position, bool Changes);
+
+    internal bool PublishSet(LogicalDescriptor descriptor, DescriptorBinding binding, PreparedWrite prepared)
     {
+        if (!prepared.Changes)
+            return false;
         switch (descriptor.Number)
         {
             case 0:
-                if (IsUnchanged(_stdIn, binding)) return false;
                 _stdIn = binding;
                 return true;
             case 1:
-                if (IsUnchanged(_stdOut, binding)) return false;
                 _stdOut = binding;
                 return true;
             case 2:
-                if (IsUnchanged(_stdErr, binding)) return false;
                 _stdErr = binding;
                 return true;
         }
 
-        if (!PrepareSet(descriptor, binding, memory, out _))
-            return false;
         var writer = _writer ?? new DescriptorMap.Builder(_additional ?? DescriptorMap.Empty);
-        writer.Set(descriptor, binding);
+        writer.Set(descriptor, binding, prepared.Position, prepared.Previous);
         _writer = writer;
         _additional = null;
         return true;
     }
 
     /// <summary>Reads the previous binding and admits backing for a change without publishing it.</summary>
-    internal readonly bool PrepareSet(LogicalDescriptor descriptor, DescriptorBinding binding, MemoryCapacity? memory,
-        out DescriptorBinding previous)
+    internal readonly PreparedWrite PrepareSet(LogicalDescriptor descriptor, DescriptorBinding binding, MemoryCapacity? memory)
     {
         if (descriptor.Number <= 2)
         {
-            previous = ResolveBinding(descriptor);
-            return !IsUnchanged(previous, binding);
+            var standard = ResolveBinding(descriptor);
+            return new PreparedWrite(standard.Handle, -1, !IsUnchanged(standard, binding));
         }
-        var present = TryGetAdditionalValue(descriptor, out previous);
+        var position = GetAdditionalSlot(descriptor, out var previous);
+        var present = position >= 0;
         if (present && IsUnchanged(previous, binding))
-            return false;
+            return new PreparedWrite(previous.Handle, position, Changes: false);
         if (memory != null)
         {
             // Admit transitive backing and replacement headroom before the tree is changed.
@@ -100,7 +102,7 @@ public partial struct DescriptorBindings
             if (required > owned)
                 memory.Grow(required - owned);
         }
-        return true;
+        return new PreparedWrite(previous.Handle, position, Changes: true);
     }
 
     // A caller supplying only the same handle leaves its established access mode in place.
@@ -122,12 +124,15 @@ public partial struct DescriptorBindings
         return true;
     }
 
-    private readonly bool TryGetAdditionalValue(LogicalDescriptor descriptor, out DescriptorBinding binding)
+    private readonly bool TryGetAdditionalValue(LogicalDescriptor descriptor, out DescriptorBinding binding) =>
+        GetAdditionalSlot(descriptor, out binding) >= 0;
+
+    private readonly int GetAdditionalSlot(LogicalDescriptor descriptor, out DescriptorBinding binding)
     {
-        if (_writer != null) return _writer.TryGetValue(descriptor, out binding);
-        if (_additional != null) return _additional.TryGetValue(descriptor, out binding);
+        if (_writer != null) return _writer.GetSlot(descriptor, out binding);
+        if (_additional != null) return _additional.GetSlot(descriptor, out binding);
         binding = DescriptorBinding.Closed;
-        return false;
+        return -1;
     }
 
     public readonly bool HasMapping(LogicalDescriptor descriptor) => descriptor.Number <= 2

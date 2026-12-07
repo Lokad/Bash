@@ -192,10 +192,9 @@ public sealed class CommandInvocation
     /// <summary>Requires UTF-8; the consuming host owns and admits the decoded storage.</summary>
     public bool TryDecodeArgument(ShellValue value, out string text, out ReadOnlyMemory<byte> error)
     {
-        text = string.Empty;
         if (!value.TryGetUtf8Text(out text))
         {
-            error = "shell: text argument must be valid UTF-8\n"u8.ToArray();
+            error = InvalidTextArgumentDiagnostic.ToArray();
             return false;
         }
         error = ReadOnlyMemory<byte>.Empty;
@@ -207,11 +206,15 @@ public sealed class CommandInvocation
         out string name, out string value, out ReadOnlyMemory<byte> error)
     {
         value = string.Empty;
-        if (!variable.Name.TryGetText(out name)
-            && !TryDecodeArgument(variable.Name.ToValue(), out name, out error))
+        if (!variable.Name.TryGetText(out name))
+        {
+            error = InvalidTextArgumentDiagnostic.ToArray();
             return false;
+        }
         return TryDecodeArgument(variable.Value, out value, out error);
     }
+
+    private static ReadOnlySpan<byte> InvalidTextArgumentDiagnostic => "shell: text argument must be valid UTF-8\n"u8;
 
     /// <summary> Gets the exported environment variables. </summary>
     public IReadOnlyList<EnvironmentVariable> Environment { get; }

@@ -21,7 +21,9 @@ internal sealed class DescriptorHandleOwner
 
     public IReadOnlyCollection<FileDescriptor> Handles => _handles;
     public long OwnedMemoryBytes => checked((_owned?.EstimatedMemoryBytes ?? 0)
-        + (_unsettled is { } pending && pending.EnsureCapacity(0) > 0 ? 128L + 16L * pending.EnsureCapacity(0) : 0));
+        + PendingMemoryBytes(_unsettled?.EnsureCapacity(0) ?? 0));
+
+    private static long PendingMemoryBytes(int capacity) => capacity == 0 ? 0 : 128L + 16L * capacity;
 
     public bool Contains(FileDescriptor descriptor) => _handles is OrderedDescriptorSet indexed
         ? indexed.Contains(descriptor) : _handles.Contains(descriptor);
@@ -59,11 +61,10 @@ internal sealed class DescriptorHandleOwner
 
     public void AddPrepared(FileDescriptor descriptor)
     {
-        if (Contains(descriptor))
-            return;
-        if (_owned == null || _shared)
+        if (_owned is { } owned && !_shared)
+            owned.AddPrepared(descriptor);
+        else if (!Contains(descriptor))
             throw new InvalidOperationException("Descriptor ownership was not prepared.");
-        _owned.AddPrepared(descriptor);
     }
 
     /// <summary>Admits membership and ordering metadata before a persistent binding is published.</summary>
@@ -74,50 +75,43 @@ internal sealed class DescriptorHandleOwner
         var capacity = pending.EnsureCapacity(0);
         if (pending.Count < capacity)
             return;
-        var target = (int)Math.Min(int.MaxValue, Math.Max(4L, 2L * capacity));
-        memory?.Grow(checked(128L + 32L * (2L * target + 1)));
+        var (target, peak) = MemoryCapacity.DescriptorIndexGrowth(capacity, checked(pending.Count + 1));
+        memory?.Grow(peak);
         pending.EnsureCapacity(target);
     }
 
-    public void PublishPrepared(FileDescriptor descriptor)
+    /// <summary>Publishes a new owner after membership was checked and publication was admitted.</summary>
+    public void PublishNewPrepared(FileDescriptor descriptor)
     {
-        if (Contains(descriptor))
-            return;
         if (_unsettled == null || _unsettled.Count >= _unsettled.EnsureCapacity(0))
             throw new InvalidOperationException("Descriptor publication was not prepared.");
-        AddPrepared(descriptor);
+        if (_owned == null || _shared)
+            throw new InvalidOperationException("Descriptor ownership was not prepared.");
+        _owned.AddNewPrepared(descriptor);
         _unsettled.Add(descriptor);
     }
 
-    /// <summary>Settles encounter order in the transferring scope's order, leaving existing ownership in place.</summary>
-    public void SettlePrepared(FileDescriptor descriptor)
+    /// <summary>Settles a pending handle or discards it, returning the bytes of any retired pending index.</summary>
+    public long SettlePublication(FileDescriptor descriptor, bool discard)
     {
-        if (_unsettled?.Contains(descriptor) != true)
-            return;
-        if (_owned == null || _shared)
-            throw new InvalidOperationException("Descriptor order was not prepared.");
-        _unsettled.Remove(descriptor);
-        _owned.Remove(descriptor);
-        _owned.AddPrepared(descriptor);
-        RetirePublicationBatch();
-    }
+        if (_unsettled is not { Count: > 0 } pending)
+            return 0;
+        if (_owned is not { } owned || _shared)
+            throw new InvalidOperationException("Descriptor settlement was not prepared.");
+        if (!pending.Remove(descriptor))
+            return 0;
+        var changed = discard ? owned.Remove(descriptor) : owned.MoveToLast(descriptor);
+        if (!changed)
+            throw new InvalidOperationException("A pending descriptor has no owner.");
+        if (pending.Count != 0)
+            return 0;
 
-    public void DiscardUnsettled(FileDescriptor descriptor)
-    {
-        if (_unsettled?.Contains(descriptor) != true)
-            return;
-        if (_owned == null || _shared)
-            throw new InvalidOperationException("Descriptor discard was not prepared.");
-        _unsettled.Remove(descriptor);
-        _owned.Remove(descriptor);
-        RetirePublicationBatch();
-    }
-
-    private void RetirePublicationBatch()
-    {
         // Reuse a small marker index; a completed wide batch no longer owns its large scratch.
-        if (_unsettled is { Count: 0 } pending && pending.EnsureCapacity(0) > 64)
-            _unsettled = null;
+        var capacity = pending.EnsureCapacity(0);
+        if (capacity <= 64)
+            return 0;
+        _unsettled = null;
+        return PendingMemoryBytes(capacity);
     }
 
     public bool RemovePrepared(FileDescriptor descriptor)

@@ -174,11 +174,11 @@ public sealed class ForItemExpansionLifetimeTests
     }
 
     [Theory]
-    [InlineData("written", false)]
-    [InlineData("refused", false)]
-    [InlineData("cancelled", false)]
-    [InlineData("written", true)]
-    public async Task FatalItemExpansionRetiresTheStagedListBeforeTheDiagnostic(string settlement, bool slicedArguments)
+    [InlineData(DiagnosticWriteSettlement.Written, false)]
+    [InlineData(DiagnosticWriteSettlement.Refused, false)]
+    [InlineData(DiagnosticWriteSettlement.Canceled, false)]
+    [InlineData(DiagnosticWriteSettlement.Written, true)]
+    public async Task FatalItemExpansionRetiresTheStagedListBeforeTheDiagnostic(DiagnosticWriteSettlement settlement, bool slicedArguments)
     {
         const int ArgumentCount = 128;
         const int ArgumentWidth = 64;
@@ -217,20 +217,10 @@ public sealed class ForItemExpansionLifetimeTests
             Assert.False(state.Variables.ContainsKey("item"));
             Assert.False(state.Variables.ContainsKey("body"));
             Assert.False(state.Variables.ContainsKey("after"));
-            var pending = (governor.ReservedBytes, state.Memory.Workspace.Bytes);
-            if (settlement == "cancelled")
+            var pending = MeasurePending();
+            await SteppedDiagnosticWrite.SettleAsync(report, settlement, completion, cancellation, pending, MeasurePending);
+            if (settlement != DiagnosticWriteSettlement.Canceled)
             {
-                cancellation.Cancel();
-                var endedEarly = await Task.WhenAny(completion, Task.Delay(50)) == completion;
-                var stillPending = (governor.ReservedBytes, state.Memory.Workspace.Bytes);
-                report.SetResult(DescriptorWriteResult.Open);
-                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion);
-                Assert.False(endedEarly);
-                Assert.Equal(pending, stillPending);
-            }
-            else
-            {
-                report.SetResult(settlement == "refused" ? DescriptorWriteResult.WriteFailure : DescriptorWriteResult.Open);
                 Assert.Null(await state.GetNextStep(deadline.Token));
                 await completion;
                 Assert.Equal(1, state.LastExitCode);
@@ -239,6 +229,8 @@ public sealed class ForItemExpansionLifetimeTests
             owner.Dispose();
             Assert.Equal(0, governor.ReservedBytes);
             return pending;
+
+            (long Reserved, long Logical) MeasurePending() => (governor.ReservedBytes, state.Memory.Workspace.Bytes);
         }
     }
 }

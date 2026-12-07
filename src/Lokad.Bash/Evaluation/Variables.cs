@@ -320,6 +320,12 @@ public sealed partial class Variables
     internal bool HasBinding(BindingName name) =>
         TryGetBinding(name, detachBorrowed: false, out var slot) && slot is not AttributeSlot;
 
+    /// <summary>Classifies a visible value without reading it or detaching its storage.</summary>
+    internal (bool Exists, bool IsArray) ClassifyExpansionBinding(BindingName name) =>
+        TryGetBinding(name, detachBorrowed: false, out var slot) && slot is not AttributeSlot
+            ? (true, slot is IndexedSlot or AssociativeSlot)
+            : default;
+
     /// <summary>Checks for a visible declaration or value without detaching borrowed storage.</summary>
     internal bool HasBindingOrAttributes(BindingName name) => TryGetBinding(name, detachBorrowed: false, out _);
 
@@ -395,7 +401,7 @@ public sealed partial class Variables
 
     internal void RefreshIndexedFieldSeparators()
     {
-        _indexedIfs = GetFieldSeparatorSlot(out _) is IndexedSlot indexed
+        _indexedIfs = GetFieldSeparatorSlot(out _, out _) is IndexedSlot indexed
             ? (null, FieldSeparators.ProjectIndex(indexed.Value.MaxIndex ?? -1, firstOnly: true))
             : null;
     }
@@ -404,10 +410,10 @@ public sealed partial class Variables
     {
         value = ShellValue.Empty;
         indexedMaximum = null;
-        switch (GetFieldSeparatorSlot(out var name))
+        switch (GetFieldSeparatorSlot(out var name, out var borrow))
         {
             case ScalarSlot scalar:
-                return TryReadScalarSlot(name, scalar, out value);
+                return TryReadScalarSlot(name, scalar, borrow != null, out value);
             case IndexedSlot indexed:
                 indexedMaximum = indexed.Value.MaxIndex ?? -1;
                 return true;
@@ -416,9 +422,12 @@ public sealed partial class Variables
         }
     }
 
-    private VariableSlot? GetFieldSeparatorSlot(out BindingName name) =>
-        TryResolveWholeName(FieldSeparators.Name, out name) && !name.IsEmpty
-            && TryGetBinding(name, detachBorrowed: false, out var slot) ? slot : null;
+    private VariableSlot? GetFieldSeparatorSlot(out BindingName name, out CommandSource? borrow)
+    {
+        borrow = null;
+        return TryResolveWholeName(FieldSeparators.Name, out name) && !name.IsEmpty
+            && TryGetBinding(name, detachBorrowed: false, out var slot, out borrow) ? slot : null;
+    }
 
     internal ShellValue FirstFieldJoin(FieldSeparators separators)
     {
@@ -433,7 +442,7 @@ public sealed partial class Variables
         if (name == FieldSeparators.Name && selected == null)
         {
             // The write retains default splitting when there was no IFS binding to replace.
-            var splitting = GetFieldSeparatorSlot(out _) == null ? FieldSeparators.Default : FieldSeparators.SuppressedIndexed;
+            var splitting = GetFieldSeparatorSlot(out _, out _) == null ? FieldSeparators.Default : FieldSeparators.SuppressedIndexed;
             var separators = FieldSeparators.FromVariables(this);
             selected = (splitting, separators.IsEmpty ? ShellValue.Empty : separators.CompactFirst);
         }
@@ -487,16 +496,18 @@ public sealed partial class Variables
 
     private Variables Clone(Variables? shellOwner, EvaluationState? directoryStack)
     {
+        var callerFrameOwner = FindCallerFrameOwner();
+        var callerArgumentOwner = FindCallerArgumentOwner();
         var clone = new Variables
         {
             _shellState = VisibleShellState,
             _directoryStack = directoryStack == null ? null : new IndexedArray(directoryStack),
-            _callerFrames = VisibleCallers is { Count: > 0 } frames ? new List<CallerEntry>(frames) : null,
-            _callerLineBytes = VisibleCallerLineBytes,
-            _callerFunctionDepth = VisibleCallerFunctionDepth,
-            _keepCallerNamesVisible = KeepCallerNamesVisible,
-            _callerArguments = VisibleCallerArguments,
-            _callerArgumentBytes = VisibleCallerArgumentBytes,
+            _callerFrames = callerFrameOwner?._callerFrames is { Count: > 0 } frames ? new List<CallerEntry>(frames) : null,
+            _callerLineBytes = callerFrameOwner?._callerLineBytes ?? 0,
+            _callerFunctionDepth = callerFrameOwner?._callerFunctionDepth ?? 0,
+            _keepCallerNamesVisible = callerFrameOwner?._keepCallerNamesVisible ?? false,
+            _callerArguments = callerArgumentOwner?._callerArguments,
+            _callerArgumentBytes = callerArgumentOwner?._callerArgumentBytes ?? 0,
             UsesBashCallerOutput = UsesBashCallerOutput
         };
         clone.CachedFieldSeparators = CachedFieldSeparators;
@@ -529,6 +540,7 @@ public sealed partial class Variables
         private bool _ownsPrefixNames;
         private readonly Variables _saved;
         private Variables? _retained;
+        private (BindingName Name, ScalarSlot? Slot) _retainedScalar;
         private HashSet<BindingName>? _retainedNames;
         private (BindingName Name, GetoptsCursor Entry)? _functionGetoptsPrefix;
         private long _retainedCopyCapacity;
@@ -653,8 +665,28 @@ public sealed partial class Variables
             if (Contains(GlobIgnoreName))
                 _owner.RefreshShellBinding(GlobIgnoreName, activatePrefix: true);
         }
-        internal bool RetainsBinding(BindingName name) => _retainedNames?.Contains(name) == true;
-        private Variables Retained => _retained ??= new();
+        internal bool RetainsBinding(BindingName name) =>
+            GetRetainedScalar(name) != null || _retainedNames?.Contains(name) == true;
+
+        private ScalarSlot? GetRetainedScalar(BindingName name) =>
+            _retainedScalar.Slot is { } scalar && _retainedScalar.Name == name ? scalar : null;
+
+        private Variables Retained
+        {
+            get
+            {
+                var retained = _retained ??= new();
+                if (_retainedScalar.Slot is { } scalar)
+                {
+                    // A later operation needs a mutable variable view. The staged slot already has admission.
+                    var name = _retainedScalar.Name;
+                    retained.ReplaceValue(name, scalar, previous: null);
+                    MarkRetainedBinding(name);
+                    _retainedScalar = default;
+                }
+                return retained;
+            }
+        }
         private void MarkRetainedBinding(BindingName name) => (_retainedNames ??= new()).Add(name);
         internal Variables SavedVariables => _saved;
         internal IReadOnlySet<BindingName> PrefixNames => _prefixes;
@@ -706,6 +738,8 @@ public sealed partial class Variables
                 _prefixes.Remove(name);
             else
                 _prefixes = EmptyPrefixes;
+            if (GetRetainedScalar(name) != null)
+                _retainedScalar = default;
             _retained?.ClearBinding(name);
             _retainedNames?.Remove(name);
         }
@@ -734,6 +768,43 @@ public sealed partial class Variables
 
         internal bool CanRetainOutput(BindingName name) => _prefixes.Contains(name) && !_saved.NamerefTargets.ContainsKey(name);
 
+        /// <summary>Updates an ordinary whole-name output at its existing assignment owner.</summary>
+        internal bool TryReplaceOwnedScalarOutput(Variables owner, BindingName name, ShellValue value,
+            EvaluationMemory memory, CancellationToken cancellationToken, bool export)
+        {
+            if (!ReferenceEquals(owner, _owner))
+                return false;
+            if (!Contains(name))
+                return owner.TryReplaceOwnedScalar(name, value, memory, export);
+
+            // Both the active spelling and its saved binding must resolve directly to writable scalars.
+            if (owner.SelectOwnedWritableScalar(name) == null || _saved.SelectOwnedWritableScalar(name) is not { } saved)
+                return false;
+            if (RetainsBinding(name))
+                return Retained.TryReplaceOwnedScalar(name, value, memory, export);
+
+            cancellationToken.ThrowIfCancellationRequested();
+            // OPTIND stages its assignment together with the saved getopts cursor.
+            var retained = _retained == null && _retainedScalar.Slot == null && name.CachedText != "OPTIND"
+                ? null : Retained;
+            AdmitRetainedBindingCopy(retained, name, saved, memory, cancellationToken);
+            value = ConvertAssignmentCase(saved.Attributes, value, memory);
+            var written = new ScalarSlot(value)
+            {
+                Attributes = saved.Attributes | (export ? BindingAttributes.Exported : BindingAttributes.None)
+            };
+            if (retained == null)
+            {
+                _retainedScalar = (name, written);
+                return true;
+            }
+            if (name.CachedText == "OPTIND")
+                retained._getoptsCursor = _saved._getoptsCursor;
+            retained.ReplaceValue(name, written, previous: null);
+            MarkRetainedBinding(name);
+            return true;
+        }
+
         /// <summary>Direct outputs select the caller's saved kind; indirect outputs keep the active binding.</summary>
         internal Variables SelectOutputVariables(BindingName name, EvaluationMemory memory, CancellationToken cancellationToken) =>
             SelectOutputVariables(name, memory, cancellationToken, element: false);
@@ -747,7 +818,7 @@ public sealed partial class Variables
             {
                 if (element && !_saved.HasBindingOrAttributes(name))
                     return _owner;
-                StageRetainedBinding(_saved, name, memory, cancellationToken);
+                StageSavedBinding(name, memory, cancellationToken);
             }
             return Retained;
         }
@@ -765,7 +836,7 @@ public sealed partial class Variables
                 return null;
             if (!RetainsBinding(name))
             {
-                StageRetainedBinding(_saved, name, memory, cancellationToken);
+                StageSavedBinding(name, memory, cancellationToken);
                 MarkRetainedBinding(name);
             }
             return Retained;
@@ -808,11 +879,13 @@ public sealed partial class Variables
             if (!_prefixes.Contains(name))
                 return;
 
-            if (_owner.Scalars.TryGetValue(name, out var value))
-                RetainScalarBinding(name, value, memory, cancellationToken, assignmentAttributes);
+            // The value lookup detaches a reached borrowed slot before either retention route.
+            var selected = _owner.TryGetBinding(name, out var slot) ? slot : null;
+            if (selected is ScalarSlot scalar)
+                RetainScalarBinding(name, _owner.ReadScalarValue(scalar), memory, cancellationToken, assignmentAttributes);
             else
             {
-                StageRetainedBinding(_owner, name, memory, cancellationToken);
+                StageRetainedBinding(_owner, name, selected, memory, cancellationToken);
                 MarkRetainedBinding(name);
             }
         }
@@ -824,7 +897,7 @@ public sealed partial class Variables
             var retained = Retained;
             var previousCursor = retained._getoptsCursor;
             retained.TryGetBinding(name, out var previous);
-            StageRetainedBinding(_saved, name, memory, cancellationToken);
+            StageSavedBinding(name, memory, cancellationToken);
             try
             {
                 retained.UpdateBindingAttributes(name, assignmentAttributes, BindingAttributes.None);
@@ -845,21 +918,36 @@ public sealed partial class Variables
             MarkRetainedBinding(name);
         }
 
-        private void StageRetainedBinding(Variables source, BindingName name,
+        private void StageSavedBinding(BindingName name, EvaluationMemory memory, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var selected = _saved.TryGetBinding(name, detachBorrowed: false, out var slot) ? slot : null;
+            StageRetainedBinding(_saved, name, selected, memory, cancellationToken);
+        }
+
+        private void StageRetainedBinding(Variables source, BindingName name, VariableSlot? slot,
             EvaluationMemory memory, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var retained = Retained;
+            AdmitRetainedBindingCopy(retained, name, slot, memory, cancellationToken);
+            retained.CopySelectedBindingFrom(source, name, slot, borrow: null, borrowedCopyAdmitted: true, shellOwner: null);
+        }
+
+        private void AdmitRetainedBindingCopy(Variables? retained, BindingName name, VariableSlot? slot,
+            EvaluationMemory memory, CancellationToken cancellationToken)
+        {
             // The surrounding command owns this store and the overlapping replacement.
             // Reuse admitted capacity when a later write stages a binding of the same size.
-            var retained = Retained;
-            var required = checked(retained.EstimatedMemoryBytes + source.EstimateBindingBytes(name) + BindingNameSetEntryBytes);
+            var copyBytes = slot == null ? 0 : EstimateSlotBytes(name, slot);
+            var currentBytes = retained?.EstimatedMemoryBytes ?? FieldSeparators.Default.EstimatedMemoryBytes;
+            var required = checked(currentBytes + copyBytes + BindingNameSetEntryBytes);
             if (required > _retainedCopyCapacity)
             {
                 memory.Charge(required - _retainedCopyCapacity);
                 _retainedCopyCapacity = required;
             }
             cancellationToken.ThrowIfCancellationRequested();
-            retained.CopyBindingFrom(source, name, borrowedCopyAdmitted: true, shellOwner: null);
         }
 
         public void Dispose()
@@ -868,12 +956,22 @@ public sealed partial class Variables
             var refreshGetoptsDiagnostics = Contains(GetoptsDiagnosticsName);
             foreach (var name in _prefixes)
             {
-                var retained = RetainsBinding(name) ? Retained : null;
-                retained?.SetAttribute(name, BindingAttributes.Temporary, _saved.IsTemporaryBinding(name));
                 var cursor = _owner._getoptsCursor;
                 // Pending users have settled. The selected store can give its slot back to the caller.
-                _owner.TransferBindingFrom(retained ?? _saved, name);
-                (retained == null ? _retained : _saved)?.ClearBinding(name);
+                if (GetRetainedScalar(name) is { } scalar)
+                {
+                    var attributes = _saved.IsTemporaryBinding(name) ? scalar.Attributes | BindingAttributes.Temporary
+                        : scalar.Attributes & ~BindingAttributes.Temporary;
+                    _owner.StoreBinding(name, scalar, attributes);
+                    _saved.ClearBinding(name);
+                }
+                else
+                {
+                    var retained = _retainedNames?.Contains(name) == true ? Retained : null;
+                    retained?.SetAttribute(name, BindingAttributes.Temporary, _saved.IsTemporaryBinding(name));
+                    _owner.TransferBindingFrom(retained ?? _saved, name);
+                    (retained == null ? _retained : _saved)?.ClearBinding(name);
+                }
                 // Functions restore their entry cursor. Simple commands keep the reached bundle
                 // and reselect its index from the restored binding.
                 if (_functionGetoptsPrefix is { } getopts && name == getopts.Name)
@@ -882,6 +980,7 @@ public sealed partial class Variables
                     _owner._getoptsCursor = cursor.InvalidateIndex();
             }
             _prefixes = EmptyPrefixes;
+            _retainedScalar = default;
             _retainedNames?.Clear();
             if (refreshGlobIgnore)
                 _owner.RefreshShellBinding(GlobIgnoreName);
@@ -1392,8 +1491,9 @@ public sealed partial class Variables
         }
 
         if (TryResolveReadBinding(name, out var binding) && binding.Reference.Kind == VariableReferenceKind.Name
-            && binding.Owner.TryGetBinding(binding.Name, detachBorrowed: false, out var slot) && slot is ScalarSlot scalar)
-            return binding.Owner.TryReadScalarSlot(binding.Name, scalar, out value);
+            && binding.Owner.TryGetBinding(binding.Name, detachBorrowed: false, out var slot, out var borrow)
+            && slot is ScalarSlot scalar)
+            return binding.Owner.TryReadScalarSlot(binding.Name, scalar, borrow != null, out value);
 
         value = ShellValue.Empty;
         return false;
@@ -1425,11 +1525,11 @@ public sealed partial class Variables
     internal bool TryReadResolvedExpansionValue(BindingName name, out ShellValue value)
     {
         RefreshDirectoryStackListing(name);
-        if (!name.IsEmpty && TryGetBinding(name, detachBorrowed: false, out var slot) && !slot.IsArrayNameref)
+        if (!name.IsEmpty && TryGetBinding(name, detachBorrowed: false, out var slot, out var borrow) && !slot.IsArrayNameref)
         {
             switch (slot)
             {
-                case ScalarSlot scalar: return TryReadScalarSlot(name, scalar, out value);
+                case ScalarSlot scalar: return TryReadScalarSlot(name, scalar, borrow != null, out value);
                 case IndexedSlot indexed: return indexed.Value.TryGet(default, out value);
                 case AssociativeSlot map: return map.Value.TryGet(AssociativeArrayKey.Zero, out value);
             }
@@ -1438,11 +1538,19 @@ public sealed partial class Variables
         return false;
     }
 
-    private bool TryReadScalarSlot(BindingName name, ScalarSlot scalar, out ShellValue value)
+    private bool TryReadScalarSlot(BindingName name, ScalarSlot scalar, bool borrowed, out ShellValue value)
     {
         // Integer-valued dynamic getters cache formatted bytes in their slots.
-        if (scalar is LineNumberSlot or SubshellLevelSlot)
-            return Scalars.TryGetValue(name, out value);
+        if (borrowed && scalar is (LineNumberSlot or SubshellLevelSlot))
+        {
+            if (!TryGetBinding<ScalarSlot>(name, detachBorrowed: true, out var detached, out _)
+                || detached is not ScalarSlot owned)
+            {
+                value = ShellValue.Empty;
+                return false;
+            }
+            scalar = owned;
+        }
         value = ReadScalarValue(scalar);
         return true;
     }
@@ -1620,6 +1728,12 @@ public sealed partial class Variables
         return true;
     }
 
+    private ScalarSlot? SelectOwnedWritableScalar(BindingName name) =>
+        _commandSource == null && _bindings.TryGetValue(name, out var slot)
+        && slot is ScalarSlot scalar && scalar.GetType() == typeof(ScalarSlot)
+        && (scalar.Attributes & (BindingAttributes.Readonly | BindingAttributes.Integer | BindingAttributes.ArrayNameref)) == 0
+            ? scalar : null;
+
     /// <summary>One synchronous read and write of an owned ordinary scalar without resolving its name again.</summary>
     internal readonly struct OwnedScalar
     {
@@ -1633,9 +1747,7 @@ public sealed partial class Variables
         internal static bool TrySelect(Variables owner, BindingName name, out OwnedScalar selected)
         {
             selected = default;
-            if (owner._commandSource != null || !owner._bindings.TryGetValue(name, out var slot)
-                || slot is not ScalarSlot scalar || scalar.GetType() != typeof(ScalarSlot)
-                || (scalar.Attributes & (BindingAttributes.Readonly | BindingAttributes.Integer | BindingAttributes.ArrayNameref)) != 0)
+            if (owner.SelectOwnedWritableScalar(name) is not { } scalar)
                 return false;
             selected = new OwnedScalar(owner, name, scalar);
             return true;
@@ -1890,8 +2002,8 @@ public sealed partial class Variables
                 StoreBinding(name, new UnassignedSlot(restoresShellIdentity: true), local.Attributes & ~BindingAttributes.Exported);
                 return;
             }
-            if (name == DirectoryStackName && TryGetBinding(name, detachBorrowed: false, out var entry)
-                && entry is IndexedSlot { Value.DirectoryStack: { } stack } && !IsBorrowedBinding(name))
+            if (name == DirectoryStackName && TryGetBinding(name, detachBorrowed: false, out var entry, out var borrow)
+                && borrow == null && entry is IndexedSlot { Value.DirectoryStack: { } stack })
                 stack.ClearDirectoryListingTracking();
             ClearBinding(name);
             RefreshShellBinding(name);
@@ -2224,7 +2336,7 @@ public sealed partial class Variables
         }
 
         memory?.Charge(BindingOverheadBytes);
-        var array = CreatePromotedIndexedArray(resolved, memory);
+        var array = CreatePromotedIndexedArray(slot, memory);
         if (index.Value != 0 && slot is AssociativeSlot previous
             && previous.Value.TryGet(AssociativeArrayKey.Zero, out var element))
             array.Set(default, element, memory);
@@ -2249,22 +2361,11 @@ public sealed partial class Variables
             ResetGetoptsPosition(name);
     }
 
-    private IndexedArray GetOrCreateIndexedArray(BindingName resolved)
-    {
-        if (!IndexedArrays.TryGetValue(resolved, out var array))
-        {
-            array = CreatePromotedIndexedArray(resolved, memory: null);
-            ReplaceValue(resolved, new IndexedSlot(array));
-        }
-
-        return array;
-    }
-
-    private IndexedArray CreatePromotedIndexedArray(BindingName resolved, EvaluationMemory? memory)
+    private IndexedArray CreatePromotedIndexedArray(VariableSlot? previous, EvaluationMemory? memory)
     {
         var array = new IndexedArray(isInitialized: false);
-        if (Scalars.TryGetValue(resolved, out var scalar))
-            array.Set(default, scalar, memory);
+        if (previous is ScalarSlot scalar)
+            array.Set(default, ReadScalarValue(scalar), memory);
         return array;
     }
 
@@ -2339,38 +2440,72 @@ public sealed partial class Variables
     {
         private readonly Variables _variables;
         private readonly BindingName _name;
-        private readonly VariableSlot _slot;
+        private readonly VariableSlot? _slot;
+        private readonly bool _borrowed;
 
-        private VariableDeclaration(Variables variables, BindingName name, VariableSlot slot)
+        private VariableDeclaration(Variables variables, BindingName name, VariableSlot? slot, bool borrowed)
         {
             _variables = variables;
             _name = name;
             _slot = slot;
+            _borrowed = borrowed;
+        }
+
+        internal static VariableDeclaration SelectForInspection(Variables variables, BindingName name)
+        {
+            var found = variables.TryGetBinding(name, detachBorrowed: false, out var slot, out var borrow);
+            return new VariableDeclaration(variables, name, found ? slot : null, borrow != null);
         }
 
         internal static bool TrySelect(Variables variables, BindingName name, out VariableDeclaration declaration)
         {
-            if (variables.TryGetBinding(name, detachBorrowed: false, out var slot) && slot is not AttributeSlot)
-            {
-                declaration = new VariableDeclaration(variables, name, slot);
+            declaration = SelectForInspection(variables, name);
+            if (declaration._slot is not null and not AttributeSlot)
                 return true;
-            }
 
             declaration = default;
             return false;
+        }
+
+        internal ShellValue GetAttributes()
+        {
+            if (_slot == null)
+                return ShellValue.Empty;
+            Span<byte> flags = stackalloc byte[8];
+            var count = WriteDeclarationAttributes(_slot, flags);
+            return count switch
+            {
+                0 => ShellValue.Empty,
+                1 => ShellValue.FromByte(flags[0]),
+                _ => ShellValue.FromBytes(flags[..count].ToArray())
+            };
+        }
+
+        internal bool TryAppendArrayAssignment(ByteMemoryBuilder output, CancellationToken cancellationToken)
+        {
+            var slot = _slot;
+            if (_borrowed || _name == DirectoryStackName)
+            {
+                // Refresh the directory listing and observe borrowed cancellation at the value read.
+                _variables.RefreshDirectoryStackListing(_name);
+                _variables.TryGetBinding(_name, detachBorrowed: false, out slot);
+            }
+            return Variables.TryAppendArrayAssignment(slot, output, cancellationToken);
         }
 
         /// <summary>Renders the raw binding without following namerefs or changing attributes.</summary>
         /// <remarks>False leaves an incomplete row; the caller must discard it.</remarks>
         internal bool TryAppend(ByteMemoryBuilder output, VariableDisplayStyle style, bool named)
         {
-            if (style == VariableDisplayStyle.Assignment && !IsAssigned(_slot))
+            if (_slot is not { } slot)
+                return false;
+            if (style == VariableDisplayStyle.Assignment && !IsAssigned(slot))
                 return true;
             if (style != VariableDisplayStyle.Assignment)
             {
                 Span<byte> flags = stackalloc byte[8];
-                var count = style == VariableDisplayStyle.LocalDeclaration && _slot is UnassignedSlot { RestoresShellIdentity: true }
-                    ? 0 : WriteDeclarationAttributes(_slot, flags);
+                var count = style == VariableDisplayStyle.LocalDeclaration && slot is UnassignedSlot { RestoresShellIdentity: true }
+                    ? 0 : WriteDeclarationAttributes(slot, flags);
                 if (!output.TryAppend("declare -"u8)
                     || !output.TryAppend(count == 0 ? "-"u8 : flags[..count])
                     || !output.TryAppend((byte)' '))
@@ -2382,31 +2517,18 @@ public sealed partial class Variables
 
             var appendScalarValue = style != VariableDisplayStyle.DeclarationWithoutScalarValues;
             var valueStyle = style == VariableDisplayStyle.Assignment ? ShellQuoteStyle.AssignmentValue : ShellQuoteStyle.DoubleQuoted;
-            var appended = _slot switch
+            var appended = slot switch
             {
                 ScalarSlot scalar => !appendScalarValue || AppendValue(named ? _variables.ReadScalarValue(scalar) : scalar.StoredListingValue),
                 BashCommandNamerefSlot command when named => !appendScalarValue || AppendValue(_variables.ReadBashCommandNameref(command).Value),
                 NamerefSlot reference when !reference.Value.IsUnset => !appendScalarValue || AppendValue(reference.Value.Value),
-                _ => TryAppendArrayAssignment(_slot, output, CancellationToken.None)
+                _ => Variables.TryAppendArrayAssignment(slot, output, CancellationToken.None)
             };
             return appended && output.TryAppend((byte)'\n');
 
             bool AppendValue(ShellValue? value) => !value.HasValue || output.TryAppend((byte)'=')
                 && ShellArgumentEscaping.TryAppendQuoted(output, value.Value.Bytes.Span, valueStyle);
         }
-    }
-
-    internal ShellValue GetDeclarationAttributes(BindingName name)
-    {
-        TryGetBinding(name, detachBorrowed: false, out var slot);
-        Span<byte> flags = stackalloc byte[8];
-        var count = WriteDeclarationAttributes(slot, flags);
-        return count switch
-        {
-            0 => ShellValue.Empty,
-            1 => ShellValue.FromByte(flags[0]),
-            _ => ShellValue.FromBytes(flags[..count].ToArray())
-        };
     }
 
     private static int WriteDeclarationAttributes(VariableSlot? slot, Span<byte> flags)
@@ -2436,13 +2558,6 @@ public sealed partial class Variables
         if ((attributes & BindingAttributes.Uppercase) != 0)
             flags[length++] = (byte)'u';
         return length;
-    }
-
-    internal bool TryAppendArrayAssignment(BindingName name, ByteMemoryBuilder output, CancellationToken cancellationToken)
-    {
-        RefreshDirectoryStackListing(name);
-        TryGetBinding(name, detachBorrowed: false, out var slot);
-        return TryAppendArrayAssignment(slot, output, cancellationToken);
     }
 
     private static bool TryAppendArrayAssignment(
@@ -2505,11 +2620,17 @@ public sealed partial class Variables
 
     private void CopyBindingFrom(Variables source, BindingName name, bool borrowedCopyAdmitted, Variables? shellOwner)
     {
-        if (!source.TryGetBinding(name, detachBorrowed: false, out var slot))
+        var selected = source.TryGetBinding(name, detachBorrowed: false, out var slot, out var borrow) ? slot : null;
+        CopySelectedBindingFrom(source, name, selected, borrow, borrowedCopyAdmitted, shellOwner);
+    }
+
+    private void CopySelectedBindingFrom(Variables source, BindingName name, VariableSlot? slot, CommandSource? borrow,
+        bool borrowedCopyAdmitted, Variables? shellOwner)
+    {
+        if (slot == null)
             ClearBinding(name);
         else if (!_bindings.TryGetValue(name, out var owned) || !ReferenceEquals(owned, slot))
         {
-            var borrow = source.IsBorrowedBinding(name) ? source._commandSource : null;
             if (borrow != null && !borrowedCopyAdmitted)
             {
                 borrow.Memory.Charge(EstimateSlotBytes(name, slot));
@@ -2698,13 +2819,13 @@ public sealed partial class Variables
 
     internal bool TryResolveBinding(BindingName name, Func<BindingName, Variables>? selectOwner,
         BindingResolution resolution, LocalBindings? namerefScope, out VariableBinding binding) =>
-        TryResolveBinding(name, selectOwner, resolution, namerefScope, refreshBashCommand: false, out binding);
+        TryResolveBinding(name, selectOwner, resolution, namerefScope, refreshBashCommand: false, out binding, out _);
 
     internal bool TryResolveReadBinding(BindingName name, out VariableBinding binding) =>
         TryResolveReadBinding(name, BindingResolution.Referent, out binding);
 
     internal bool TryResolveReadBinding(BindingName name, BindingResolution resolution, out VariableBinding binding) =>
-        TryResolveBinding(name, selectOwner: null, resolution, namerefScope: null, refreshBashCommand: true, out binding);
+        TryResolveBinding(name, selectOwner: null, resolution, namerefScope: null, refreshBashCommand: true, out binding, out _);
 
     private bool TryReadNamerefTarget(BindingName name, bool refreshBashCommand, out NamerefTarget target)
     {
@@ -2719,19 +2840,26 @@ public sealed partial class Variables
     }
 
     private bool TryResolveBinding(BindingName name, Func<BindingName, Variables>? selectOwner,
-        BindingResolution resolution, LocalBindings? namerefScope, bool refreshBashCommand, out VariableBinding binding)
+        BindingResolution resolution, LocalBindings? namerefScope, bool refreshBashCommand,
+        out VariableBinding binding, out bool terminalNamerefWithoutReference)
     {
         binding = new VariableBinding(VariableReference.ForName(name), this);
+        terminalNamerefWithoutReference = false;
         if (name.IsEmpty)
             return false;
-        if (namerefScope?.Declares(name) == false || !TryReadNamerefTarget(name, refreshBashCommand, out var target)
-            || target.Reference is not { } reference)
+        if (namerefScope?.Declares(name) == false || !TryReadNamerefTarget(name, refreshBashCommand, out var target))
             return true;
-        return TryFollowReferences(target, reference, selectOwner, resolution, namerefScope, refreshBashCommand, ref binding);
+        if (target.Reference is not { } reference)
+        {
+            terminalNamerefWithoutReference = true;
+            return true;
+        }
+        return TryFollowReferences(target, reference, selectOwner, resolution, namerefScope, refreshBashCommand,
+            ref binding, ref terminalNamerefWithoutReference);
 
         static bool TryFollowReferences(NamerefTarget target, VariableReference reference,
             Func<BindingName, Variables>? selectOwner, BindingResolution resolution, LocalBindings? namerefScope,
-            bool refreshBashCommand, ref VariableBinding binding)
+            bool refreshBashCommand, ref VariableBinding binding, ref bool terminalNamerefWithoutReference)
         {
             var origin = binding;
             var initialTarget = target;
@@ -2748,7 +2876,14 @@ public sealed partial class Variables
                     return true;
 
                 binding = selected;
-                if (!isNameref || target.Reference is not { } following || namerefScope?.Declares(binding.Name) == false)
+                if (!isNameref)
+                    return true;
+                if (target.Reference is not { } following)
+                {
+                    terminalNamerefWithoutReference = true;
+                    return true;
+                }
+                if (namerefScope?.Declares(binding.Name) == false)
                     return true;
 
                 if (SameBinding(binding, origin))
@@ -2858,30 +2993,38 @@ public sealed partial class Variables
     /// <summary>Changes the selected binding's array kind, removing its nameref attribute.</summary>
     internal bool TryDeclareResolvedArray(BindingName resolved, ArrayKind kind, ScalarArrayPromotion promotion)
     {
-        if (resolved.IsEmpty
-            || (kind == ArrayKind.Indexed ? AssociativeArrays.ContainsKey(resolved) : IndexedArrays.ContainsKey(resolved)))
+        if (resolved.IsEmpty)
             return false;
-        if (NamerefTargets.ContainsKey(resolved) && !TryRemoveNamerefAttribute(resolved))
+        TryGetBinding(resolved, detachBorrowed: false, out var slot, out var borrow);
+        if (kind == ArrayKind.Indexed ? slot is AssociativeSlot : slot is IndexedSlot)
             return false;
-        var discardScalar = promotion == ScalarArrayPromotion.DiscardValue && Scalars.ContainsKey(resolved);
+        if (slot is NamerefSlot)
+        {
+            if (!TryRemoveNamerefAttribute(resolved))
+                return false;
+            TryGetBinding(resolved, detachBorrowed: false, out slot, out borrow);
+        }
+
+        if (kind == ArrayKind.Associative && slot is AssociativeSlot)
+            return true;
+        var discardScalar = promotion == ScalarArrayPromotion.DiscardValue && slot is ScalarSlot;
+        if (!discardScalar && borrow != null)
+            TryGetBinding(resolved, out slot);
+
         if (kind == ArrayKind.Indexed)
         {
-            if (discardScalar)
-                ReplaceValue(resolved, new IndexedSlot(new IndexedArray(isInitialized: true)));
-            else
-                _ = GetOrCreateIndexedArray(resolved);
+            if (slot is not IndexedSlot)
+            {
+                var array = discardScalar ? new IndexedArray(isInitialized: true) : CreatePromotedIndexedArray(slot, memory: null);
+                ReplaceValue(resolved, new IndexedSlot(array), slot);
+            }
         }
         else
         {
-            if (discardScalar)
-                ReplaceValue(resolved, new AssociativeSlot(new AssociativeArray(isInitialized: true)));
-            else if (!AssociativeArrays.ContainsKey(resolved))
-            {
-                var array = new AssociativeArray(isInitialized: false);
-                if (Scalars.TryGetValue(resolved, out var scalar))
-                    array.Set(AssociativeArrayKey.Zero, scalar);
-                ReplaceValue(resolved, new AssociativeSlot(array));
-            }
+            var array = new AssociativeArray(isInitialized: discardScalar);
+            if (!discardScalar && slot is ScalarSlot scalar)
+                array.Set(AssociativeArrayKey.Zero, ReadScalarValue(scalar));
+            ReplaceValue(resolved, new AssociativeSlot(array), slot);
         }
         return true;
     }
@@ -2952,10 +3095,10 @@ public sealed partial class Variables
             replacement: null, exportRevision: null, line: 0, out _);
 
     /// <summary>The projected value remains borrowed until a host launch selects it for retention.</summary>
-    internal readonly struct BashCommandExport(Variables owner, ShellValue value)
+    internal readonly struct BashCommandExport(Variables owner, IBashCommandSlot slot, ShellValue value)
     {
         private readonly Variables? _owner = owner;
-        private readonly IBashCommandSlot? _slot = owner._bindings[BashCommandName] as IBashCommandSlot;
+        private readonly IBashCommandSlot? _slot = slot;
 
         internal bool IsPending => _slot != null;
 
@@ -2982,25 +3125,38 @@ public sealed partial class Variables
         }
     }
 
-    internal BashCommandExport StageBashCommandExport() =>
-        TryGetBinding(BashCommandName, detachBorrowed: false, out var slot)
-        && (slot.Attributes & BindingAttributes.Exported) != 0
-        && slot is IBashCommandSlot { StoredValue: { } raw, CachedExport: null }
-            ? new BashCommandExport(BindingOwner(BashCommandName), raw) : default;
+    internal bool HasPendingBashCommandExport => FindPendingBashCommandExport(out _) != null;
 
-    internal readonly struct LineNumberExport(Variables owner, long revision, int line, ShellValue value)
+    internal BashCommandExport StageBashCommandExport() =>
+        FindPendingBashCommandExport(out var value) is { } slot
+            ? new BashCommandExport(BindingOwner(BashCommandName), slot, value) : default;
+
+    private IBashCommandSlot? FindPendingBashCommandExport(out ShellValue value)
+    {
+        if (TryGetBinding(BashCommandName, detachBorrowed: false, out var slot)
+            && (slot.Attributes & BindingAttributes.Exported) != 0
+            && slot is IBashCommandSlot { StoredValue: { } raw, CachedExport: null } pending)
+        {
+            value = raw;
+            return pending;
+        }
+        value = default;
+        return null;
+    }
+
+    internal readonly struct LineNumberExport(Variables owner, ILineNumberExportSlot slot, long revision, int line, ShellValue value)
     {
         private readonly Variables? _owner = owner;
-        private readonly LineNumberSlot? _slot = owner._bindings[LineNumberName] as LineNumberSlot;
+        private readonly ILineNumberExportSlot? _slot = slot;
 
         internal bool IsPending => _slot != null;
 
         internal void Publish()
         {
-            if (_slot is { } slot && _owner is { } owner
+            if (_slot is { } selected && _owner is { } owner
                 && owner.VisibleShellState?.ExportEnvironmentRevision == revision
-                && ReferenceEquals(owner.FindExportedLineNumber(), slot) && !slot.IsExportCurrent(revision))
-                slot.StoreExport(revision, line, value);
+                && ReferenceEquals(owner.FindExportedLineNumber(), selected) && !selected.IsExportCurrent(revision))
+                selected.StoreExport(revision, line, value);
         }
     }
 
@@ -3053,7 +3209,7 @@ public sealed partial class Variables
                         continue;
                     value = raw;
                     if (command.CachedExport == null)
-                        bashCommandExport = new BashCommandExport(scope, raw);
+                        bashCommandExport = new BashCommandExport(scope, command, raw);
                     break;
                 case LineNumberSlot lineNumber when exportRevision is { } revision:
                     if (lineNumber.IsExportCurrent(revision))
@@ -3063,7 +3219,7 @@ public sealed partial class Variables
                     }
                     var reachedLine = line == 0 ? lineNumber.Line : line;
                     value = lineNumber.ProjectLine(reachedLine);
-                    lineNumberExport = new LineNumberExport(scope, revision, reachedLine, value);
+                    lineNumberExport = new LineNumberExport(scope, lineNumber, revision, reachedLine, value);
                     break;
                 case ScalarSlot scalar:
                     value = scalar.Value;
@@ -3199,12 +3355,12 @@ public sealed partial class Variables
     private bool TryResolveWholeName(BindingName name, out BindingName resolved, out VariableBinding binding)
     {
         resolved = name;
-        if (!TryResolveBinding(name, selectOwner: null, out binding))
+        if (!TryResolveBinding(name, selectOwner: null, BindingResolution.Referent, namerefScope: null,
+            refreshBashCommand: false, out binding, out var terminalNamerefWithoutReference))
             return false;
         if (binding.Reference.Kind != VariableReferenceKind.Name)
             return false;
-        resolved = binding.Owner.NamerefTargets.TryGetValue(binding.Name, out var target) && !target.Reference.HasValue
-            ? BindingName.Empty : binding.Name;
+        resolved = terminalNamerefWithoutReference ? BindingName.Empty : binding.Name;
         return true;
     }
 }

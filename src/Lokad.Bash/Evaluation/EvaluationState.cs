@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Text;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Threading;
@@ -156,9 +157,6 @@ internal sealed record FunctionBinding
 
     /// <summary>Retains a bounded serialization under its creator's owner, shared by attribute copies.</summary>
     /// <remarks>The caller holds namespace or borrow ownership through consumption of the returned bytes.</remarks>
-    public bool TryGetExport(int maximumBytes, out ExportedFunction export) =>
-        TryGetExport(maximumBytes, out export, out _);
-
     internal bool TryGetExport(int maximumBytes, out ExportedFunction export, out bool hasDecodedNulCapture)
     {
         export = default;
@@ -172,7 +170,7 @@ internal sealed record FunctionBinding
             {
                 _ = memory.Reserve(192); // Cache/scope/result metadata and backing-array headers.
                 using var output = new BoundedByteMemoryBuilder(0, Math.Min(maximumBytes, Parser.MaximumScriptBytes), memory);
-                if (!FunctionDefinitionFormatter.TryAppendExport(Definition, output, out var damagedCapture)) return false;
+                if (!SyntaxRenderer.TryAppendExport(Definition, output, out var damagedCapture)) return false;
                 var rendered = new CachedExport(new ExportedFunction(output.ToMemory()), damagedCapture, memory);
                 // Concurrent first readers may render independently; no evaluator waits for another one.
                 cached = Interlocked.CompareExchange(ref _exportCache.Value, rendered, null);
@@ -212,7 +210,7 @@ internal sealed record FunctionBinding
     {
         if (style is FunctionDisplayStyle.Definition or FunctionDisplayStyle.DefinitionWithAttributes)
         {
-            if (!FunctionDefinitionFormatter.TryAppend(Definition, output)) return false;
+            if (!SyntaxRenderer.TryAppend(Definition, output)) return false;
             if (style == FunctionDisplayStyle.Definition || Attributes == FunctionAttributes.None) return true;
         }
         var declaration = "declare -f"u8;
@@ -365,8 +363,58 @@ internal sealed partial class EvaluationState
     private FunctionBinding[]? _exportedFunctions;
     private IMemoryReservation? _exportedFunctionsMemory;
 
-    // Occupied slots keep their cached export index. Empty slots link to the next free slot.
-    private readonly record struct FunctionSlot(FunctionBinding? Binding, int Index, long InsertionRank);
+    private readonly struct FunctionSlot
+    {
+        private readonly int _exportIndexOrNextFreeSlot;
+
+        private FunctionSlot(FunctionBinding? binding, int index, long insertionRank)
+        {
+            Binding = binding;
+            _exportIndexOrNextFreeSlot = index;
+            InsertionRank = insertionRank;
+        }
+
+        public FunctionBinding? Binding { get; }
+        public long InsertionRank { get; }
+
+        public static FunctionSlot Occupied(FunctionBinding binding, long insertionRank) =>
+            new(binding, -1, insertionRank);
+
+        public static FunctionSlot Vacant(int nextFreeSlot) => new(null, nextFreeSlot, 0);
+
+        public FunctionBinding GetBinding() => Binding ?? throw new InvalidOperationException("The function slot is empty.");
+
+        public int ExportIndex
+        {
+            get
+            {
+                Debug.Assert(Binding != null && _exportIndexOrNextFreeSlot >= 0);
+                return _exportIndexOrNextFreeSlot;
+            }
+        }
+
+        public int NextFreeSlot
+        {
+            get
+            {
+                Debug.Assert(Binding == null);
+                return _exportIndexOrNextFreeSlot;
+            }
+        }
+
+        public FunctionSlot WithBinding(FunctionBinding binding)
+        {
+            Debug.Assert(Binding != null);
+            return new FunctionSlot(binding, _exportIndexOrNextFreeSlot, InsertionRank);
+        }
+
+        public FunctionSlot WithExportIndex(int exportIndex)
+        {
+            Debug.Assert(Binding != null);
+            return new FunctionSlot(Binding, exportIndex, InsertionRank);
+        }
+    }
+
     private readonly record struct FunctionSlotMasks(ulong Occupied, ulong Exported);
 
     // The capacity estimate covers the name map, slots, and membership indexes.
@@ -694,6 +742,10 @@ internal sealed partial class EvaluationState
     internal int FunctionCount => _functions.Count;
     internal bool HasExportedFunctions => _exportedFunctionCount != 0;
 
+    // An inherited local can reuse the flattened export until a binding changes the environment.
+    internal long ExportEnvironmentRevision { get; private set; }
+    internal void InvalidateExportEnvironment() => ExportEnvironmentRevision++;
+
     internal bool MightShadowBuiltin(BuiltinKind kind) => (_possibleBuiltinShadows & (1UL << (int)kind)) != 0;
 
     internal bool TryGetFunction(ShellValue name, [NotNullWhen(true)] out FunctionBinding? binding)
@@ -709,8 +761,7 @@ internal sealed partial class EvaluationState
             yield return new KeyValuePair<ShellValue, FunctionBinding>(name, GetFunctionBinding(slot));
     }
 
-    private FunctionBinding GetFunctionBinding(int slot) => _functionSlots[slot].Binding
-        ?? throw new InvalidOperationException("The function slot is empty.");
+    private FunctionBinding GetFunctionBinding(int slot) => _functionSlots[slot].GetBinding();
 
     internal void SortFunctionImports(BashCommandInheritance.ImportEntry[] entries, EvaluationMemory memory)
     {
@@ -761,8 +812,9 @@ internal sealed partial class EvaluationState
             var index = 0;
             foreach (var slot in EnumerateExportedFunctionSlots())
             {
-                var binding = GetFunctionBinding(slot);
-                _functionSlots[slot] = _functionSlots[slot] with { Index = index };
+                var occupied = _functionSlots[slot];
+                var binding = occupied.GetBinding();
+                _functionSlots[slot] = occupied.WithExportIndex(index);
                 selected[index++] = binding;
             }
             _exportedFunctionsMemory = reservation;
@@ -995,7 +1047,7 @@ internal sealed partial class EvaluationState
             EnabledOptions = options,
             TraceDescriptor = TraceDescriptor,
             // The parent remains live until the fork settles.
-            _bashCommand = _bashCommand with { Owner = null, OwnedBytes = 0 },
+            _bashCommand = _bashCommand.BorrowForFork(),
             ExportEnvironmentRevision = ExportEnvironmentRevision,
             // The enclosing evaluation retains the immutable value through this fork.
             _bashOptionProjection = _bashOptionProjection with { OwnedBytes = 0 },
@@ -1025,13 +1077,16 @@ internal sealed partial class EvaluationState
         if (_occupiedFunctionBlocks is { } occupiedBlocks)
         {
             foreach (var position in EnumerateFunctionSlots(occupiedBlocks, exported: false))
-                clone.SetFunctionBinding(GetFunctionBinding(position), _functionSlots[position].InsertionRank, recordBuiltinShadow: false);
+            {
+                var slot = _functionSlots[position];
+                clone.SetFunctionBinding(slot.GetBinding(), FunctionSelection.KnownNew, slot.InsertionRank, recordBuiltinShadow: false);
+            }
         }
         else
         {
             foreach (var slot in _functionSlots)
                 if (slot.Binding is { } binding)
-                    clone.SetFunctionBinding(binding, slot.InsertionRank, recordBuiltinShadow: false);
+                    clone.SetFunctionBinding(binding, FunctionSelection.KnownNew, slot.InsertionRank, recordBuiltinShadow: false);
         }
 
         return clone;
@@ -1103,8 +1158,8 @@ internal sealed partial class EvaluationState
     /// <summary>Redefinition retains attributes and fails without changing a readonly function.</summary>
     public bool TryRegisterFunction(FunctionDefinition functionDefinition, Evaluation.EvaluationContext context, EvaluationMemory memory)
     {
-        var attributes = TryGetFunction(functionDefinition.Name.Value, out var previous)
-            ? previous.Attributes : FunctionAttributes.None;
+        var previous = SelectFunction(functionDefinition.Name.Value);
+        var attributes = previous.Binding?.Attributes ?? FunctionAttributes.None;
         if (attributes.HasFlag(FunctionAttributes.Readonly))
             return false;
         if (HasOption(ShellOption.Allexport))
@@ -1122,7 +1177,7 @@ internal sealed partial class EvaluationState
                 EnclosingExecutionLine = null,
                 UnitReadLine = 0
             }
-        });
+        }, previous);
         return true;
     }
 
@@ -1146,17 +1201,31 @@ internal sealed partial class EvaluationState
 
     public void SetFunctionBinding(FunctionBinding function) => SetFunctionBinding(function, inheritedRank: 0);
 
-    internal void RegisterFunctionDefinition(FunctionBinding function)
+    internal void RegisterFunctionDefinition(FunctionBinding function) =>
+        RegisterFunctionDefinition(function, SelectFunction(function.Definition.Name.Value));
+
+    private void RegisterFunctionDefinition(FunctionBinding function, FunctionSelection previous)
     {
-        SetFunctionBinding(function);
+        SetFunctionBinding(function, previous, inheritedRank: 0, recordBuiltinShadow: true);
         if (function.Attributes.HasFlag(FunctionAttributes.Exported))
             InvalidateExportEnvironment();
     }
 
-    private void SetFunctionBinding(FunctionBinding function, long inheritedRank, bool recordBuiltinShadow = true)
+    private readonly record struct FunctionSelection(int Position, FunctionBinding? Binding)
+    {
+        public static FunctionSelection KnownNew => default;
+    }
+
+    private FunctionSelection SelectFunction(ShellValue name) =>
+        _functions.TryGetValue(name, out var position) ? new(position, GetFunctionBinding(position)) : FunctionSelection.KnownNew;
+
+    private void SetFunctionBinding(FunctionBinding function, long inheritedRank) =>
+        SetFunctionBinding(function, SelectFunction(function.Definition.Name.Value), inheritedRank, recordBuiltinShadow: true);
+
+    private void SetFunctionBinding(FunctionBinding function, FunctionSelection selection, long inheritedRank, bool recordBuiltinShadow)
     {
         var name = function.Definition.Name.Value;
-        var previous = _functions.TryGetValue(name, out var position) ? GetFunctionBinding(position) : null;
+        var (position, previous) = selection;
         var wasExported = previous?.Attributes.HasFlag(FunctionAttributes.Exported) == true;
         var isExported = function.Attributes.HasFlag(FunctionAttributes.Exported);
         if (previous == null)
@@ -1175,14 +1244,17 @@ internal sealed partial class EvaluationState
         // Acquire before retiring the old binding: attribute copies can share this owner.
         function.Retain();
         var slot = _functionSlots[position];
-        var rank = slot.InsertionRank;
         if (previous == null)
-            rank = inheritedRank != 0 ? inheritedRank : NextFunctionInsertionRank(_functions.Count);
-        _functionSlots[position] = new FunctionSlot(function, slot.Index, rank);
+        {
+            var rank = inheritedRank != 0 ? inheritedRank : NextFunctionInsertionRank(_functions.Count);
+            _functionSlots[position] = FunctionSlot.Occupied(function, rank);
+        }
+        else
+            _functionSlots[position] = slot.WithBinding(function);
         if (wasExported != isExported)
             SetExportMembership(position, isExported);
         else if (isExported && _exportedFunctions is { } selected)
-            selected[slot.Index] = function;
+            selected[slot.ExportIndex] = function;
         previous?.Release();
 
         int AllocateSlot()
@@ -1191,7 +1263,7 @@ internal sealed partial class EvaluationState
             if (_freeFunctionSlot >= 0)
             {
                 var free = _freeFunctionSlot;
-                _freeFunctionSlot = _functionSlots[free].Index;
+                _freeFunctionSlot = _functionSlots[free].NextFreeSlot;
                 return free;
             }
             var next = _functionSlots.Count;
@@ -1259,7 +1331,7 @@ internal sealed partial class EvaluationState
             return false;
 
         _functions.Remove(name);
-        _functionSlots[position] = new FunctionSlot(null, _freeFunctionSlot, 0);
+        _functionSlots[position] = FunctionSlot.Vacant(_freeFunctionSlot);
         _freeFunctionSlot = position;
         SetOccupiedMembership(position, occupied: false);
         if (function.Attributes.HasFlag(FunctionAttributes.Exported))
@@ -1357,15 +1429,16 @@ internal sealed partial class EvaluationState
     /// <summary>Restores unpublished input writes while preserving stack edits made by callbacks.</summary>
     internal void RestoreSavedDirectoryWrites(Dictionary<object, DirectoryStackEntry> writes)
     {
-        MarkDirectoryListingRange(0);
-        for (var index = 1; index < DirectoryStackCount; index++)
+        for (var slot = _directoryStack.Count - 2; slot >= 0; slot--)
         {
-            var entry = GetDirectoryStackEntry(index);
+            var entry = _directoryStack[slot];
             if (!writes.TryGetValue(entry.PathIdentity, out var previous))
                 continue;
             while (writes.TryGetValue(previous.PathIdentity, out var earlier))
                 previous = earlier;
-            ReplaceDirectoryStackEntry(index, previous);
+            // A range mark preserves the unaffected prefix without admitting sparse scratch during rollback.
+            ReplaceDirectoryStackEntryAtSlot(slot, previous);
+            MarkDirectoryListingRange(slot);
         }
     }
 
@@ -1500,18 +1573,24 @@ internal sealed partial class EvaluationState
             for (long boundary = 100; boundary < end; boundary *= 10)
                 bytes += end - Math.Max(start, boundary);
         }
+        var abbreviations = 0;
         for (var index = start; index < end; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var path = GetDisplayPath(index, homeBytes, out var abbreviated);
-            bytes += path.Length + (abbreviated ? 1L : 0);
+            var path = GetDirectoryStackEntry(index).Value.Bytes.Span;
+            bytes += path.Length;
+            if (PathResolution.MatchingHomePrefixLength(path, homeBytes) != 0)
+                abbreviations++;
         }
+        bytes -= (long)abbreviations * (homeBytes.Length - 1);
         if (bytes >= ByteMemoryBuilder.MaxMemoryBuilderBytes)
             throw new ByteMemoryBuilder.LimitExceededException();
 
         memory.Charge(MemoryCapacity.ArrayBackingBytes<byte>((int)bytes));
         var output = new byte[(int)bytes];
         var offset = 0;
+        var mixedAbbreviations = abbreviations != 0 && abbreviations != end - start;
+        var uniformPrefixLength = abbreviations == 0 ? 0 : homeBytes.Length;
         for (var index = start; index < end; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1525,21 +1604,18 @@ internal sealed partial class EvaluationState
                 output[offset++] = (byte)' ';
                 output[offset++] = (byte)' ';
             }
-            var path = GetDisplayPath(index, homeBytes, out var abbreviated);
-            if (abbreviated)
+            var path = GetDirectoryStackEntry(index).Value.Bytes.Span;
+            var homeLength = mixedAbbreviations ? PathResolution.MatchingHomePrefixLength(path, homeBytes) : uniformPrefixLength;
+            if (homeLength != 0)
+            {
                 output[offset++] = (byte)'~';
+                path = path[homeLength..];
+            }
             path.CopyTo(output.AsSpan(offset));
             offset += path.Length;
             output[offset++] = layout == DirectoryStackLayout.Compact && index + 1 < end ? (byte)' ' : (byte)'\n';
         }
         return output;
 
-        ReadOnlySpan<byte> GetDisplayPath(int index, ReadOnlySpan<byte> homePrefix, out bool abbreviated)
-        {
-            var path = GetDirectoryStackEntry(index).Value.Bytes.Span;
-            var homeLength = PathResolution.MatchingHomePrefixLength(path, homePrefix);
-            abbreviated = homeLength != 0;
-            return path[homeLength..];
-        }
     }
 }

@@ -193,11 +193,11 @@ public sealed class EvaluationAssignmentOrderingTestsEndToEnd
     [InlineData("set -- first second; echo ${MISSING:?${NESTED:-$(printf '\\377')}$@}", "6C696E6520313A204D495353494E473A20FF6669727374207365636F6E640A")]
     public async Task FatalExpansion_PreservesTheFirstDiagnosticBytes(string script, string diagnosticHex)
     {
-        var result = await EndToEndHarness.RunScriptAsync(script, EndToEndHarness.BuildTree([]));
+        var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
 
         Assert.Equal(1, result.ExitCode);
-        Assert.Empty(result.Host.StandardOutput.Content.ToArray());
-        Assert.Equal(Convert.FromHexString(diagnosticHex), result.Host.StandardError.Content.ToArray());
+        Assert.Empty(result.StdOut);
+        Assert.Equal(Convert.FromHexString(diagnosticHex), result.StdErr);
     }
 
     [Fact]
@@ -224,7 +224,7 @@ public sealed class EvaluationAssignmentOrderingTestsEndToEnd
         Assert.Equal(1, result.ExitCode);
         Assert.Empty(result.StdOut);
         Assert.Equal("line 1: MISSING: bad\n", result.StdErr);
-        Assert.Equal("original", await EndToEndHarness.ReadFileAsync(result.Host, "/victim"));
+        Assert.Equal("original", result.Host.ReadFile("/victim"));
     }
 
     [Theory]

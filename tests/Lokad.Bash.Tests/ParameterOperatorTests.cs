@@ -9,107 +9,180 @@ namespace Lokad.Bash.Tests;
 
 public sealed class ParameterOperatorTests
 {
-    [Theory]
-    [BothExecutionModes("(exit 7) | (exit 4)\n{ cat; } <<DOC; printf same\n${name\nDOC\nprintf '<%s:%s>' \"$?\" \"${PIPESTATUS[*]}\"",
-        0, "<1:1>", "line 4: ${name\n: bad substitution\n", null, null)]
-    [BothExecutionModes("cat <<DOC; printf '<%s>' \"$?\"\n${x.y}\nDOC\nprintf next",
-        0, "<1>next", "line 1: ${x.y}\n: bad substitution\n", null, null)]
-    [BothExecutionModes("{ cat; } <<DOC; printf skipped\nlead ${items[1]:-value\nDOC\nprintf '<%s>' \"$?\"",
-        0, "<1>", "line 3: bad substitution: no closing `}' in lead ${items[1]:-value\n\n", null, null)]
-    [BothExecutionModes("s=prefix\n{ cat; } <<DOC; printf skipped\nfirst\r\n$s ${name\r\nDOC\nprintf '<%s>' \"$?\"",
-        0, "<1>", "line 5: first\r\n$s ${name\r\n: bad substitution\n", null, null)]
-    [BothExecutionModes("set -e; trap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\" >&2' EXIT\n"
-        + "{ cat; } 2>errors <<DOC || printf skipped\n${name\nDOC\nprintf next",
-        1, "", "", "line 4: ${name\n: bad substitution\n<exit:1:1>", null)]
-    [BothExecutionModes("set -e; trap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\" >&2' EXIT\n"
-        + "[[ x ]] 2>errors <<DOC || printf skipped\n${name:?message \"$(printf nested)\"}\nDOC\nprintf next",
-        1, "", "", "line 2: name: message nested\n<exit:1:1>", null)]
-    [BothExecutionModes("source ./fixture; printf caller",
-        1, "", "./fixture: line 4: name: message\n", null,
-        "# preface\n{ cat; } <<DOC; printf skipped\n${name:?message}\nDOC\nprintf loaded\n")]
-    [BothExecutionModes("v=$(\nprintf inside\n{ cat; } <<DOC; printf skipped\n${name\nDOC\nprintf more\n);"
-        + " printf '<%s:%s>' \"$?\" \"$v\"",
-        0, "<1:inside>", "line 10: ${name\n: bad substitution\n", null, null)]
-    [BothExecutionModes("unset value\nprintf '<%s:%s>' \"${value@}\" \"${value@ZZ}\"; printf after",
-        0, "<:>after", "", null, null)]
-    [BothExecutionModes("value=([0]=zero); i=1\n{ cat; } <<DOC; printf same\n${value[i++]@Z}\nDOC\nprintf '<%s>' \"$i\"",
-        0, "\nsame<2>", "", null, null)]
-    [BothExecutionModes("value=\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\"' EXIT\n(exit 7) | (exit 4)\n"
-        + "printf '%s' \"${value@Z}\"; printf skipped\nprintf next",
-        1, "<exit:1:1>", "line 4: ${value@Z}: bad substitution\n", null, null)]
-    [BothExecutionModes("value=set\nprintf '%s' \"lead${value@Z}tail\"",
-        1, "", "line 2: lead${value@Z}tail: bad substitution\n", null, null)]
-    [BothExecutionModes("value=set\nprintf '%s' \"lead\"${value@Z}tail",
-        1, "", "line 2: \"lead\"${value@Z}tail: bad substitution\n", null, null)]
-    [BothExecutionModes("value=set\nprintf '%s' \"${value@$(printf touched >&2; printf Z)}\"",
-        1, "", "line 2: ${value@$(printf touched 1>&2; printf Z)}: bad substitution\n", null, null)]
-    [BothExecutionModes("value=set\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\" >&2' EXIT\n"
-        + "printf '%s' \"${value@Z}\" | cat\nprintf '<next:%s:%s>' \"$?\" \"${PIPESTATUS[*]}\"",
-        0, "<next:1:1 0>", "line 3: ${value@Z}: bad substitution\n<exit:1:1><exit:0:0>", null, null)]
-    [BothExecutionModes("value=set\nset -e\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\" >&2' EXIT\n"
-        + "name=ok 2>errors <<DOC\n${value@Z}\nDOC\nprintf next",
-        1, "", "", "line 4: ${value@Z}\n: bad substitution\n<exit:1:1>", null)]
-    [BothExecutionModes("value=outer\nset -e\ntrap 'printf \"<exit:%s:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\" \"$value\" >&2' EXIT\n"
-        + "f() {\nlocal value=inner\nprintf '%s' \"${value@Z}\"\n}\nf 2>errors\nprintf next",
-        1, "", "", "line 6: ${value@Z}: bad substitution\n<exit:1:1:inner>", null)]
-    [BothExecutionModes("set -e\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\" >&2' EXIT\n"
-        + ": 2>errors <<DOC\n${value:?stop}\nDOC\nprintf next",
-        1, "", "", "line 3: value: stop\n<exit:1:1>", null)]
-    [BothExecutionModes(":\nprintf '<%s>' \"${a[-3]}\" \\\n2>errors\nprintf '<after:%s>' \"$?\"",
-        0, "<><after:0>", "line 2: a: bad array subscript\n", "", null)]
-    [BothExecutionModes("set -e\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\"' EXIT\n"
-        + "(exit 7) && :\n! printf '<%s>' \"${a[-3]}\"\nprintf skipped",
-        7, "<exit:7:7>", "line 4: a: bad array subscript\n", null, null)]
-    [BothExecutionModes("set -e\nsource ./fixture || printf failed\nprintf after",
-        0, "<read:>after", "./fixture: line 1: a: bad array subscript\n", null, "printf '<read:%s>' \"${a[-3]}\" | cat")]
-    [BothExecutionModes("set -e\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\"' EXIT\n"
-        + "printf '<%s>' \"${a[-3]}\" | cat\nprintf skipped",
-        1, "<exit:1:0><exit:1:1 0>", "line 3: a: bad array subscript\n", null, null)]
-    [BothExecutionModes("set -e\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\" >&2' EXIT\n"
-        + "{ printf inside; } 2>errors <<DOC\n${a[-3]}\nDOC\nprintf skipped",
-        1, "", "", "line 5: a: bad array subscript\n<exit:1:0>", null)]
-    [BothExecutionModes("declare -A a=([one]=value); key=\nprintf '<%s>' \"${#a[$key]}\"\nprintf after",
-        0, "after", "line 2: $key]: bad array subscript\n", null, null)]
-    [BothExecutionModes("value=outer\nset -e\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"$value\" >&2' EXIT\n"
-        + "f(){ local value=inner; printf '<%s>' \"${a[-3]}\"; }\nf 2>errors",
-        1, "", "", "line 4: a: bad array subscript\n<exit:1:inner>", null)]
-    [BothExecutionModes("source ./fixture 2>errors\nprintf '<caller:%s>' \"$?\"",
-        0, "before<next:1><caller:0>", "", "./fixture: line 4: ${value!@Z}: bad substitution\n",
-        "value=set\nprintf before\nprintf \\\n  \"${value!@Z}\"\nprintf '<next:%s>' \"$?\"\n")]
-    [BothExecutionModes("source ./fixture 2>errors\nprintf '<caller:%s>' \"$?\"",
-        0, "before<next:1><caller:0>", "", "./fixture: line 3: ref: invalid indirect expansion\n",
-        "unset ref\nprintf before\nprintf '<%s>' \"${!ref@Z}\" \\\n  later\nprintf '<next:%s>' \"$?\"\n")]
-    [BothExecutionModes("unset ref\nprintf before\ncat <<DOC\n${!ref@Z}\nDOC\nprintf '<next:%s>' \"$?\"\n",
-        0, "before<next:1>", "line 3: ref: invalid indirect expansion\n", null, null)]
-    [BothExecutionModes("set --\n(exit 7) | (exit 4)\n"
-        + "prefix=\"${1:=$(printf skipped >&2; printf value)}\" :; printf skipped\nprintf '<%s:%s>' \"$?\" \"${PIPESTATUS[*]}\"",
-        0, "<1:1>", "line 3: $1: cannot assign in this way\n", null, null)]
-    [BothExecutionModes("set --\nset -e\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\" >&2' EXIT\n"
-        + ": \"${1=$(printf skipped >&2; printf value)}\" || printf skipped\nprintf after",
-        1, "", "line 4: $1: cannot assign in this way\n<exit:1:1>", null, null)]
-    [BothExecutionModes("source ./fixture 2>errors; printf skipped",
-        1, "before", "", "message:./fixture: line 3: name: required\n",
-        "unset name\nprintf before\n: \"${name:?$(printf message: >&2; printf required)}\"\nprintf skipped\n")]
-    [BothExecutionModes("unset name\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\" >&2' EXIT\n"
-        + "(exit 7) | (exit 4)\n: \"${name:?$(printf message: >&2; printf required)}\"\nprintf skipped",
-        1, "", "message:line 4: name: required\n<exit:1:1>", null, null)]
-    public async Task ParameterDiagnosticsFollowSelectionAndTheReachedReader(
-        bool prepared, string source, int status, string output, string diagnostic, string? redirectedDiagnostic, string? sourcedInput)
+    private static readonly IReadOnlyDictionary<string, DiagnosticReplayCase> DiagnosticCases = new DiagnosticReplayCase[]
     {
+        new("heredoc-failure-refreshes-pipeline-status",
+            Script: "(exit 7) | (exit 4)\n{ cat; } <<DOC; printf same\n${name\nDOC\nprintf '<%s:%s>' \"$?\" \"${PIPESTATUS[*]}\"",
+            ExitCode: 0, Stdout: "<1:1>", Stderr: "line 4: ${name\n: bad substitution\n",
+            RedirectedStderr: null, SourcedInput: null),
+        new("heredoc-malformed-parameter-advances-reader",
+            Script: "cat <<DOC; printf '<%s>' \"$?\"\n${x.y}\nDOC\nprintf next",
+            ExitCode: 0, Stdout: "<1>next", Stderr: "line 1: ${x.y}\n: bad substitution\n",
+            RedirectedStderr: null, SourcedInput: null),
+        new("heredoc-incomplete-indexed-parameter-skips-sibling",
+            Script: "{ cat; } <<DOC; printf skipped\nlead ${items[1]:-value\nDOC\nprintf '<%s>' \"$?\"",
+            ExitCode: 0, Stdout: "<1>", Stderr: "line 3: bad substitution: no closing `}' in lead ${items[1]:-value\n\n",
+            RedirectedStderr: null, SourcedInput: null),
+        new("heredoc-diagnostic-preserves-carriage-return",
+            Script: "s=prefix\n{ cat; } <<DOC; printf skipped\nfirst\r\n$s ${name\r\nDOC\nprintf '<%s>' \"$?\"",
+            ExitCode: 0, Stdout: "<1>", Stderr: "line 5: first\r\n$s ${name\r\n: bad substitution\n",
+            RedirectedStderr: null, SourcedInput: null),
+        new("redirected-heredoc-diagnostic-reaches-exit-trap",
+            Script: "set -e; trap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\" >&2' EXIT\n"
+                + "{ cat; } 2>errors <<DOC || printf skipped\n${name\nDOC\nprintf next",
+            ExitCode: 1, Stdout: "", Stderr: "",
+            RedirectedStderr: "line 4: ${name\n: bad substitution\n<exit:1:1>", SourcedInput: null),
+        new("required-heredoc-expands-message-in-redirect",
+            Script: "set -e; trap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\" >&2' EXIT\n"
+                + "[[ x ]] 2>errors <<DOC || printf skipped\n${name:?message \"$(printf nested)\"}\nDOC\nprintf next",
+            ExitCode: 1, Stdout: "", Stderr: "",
+            RedirectedStderr: "line 2: name: message nested\n<exit:1:1>", SourcedInput: null),
+        new("sourced-required-heredoc-stops-caller",
+            Script: "source ./fixture; printf caller",
+            ExitCode: 1, Stdout: "", Stderr: "./fixture: line 4: name: message\n",
+            RedirectedStderr: null, SourcedInput: "# preface\n{ cat; } <<DOC; printf skipped\n${name:?message}\nDOC\nprintf loaded\n"),
+        new("capture-malformed-heredoc-retains-prior-output",
+            Script: "v=$(\nprintf inside\n{ cat; } <<DOC; printf skipped\n${name\nDOC\nprintf more\n);"
+                + " printf '<%s:%s>' \"$?\" \"$v\"",
+            ExitCode: 0, Stdout: "<1:inside>", Stderr: "line 10: ${name\n: bad substitution\n",
+            RedirectedStderr: null, SourcedInput: null),
+        new("unset-value-skips-unsupported-transform",
+            Script: "unset value\nprintf '<%s:%s>' \"${value@}\" \"${value@ZZ}\"; printf after",
+            ExitCode: 0, Stdout: "<:>after", Stderr: "",
+            RedirectedStderr: null, SourcedInput: null),
+        new("unsupported-indexed-transform-keeps-selected-index-effect",
+            Script: "value=([0]=zero); i=1\n{ cat; } <<DOC; printf same\n${value[i++]@Z}\nDOC\nprintf '<%s>' \"$i\"",
+            ExitCode: 0, Stdout: "\nsame<2>", Stderr: "",
+            RedirectedStderr: null, SourcedInput: null),
+        new("unsupported-transform-updates-exit-trap-status",
+            Script: "value=\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\"' EXIT\n(exit 7) | (exit 4)\n"
+                + "printf '%s' \"${value@Z}\"; printf skipped\nprintf next",
+            ExitCode: 1, Stdout: "<exit:1:1>", Stderr: "line 4: ${value@Z}: bad substitution\n",
+            RedirectedStderr: null, SourcedInput: null),
+        new("unsupported-transform-retains-quoted-word",
+            Script: "value=set\nprintf '%s' \"lead${value@Z}tail\"",
+            ExitCode: 1, Stdout: "", Stderr: "line 2: lead${value@Z}tail: bad substitution\n",
+            RedirectedStderr: null, SourcedInput: null),
+        new("unsupported-transform-retains-mixed-word",
+            Script: "value=set\nprintf '%s' \"lead\"${value@Z}tail",
+            ExitCode: 1, Stdout: "", Stderr: "line 2: \"lead\"${value@Z}tail: bad substitution\n",
+            RedirectedStderr: null, SourcedInput: null),
+        new("unsupported-transform-skips-operand-capture",
+            Script: "value=set\nprintf '%s' \"${value@$(printf touched >&2; printf Z)}\"",
+            ExitCode: 1, Stdout: "", Stderr: "line 2: ${value@$(printf touched 1>&2; printf Z)}: bad substitution\n",
+            RedirectedStderr: null, SourcedInput: null),
+        new("pipeline-transform-failure-reaches-both-exit-traps",
+            Script: "value=set\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\" >&2' EXIT\n"
+                + "printf '%s' \"${value@Z}\" | cat\nprintf '<next:%s:%s>' \"$?\" \"${PIPESTATUS[*]}\"",
+            ExitCode: 0, Stdout: "<next:1:1 0>", Stderr: "line 3: ${value@Z}: bad substitution\n<exit:1:1><exit:0:0>",
+            RedirectedStderr: null, SourcedInput: null),
+        new("redirected-assignment-heredoc-keeps-trap-destination",
+            Script: "value=set\nset -e\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\" >&2' EXIT\n"
+                + "name=ok 2>errors <<DOC\n${value@Z}\nDOC\nprintf next",
+            ExitCode: 1, Stdout: "", Stderr: "",
+            RedirectedStderr: "line 4: ${value@Z}\n: bad substitution\n<exit:1:1>", SourcedInput: null),
+        new("redirected-function-transform-keeps-local-at-exit",
+            Script: "value=outer\nset -e\ntrap 'printf \"<exit:%s:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\" \"$value\" >&2' EXIT\n"
+                + "f() {\nlocal value=inner\nprintf '%s' \"${value@Z}\"\n}\nf 2>errors\nprintf next",
+            ExitCode: 1, Stdout: "", Stderr: "",
+            RedirectedStderr: "line 6: ${value@Z}: bad substitution\n<exit:1:1:inner>", SourcedInput: null),
+        new("redirected-required-heredoc-keeps-trap-destination",
+            Script: "set -e\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\" >&2' EXIT\n"
+                + ": 2>errors <<DOC\n${value:?stop}\nDOC\nprintf next",
+            ExitCode: 1, Stdout: "", Stderr: "",
+            RedirectedStderr: "line 3: value: stop\n<exit:1:1>", SourcedInput: null),
+        new("subscript-failure-precedes-empty-error-file",
+            Script: ":\nprintf '<%s>' \"${a[-3]}\" \\\n2>errors\nprintf '<after:%s>' \"$?\"",
+            ExitCode: 0, Stdout: "<><after:0>", Stderr: "line 2: a: bad array subscript\n",
+            RedirectedStderr: "", SourcedInput: null),
+        new("negated-subscript-failure-preserves-exit-status",
+            Script: "set -e\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\"' EXIT\n"
+                + "(exit 7) && :\n! printf '<%s>' \"${a[-3]}\"\nprintf skipped",
+            ExitCode: 7, Stdout: "<exit:7:7>", Stderr: "line 4: a: bad array subscript\n",
+            RedirectedStderr: null, SourcedInput: null),
+        new("sourced-subscript-failure-in-pipeline",
+            Script: "set -e\nsource ./fixture || printf failed\nprintf after",
+            ExitCode: 0, Stdout: "<read:>after", Stderr: "./fixture: line 1: a: bad array subscript\n",
+            RedirectedStderr: null, SourcedInput: "printf '<read:%s>' \"${a[-3]}\" | cat"),
+        new("pipeline-subscript-failure-keeps-trap-status",
+            Script: "set -e\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\"' EXIT\n"
+                + "printf '<%s>' \"${a[-3]}\" | cat\nprintf skipped",
+            ExitCode: 1, Stdout: "<exit:1:0><exit:1:1 0>", Stderr: "line 3: a: bad array subscript\n",
+            RedirectedStderr: null, SourcedInput: null),
+        new("heredoc-subscript-failure-keeps-redirected-trap",
+            Script: "set -e\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\" >&2' EXIT\n"
+                + "{ printf inside; } 2>errors <<DOC\n${a[-3]}\nDOC\nprintf skipped",
+            ExitCode: 1, Stdout: "", Stderr: "",
+            RedirectedStderr: "line 5: a: bad array subscript\n<exit:1:0>", SourcedInput: null),
+        new("associative-empty-key-keeps-length-diagnostic",
+            Script: "declare -A a=([one]=value); key=\nprintf '<%s>' \"${#a[$key]}\"\nprintf after",
+            ExitCode: 0, Stdout: "after", Stderr: "line 2: $key]: bad array subscript\n",
+            RedirectedStderr: null, SourcedInput: null),
+        new("redirected-function-subscript-keeps-local-at-exit",
+            Script: "value=outer\nset -e\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"$value\" >&2' EXIT\n"
+                + "f(){ local value=inner; printf '<%s>' \"${a[-3]}\"; }\nf 2>errors",
+            ExitCode: 1, Stdout: "", Stderr: "",
+            RedirectedStderr: "line 4: a: bad array subscript\n<exit:1:inner>", SourcedInput: null),
+        new("sourced-malformed-transform-recovers-next-command",
+            Script: "source ./fixture 2>errors\nprintf '<caller:%s>' \"$?\"",
+            ExitCode: 0, Stdout: "before<next:1><caller:0>", Stderr: "",
+            RedirectedStderr: "./fixture: line 4: ${value!@Z}: bad substitution\n", SourcedInput: "value=set\nprintf before\nprintf \\\n  \"${value!@Z}\"\nprintf '<next:%s>' \"$?\"\n"),
+        new("sourced-invalid-indirection-recovers-next-command",
+            Script: "source ./fixture 2>errors\nprintf '<caller:%s>' \"$?\"",
+            ExitCode: 0, Stdout: "before<next:1><caller:0>", Stderr: "",
+            RedirectedStderr: "./fixture: line 3: ref: invalid indirect expansion\n", SourcedInput: "unset ref\nprintf before\nprintf '<%s>' \"${!ref@Z}\" \\\n  later\nprintf '<next:%s>' \"$?\"\n"),
+        new("heredoc-invalid-indirection-recovers-next-command",
+            Script: "unset ref\nprintf before\ncat <<DOC\n${!ref@Z}\nDOC\nprintf '<next:%s>' \"$?\"\n",
+            ExitCode: 0, Stdout: "before<next:1>", Stderr: "line 3: ref: invalid indirect expansion\n",
+            RedirectedStderr: null, SourcedInput: null),
+        new("positional-default-rejects-before-prefix-effects",
+            Script: "set --\n(exit 7) | (exit 4)\n"
+                + "prefix=\"${1:=$(printf skipped >&2; printf value)}\" :; printf skipped\nprintf '<%s:%s>' \"$?\" \"${PIPESTATUS[*]}\"",
+            ExitCode: 0, Stdout: "<1:1>", Stderr: "line 3: $1: cannot assign in this way\n",
+            RedirectedStderr: null, SourcedInput: null),
+        new("positional-default-rejects-before-conditional-sibling",
+            Script: "set --\nset -e\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\" >&2' EXIT\n"
+                + ": \"${1=$(printf skipped >&2; printf value)}\" || printf skipped\nprintf after",
+            ExitCode: 1, Stdout: "", Stderr: "line 4: $1: cannot assign in this way\n<exit:1:1>",
+            RedirectedStderr: null, SourcedInput: null),
+        new("sourced-required-message-writes-to-redirect",
+            Script: "source ./fixture 2>errors; printf skipped",
+            ExitCode: 1, Stdout: "before", Stderr: "",
+            RedirectedStderr: "message:./fixture: line 3: name: required\n", SourcedInput: "unset name\nprintf before\n: \"${name:?$(printf message: >&2; printf required)}\"\nprintf skipped\n"),
+        new("required-message-publishes-status-before-exit-trap",
+            Script: "unset name\ntrap 'printf \"<exit:%s:%s>\" \"$?\" \"${PIPESTATUS[*]}\" >&2' EXIT\n"
+                + "(exit 7) | (exit 4)\n: \"${name:?$(printf message: >&2; printf required)}\"\nprintf skipped",
+            ExitCode: 1, Stdout: "", Stderr: "message:line 4: name: required\n<exit:1:1>",
+            RedirectedStderr: null, SourcedInput: null),
+    }.ToDictionary(replay => replay.Name, StringComparer.Ordinal);
+
+    public static TheoryData<string, bool> ManagedDiagnosticCases => ManagedReplay.CasesForModes(DiagnosticCases.Keys);
+
+    private sealed record DiagnosticReplayCase(string Name, string Script,
+        int ExitCode, string Stdout, string Stderr, string? RedirectedStderr, string? SourcedInput);
+
+    [Theory]
+    [MemberData(nameof(ManagedDiagnosticCases))]
+    public async Task ParameterDiagnosticsFollowSelectionAndTheReachedReader(
+        string name, bool prepared)
+    {
+        var replay = DiagnosticCases[name];
         var governor = new MemoryGovernor(1024 * 1024);
         using var owner = governor.CreateScope();
         await using var host = new TestHost { MemoryBudget = owner };
-        if (sourcedInput != null)
-            host.AddFile("/fixture", sourcedInput);
+        if (replay.SourcedInput != null)
+            host.AddFile("/fixture", replay.SourcedInput);
         var result = prepared
-            ? await new Engine().RunAsync(new Eval(Parser.Parse(source)), host, owner, CancellationToken.None)
-            : await host.RunAsync(source, CancellationToken.None);
+            ? await new Engine().RunAsync(new Eval(Parser.Parse(replay.Script)), host, owner, CancellationToken.None)
+            : await host.RunAsync(replay.Script, CancellationToken.None);
 
-        Assert.Equal(status, result.ExitCode);
-        Assert.Equal(output, host.StandardOutput.TextContent);
-        Assert.Equal(diagnostic, host.StandardError.TextContent);
-        if (redirectedDiagnostic != null)
-            Assert.Equal(redirectedDiagnostic, host.ReadFile("/errors"));
+        Assert.Equal(replay.ExitCode, result.ExitCode);
+        Assert.Equal(replay.Stdout, host.StandardOutput.TextContent);
+        Assert.Equal(replay.Stderr, host.StandardError.TextContent);
+        if (replay.RedirectedStderr is null)
+            Assert.False(host.FileExists("/errors"));
+        else
+            Assert.Equal(replay.RedirectedStderr, host.ReadFile("/errors"));
         Assert.Equal(0, host.OpenFileCount);
         owner.Dispose();
         Assert.Equal(0, governor.ReservedBytes);
@@ -485,6 +558,49 @@ public sealed class ParameterOperatorTests
     }
 
     [Theory]
+    [BothExecutionModes("subject=baab", "<bxxb:bxxb:aab>")]
+    [BothExecutionModes("subject=", "<::>")]
+    [BothExecutionModes("unset subject", "<::>")]
+    [BothExecutionModes("value=baab; declare -n subject=value", "<bxxb:bxxb:aab>")]
+    public async Task VerbatimPatternsSelectTheReachedScalarOrReference(bool prepared, string setup, string output)
+    {
+        var script = setup + "\nreplaced=${subject//a/x}; removed=${subject#b}\n"
+            + "printf '<%s:%s:%s>' \"${subject//a/x}\" \"$replaced\" \"$removed\"";
+        await using var host = new TestHost();
+        var result = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, result);
+        Assert.Equal(output, host.StandardOutput.TextContent);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
+    }
+
+    [Theory]
+    [BothExecutionModes("""
+        shopt -s failglob patsub_replacement
+        IFS=' :'; value=$'\377\001x\177\r'; template=' &*'
+        printf '%s' "${value//x/$template}"
+        """, "FF0120782A7F0D")]
+    [BothExecutionModes("""
+        shopt -s patsub_replacement
+        value=x; template='old &'
+        printf '<%s>' "${value/x/$template}" "$((template = 7))" "${value/x/$template}"
+        """, "3C6F6C6420783E3C373E3C373E")]
+    public async Task StandaloneQuotedReplacementPreservesOperandBytesAndReadsLiveBindings(
+        bool prepared, string script, string expected)
+    {
+        await using var host = new TestHost();
+        var result = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, result);
+        Assert.Equal(Convert.FromHexString(expected), host.StandardOutput.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
+    }
+
+    [Theory]
     [BothExecutionModes("""unset x; printf '<%s>' "${x:-"a\ b"}" """, "<a b>", "", 0)]
     [BothExecutionModes("""x=set; printf '<%s>' "${x:+"\q"}" """, "<q>", "", 0)]
     [BothExecutionModes("""unset x; printf '<%s>' "${x:="\q"}" "$x" """, "<q><q>", "", 0)]
@@ -775,6 +891,29 @@ public sealed class ParameterOperatorTests
         Assert.Equal(status, result.ExitCode);
         Assert.Equal(output, result.StdOut);
         Assert.Equal(error, result.StdErr);
+        Assert.Equal(0, host.OpenFileCount);
+    }
+
+    [Theory]
+    [BothExecutionModes]
+    public async Task Evaluation_AggregatePromptPrescanKeepsFirstEscapeAndLaterFieldEffects(bool prepared)
+    {
+        const string script = """
+            fields=('literal' 'before:${value:=first}\n' 'later:$value')
+            printf '<%s>' "${fields[@]@P}"
+            printf '|<%s>|' "$value"
+            shopt -u promptvars
+            printf '<%s>' "${fields[@]@P}"
+            """;
+        await using var host = new TestHost();
+        var status = prepared
+            ? (await EndToEndHarness.RunScriptAsync(script, host)).ExitCode
+            : (await host.RunAsync(script, CancellationToken.None)).ExitCode;
+
+        Assert.Equal(0, status);
+        Assert.Equal("<literal><before:first\n><later:first>|<first>|<literal><before:${value:=first}\n><later:$value>",
+            host.StandardOutput.TextContent);
+        Assert.Empty(host.StandardError.TextContent);
         Assert.Equal(0, host.OpenFileCount);
     }
 

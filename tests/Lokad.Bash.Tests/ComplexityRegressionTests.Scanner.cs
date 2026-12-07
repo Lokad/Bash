@@ -24,7 +24,7 @@ public sealed partial class ComplexityRegressionTests
     }
 
     [Fact]
-    public void ContinuedMixedExpansionsDoNotReparseNestedCommandsExponentially()
+    public void ContinuedMixedExpansionAllocationStaysWithinDepthGrowthAllowance()
     {
         _ = Parser.Parse(BuildMixedExpansion(2, continued: true));
         var smaller = Measure(4);
@@ -73,7 +73,7 @@ public sealed partial class ComplexityRegressionTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("v", host.StandardOutput.TextContent);
-        Assert.Empty(host.StandardError.Content.ToArray());
+        ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(0, host.OpenFileCount);
     }
 

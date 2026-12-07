@@ -40,8 +40,8 @@ public sealed class NamerefAssignmentFailureTestsEndToEnd
 
         var warning = prefix + "warning: first: circular name reference\n";
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal("<1>", result.Host.StandardOutput.TextContent);
-        Assert.Equal(warning + warning, result.Host.StandardError.TextContent);
+        Assert.Equal("<1>", result.StdOut);
+        Assert.Equal(warning + warning, result.StdErr);
     }
 
     [Fact]
@@ -434,12 +434,12 @@ public sealed class NamerefAssignmentFailureTestsEndToEnd
     [Fact]
     public async Task HiddenArrayElementDefaultRetainsRawElementZeroBytes()
     {
-        var result = await EndToEndHarness.RunScriptAsync(
+        var result = await EndToEndHarness.RunScriptBytesAsync(
             "a=($'\\xff' old); declare -n s='a[1]'; f(){ local -n r=s s; printf '%s' \"${r:=new}\"; }; f",
             EndToEndHarness.BuildTree([]));
 
-        Assert.Equal(new byte[] { 0xff }, result.Host.StandardOutput.Content.ToArray());
-        Assert.True(result.Host.StandardError.Content.IsEmpty);
+        Assert.Equal(new byte[] { 0xff }, result.StdOut);
+        Assert.Empty(result.StdErr);
         Assert.Equal(0, result.ExitCode);
     }
 
