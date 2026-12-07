@@ -11,48 +11,153 @@ namespace Lokad.Bash.Benchmarks;
 
 internal static class MeasurementDispatch
 {
-    internal sealed record SourceIdentity(string Commit, bool Dirty);
+    [ThreadStatic] private static IReadOnlyList<string>? _discoveryCaseIds;
+    internal static IReadOnlyList<string>? DiscoveryCaseIds => _discoveryCaseIds;
+
+    private sealed record ExcludedWorkload(string Id, string Reason);
+
+    internal sealed record SourceIdentity(string Commit, bool Dirty)
+    {
+        public BuildRevisions? Binaries { get; init; }
+
+        internal SourceIdentity WithProbe(string executable)
+        {
+            var directory = BuildProvenance.ProbeDirectory(executable);
+            var build = Binaries ?? throw new InvalidDataException("Benchmark binary revisions are missing.");
+            var probe = BuildProvenance.ReadProbeRevisions(directory);
+            return this with
+            {
+                Binaries = build with
+                {
+                    Probe = probe.Probe,
+                    ProbeInterpreter = probe.Interpreter
+                }
+            };
+        }
+
+        internal void RequireMatchingBuild(bool requireProbe = false)
+        {
+            if (Dirty)
+                throw new InvalidDataException("Dedicated-VM measurements require a clean source checkout.");
+            if (!BuildProvenance.IsRevision(Commit) || Binaries is not { } build
+                || build.Harness != Commit || build.Interpreter != Commit
+                || requireProbe && (build.Probe != Commit || build.ProbeInterpreter != Commit))
+                throw new InvalidDataException("Measured binary revisions do not match the clean checkout. Rebuild and requalify the benchmark.");
+        }
+    }
     public static async Task RunAsync(string[] args)
     {
         var timing = args[0] == "measure";
-        if (args.Length < (timing ? 4 : 3))
-            throw new ArgumentException("plan DIRECTORY LANE [CASE_PREFIX] [NATIVE_PATH]; measure DIRECTORY LANE VM_JSON [CASE_PREFIX] [NATIVE_PATH]");
+        var required = timing ? 4 : 3;
+        if (args.Length < required || args.Length > required + 2)
+        {
+            BenchmarkCommandLine.InvalidArguments(args[0]);
+            return;
+        }
 #if DEBUG
         if (timing) throw new InvalidOperationException("Measurement requires Release.");
 #endif
-        if (!Enum.TryParse<MeasurementLane>(args[2].Replace("-", "", StringComparison.Ordinal), true, out var lane))
-            throw new ArgumentException("Unknown measurement lane.");
+        var parsedLane = args[2].ToLowerInvariant() switch
+        {
+            "parse" => MeasurementLane.Parse,
+            "prepared" => MeasurementLane.Prepared,
+            "public" => MeasurementLane.Public,
+            "managed-process" or "managedprocess" => MeasurementLane.ManagedProcess,
+            "native-process" or "nativeprocess" => MeasurementLane.NativeProcess,
+            _ => (MeasurementLane?)null
+        };
+        if (parsedLane is not { } lane)
+        {
+            BenchmarkCommandLine.InvalidArguments(args[0], "Unknown measurement lane.");
+            return;
+        }
         var directory = Path.GetFullPath(args[1]);
-        var prefixIndex = timing ? 4 : 3;
-        var prefix = args.Length > prefixIndex ? args[prefixIndex] : "";
-        var native = args.Length > prefixIndex + 1 ? Path.GetFullPath(args[prefixIndex + 1]) : null;
+        var prefix = args.Length > required ? args[required] : "";
+        var native = args.Length > required + 1 ? Path.GetFullPath(args[required + 1]) : null;
         VmDeclaration? vm = timing ? JsonSerializer.Deserialize<VmDeclaration>(File.ReadAllBytes(args[3]), WorkloadCatalog.Json) : null;
         var source = IdentifySource();
-        if (timing && source.Dirty) throw new InvalidDataException("Dedicated-VM measurements require a clean source checkout.");
+        if (timing) source.RequireMatchingBuild();
         var root = Path.Combine(directory, "measurements", lane + "-" + Guid.NewGuid().ToString("N"));
-        EvidenceFiles.CreateDirectory(root);
-        var catalog = EvidenceFiles.CopyBenchmarkEvidence(directory, root);
-        var caseIds = catalog.Cases.Where(workload => workload.SkipReason.Length == 0
-            && workload.Id.StartsWith(prefix, StringComparison.Ordinal)
-            && (lane is not (MeasurementLane.ManagedProcess or MeasurementLane.NativeProcess)
-                || workload.ProcessComparisonExclusion.Length == 0 && workload.NativeExclusion(OperatingSystem.IsWindows() ? "gnu-msys" : "gnu-linux").Length == 0)
-            && (lane != MeasurementLane.Parse || workload.Variant == WorkloadVariant.WholeInvocation)).Select(workload => workload.Id).ToArray();
-        var probe = lane is MeasurementLane.ManagedProcess or MeasurementLane.NativeProcess
-            ? ProbeInvocation.Freeze(Path.Combine(root, "probe")).Executable : null;
-        var context = new MeasurementContext(root, root, lane, caseIds, native, probe, vm);
-        var selected = context.Validate(timing, catalog);
-        var contextPath = Path.Combine(root, "context.json");
-        context.Write(contextPath);
-        var environment = HostEnvironmentInfo.GetInformation();
+        var processLane = MeasurementContext.IsProcessLane(lane);
+        var nativeReferenceId = NativeInvocation.ReferenceId(distribution: null);
         var manifestPath = Path.Combine(root, "manifest.json");
         var completed = false;
         var benchmarkCount = 0;
         var lifecycleChecked = false;
+        var phase = "identify binaries";
+        VerificationAssemblyIdentity? assemblies = null;
+        var stagedInputSha256 = new Dictionary<string, string>(StringComparer.Ordinal);
+        IReadOnlyList<Workload> selected = [];
+        var exclusions = new List<ExcludedWorkload>();
+        string? environment = null;
+        BenchmarkToolchain? toolchain = null;
+        Exception? failure = null;
         var oldContext = Environment.GetEnvironmentVariable(MeasurementContext.EnvironmentKey);
-        Environment.SetEnvironmentVariable(MeasurementContext.EnvironmentKey, contextPath);
+        EvidenceFiles.CreateDirectory(root);
         try
         {
-            var config = Configure(root, MeasurementContext.EnvironmentKey, contextPath);
+            assemblies = VerificationAssemblyIdentity.Capture();
+            phase = "locate macro inputs";
+            byte[] catalogBytes = [];
+            foreach (var (name, path) in EvidenceFiles.MeasurementInputs(directory, lane))
+            {
+                phase = "stage " + name;
+                var copy = Path.Combine(root, name);
+                File.Copy(path, copy);
+                if (name == "catalog.json")
+                {
+                    catalogBytes = File.ReadAllBytes(copy);
+                    stagedInputSha256.Add(name, Blob.Hash(catalogBytes));
+                }
+                else
+                    stagedInputSha256.Add(name, Blob.HashFile(copy));
+            }
+
+            phase = "validate macro catalog";
+            var catalog = WorkloadCatalogSnapshot.ReadVerified(catalogBytes, stagedInputSha256["catalog.json"]);
+            var caseIds = new List<string>();
+            foreach (var workload in catalog.Cases)
+            {
+                if (!workload.Id.StartsWith(prefix, StringComparison.Ordinal))
+                    continue;
+                var reason = ExclusionReason(workload);
+                if (reason == null)
+                    caseIds.Add(workload.Id);
+                else
+                    exclusions.Add(new(workload.Id, reason));
+            }
+            string? probe = null;
+            if (processLane)
+            {
+                phase = "freeze managed probe";
+                probe = ProbeInvocation.Freeze(Path.Combine(root, "probe")).Executable;
+                source = source.WithProbe(probe);
+                if (timing) source.RequireMatchingBuild(requireProbe: true);
+            }
+            phase = "validate macro context";
+            var context = new MeasurementContext(root, root, lane, caseIds, native, probe, vm);
+            var qualification = context.QualifyPacket(timing, catalog);
+            selected = qualification.Workloads;
+            if (lane == MeasurementLane.NativeProcess && OperatingSystem.IsLinux() && native != null)
+            {
+                phase = "freeze native reference";
+                var references = qualification.References ?? throw new InvalidOperationException("Native-process qualification did not retain reference pins.");
+                var pin = references.Require(nativeReferenceId);
+                var executable = NativeInvocation.PrepareReferenceImage(native, distribution: null, Path.Combine(root, "native"));
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                await NativeInvocation.VerifyReferenceAsync(executable, distribution: null, pin, deadline.Token).ConfigureAwait(false);
+                stagedInputSha256.Add("native/bash", pin.Sha256);
+                context = context with { NativeExecutable = executable };
+            }
+            phase = "write macro context";
+            var contextPath = Path.Combine(root, "context.json");
+            context.Write(contextPath);
+            phase = "identify environment";
+            environment = HostEnvironmentInfo.GetInformation();
+            phase = "discover wrappers";
+            toolchain = new BenchmarkToolchain($"net{Environment.Version.Major}.0", root);
+            Environment.SetEnvironmentVariable(MeasurementContext.EnvironmentKey, contextPath);
+            var config = Configure(root, MeasurementContext.EnvironmentKey, contextPath, toolchain);
             var type = lane switch
             {
                 MeasurementLane.Parse => typeof(ParseBenchmarks),
@@ -60,10 +165,11 @@ internal static class MeasurementDispatch
                 MeasurementLane.Public => typeof(PublicBenchmarks),
                 _ => typeof(ProcessBenchmarks)
             };
-            using var run = BenchmarkConverter.TypeToBenchmarks(type, config);
+            using var run = Discover(type, config, context.CaseIds);
             benchmarkCount = ValidateDiscovery(run, selected.Count, root);
             if (timing)
             {
+                phase = "measure wrappers";
                 var summary = BenchmarkRunner.Run(run);
                 if (summary.Reports.Length != benchmarkCount || summary.Reports.Any(report => !report.Success))
                     throw new InvalidDataException("A benchmark failed or produced partial results; do not score this run.");
@@ -71,14 +177,38 @@ internal static class MeasurementDispatch
             }
             else
             {
-                await CheckLifecycleAsync();
+                phase = "check wrapper lifecycle";
+                await CheckLifecycleAsync(context, selected[0]);
                 lifecycleChecked = true;
             }
+            phase = "retire wrapper discovery";
         }
+        catch (Exception exception) { failure = exception; throw; }
         finally
         {
-            Environment.SetEnvironmentVariable(MeasurementContext.EnvironmentKey, oldContext);
-            WriteManifest();
+            try
+            {
+                try { toolchain?.DisposeAfter(failure); }
+                finally { Environment.SetEnvironmentVariable(MeasurementContext.EnvironmentKey, oldContext); }
+            }
+            catch (Exception cleanupFailure) when (failure != null)
+            {
+                Console.Error.WriteLine("Could not retire macro measurement resources: " + cleanupFailure.Message);
+            }
+            catch (Exception cleanupFailure)
+            {
+                phase = "retire macro measurement resources";
+                failure = cleanupFailure;
+                throw;
+            }
+            finally
+            {
+                try { WriteManifest(); }
+                catch (Exception receiptFailure) when (failure != null)
+                {
+                    Console.Error.WriteLine("Could not write the macro measurement receipt: " + receiptFailure.Message);
+                }
+            }
         }
         if (!timing)
             Console.WriteLine($"Planned {benchmarkCount} verified {lane} benchmark cases and checked one iteration lifecycle. No timing job started. Manifest: {manifestPath}");
@@ -87,23 +217,20 @@ internal static class MeasurementDispatch
         {
             var document = new
             {
-                schemaVersion = 1, timingsRequested = timing, timingsComplete = completed, lifecycleChecked,
-                recordedAt = DateTimeOffset.UtcNow, source, environment, vm, lane, benchmarkCount,
+                schemaVersion = 1, complete = failure == null, phase = failure == null ? "complete" : phase,
+                timingsRequested = timing, timingsComplete = completed, lifecycleChecked,
+                recordedAt = DateTimeOffset.UtcNow, source, environment, vm, lane, prefix, benchmarkCount,
                 runtimeRole = Environment.Version.Major == 11 ? "primary" : "compatibility-control",
-                catalogSha256 = catalog.Sha256,
-                referenceCatalogSha256 = Blob.HashFile(Path.Combine(root, "reference-catalog.json")),
-                harnessSha256 = Blob.HashFile(typeof(MeasurementDispatch).Assembly.Location),
-                interpreterSha256 = Blob.HashFile(typeof(BashScript).Assembly.Location),
+                catalogSha256 = stagedInputSha256.GetValueOrDefault("catalog.json"),
+                referenceCatalogSha256 = stagedInputSha256.GetValueOrDefault("reference-catalog.json"),
+                stagedInputSha256,
+                harnessSha256 = assemblies?.HarnessSha256, interpreterSha256 = assemblies?.InterpreterSha256,
+                error = failure?.ToString() ?? "",
                 independentLaunches = 3, warmup = "BenchmarkDotNet automatic", iterations = "BenchmarkDotNet automatic",
                 allocationInstrumentation = lane == MeasurementLane.Parse ? "Synchronous caller-thread MemoryDiagnoser" : "Separate isolated probe pass; asynchronous methods have no caller-thread memory diagnoser",
                 selected = selected.Select(workload => new { workload.Id, workload.Family, workload.Domain, workload.Variant, workload.Scale,
                     workload.Rounds, workload.WorkUnits, workload.WorkUnit, scriptSha256 = workload.Script.Sha256, workload.Locale }),
-                exclusions = catalog.Cases.Where(workload => workload.SkipReason.Length > 0
-                    || lane is MeasurementLane.ManagedProcess or MeasurementLane.NativeProcess
-                        && (workload.ProcessComparisonExclusion.Length > 0 || workload.NativeExclusion(OperatingSystem.IsWindows() ? "gnu-msys" : "gnu-linux").Length > 0))
-                    .Select(workload => new { workload.Id, reason = workload.SkipReason.Length > 0 ? workload.SkipReason
-                        : workload.ProcessComparisonExclusion.Length > 0 ? workload.ProcessComparisonExclusion
-                        : workload.NativeExclusion(OperatingSystem.IsWindows() ? "gnu-msys" : "gnu-linux") }),
+                exclusions,
                 boundaries = new
                 {
                     parse = "Parser.Parse only; source and environment setup excluded; AST consumed",
@@ -117,9 +244,27 @@ internal static class MeasurementDispatch
             EvidenceFiles.WriteJson(manifestPath, document);
         }
 
-        async Task CheckLifecycleAsync()
+        string? ExclusionReason(Workload workload)
         {
-            var workload = selected[0];
+            if (workload.SkipReason.Length != 0)
+                return workload.SkipReason;
+            if (workload.Domain == WorkloadDomain.Syntax && lane != MeasurementLane.Parse)
+                return "This case isolates whole-source parsing.";
+            if (processLane)
+            {
+                if (workload.ProcessComparisonExclusion.Length != 0)
+                    return workload.ProcessComparisonExclusion;
+                var referenceExclusion = workload.NativeExclusion(nativeReferenceId);
+                if (referenceExclusion.Length != 0)
+                    return referenceExclusion;
+            }
+            return lane == MeasurementLane.Parse && workload.Variant != WorkloadVariant.WholeInvocation
+                ? "The parse lane measures whole invocations."
+                : null;
+        }
+
+        async Task CheckLifecycleAsync(MeasurementContext context, Workload workload)
+        {
             if (lane == MeasurementLane.Parse)
             {
                 var benchmark = new ParseBenchmarks { CaseId = workload.Id };
@@ -150,12 +295,12 @@ internal static class MeasurementDispatch
         }
     }
 
-    internal static ManualConfig Configure(string root, string contextKey, string contextPath)
+    internal static ManualConfig Configure(string root, string contextKey, string contextPath, BenchmarkToolchain toolchain)
     {
         var role = Environment.Version.Major == 11 ? "primary" : "compatibility-control";
         var job = Job.Default.WithId($"net{Environment.Version.Major}-{role}")
             .WithRuntime(Environment.Version.Major == 10 ? CoreRuntime.Core10_0 : CoreRuntime.CreateForNewVersion("net11.0", ".NET 11"))
-            .WithToolchain(BenchmarkToolchain.Create($"net{Environment.Version.Major}.0", root))
+            .WithToolchain(toolchain)
             .WithLaunchCount(3).WithGcServer(System.Runtime.GCSettings.IsServerGC)
             .WithEnvironmentVariable(contextKey, contextPath);
         // BDN 0.15.8's automatic build scheduling looks up a version enum that
@@ -164,6 +309,16 @@ internal static class MeasurementDispatch
             .WithOptions(ConfigOptions.DisableParallelBuild | ConfigOptions.KeepBenchmarkFiles)
             .AddJob(job).AddValidator(CompilationValidator.FailOnError)
             .AddExporter(JsonExporter.Full).WithArtifactsPath(Path.Combine(root, "bdn"));
+    }
+
+    internal static BenchmarkRunInfo Discover(Type wrapper, IConfig config, IReadOnlyList<string> caseIds)
+    {
+        // BenchmarkDotNet reads ParamsSource during synchronous parent conversion.
+        // Child setup still reads the context and qualifies its catalog and reports.
+        var previous = _discoveryCaseIds;
+        _discoveryCaseIds = caseIds;
+        try { return BenchmarkConverter.TypeToBenchmarks(wrapper, config); }
+        finally { _discoveryCaseIds = previous; }
     }
 
     internal static int ValidateDiscovery(BenchmarkRunInfo run, int expectedCount, string root)
@@ -181,8 +336,12 @@ internal static class MeasurementDispatch
 
     internal static SourceIdentity IdentifySource()
     {
-        var directory = VerificationGate.FindCheckout();
-        return new(Git("rev-parse", "HEAD").Trim(), Git("status", "--porcelain").Length > 0);
+        var directory = CheckoutPaths.FindRoot();
+        return new(Git("rev-parse", "HEAD").Trim(), Git("status", "--porcelain").Length > 0)
+        {
+            Binaries = new(BuildProvenance.ReadRevision(typeof(MeasurementDispatch).Assembly),
+                BuildProvenance.ReadRevision(typeof(BashScript).Assembly))
+        };
 
         string Git(params string[] arguments)
         {

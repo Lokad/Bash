@@ -1,57 +1,94 @@
-using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 
 namespace Lokad.Bash.Benchmarks;
 
 /// <summary>Requires complete, current, exactly covered evidence and rechecks the recorded outcomes.</summary>
 internal static class VerificationGate
 {
-    public static VerificationReport Read(string path, WorkloadCatalogSnapshot catalog, VerificationTransport transport, string? probeExecutable)
+    public static VerificationReport Read(string path, WorkloadCatalogSnapshot catalog, VerificationTransport transport,
+        string? probeExecutable, VerificationAssemblyIdentity? assemblies = null, ReferencePin? expectedReference = null)
     {
-        var report = JsonSerializer.Deserialize<VerificationReport>(File.ReadAllBytes(path), WorkloadCatalog.Json)
-            ?? throw new InvalidDataException("Missing verification report.");
-        Validate(report, catalog, transport, probeExecutable, referenceCatalog: null);
+        var report = VerificationReport.Read(path);
+        Validate(report, catalog, transport, probeExecutable, expectedReference, assemblies);
         return report;
     }
 
     public static void Validate(VerificationReport report, WorkloadCatalogSnapshot catalog, VerificationTransport transport,
-        string? probeExecutable, string? referenceCatalog)
+        string? probeExecutable, ReferencePin? expectedReference, VerificationAssemblyIdentity? assemblies = null)
     {
-        ValidateIdentity(report, catalog.Sha256, transport);
+        var identity = ValidateIdentity(report, catalog.Sha256, transport, assemblies);
+        ProbeIdentity? expectedProbe = null;
+        if (transport == VerificationTransport.ManagedProcess)
+        {
+            Require(report.Reference == null, "Verified process probe changed.");
+            expectedProbe = ProbeInvocation.Identify(probeExecutable ?? ProbeInvocation.FindExecutable(), identity.InterpreterSha256);
+        }
+        ValidateQualification(report, catalog, transport, expectedProbe, expectedReference);
+    }
+
+    internal static void ReadWithFrozenProbe(string path, WorkloadCatalogSnapshot catalog, ProbeIdentity probe,
+        VerificationAssemblyIdentity assemblies) =>
+        ValidateWithFrozenProbe(VerificationReport.Read(path), catalog, probe, assemblies);
+
+    internal static void ValidateWithFrozenProbe(VerificationReport report, WorkloadCatalogSnapshot catalog, ProbeIdentity probe,
+        VerificationAssemblyIdentity assemblies)
+    {
+        const VerificationTransport transport = VerificationTransport.ManagedProcess;
+        var identity = ValidateIdentity(report, catalog.Sha256, transport, assemblies);
+        Require(report.Reference == null, "Verified process probe changed.");
+        ProbeInvocation.RequireMatchingInterpreter(probe.InterpreterSha256, identity.InterpreterSha256);
+        ValidateQualification(report, catalog, transport, probe, expectedReference: null);
+    }
+
+    internal static void ValidateArchived(VerificationReport report, WorkloadCatalogSnapshot catalog, VerificationTransport transport,
+        ProbeIdentity? expectedProbe = null, ReferencePin? expectedReference = null)
+    {
+        ValidateCatalogIdentity(report, catalog.Sha256);
+        Require(report.Transport == transport, "Verification covers another transport.");
+        ValidateQualification(report, catalog, transport, expectedProbe, expectedReference, archived: true);
+    }
+
+    private static void ValidateQualification(VerificationReport report, WorkloadCatalogSnapshot catalog,
+        VerificationTransport transport, ProbeIdentity? expectedProbe, ReferencePin? expectedReference, bool archived = false)
+    {
         if (transport == VerificationTransport.MicroCore) throw new InvalidDataException("Micro evidence requires its own exact-coverage gate.");
         if (transport == VerificationTransport.InProcess)
             Require(report.HostChecksPassed && report.Reference == null && report.Probe == null, "Managed host ownership checks are missing.");
         else if (transport == VerificationTransport.ManagedProcess)
-            Require(report.Reference == null && report.Probe == ProbeInvocation.Identify(probeExecutable ?? ProbeInvocation.FindExecutable()),
-                "Verified process probe changed.");
+            Require(report.Reference == null && expectedProbe != null && report.Probe == expectedProbe, "Verified process probe changed.");
         else
         {
             var reference = report.Reference ?? throw new InvalidDataException("Native reference identity is missing.");
             Require(report.Probe == null, "Native evidence contains a managed probe identity.");
-            using var pins = JsonDocument.Parse(File.ReadAllBytes(referenceCatalog ?? FindReferenceCatalog()));
-            Require(pins.RootElement.GetProperty("references").EnumerateArray().Any(pin =>
-                pin.GetProperty("id").GetString() == reference.Id
-                && pin.GetProperty("version").GetString() == reference.Version
-                && pin.GetProperty("sha256").GetString() == reference.Sha256), "Native reference is not pinned.");
+            Require(reference == expectedReference, "Native correctness evidence covers another reference pin.");
         }
-        var expected = new Dictionary<(string Id, VerificationLane Lane), Workload>();
-        foreach (var workload in catalog.Cases)
+        var expected = new Dictionary<(string Id, VerificationLane Lane), (Workload Workload, WorkloadOutcome? Outcome)>();
+        if (transport == VerificationTransport.InProcess)
         {
-            var lanes = transport switch
+            foreach (var (workload, outcome) in catalog.Expectations)
             {
-                VerificationTransport.InProcess => workload.SkipReason.Length == 0
-                    ? new[] { VerificationLane.ManagedPublic, VerificationLane.ManagedPrepared } : [VerificationLane.ManagedExclusion],
-                VerificationTransport.ManagedProcess => [VerificationLane.ManagedProcess],
-                _ => new[] { VerificationLane.GnuCorrectness }
-            };
-            foreach (var lane in lanes) expected.Add((workload.Id, lane), workload);
+                if (workload.SkipReason.Length > 0)
+                    expected.Add((workload.Id, VerificationLane.ManagedExclusion), (workload, outcome));
+                else
+                {
+                    expected.Add((workload.Id, VerificationLane.ManagedPublic), (workload, outcome));
+                    expected.Add((workload.Id, VerificationLane.ManagedPrepared), (workload, outcome));
+                }
+            }
+        }
+        else
+        {
+            var lane = transport == VerificationTransport.ManagedProcess
+                ? VerificationLane.ManagedProcess : VerificationLane.GnuCorrectness;
+            foreach (var (workload, outcome) in catalog.Expectations)
+                expected.Add((workload.Id, lane), (workload, outcome));
         }
         Require(report.Results.Count == expected.Count, "Verification coverage has missing or extra rows.");
         foreach (var row in report.Results)
         {
-            Require(expected.Remove((row.Id, row.Lane), out var workload), "Verification contains a duplicate or unknown row.");
-            if (workload == null) throw new InvalidDataException("Missing workload.");
+            if (!expected.Remove((row.Id, row.Lane), out var selected))
+                throw new InvalidDataException("Verification contains a duplicate or unknown row.");
+            var (workload, outcome) = selected;
             var exclusion = transport is VerificationTransport.NativeDirect or VerificationTransport.WslCorrectness
                 ? workload.NativeExclusion((report.Reference ?? throw new InvalidDataException("Missing reference.")).Id) : workload.SkipReason;
             if (exclusion.Length > 0)
@@ -62,56 +99,55 @@ internal static class VerificationGate
             }
             Require(row.Status == VerificationStatus.Passed && row.Reason.Length == 0 && row.Observation != null,
                 "Runnable rows cannot fail, skip or omit their observed result.");
-            var observation = row.Observation is JsonElement element ? element : JsonSerializer.SerializeToElement(row.Observation, WorkloadCatalog.Json);
-            if (transport == VerificationTransport.InProcess)
+            if (outcome == null) throw new InvalidDataException("Runnable workload is missing its expected outcome.");
+            switch (transport, row.Observation)
             {
-                var observed = observation.Deserialize<ObservedResult>(WorkloadCatalog.Json) ?? throw new InvalidDataException("Missing managed observation.");
-                ManagedInvocation.Verify(workload, observed);
-            }
-            else
-            {
-                var output = observation.GetProperty("output").Deserialize<ProcessOutput>(WorkloadCatalog.Json)
-                    ?? throw new InvalidDataException("Missing process output.");
-                IReadOnlyDictionary<string, ContentDigest> files;
-                if (transport == VerificationTransport.ManagedProcess)
-                {
-                    var probe = observation.GetProperty("probe").Deserialize<ProbeResult>(WorkloadCatalog.Json)
-                        ?? throw new InvalidDataException("Missing probe observation.");
-                    Require(probe.RuntimeMajor == Environment.Version.Major && probe.Runtime == RuntimeInformation.FrameworkDescription
-                        && probe.Architecture == RuntimeInformation.ProcessArchitecture.ToString() && probe.Mode == ProbeMode.Public && probe.Allocations == null,
+                case (VerificationTransport.InProcess, ObservedResult observed):
+                    outcome.Verify(observed);
+                    break;
+                case (VerificationTransport.ManagedProcess, ManagedProcessObservation { Output: { } output, Probe: { } probe }):
+                    Require(probe.MatchesRuntime(report.RuntimeMajor, report.Runtime, report.Architecture)
+                        && probe.MatchesExecution(ProbeMode.Public, allocationCounters: false),
                         "Process correctness used another runtime, execution or instrumentation lane.");
-                    files = probe.Files;
-                }
-                else files = observation.GetProperty("files").Deserialize<Dictionary<string, ContentDigest>>(WorkloadCatalog.Json)
-                    ?? throw new InvalidDataException("Missing native file effects.");
-                ManagedInvocation.Verify(workload, output.ExitCode, output.Stdout, output.Stderr, files);
+                    outcome.Verify(output.ExitCode, output.Stdout, output.Stderr, probe.Files, probe.Host);
+                    break;
+                case (VerificationTransport.NativeDirect or VerificationTransport.WslCorrectness,
+                    NativeProcessObservation { Output: { } output, Files: { } files }):
+                    Require(archived || report.BashOptions != null, "Native verification is missing the launched Bash options.");
+                    outcome.Verify(output.ExitCode, output.Stdout, output.Stderr, files);
+                    break;
+                default:
+                    throw new InvalidDataException("Verification observation is incomplete or does not match its lane.");
             }
         }
         Require(expected.Count == 0, "Verification is incomplete.");
     }
 
-    internal static void ValidateIdentity(VerificationReport report, string catalogSha256, VerificationTransport transport)
+    internal static VerificationAssemblyIdentity ValidateIdentity(VerificationReport report, string catalogSha256,
+        VerificationTransport transport, VerificationAssemblyIdentity? assemblies = null)
     {
-        Require(report.SchemaVersion == 2 && report.Complete, "Verification is partial or uses an unsupported schema.");
-        Require(report.CatalogSha256 == catalogSha256, "Catalog changed after verification.");
-        Require(report.HarnessSha256 == Blob.HashFile(Assembly.GetExecutingAssembly().Location)
-            && report.InterpreterSha256 == Blob.HashFile(typeof(BashScript).Assembly.Location), "Verified binaries changed.");
+        ValidateCatalogIdentity(report, catalogSha256);
+        var identity = assemblies ?? VerificationAssemblyIdentity.Capture();
+        Require(report.HarnessSha256 == identity.HarnessSha256
+            && report.InterpreterSha256 == identity.InterpreterSha256, "Verified binaries changed.");
         Require(report.RuntimeMajor == Environment.Version.Major && report.Runtime == RuntimeInformation.FrameworkDescription
             && report.OS == RuntimeInformation.OSDescription && report.Architecture == RuntimeInformation.ProcessArchitecture.ToString()
             && report.ServerGC == System.Runtime.GCSettings.IsServerGC && report.ProcessorCount == Environment.ProcessorCount,
             "Verification belongs to another runtime/environment.");
         Require(report.Transport == transport && Enum.IsDefined(transport), "Verification covers another transport.");
+        return identity;
     }
 
-    internal static string FindReferenceCatalog() =>
-        Path.Combine(FindCheckout(), "tests/Lokad.Bash.Tests/Conformance/cases.json");
-
-    internal static string FindCheckout()
+    private static void ValidateCatalogIdentity(VerificationReport report, string catalogSha256)
     {
-        DirectoryInfo? directory = new(AppContext.BaseDirectory);
-        while (directory != null && !File.Exists(Path.Combine(directory.FullName, "Lokad.Bash.slnx"))) directory = directory.Parent;
-        return directory?.FullName ?? throw new InvalidOperationException("Cannot locate the benchmark checkout.");
+        Require(report.SchemaVersion == 2 && report.Complete, "Verification is partial or uses an unsupported schema.");
+        Require(report.CatalogSha256 == catalogSha256, "Catalog changed after verification.");
+        if (report.BashOptions != null)
+            Require(report.Transport is VerificationTransport.NativeDirect or VerificationTransport.WslCorrectness
+                && report.BashOptions.SequenceEqual(WorkloadCatalog.RequiredBashOptions),
+                "Verification Bash options differ from the benchmark profile.");
     }
+
     private static void Require(bool condition, string reason)
     {
         if (!condition) throw new InvalidDataException(reason);

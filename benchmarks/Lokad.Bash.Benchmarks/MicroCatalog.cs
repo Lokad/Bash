@@ -14,10 +14,25 @@ internal sealed record MicroWorkload(string Id, MicroKind Kind, int Scale, int S
     string WorkUnit, string Boundary, Blob Source, Blob Input, Blob Pattern, Blob Fixture,
     long ExpectedChecksum, Blob ExpectedSample)
 {
+    private CachedFixture? _layout;
+    private sealed record CachedFixture(Blob Source, MicroFixture Layout);
+
     public string CharacterPolicy => "Ordinal UTF-8 scalars; malformed operands use byte fallback. No ambient locale or filesystem.";
     public string Effects => "None: synthetic completed operation callbacks perform no host I/O.";
-    [JsonIgnore] public MicroFixture Layout => JsonSerializer.Deserialize<MicroFixture>(Fixture.Bytes, WorkloadCatalog.Json)
-        ?? throw new InvalidDataException("Missing micro fixture layout.");
+    [JsonIgnore]
+    public MicroFixture Layout
+    {
+        get
+        {
+            if (_layout is { } cached && ReferenceEquals(cached.Source, Fixture))
+                return cached.Layout;
+            var layout = JsonSerializer.Deserialize<MicroFixture>(Fixture.Bytes.Span, WorkloadCatalog.Json)
+                ?? throw new InvalidDataException("Missing micro fixture layout.");
+            _layout = new CachedFixture(Fixture, layout);
+            return layout;
+        }
+    }
+
     public void Validate()
     {
         if (!Enum.IsDefined(Kind) || Scale is not (16 or 64 or 256) || Seed != 1741 || Operations <= 0
@@ -42,9 +57,17 @@ internal sealed record MicroCatalog(int SchemaVersion, IReadOnlyList<MicroWorklo
     {
         var catalog = JsonSerializer.Deserialize<MicroCatalog>(bytes, WorkloadCatalog.Json)
             ?? throw new InvalidDataException("Missing micro catalog.");
-        if (catalog.SchemaVersion != 1 || catalog.Cases.Count != 36 || catalog.Cases.Select(row => row.Id).Distinct().Count() != 36)
+        if (catalog.SchemaVersion != 1 || catalog.Cases.Count != 36)
             throw new InvalidDataException("Incomplete or unsupported micro catalog.");
-        foreach (var row in catalog.Cases) row.Validate();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in catalog.Cases)
+        {
+            if (row is null)
+                throw new InvalidDataException("The micro catalog contains a null row.");
+            if (!ids.Add(row.Id))
+                throw new InvalidDataException("Incomplete or unsupported micro catalog.");
+            row.Validate();
+        }
         return catalog;
     }
     public static MicroCatalog Create()
@@ -71,7 +94,7 @@ internal sealed record MicroCatalog(int SchemaVersion, IReadOnlyList<MicroWorklo
                     break;
                 case MicroKind.VariableLookup:
                     layout = layout with { Scalars = n * 16 };
-                    boundary = "TryGetScalar of the last prepared binding, including nameref resolution; store construction and value encoding excluded.";
+                    boundary = "TryGetScalar of the last prepared direct scalar binding. Store construction and value encoding are excluded.";
                     break;
                 case MicroKind.PositionalFrame:
                     layout = layout with { CallerArguments = n * 16, CalleeArguments = 3 };

@@ -4,14 +4,29 @@ namespace Lokad.Bash.Benchmarks;
 
 internal static class EvidenceFiles
 {
-    public static WorkloadCatalogSnapshot CopyBenchmarkEvidence(string source, string destination)
+    public static void CopyBenchmarkEvidence(string source, string destination, MeasurementLane lane)
     {
-        var catalogPath = Path.Combine(destination, "catalog.json");
-        File.Copy(Path.Combine(source, "catalog.json"), catalogPath);
-        File.Copy(VerificationGate.FindReferenceCatalog(), Path.Combine(destination, "reference-catalog.json"));
-        foreach (var evidence in Directory.EnumerateFiles(source, "*verification.json"))
-            File.Copy(evidence, Path.Combine(destination, Path.GetFileName(evidence)));
-        return new WorkloadCatalogSnapshot(File.ReadAllBytes(catalogPath));
+        foreach (var (name, path) in MeasurementInputs(source, lane))
+            File.Copy(path, Path.Combine(destination, name));
+    }
+
+    internal static IEnumerable<(string Name, string Path)> MeasurementInputs(string source, MeasurementLane lane)
+    {
+        var reports = new List<string> { VerificationReport.ManagedPath(source) };
+        if (MeasurementContext.IsProcessLane(lane))
+            reports.Add(VerificationReport.ProcessPath(source));
+        foreach (var id in MeasurementContext.NativeReferenceIds(lane))
+            reports.Add(VerificationReport.NativePath(source, id));
+        return BenchmarkInputs(source, CheckoutPaths.FindReferenceCatalog(), reports.Where(File.Exists));
+    }
+
+    internal static IEnumerable<(string Name, string Path)> BenchmarkInputs(string directory, string referenceCatalog,
+        IEnumerable<string>? reports = null)
+    {
+        yield return ("catalog.json", Path.Combine(directory, "catalog.json"));
+        yield return ("reference-catalog.json", referenceCatalog);
+        foreach (var report in reports ?? Directory.EnumerateFiles(directory, "*verification.json").Order(StringComparer.Ordinal))
+            yield return (Path.GetFileName(report), report);
     }
 
     public static void CreateDirectory(string path)

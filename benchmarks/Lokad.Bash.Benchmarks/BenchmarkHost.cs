@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json.Serialization;
 using Lokad.Bash.Commands;
 using Lokad.Bash.Files;
 using Lokad.Bash.Memory;
@@ -15,25 +16,33 @@ internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
     private readonly Lock _fileGate = new();
     private readonly DigestOutput _stdout;
     private readonly DigestOutput _stderr;
+    private readonly BenchmarkFixture? _fixture;
+    private readonly Dictionary<string, DirectoryListingResult>? _listings;
+    private static readonly CommandLookupResult FoundFixture = new CommandLookupResult.Found(BenchmarkFixture.CommandName);
+    private static readonly CommandExecutionResult FixtureCompleted = new CommandExecutionResult.Completed(0);
     private int _nextDescriptor = 9;
-    private long _writes, _reads, _pipes, _opens, _closes, _lookups;
+    private long _writes, _reads, _pipes, _opens, _closes, _lookups, _listingsRead, _commands, _blockedPipeWrites;
     public IMemoryBudget MemoryBudget => _memory;
     public IShellTiming Timing { get; }
     public ShellExecutionContext? Execution => null;
 
     public BenchmarkHost(IMemoryBudget memory, ReadOnlyMemory<byte> input,
-        IReadOnlyDictionary<string, ReadOnlyMemory<byte>> files, Stream? stdout, Stream? stderr, IShellTiming? timing = null)
+        IReadOnlyDictionary<string, ReadOnlyMemory<byte>> files, Stream? stdout, Stream? stderr, IShellTiming? timing = null,
+        BenchmarkFixture? fixture = null, (int Stdout, int Stderr)? boundedOutput = null)
     {
         Timing = timing ?? new UntimedClock();
         _memory = memory.CreateScope();
-        // Input and fixtures retain their caller's longer-lived admission.
-        if (!_memory.TryReserve(16 * 1024, out _))
+        // Input and file bytes retain their caller's longer-lived admission.
+        var fixtureBytes = fixture is { Kind: BenchmarkFixtureKind.DirectoryTree } tree ? 256L * tree.Size : 0;
+        if (!_memory.TryReserve(16 * 1024L + fixtureBytes + (boundedOutput is { } output ? (long)output.Stdout + output.Stderr : 0), out _))
         {
             _memory.Dispose();
             throw new MemoryBudgetExceededException();
         }
-        _stdout = new DigestOutput(stdout);
-        _stderr = new DigestOutput(stderr);
+        _fixture = fixture;
+        _listings = fixture is { Kind: BenchmarkFixtureKind.DirectoryTree } directories ? BuildListings(directories.Size) : null;
+        _stdout = new DigestOutput(stdout, boundedOutput?.Stdout);
+        _stderr = new DigestOutput(stderr, boundedOutput?.Stderr);
         _handles[0] = new MemoryInput(input, _memory);
         _handles[1] = _stdout;
         _handles[2] = _stderr;
@@ -42,7 +51,8 @@ internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
 
     public ContentDigest Stdout => _stdout.Snapshot();
     public ContentDigest Stderr => _stderr.Snapshot();
-    public HostCounts Counts => new(_writes, _reads, _pipes, _opens, _closes, _lookups);
+    public HostCounts Counts => new(_writes, _reads, _pipes, _opens, _closes, _lookups)
+    { DirectoryListings = _listingsRead, CommandLaunches = _commands, BlockedPipeWrites = _blockedPipeWrites };
     public IReadOnlyDictionary<string, ContentDigest> FileDigests
     {
         get
@@ -79,7 +89,8 @@ internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
     {
         token.ThrowIfCancellationRequested();
         Interlocked.Increment(ref _pipes);
-        var pipe = new BoundedBytePipe(_memory, lifetime);
+        var pipe = new BoundedBytePipe(_memory, lifetime, _fixture?.Kind == BenchmarkFixtureKind.BackpressuredPipe
+            ? () => Interlocked.Increment(ref _blockedPipeWrites) : null);
         PipeInput? input = null;
         FileDescriptor? read = null;
         try
@@ -93,7 +104,7 @@ internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
         {
             if (read is { } acquired) await CloseDescriptorAsync(acquired).ConfigureAwait(false);
             else if (input != null) await input.CloseAsync().ConfigureAwait(false);
-            else await pipe.CloseReaderAsync().ConfigureAwait(false);
+            else await pipe.RetireReaderAsync().ConfigureAwait(false);
             pipe.CloseWriter();
             throw;
         }
@@ -111,7 +122,8 @@ internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
             {
                 var path = Resolve(paths[index]);
                 var file = _files.GetValueOrDefault(path);
-                var kind = file != null ? FilePathKind.File : path == "/" ? FilePathKind.Directory : FilePathKind.Missing;
+                var kind = file != null ? FilePathKind.File
+                    : path == "/" || _listings?.ContainsKey(path) == true ? FilePathKind.Directory : FilePathKind.Missing;
                 var info = request == FilePathInfoRequest.KindOnly || kind == FilePathKind.Missing
                     ? FilePathInfo.FromKind(kind) : new FilePathInfo(kind, new FileMetadata(file?.Content.Length ?? 0,
                         DateTimeOffset.UnixEpoch, FileAccessRights.Read | FileAccessRights.Write | FileAccessRights.Execute,
@@ -164,37 +176,88 @@ internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
         return Task.FromResult(FileOpenResult.Opened(Add(new FileOutput(this, file, mode == WritableFileOpenMode.WriteAppend)), null));
     }
 
-    private FileDescriptor Add(BenchDescriptor descriptor)
+    internal FileDescriptor Add(BenchDescriptor descriptor)
     {
         var id = Interlocked.Increment(ref _nextDescriptor);
         if (!_handles.TryAdd(id, descriptor)) throw new InvalidOperationException("Repeated descriptor.");
         return new FileDescriptor(id);
     }
-    private static string Resolve(FilePathLookup lookup)
+    private string Resolve(FilePathLookup lookup)
     {
         var (path, directories) = lookup.ResolveWithoutSymbolicLinks();
-        if (directories.Any(directory => directory.ToString() != "/"))
+        if (_listings == null && directories.Any(directory => directory.ToString() != "/"))
             throw new InvalidOperationException("Benchmark fixtures are flat and have no symbolic links.");
         return path.ToString();
     }
     public Task<IReadOnlyList<CommandLookupResult>> ResolveCommandsAsync(IReadOnlyList<string> names, ShellPath directory,
-        IReadOnlyList<EnvironmentVariable> environment, CancellationToken token) =>
-        Task.FromResult<IReadOnlyList<CommandLookupResult>>(names.Select(_ => (CommandLookupResult)new CommandLookupResult.Missing()).ToArray());
-    public Task<CommandExecutionResult> RunCommandAsync(CommandInvocation command, CommandLaunchFailureReporting reporting, CancellationToken token) =>
-        throw new InvalidOperationException("Workload unexpectedly invoked an external utility: " + command.CommandName);
+        IReadOnlyList<EnvironmentVariable> environment, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return Task.FromResult<IReadOnlyList<CommandLookupResult>>(names.Select(name =>
+            _fixture?.Kind == BenchmarkFixtureKind.CommandDispatch && name == BenchmarkFixture.CommandName
+                ? FoundFixture : new CommandLookupResult.Missing()).ToArray());
+    }
+
+    public Task<CommandExecutionResult> RunCommandAsync(CommandInvocation command, CommandLaunchFailureReporting reporting, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (_fixture is not { Kind: BenchmarkFixtureKind.CommandDispatch } fixture || command.CommandName != BenchmarkFixture.CommandName)
+            throw new InvalidOperationException("Workload unexpectedly invoked an external utility: " + command.CommandName);
+        if (command.Arguments is not [var first, var second] || !first.Bytes.Span.SequenceEqual("alpha beta"u8)
+            || !second.Bytes.Span.SequenceEqual("tail"u8) || command.Environment.Count < fixture.Size)
+            throw new InvalidDataException("Synthetic command received unexpected arguments or export bindings.");
+        Interlocked.Increment(ref _commands);
+        return Task.FromResult(FixtureCompleted);
+    }
     public Task<IReadOnlyList<bool>> GetTerminalStatusesAsync(IReadOnlyList<FileDescriptor> descriptors, CancellationToken token) =>
         Task.FromResult<IReadOnlyList<bool>>(descriptors.Select(_ => false).ToArray());
     public Task<IReadOnlyList<DirectoryListingResult>> ListDirectoriesAsync(IReadOnlyList<FilePathLookup> paths,
-        DirectoryMetadataRequest metadata, DirectorySnapshotRequest snapshots, DirectoryAccessPattern access, CancellationToken token) =>
-        throw new InvalidOperationException("Pathname enumeration is outside the current benchmark host capabilities.");
+        DirectoryMetadataRequest metadata, DirectorySnapshotRequest snapshots, DirectoryAccessPattern access, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var listings = _listings ?? throw new InvalidOperationException("The workload has no directory fixture.");
+        var results = new DirectoryListingResult[paths.Count];
+        for (var index = 0; index < results.Length; index++)
+            results[index] = listings.TryGetValue(Resolve(paths[index]), out var listing)
+                ? listing : DirectoryListingResult.Failure(new OperationError("No such file or directory\n"));
+        Interlocked.Add(ref _listingsRead, paths.Count);
+        return Task.FromResult<IReadOnlyList<DirectoryListingResult>>(results);
+    }
+
+    private static Dictionary<string, DirectoryListingResult> BuildListings(int width)
+    {
+        var result = new Dictionary<string, DirectoryListingResult>(width + 2, StringComparer.Ordinal)
+        {
+            ["/"] = DirectoryListingResult.Success([new("tree", FilePathKind.Directory)])
+        };
+        var children = new DirectoryEntry[width];
+        var files = DirectoryListingResult.Success([new("z.txt", FilePathKind.File), new("ignored.bin", FilePathKind.File),
+            new("a.txt", FilePathKind.File)]);
+        for (var index = 0; index < width; index++)
+        {
+            var name = BenchmarkFixture.DirectoryName(index);
+            children[width - index - 1] = new DirectoryEntry(name, FilePathKind.Directory);
+            result.Add("/tree/" + name, files);
+        }
+        result.Add("/tree", DirectoryListingResult.Success(children));
+        return result;
+    }
 
     public async ValueTask DisposeAsync()
     {
         // Close both pipe ends concurrently so a pending producer cannot block reader retirement.
-        await Task.WhenAll(_handles.Keys.Select(id => CloseDescriptorAsync(new FileDescriptor(id)))).ConfigureAwait(false);
-        _stdout.Dispose(); _stderr.Dispose();
-        _files.Clear(); _capturedVersions.Clear();
-        _memory.Dispose();
+        try
+        {
+            await Task.WhenAll(_handles.Keys.Select(id => CloseDescriptorAsync(new FileDescriptor(id)))).ConfigureAwait(false);
+        }
+        finally
+        {
+            _stdout.Dispose();
+            _stderr.Dispose();
+            _files.Clear();
+            _capturedVersions.Clear();
+            _memory.Dispose();
+        }
     }
 
     private sealed class Snapshot(BenchmarkHost owner, ReadOnlyMemory<byte> bytes) : FileSnapshot(bytes.Length, true)
@@ -246,13 +309,7 @@ internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
             }
 
             var capacity = (int)Math.Max(length, Math.Min(Array.MaxLength, 2L * (_writable?.Length ?? 0)));
-            if (!memory.TryReserve(64L + capacity, out var reservation))
-            {
-                if (capacity == length)
-                    throw new MemoryBudgetExceededException();
-                capacity = length;
-                reservation = memory.Reserve(64L + capacity);
-            }
+            var reservation = memory.Reserve(64L + capacity);
 
             byte[] replacement;
             try
@@ -295,4 +352,12 @@ internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
     }
 }
 
-internal sealed record HostCounts(long Writes, long Reads, long Pipes, long Opens, long Closes, long PathLookups);
+internal sealed record HostCounts(long Writes, long Reads, long Pipes, long Opens, long Closes, long PathLookups)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public long DirectoryListings { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public long CommandLaunches { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public long BlockedPipeWrites { get; init; }
+}

@@ -17,33 +17,50 @@ namespace Lokad.Bash.Benchmarks;
 internal sealed record BenchmarkAsset(string FileName, string Sha256);
 
 /// <summary>Builds the timing wrapper against the exact binaries that supplied correctness evidence.</summary>
-internal static class BenchmarkToolchain
+internal sealed class BenchmarkToolchain : IToolchain, IDisposable
 {
-    public static IToolchain Create(string framework, string runDirectory)
+    internal const string AssetManifestName = "qualified-assets.json";
+
+    private readonly IToolchain _standard;
+    private readonly WrapperWorkspace _workspace = new();
+
+    public BenchmarkToolchain(string framework, string runDirectory)
     {
-        var standard = CsProjCoreToolchain.From(new NetCoreAppSettings(framework, null, framework));
-        return new CompiledReferences(standard, new CompiledGenerator(framework, runDirectory));
+        _standard = CsProjCoreToolchain.From(new NetCoreAppSettings(framework, null, framework));
+        Generator = new CompiledGenerator(framework, runDirectory, _workspace);
+        Builder = new QualifiedBuilder(_standard.Builder);
     }
 
-    private sealed class CompiledReferences(IToolchain standard, IGenerator generator) : IToolchain
+    public string Name => "Qualified binaries " + _standard.Name;
+    public IGenerator Generator { get; }
+    public IBuilder Builder { get; }
+    public IExecutor Executor => _standard.Executor;
+    public bool IsInProcess => _standard.IsInProcess;
+
+    internal string GetRetainedDirectory(string buildDirectory) => _workspace.GetRetainedDirectory(buildDirectory);
+
+    public IEnumerable<ValidationError> Validate(BenchmarkCase benchmarkCase, IResolver resolver)
     {
-        public string Name => "Qualified binaries " + standard.Name;
-        public IGenerator Generator => generator;
-        public IBuilder Builder { get; } = new QualifiedBuilder(standard.Builder);
-        public IExecutor Executor => standard.Executor;
-        public bool IsInProcess => standard.IsInProcess;
-        public IEnumerable<ValidationError> Validate(BenchmarkCase benchmarkCase, IResolver resolver)
+        var runtime = benchmarkCase.GetRuntime();
+        if (runtime.RuntimeMoniker != RuntimeMoniker.NotRecognized)
+            return _standard.Validate(benchmarkCase, resolver);
+        // CreateForNewVersion retains honest .NET 11 identity, but this BDN
+        // version's SDK enum lookup throws for it. Validate the actual SDK/TFM.
+        var sdk = HostEnvironmentInfo.GetCurrent().DotNetSdkVersion.Value.Split('-')[0];
+        if (runtime is not CoreRuntime || runtime.MsBuildMoniker != "net11.0" || Environment.Version.Major != 11
+            || !Version.TryParse(sdk, out var version) || version.Major != 11)
+            return [new ValidationError(true, "The .NET 11 job requires the pinned SDK 11 and matching driver runtime.", benchmarkCase)];
+        return new Toolchain(Name, Generator, Builder, Executor).Validate(benchmarkCase, resolver);
+    }
+
+    public void Dispose() => _workspace.Dispose();
+
+    internal void DisposeAfter(Exception? earlierFailure)
+    {
+        try { Dispose(); }
+        catch (Exception failure) when (earlierFailure != null && failure is IOException or UnauthorizedAccessException)
         {
-            var runtime = benchmarkCase.GetRuntime();
-            if (runtime.RuntimeMoniker != RuntimeMoniker.NotRecognized)
-                return standard.Validate(benchmarkCase, resolver);
-            // CreateForNewVersion retains honest .NET 11 identity, but this BDN
-            // version's SDK enum lookup throws for it. Validate the actual SDK/TFM.
-            var sdk = HostEnvironmentInfo.GetCurrent().DotNetSdkVersion.Value.Split('-')[0];
-            if (runtime is not CoreRuntime || runtime.MsBuildMoniker != "net11.0" || Environment.Version.Major != 11
-                || !Version.TryParse(sdk, out var version) || version.Major != 11)
-                return [new ValidationError(true, "The .NET 11 job requires the pinned SDK 11 and matching driver runtime.", benchmarkCase)];
-            return new Toolchain(Name, Generator, Builder, Executor).Validate(benchmarkCase, resolver);
+            Console.Error.WriteLine("Wrapper scratch cleanup failed: " + failure.Message);
         }
     }
 
@@ -67,23 +84,40 @@ internal static class BenchmarkToolchain
     }
 
     internal static IReadOnlyList<BenchmarkAsset> ReadAssets(string directory) =>
-        JsonSerializer.Deserialize<BenchmarkAsset[]>(File.ReadAllBytes(Path.Combine(directory, "qualified-assets.json")), WorkloadCatalog.Json)
+        JsonSerializer.Deserialize<BenchmarkAsset[]>(File.ReadAllBytes(Path.Combine(directory, AssetManifestName)), WorkloadCatalog.Json)
         ?? throw new InvalidDataException("Missing qualified binary assets.");
 
-    private sealed class CompiledGenerator(string framework, string runDirectory) : CsProjGenerator(framework, "", "", "", true)
+    private sealed class CompiledGenerator(string framework, string runDirectory, WrapperWorkspace workspace)
+        : CsProjGenerator(framework, "", "", "", true), IGenerator
     {
+        GenerateResult IGenerator.GenerateProject(BuildPartition partition, ILogger logger, string rootArtifactsFolderPath)
+        {
+            var generated = base.GenerateProject(partition, logger, rootArtifactsFolderPath);
+            try { workspace.Publish(generated.ArtifactsPaths); }
+            catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+            {
+                if (generated.IsGenerateSuccess)
+                    return GenerateResult.Failure(generated.ArtifactsPaths, generated.ArtifactsToCleanup, failure);
+                logger.WriteLineError("Could not preserve generated wrapper evidence: " + failure.Message);
+            }
+            return generated;
+        }
+
         protected override string GetBuildArtifactsDirectoryPath(BuildPartition partition, string programName)
         {
-            var directory = Path.Combine(runDirectory, "wrapper-builds", programName);
-            EvidenceFiles.CreateDirectory(directory);
-            File.Copy(Path.Combine(VerificationGate.FindCheckout(), "global.json"), Path.Combine(directory, "global.json"));
+            var evidence = Path.Combine(runDirectory, "wrapper-builds", programName);
+            var directory = workspace.Create(evidence, programName, partition.BuildConfiguration, TargetFrameworkMoniker);
+            var checkout = CheckoutPaths.FindRoot();
+            File.Copy(Path.Combine(checkout, "global.json"), Path.Combine(directory, "global.json"));
+            if (directory != evidence)
+                File.Copy(Path.Combine(checkout, "NuGet.Config"), Path.Combine(directory, "NuGet.Config"));
             return directory;
         }
 
         protected override FileInfo GetProjectFilePath(Type benchmarkTarget, ILogger logger)
         {
             var name = benchmarkTarget.Assembly.GetName().Name ?? throw new InvalidDataException("Missing benchmark assembly name.");
-            var project = new FileInfo(Path.Combine(VerificationGate.FindCheckout(), "benchmarks", name, name + ".csproj"));
+            var project = new FileInfo(Path.Combine(CheckoutPaths.FindRoot(), "benchmarks", name, name + ".csproj"));
             return project.Exists ? project : throw new InvalidDataException("Cannot locate the live benchmark project: " + project.FullName);
         }
 
@@ -117,7 +151,75 @@ internal static class BenchmarkToolchain
             }
             root.Add(references);
             project.Save(paths.ProjectFilePath);
-            EvidenceFiles.WriteJson(Path.Combine(paths.BuildArtifactsDirectoryPath, "qualified-assets.json"), assets);
+            EvidenceFiles.WriteJson(Path.Combine(paths.BuildArtifactsDirectoryPath, AssetManifestName), assets);
+        }
+    }
+
+    private sealed class WrapperWorkspace : IDisposable
+    {
+        private readonly Dictionary<string, string> _evidence = new(StringComparer.Ordinal);
+        private DirectoryInfo? _scratch;
+
+        internal string GetRetainedDirectory(string working) => _evidence.GetValueOrDefault(working, working);
+
+        internal string Create(string evidence, string programName, string configuration, string framework)
+        {
+            EvidenceFiles.CreateDirectory(evidence);
+            if (!OperatingSystem.IsWindows() || FitsWindowsBuild(evidence, programName, configuration, framework))
+                return evidence;
+
+            var scratch = _scratch ??= Directory.CreateTempSubdirectory("lokad-bash-wrapper-");
+            var working = Path.Combine(scratch.FullName, programName);
+            if (!FitsWindowsBuild(working, programName, configuration, framework))
+                throw new IOException("Windows wrapper build needs a shorter temporary directory: " + scratch.FullName);
+            EvidenceFiles.CreateDirectory(working);
+            _evidence.Add(working, evidence);
+            return working;
+        }
+
+        internal void Publish(ArtifactsPaths paths)
+        {
+            if (paths.BuildArtifactsDirectoryPath is not { } working || !_evidence.TryGetValue(working, out var evidence))
+                return;
+            // These inputs can be inspected or rebuilt together. The generated BDN
+            // script embeds the working path, and bin and obj are temporary.
+            CopyIfPresent(Path.Combine(working, "global.json"));
+            CopyIfPresent(Path.Combine(working, "NuGet.Config"));
+            CopyIfPresent(paths.ProjectFilePath);
+            CopyIfPresent(paths.ProgramCodePath);
+            CopyIfPresent(Path.Combine(working, AssetManifestName));
+            var frozen = Path.Combine(working, "qualified-binaries");
+            if (Directory.Exists(frozen))
+            {
+                var target = Path.Combine(evidence, "qualified-binaries");
+                EvidenceFiles.CreateDirectory(target);
+                foreach (var file in Directory.EnumerateFiles(frozen))
+                    File.Copy(file, Path.Combine(target, Path.GetFileName(file)));
+            }
+
+            void CopyIfPresent(string file)
+            {
+                if (File.Exists(file))
+                    File.Copy(file, Path.Combine(evidence, Path.GetFileName(file)));
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_scratch is not { } scratch) return;
+            scratch.Delete(recursive: true);
+            _scratch = null;
+        }
+
+        private static bool FitsWindowsBuild(string directory, string programName, string configuration, string framework)
+        {
+            const int pathLimit = 260;
+            var appHost = Path.Combine(directory, "bin", configuration, framework, programName + ".exe");
+            var assemblyInfo = Path.Combine(directory, "obj", "BenchmarkDotNet.Autogenerated",
+                configuration.ToLowerInvariant() + "_" + framework, "BenchmarkDotNet.Autogenerated.AssemblyInfo.cs");
+            // Allow room for other generated intermediate and dependency names.
+            const int headroom = 24;
+            return Math.Max(appHost.Length, assemblyInfo.Length) + headroom < pathLimit;
         }
     }
 }

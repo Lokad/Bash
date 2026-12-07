@@ -38,48 +38,76 @@ internal sealed record MeasurementContext(string CatalogDirectory, string Output
         return JsonSerializer.Deserialize<MeasurementContext>(File.ReadAllBytes(path), WorkloadCatalog.Json)
             ?? throw new InvalidDataException("Missing measurement context.");
     }
-    public IReadOnlyList<Workload> Validate(bool timing, WorkloadCatalogSnapshot? snapshot)
+    public IReadOnlyList<Workload> Validate(bool timing, WorkloadCatalogSnapshot? snapshot, ReferenceCatalog? referenceCatalog = null)
+        => Validate(timing, snapshot, referenceCatalog, hotWindow: null).Workloads;
+
+    internal IReadOnlyList<Workload> ValidateHotWindow(bool timing, HotEvidenceWindow window) =>
+        Validate(timing, window.Catalog, window.References, window).Workloads;
+
+    internal (IReadOnlyList<Workload> Workloads, ReferenceCatalog? References) QualifyPacket(
+        bool timing, WorkloadCatalogSnapshot snapshot) =>
+        Validate(timing, snapshot, referenceCatalog: null, hotWindow: null);
+
+    private (IReadOnlyList<Workload> Workloads, ReferenceCatalog? References) Validate(bool timing, WorkloadCatalogSnapshot? snapshot,
+        ReferenceCatalog? referenceCatalog, HotEvidenceWindow? hotWindow)
     {
         if (timing) VmDeclaration.RequireQuiet(Vm);
         var catalog = snapshot ?? new WorkloadCatalogSnapshot(File.ReadAllBytes(CatalogPath));
         var selected = SelectedCases(catalog.Cases);
-        VerificationGate.Read(Path.Combine(CatalogDirectory, $"managed-net{Environment.Version.Major}-verification.json"),
-            catalog, VerificationTransport.InProcess, probeExecutable: null);
+        var assemblies = VerificationAssemblyIdentity.Capture();
+        VerificationGate.Read(VerificationReport.ManagedPath(CatalogDirectory),
+            catalog, VerificationTransport.InProcess, probeExecutable: null, assemblies);
         var nativeReports = new List<VerificationReport>();
-        foreach (var id in new[] { "gnu-msys", "gnu-linux" })
+        var processLane = IsProcessLane(Lane);
+        foreach (var id in NativeReferenceIds(Lane))
         {
             var path = VerificationReport.NativePath(CatalogDirectory, id);
             if (!File.Exists(path)) continue;
-            var report = JsonSerializer.Deserialize<VerificationReport>(File.ReadAllBytes(path), WorkloadCatalog.Json)
-                ?? throw new InvalidDataException("Missing GNU correctness evidence.");
-            if (report.Transport is not (VerificationTransport.NativeDirect or VerificationTransport.WslCorrectness) || report.Reference?.Id != id)
-                throw new InvalidDataException("Wrong native evidence identity or transport.");
+            var report = VerificationReport.Read(path);
+            if (processLane && report.Transport == VerificationTransport.WslCorrectness)
+                continue;
+            if (report.Transport is not (VerificationTransport.NativeDirect or VerificationTransport.WslCorrectness))
+                throw new InvalidDataException("Wrong native evidence transport.");
+            referenceCatalog ??= ReferenceCatalog.Read(Path.Combine(CatalogDirectory, "reference-catalog.json"));
             VerificationGate.Validate(report, catalog, report.Transport, probeExecutable: null,
-                Path.Combine(CatalogDirectory, "reference-catalog.json"));
+                referenceCatalog.Require(id), assemblies);
             nativeReports.Add(report);
         }
-        if (Lane is MeasurementLane.ManagedProcess or MeasurementLane.NativeProcess)
+        if (processLane)
         {
             var executable = ProbeExecutable ?? throw new InvalidDataException("Missing frozen managed process probe.");
-            VerificationGate.Read(Path.Combine(CatalogDirectory, $"process-net{Environment.Version.Major}-verification.json"),
-                catalog, VerificationTransport.ManagedProcess, executable);
-            nativeReports.RemoveAll(report => report.Transport != VerificationTransport.NativeDirect);
+            var reportPath = VerificationReport.ProcessPath(CatalogDirectory);
+            if (hotWindow == null)
+                VerificationGate.Read(reportPath, catalog, VerificationTransport.ManagedProcess, executable, assemblies);
+            else
+                VerificationGate.ReadWithFrozenProbe(reportPath, catalog, hotWindow.ProbeIdentity, assemblies);
             if (nativeReports.Count == 0)
                 throw new InvalidDataException("Whole-process comparison needs direct native qualification; WSL startup is excluded.");
         }
         if (Lane == MeasurementLane.NativeProcess)
         {
             if (NativeExecutable == null) throw new InvalidDataException("Missing native executable.");
-            var hash = Blob.HashFile(NativeExecutable);
+            var hash = hotWindow switch
+            {
+                null => Blob.HashFile(NativeExecutable),
+                { NativeImage: { } image } when image.Path == NativeExecutable => image.Pin.Sha256,
+                _ => throw new InvalidDataException("The selected native executable is outside its qualified hot window.")
+            };
             nativeReports.RemoveAll(report => report.Reference?.Sha256 != hash);
             if (nativeReports.Count == 0)
                 throw new InvalidDataException("Measured native executable differs from the pinned verified binary.");
         }
-        if (selected.Any(workload => !nativeReports.Any(report => workload.NativeExclusion(
+        if (selected.Any(workload => !workload.ManagedTimingOnly && !nativeReports.Any(report => workload.NativeExclusion(
                 (report.Reference ?? throw new InvalidDataException("Missing reference.")).Id).Length == 0)))
             throw new InvalidDataException("Selected cases lack native equivalence evidence for their locale/reference; UTF-8 rows need pinned GNU Linux C.utf8.");
-        return selected;
+        return (selected, referenceCatalog);
     }
+
+    internal static bool IsProcessLane(MeasurementLane lane) =>
+        lane is MeasurementLane.ManagedProcess or MeasurementLane.NativeProcess;
+
+    internal static string[] NativeReferenceIds(MeasurementLane lane) =>
+        IsProcessLane(lane) ? [NativeInvocation.ReferenceId(distribution: null)] : ["gnu-msys", "gnu-linux"];
 
     internal IReadOnlyList<Workload> SelectedCases(IReadOnlyList<Workload> cases)
     {
@@ -88,7 +116,7 @@ internal sealed record MeasurementContext(string CatalogDirectory, string Output
         var selected = cases.Where(workload => ids.Contains(workload.Id)).ToArray();
         if (selected.Length != ids.Count || ids.Count == 0 || ids.Count != CaseIds.Count
             || selected.Any(workload => workload.SkipReason.Length > 0
-                || Lane is MeasurementLane.ManagedProcess or MeasurementLane.NativeProcess && workload.ProcessComparisonExclusion.Length > 0))
+                || IsProcessLane(Lane) && workload.ProcessComparisonExclusion.Length > 0))
             throw new InvalidDataException("Measurement selection contains missing, repeated or excluded cases.");
         return selected;
     }

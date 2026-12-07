@@ -48,9 +48,9 @@ internal abstract class BenchDescriptor
             try
             {
                 // Closing a pipe reader must wake an outstanding read before acquiring its gate.
-                var signal = BeginClose();
+                SignalClose();
                 await _gate.WaitAsync().ConfigureAwait(false);
-                try { await signal.ConfigureAwait(false); await CloseCoreAsync().ConfigureAwait(false); }
+                try { await CloseCoreAsync().ConfigureAwait(false); }
                 finally { _gate.Release(); }
                 completion.SetResult(null);
             }
@@ -58,7 +58,7 @@ internal abstract class BenchDescriptor
         }
     }
 
-    protected virtual Task BeginClose() => Task.CompletedTask;
+    protected virtual void SignalClose() { }
     protected virtual Task CloseCoreAsync() => Task.CompletedTask;
     protected virtual ValueTask<DescriptorWriteResult> WriteCoreAsync(ReadOnlyMemory<byte> content, CancellationToken token) =>
         ValueTask.FromResult(DescriptorWriteResult.WriteFailure);
@@ -138,8 +138,17 @@ internal sealed class PipeInput : BenchDescriptor
         return length == 0 ? DescriptorReadBuffer.EndOfFile
             : _owner.Borrow(_buffer.ToMemory().Slice(_position, length), ByteReadResult.Success(length, _eof && length == available), false);
     }
-    protected override Task BeginClose() => _pipe.CloseReaderAsync();
-    protected override Task CloseCoreAsync() { _buffer.Dispose(); _memory.Dispose(); return Task.CompletedTask; }
+    protected override void SignalClose() => _pipe.SignalReaderClosed();
+
+    protected override async Task CloseCoreAsync()
+    {
+        try { await _pipe.RetireReaderAsync().ConfigureAwait(false); }
+        finally
+        {
+            _buffer.Dispose();
+            _memory.Dispose();
+        }
+    }
 }
 
 internal sealed class PipeOutput(BoundedBytePipe pipe) : BenchDescriptor
@@ -152,15 +161,29 @@ internal sealed class DigestOutput : BenchDescriptor, IDisposable
 {
     private readonly Digest? _digest;
     private readonly Stream? _forward;
-    public DigestOutput(Stream? forward)
+    private readonly byte[]? _capture;
+    private int _written;
+    public DigestOutput(Stream? forward, int? captureBytes = null)
     {
         _forward = forward;
-        if (forward == null) _digest = new Digest();
+        if (captureBytes is { } bytes)
+            _capture = new byte[bytes];
+        else if (forward == null)
+            _digest = new Digest();
     }
-    public ContentDigest Snapshot() => (_digest ?? throw new InvalidOperationException("Forwarded bytes are observed by the parent collector.")).Snapshot();
+    public ContentDigest Snapshot() => _capture != null
+        ? new ContentDigest(_written, Blob.Hash(_capture.AsSpan(0, _written)))
+        : (_digest ?? throw new InvalidOperationException("Forwarded bytes are observed by the parent collector.")).Snapshot();
     protected override async ValueTask<DescriptorWriteResult> WriteCoreAsync(ReadOnlyMemory<byte> content, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (_capture != null)
+        {
+            if (content.Length > _capture.Length - _written)
+                throw new InvalidDataException("Benchmark wrote beyond its declared output.");
+            content.Span.CopyTo(_capture.AsSpan(_written));
+            _written += content.Length;
+        }
         _digest?.Append(content.Span);
         if (_forward != null) await _forward.WriteAsync(content, token).ConfigureAwait(false);
         return DescriptorWriteResult.Open;

@@ -36,12 +36,12 @@ internal static class CatalogBuilder
                 $"count=0; for ((i=0;i<{n};i++)); do : 'a b*' \"quoted\" plain; ((count+=1)); done; printf '%s' \"$count\"", Text(n), 3L * n, "literal argument expansions");
             Add("parameter", WorkloadDomain.Language,
                 $"value=abcdefgh; count=0; for ((i=0;i<{n};i++)); do part=${{value:2:4}}; ((count+=${{#part}})); done; printf '%s' \"$count\"", Text(4L * n), n, "parameter slices and length queries");
-            var subject = new string('a', n * 64) + "b";
+            var subject = PatternRemovalSubject(n);
             Add("pattern-prefix-suffix", WorkloadDomain.Language,
                 $"value='{subject}'; for ((i=0;i<16;i++)); do left=${{value%%*z}}; right=${{value##z*}}; done; printf '%s:%s' \"${{#left}}\" \"${{#right}}\"", Text($"{subject.Length}:{subject.Length}"), 32, "unmatched prefix/suffix selections");
             Add("pattern-replacement", WorkloadDomain.Language,
                 $"value='{new string('a', n)}x'; for ((i=0;i<16;i++)); do result=${{value//a/b}}; done; printf '%s' \"$result\"", Text(new string('b', n) + "x"), 16, "global literal replacements");
-            var adverse = new string('a', n * 128);
+            var adverse = AdverseReplacementSubject(n);
             Add("pattern-adverse", WorkloadDomain.Language,
                 $"value='{adverse}'; result=${{value//a*b/z}}; printf '%s' \"${{#result}}\"", Text(adverse.Length), 1, "adverse no-match search over scale*128 bytes");
             var inputValues = Enumerable.Range(0, n).Select(i => unchecked((uint)(seed + i) * 1664525 + 1013904223) % 1000).ToArray();
@@ -124,29 +124,34 @@ internal static class CatalogBuilder
             var rounds = repetitions[original.Family];
             if (original.SkipReason.Length > 0 || !original.CanAmortize)
             {
-                cases.Add(original with { Id = original.Id + "-amortized", Variant = WorkloadVariant.StartupAmortized,
+                cases.Add(original with { Id = original.Id + Workload.AmortizedSuffix, Variant = WorkloadVariant.StartupAmortized,
                     Rounds = rounds, WorkUnits = 0, Expected = null,
                     SkipReason = original.SkipReason.Length > 0 ? original.SkipReason : original.AmortizationExclusion });
                 continue;
             }
-            var script = $"__lokad_workload() {{\n{System.Text.Encoding.UTF8.GetString(original.Script.Bytes)}\n}}\n"
+            var script = $"__lokad_workload() {{\n{System.Text.Encoding.UTF8.GetString(original.Script.Bytes.Span)}\n}}\n"
                 + $"for ((__lokad_round=0;__lokad_round<{rounds};__lokad_round++)); do __lokad_workload; done";
             var expected = original.RequiredExpected;
-            cases.Add(original with { Id = original.Id + "-amortized", Variant = WorkloadVariant.StartupAmortized,
+            cases.Add(original with { Id = original.Id + Workload.AmortizedSuffix, Variant = WorkloadVariant.StartupAmortized,
                 Rounds = rounds, WorkUnits = checked(original.WorkUnits * rounds), WorkUnit = original.WorkUnit + " across declared rounds",
                 Script = Text(script), Expected = expected with { Stdout = Repeat(expected.Stdout, rounds), Stderr = Repeat(expected.Stderr, rounds) } });
         }
-        var catalog = new WorkloadCatalog(3, seed, repetitions, ["--noprofile", "--norc", "-o", "pipefail"], cases);
+        InterpreterCases.AddTo(cases, seed);
+        var catalog = new WorkloadCatalog(WorkloadCatalog.CurrentSchema, seed, repetitions, WorkloadCatalog.RequiredBashOptions, cases);
         catalog.Validate();
         return catalog;
     }
+
+    internal static string PatternRemovalSubject(int scale) => new string('a', scale * 64) + "b";
+    internal static string AdverseReplacementSubject(int scale) => new('a', scale * 128);
 
     private static Blob Text(long number) => Text(number.ToString(CultureInfo.InvariantCulture));
     private static Blob Text(string text) => Blob.FromText(text);
     private static Blob Repeat(Blob blob, int count)
     {
-        var bytes = new byte[checked(blob.Bytes.Length * count)];
-        for (var index = 0; index < count; index++) blob.Bytes.CopyTo(bytes, index * blob.Bytes.Length);
+        var source = blob.Bytes.Span;
+        var bytes = new byte[checked(source.Length * count)];
+        for (var index = 0; index < count; index++) source.CopyTo(bytes.AsSpan(index * source.Length));
         return Blob.FromBytes(bytes);
     }
 }

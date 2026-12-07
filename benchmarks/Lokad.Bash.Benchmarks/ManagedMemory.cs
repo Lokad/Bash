@@ -5,10 +5,30 @@ namespace Lokad.Bash.Benchmarks;
 /// <summary>One fresh child measures all managed threads, independently of timing jobs.</summary>
 internal static class ManagedMemory
 {
+    private enum CollectionPhase
+    {
+        IdentifyHarness, StageCatalog, StageManagedReport, StageProcessReport, QualifyManagedReport,
+        FreezeProbe, QualifyProcessReport, IdentifySource, StageInvocation, RunProcess, ObserveResult, VerifyOutcome
+    }
+
     public static async Task RunAsync(string[] args)
     {
-        if (args.Length != 4 || !Enum.TryParse<ProbeMode>(args[3], true, out var mode) || mode is not (ProbeMode.Public or ProbeMode.Prepared))
-            throw new ArgumentException("memory-managed DIRECTORY CASE_ID public|prepared");
+        if (args.Length != 4)
+        {
+            BenchmarkCommandLine.InvalidArguments(args[0]);
+            return;
+        }
+        var parsedMode = args[3] switch
+        {
+            var name when name.Equals("public", StringComparison.OrdinalIgnoreCase) => ProbeMode.Public,
+            var name when name.Equals("prepared", StringComparison.OrdinalIgnoreCase) => ProbeMode.Prepared,
+            _ => (ProbeMode?)null
+        };
+        if (parsedMode is not { } mode)
+        {
+            BenchmarkCommandLine.InvalidArguments(args[0], "Unknown managed memory lane.");
+            return;
+        }
         var directory = Path.GetFullPath(args[1]);
         var catalogPath = Path.Combine(directory, "catalog.json");
         var catalogBytes = File.ReadAllBytes(catalogPath);
@@ -17,45 +37,68 @@ internal static class ManagedMemory
         if (workload.SkipReason.Length > 0) throw new InvalidDataException(workload.SkipReason);
         var root = Path.Combine(directory, "memory", $"net{Environment.Version.Major}-" + Guid.NewGuid().ToString("N"));
         EvidenceFiles.CreateDirectory(root);
-        EvidenceFiles.WriteBytes(Path.Combine(root, "catalog.json"), catalogBytes);
-        var managedReport = $"managed-net{Environment.Version.Major}-verification.json";
-        var processReport = $"process-net{Environment.Version.Major}-verification.json";
-        File.Copy(Path.Combine(directory, managedReport), Path.Combine(root, managedReport));
-        File.Copy(Path.Combine(directory, processReport), Path.Combine(root, processReport));
-        VerificationGate.Read(Path.Combine(root, managedReport), catalog, VerificationTransport.InProcess, probeExecutable: null);
-        var (executable, identity) = ProbeInvocation.Freeze(Path.Combine(root, "probe"));
-        VerificationGate.Read(Path.Combine(root, processReport), catalog, VerificationTransport.ManagedProcess, executable);
+        var managedReport = VerificationReport.ManagedPath(root);
+        var processReport = VerificationReport.ProcessPath(root);
         var path = Path.Combine(root, "result.json");
-        var source = MeasurementDispatch.IdentifySource();
+        string? harnessSha256 = null;
+        MeasurementDispatch.SourceIdentity? source = null;
+        ProbeIdentity? identity = null;
         ProcessOutput? output = null;
         ProbeResult? probe = null;
-        string? failure = null;
-        var complete = false;
+        var phase = CollectionPhase.IdentifyHarness;
+        Exception? failure = null;
         try
         {
+            harnessSha256 = Blob.HashFile(typeof(ManagedMemory).Assembly.Location);
+            phase = CollectionPhase.StageCatalog;
+            EvidenceFiles.WriteBytes(Path.Combine(root, "catalog.json"), catalogBytes);
+            phase = CollectionPhase.StageManagedReport;
+            File.Copy(VerificationReport.ManagedPath(directory), managedReport);
+            phase = CollectionPhase.StageProcessReport;
+            File.Copy(VerificationReport.ProcessPath(directory), processReport);
+            phase = CollectionPhase.QualifyManagedReport;
+            var assemblies = new VerificationAssemblyIdentity(harnessSha256, Blob.HashFile(typeof(BashScript).Assembly.Location));
+            VerificationGate.Read(managedReport, catalog, VerificationTransport.InProcess, probeExecutable: null, assemblies);
+            phase = CollectionPhase.FreezeProbe;
+            var (executable, frozenIdentity) = ProbeInvocation.Freeze(Path.Combine(root, "probe"), assemblies.InterpreterSha256);
+            identity = frozenIdentity;
+            phase = CollectionPhase.QualifyProcessReport;
+            VerificationGate.ReadWithFrozenProbe(processReport, catalog, frozenIdentity, assemblies);
+            phase = CollectionPhase.IdentifySource;
+            source = MeasurementDispatch.IdentifySource();
+            source = source.WithProbe(executable);
+
+            phase = CollectionPhase.StageInvocation;
             var invocation = new ProbeInvocation(workload, mode, true, executable, Path.Combine(root, "child"),
                 captureStderr: true);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(190));
+            phase = CollectionPhase.RunProcess;
             output = await invocation.RunAsync(deadline.Token);
-            probe = invocation.ObserveResult(output);
-            if (probe.Mode != mode || probe.Allocations is not { ManagedBytes: >= 0, Gen0: >= 0, Gen1: >= 0, Gen2: >= 0 })
-                throw new InvalidDataException("Probe omitted the requested allocation instrumentation.");
-            ManagedInvocation.Verify(workload, output.ExitCode, output.Stdout, output.Stderr, probe.Files);
-            complete = true;
+            phase = CollectionPhase.ObserveResult;
+            invocation.ObserveResult(output, out probe);
+            phase = CollectionPhase.VerifyOutcome;
+            new WorkloadOutcome(workload).Verify(output.ExitCode, output.Stdout, output.Stderr, probe.Files, probe.Host);
         }
-        catch (Exception error) { failure = error.Message; throw; }
-        finally { Write(); }
+        catch (Exception error) { failure = error; throw; }
+        finally
+        {
+            try { Write(); }
+            catch (Exception receiptError) when (failure != null)
+            {
+                if (!failure.Data.IsReadOnly)
+                    failure.Data["ManagedMemoryReceiptFailure"] = receiptError;
+            }
+        }
         Console.WriteLine("Isolated allocation/GC invocation verified. No timings collected. Evidence: " + path);
 
         void Write() => EvidenceFiles.WriteJson(path, new
         {
-            schemaVersion = 1, complete, timingsCollected = false, singleColdInvocation = true,
+            schemaVersion = 1, complete = failure == null, timingsCollected = false, singleColdInvocation = true,
             recordedAt = DateTimeOffset.UtcNow, workload.Id, mode, source, probeIdentity = identity,
             runtime = RuntimeInformation.FrameworkDescription, os = RuntimeInformation.OSDescription,
             architecture = RuntimeInformation.ProcessArchitecture.ToString(),
             catalogSha256 = catalog.Sha256,
-            harnessSha256 = Blob.HashFile(typeof(ManagedMemory).Assembly.Location),
-            output, probe, failure,
+            harnessSha256, output, probe, failure = failure?.Message, failurePhase = failure == null ? null : (CollectionPhase?)phase,
             allocationScope = "GC.GetTotalAllocatedBytes(precise: true) across all child managed threads during awaited execution and evaluation cleanup. Source/input/host setup, prepared parsing/evaluator construction, result serialization and final host disposal are excluded. Public invocation includes its own parsing/evaluator construction. Cold single invocation; no steady-state claim.",
             memoryScope = "Estimated peak cooperative live admission includes child source/input/host/evaluation owners. Separate from allocation bytes and process RSS. Parent wrapper allocations are not observed."
         });

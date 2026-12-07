@@ -15,18 +15,30 @@ internal static class HostChecks
         var input = new PipeInput(pipe, memory);
         var output = new PipeOutput(pipe);
         var writing = output.WriteAsync(data, deadline.Token).AsTask();
-        Check(!writing.IsCompleted, "Full transport did not apply backpressure.");
-        var buffer = await input.ReadAsync(new DescriptorReadRequest(data.Length, data.Length), deadline.Token);
-        Check(buffer.Content.Span.SequenceEqual(data), "Consumer lookahead beyond pipe capacity lost bytes.");
-        Check((await writing).CanAcceptMore, "Producer did not resume after consumption.");
-        var closing = input.CloseAsync();
-        Check(!closing.IsCompleted, "Close retired storage with a pending borrowed read.");
-        buffer.Consume(buffer.Content.Length);
-        buffer.Dispose();
-        await closing;
-        await output.CloseAsync();
+        Task<OperationError?>? closing = null;
+        try
+        {
+            Check(!writing.IsCompleted, "Full transport did not apply backpressure.");
+            using var buffer = await input.ReadAsync(new DescriptorReadRequest(data.Length, data.Length), deadline.Token);
+            Check(buffer.Content.Span.SequenceEqual(data), "Consumer lookahead beyond pipe capacity lost bytes.");
+            Check((await writing).CanAcceptMore, "Producer did not resume once lookahead drained the transport.");
+            await output.CloseAsync();
+            var allowanceBeforeClose = memory.ReservedBytes;
+            closing = input.CloseAsync();
+            Check(!closing.IsCompleted, "Close retired storage with a pending borrowed read.");
+            Check(allowanceBeforeClose > 0 && ReferenceEquals(buffer.MemoryBudget, memory) &&
+                memory.ReservedBytes == allowanceBeforeClose, "Reader close released the admitted backing of its pending borrow.");
+            Check(buffer.Content.Span.SequenceEqual(data), "Reader close changed a borrowed byte window.");
+            buffer.Consume(buffer.Content.Length);
+        }
+        finally
+        {
+            try { await (closing ?? input.CloseAsync()).WaitAsync(deadline.Token); }
+            finally { if (closing == null) await output.CloseAsync().WaitAsync(deadline.Token); }
+        }
         Check(memory.ReservedBytes == 0, "Borrow/close control retained pipe storage.");
 
+        const int retainedBytes = 17;
         using (var retainedOwner = memory.CreateScope())
         {
             pipe = new BoundedBytePipe(retainedOwner, deadline.Token);
@@ -36,12 +48,12 @@ internal static class HostChecks
             ReadOnlyMemory<byte> retained;
             using (var source = await input.ReadAsync(DescriptorReadRequest.UpTo(4096), deadline.Token))
             {
-                retained = source.Retain(17);
+                retained = source.Retain(retainedBytes);
                 source.Consume(source.Content.Length);
             }
             await input.CloseAsync(); await output.CloseAsync();
-            Check(retained.Span.SequenceEqual(data.AsSpan(0, 17)) && memory.ReservedBytes >= 17,
-                "Closing a descriptor ended the ownership of retained read bytes.");
+            Check(retained.Span.SequenceEqual(data.AsSpan(0, retainedBytes)), "Descriptor closure changed the retained bytes.");
+            Check(memory.ReservedBytes == retainedBytes, "Only the retained byte copy may remain charged after both endpoints close.");
         }
         Check(memory.ReservedBytes == 0, "Retained bytes were not refunded when their consuming owner ended.");
 
@@ -56,11 +68,23 @@ internal static class HostChecks
         await output.CloseAsync();
         Check(memory.ReservedBytes == 0, "Early close retained transport storage.");
 
+        pipe = new BoundedBytePipe(memory, deadline.Token);
+        input = new PipeInput(pipe, memory);
+        output = new PipeOutput(pipe);
+        var reading = input.ReadAsync(DescriptorReadRequest.UpTo(4096), CancellationToken.None).AsTask();
+        Check(!reading.IsCompleted, "Empty open pipe returned before the reader closed.");
+        closing = input.CloseAsync();
+        using (var failed = await reading.WaitAsync(deadline.Token))
+            Check(failed.Result.IsError, "Reader closure did not wake the pending read.");
+        await closing.WaitAsync(deadline.Token);
+        await output.CloseAsync();
+        Check(memory.ReservedBytes == 0, "Reader wakeup retained transport storage.");
+
         using var lifetime = new CancellationTokenSource();
         pipe = new BoundedBytePipe(memory, lifetime.Token);
         input = new PipeInput(pipe, memory);
         output = new PipeOutput(pipe);
-        var reading = input.ReadAsync(DescriptorReadRequest.UpTo(4096), CancellationToken.None).AsTask();
+        reading = input.ReadAsync(DescriptorReadRequest.UpTo(4096), CancellationToken.None).AsTask();
         Check(!reading.IsCompleted, "Empty open pipe returned before data or closure.");
         lifetime.Cancel();
         using (var failed = await reading.WaitAsync(deadline.Token)) Check(failed.Result.IsError, "Lifetime cancellation did not abort a read using another token.");
@@ -119,6 +143,65 @@ internal static class HostChecks
         Check(partial.ReservedBytes == 0, "Refused host pipe retained storage after host cleanup.");
 
         await CheckFileWritesAsync(deadline.Token);
+        await CheckManagedCleanupAsync(deadline.Token);
+    }
+
+    private static async Task CheckManagedCleanupAsync(CancellationToken token)
+    {
+        var empty = Blob.FromText("");
+        var workload = new Workload("managed-cleanup-check", "check", WorkloadDomain.Language, 1, 0,
+            1, "commands", Blob.FromText(":"), empty, new Dictionary<string, Blob> { ["input"] = Blob.FromText("fixture") },
+            new ExpectedResult(0, empty, empty, new Dictionary<string, Blob>()), "", "");
+        var failure = new IOException("Synthetic descriptor close failed.");
+        var benchmark = new PublicBenchmarks();
+        await benchmark.PrepareAsync(workload).WaitAsync(token);
+        foreach (var mismatch in new[] { false, true })
+        {
+            var invocation = benchmark.StartInvocation();
+            var faulted = new CloseProbe(failure);
+            var sibling = new CloseProbe();
+            invocation.Host.Add(faulted);
+            invocation.Host.Add(sibling);
+            if (mismatch)
+                await invocation.Host.WriteAsync(FileDescriptor.StdOut, "unexpected"u8.ToArray(), token);
+
+            Check(await benchmark.Execute().WaitAsync(token) == 0, "Managed cleanup control did not execute.");
+            Exception? observed = null;
+            try { benchmark.AfterInvocation(); }
+            catch (Exception error) { observed = error; }
+            Check(mismatch
+                ? observed is InvalidDataException && observed.Message.Contains("output/status mismatch", StringComparison.Ordinal)
+                : ReferenceEquals(observed, failure), "Managed iteration lost its first failure.");
+            benchmark.AfterInvocation();
+            Check(faulted.Calls == 1 && sibling.Calls == 1, "Managed iteration skipped or repeated a descriptor close.");
+            Check(invocation.ReservedBytes == 0 && invocation.Host.FileDigests.Count == 0,
+                "Failed managed iteration retained admitted storage or fixtures.");
+        }
+
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var canceled = new ManagedInvocation(workload, workload.DecodeScript(), prepared: null);
+        var canceledClose = new CloseProbe(failure);
+        canceled.Host.Add(canceledClose);
+        try
+        {
+            await canceled.RunAndDisposeAsync(() => canceled.RunAsync(cancellation.Token)).WaitAsync(token);
+            throw new InvalidOperationException("Canceled managed execution completed.");
+        }
+        catch (OperationCanceledException error) when (error.CancellationToken == cancellation.Token) { }
+        Check(canceledClose.Calls == 1 && canceled.ReservedBytes == 0,
+            "Canceled managed execution retained its invocation.");
+    }
+
+    private sealed class CloseProbe(Exception? failure = null) : BenchDescriptor
+    {
+        public int Calls { get; private set; }
+
+        protected override Task CloseCoreAsync()
+        {
+            Calls++;
+            return failure == null ? Task.CompletedTask : Task.FromException(failure);
+        }
     }
 
     private static async Task CheckFileWritesAsync(CancellationToken token)
@@ -171,26 +254,29 @@ internal static class HostChecks
         }
         Check(snapshotMemory.ReservedBytes == 0, "Snapshot control retained storage after teardown.");
 
-        var growthMemory = new MemoryGovernor(hostBytes + (64 + 8) + (64 + 9));
+        var growthMemory = new MemoryGovernor(hostBytes + (64 + 8) + (64 + 16));
         await using (var host = new BenchmarkHost(growthMemory, ReadOnlyMemory<byte>.Empty,
             new Dictionary<string, ReadOnlyMemory<byte>>(), null, null))
         {
             var writer = await OpenAsync(host, WritableFileOpenMode.WriteTruncate);
             await WriteAsync(host, writer, "abcd"u8.ToArray());
             await WriteAsync(host, writer, "efgh"u8.ToArray());
-            var before = growthMemory.ReservedBytes;
-            try
+            using (growthMemory.Reserve(16 - 9))
             {
-                await WriteAsync(host, writer, "ij"u8.ToArray());
-                throw new InvalidOperationException("Backing growth unexpectedly fitted the allowance.");
+                var before = growthMemory.ReservedBytes;
+                try
+                {
+                    await WriteAsync(host, writer, "j"u8.ToArray());
+                    throw new InvalidOperationException("Refused backing growth fell back to an exact allocation.");
+                }
+                catch (MemoryBudgetExceededException) { }
+                CheckFile(host, "abcdefgh"u8);
+                Check(growthMemory.ReservedBytes == before, "Refused backing growth changed the retained charge.");
             }
-            catch (MemoryBudgetExceededException) { }
-            CheckFile(host, "abcdefgh"u8);
-            Check(growthMemory.ReservedBytes == before, "Refused backing growth changed the retained charge.");
 
             await WriteAsync(host, writer, "k"u8.ToArray());
             CheckFile(host, "abcdefghk"u8);
-            Check(growthMemory.ReservedBytes == hostBytes + 64 + 9, "Exact growth retained the replaced backing.");
+            Check(growthMemory.ReservedBytes == hostBytes + 64 + 16, "Growth retained the replaced backing.");
             var truncate = await OpenAsync(host, WritableFileOpenMode.WriteTruncate);
             Check(growthMemory.ReservedBytes == hostBytes, "Truncation retained unpublished backing.");
             await host.CloseDescriptorAsync(truncate);
@@ -216,12 +302,15 @@ internal static class HostChecks
         {
             var reader = (await host.OpenReadAsync(snapshot, FileReadOpenMode.Immediate, token)).FileDescriptor
                 ?? throw new InvalidOperationException("Could not open the captured file control.");
-            using (var buffer = await host.ReadAsync(reader, DescriptorReadRequest.UpTo(32), token))
+            try
             {
+                using var buffer = await host.ReadAsync(reader, DescriptorReadRequest.UpTo(32), token);
+                Check(buffer.Result == ByteReadResult.Success(expected.Length, reachedEoF: true),
+                    "A captured file did not complete successfully at EOF.");
                 Check(buffer.Content.Span.SequenceEqual(expected.Span), "A captured file version changed.");
                 buffer.Consume(buffer.Content.Length);
             }
-            await host.CloseDescriptorAsync(reader);
+            finally { await host.CloseDescriptorAsync(reader); }
         }
 
         static void CheckFile(BenchmarkHost host, ReadOnlySpan<byte> expected) =>

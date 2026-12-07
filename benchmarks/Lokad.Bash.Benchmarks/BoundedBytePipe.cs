@@ -15,11 +15,13 @@ internal sealed class BoundedBytePipe
     private readonly CancellationTokenSource _readerClosed = new();
     private readonly CancellationTokenSource _aborted = new();
     private readonly CancellationTokenRegistration _lifetime;
+    private readonly TaskCompletionSource? _writerWait;
+    private readonly Action? _observeWriterWait;
     private byte[][] _blocks;
     private int _closedEndpoints;
     private bool _writeClosed;
 
-    public BoundedBytePipe(IMemoryBudget budget, CancellationToken lifetime)
+    public BoundedBytePipe(IMemoryBudget budget, CancellationToken lifetime, Action? observeWriterWait = null)
     {
         _memory = budget.CreateScope();
         if (!_memory.TryReserve(96 * 1024, out _))
@@ -29,6 +31,9 @@ internal sealed class BoundedBytePipe
         }
         try
         {
+            _observeWriterWait = observeWriterWait;
+            if (observeWriterWait != null)
+                _writerWait = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _blocks = Enumerable.Range(0, BlockCount).Select(_ => new byte[BlockBytes]).ToArray();
             for (var index = 0; index < BlockCount; index++) _free.Writer.TryWrite(index);
             _lifetime = lifetime.Register(() => _aborted.Cancel());
@@ -45,7 +50,13 @@ internal sealed class BoundedBytePipe
         while (!content.IsEmpty)
         {
             int block;
-            try { block = await _free.Reader.ReadAsync(cancellation.Token).ConfigureAwait(false); }
+            try
+            {
+                var pending = _free.Reader.ReadAsync(cancellation.Token);
+                if (_writerWait != null && !pending.IsCompleted && _writerWait.TrySetResult())
+                    _observeWriterWait?.Invoke();
+                block = await pending.ConfigureAwait(false);
+            }
             catch (OperationCanceledException) when (_aborted.IsCancellationRequested) { return AbortedWrite(); }
             catch (OperationCanceledException) when (_readerClosed.IsCancellationRequested) { return DescriptorWriteResult.Closed; }
             var count = Math.Min(content.Length, BlockBytes);
@@ -63,7 +74,12 @@ internal sealed class BoundedBytePipe
         CheckReadState();
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, _readerClosed.Token, _aborted.Token);
         (int Index, int Count) block;
-        try { block = await _ready.Reader.ReadAsync(cancellation.Token).ConfigureAwait(false); }
+        try
+        {
+            if (_writerWait is { } writerWait)
+                await writerWait.Task.WaitAsync(cancellation.Token).ConfigureAwait(false);
+            block = await _ready.Reader.ReadAsync(cancellation.Token).ConfigureAwait(false);
+        }
         catch (ChannelClosedException) { return 0; }
         catch (OperationCanceledException) when (_aborted.IsCancellationRequested) { throw AbortedRead(); }
         catch (OperationCanceledException) when (_readerClosed.IsCancellationRequested) { throw new ShellDescriptorReadException(OperationError.BadFileDescriptor); }
@@ -80,9 +96,12 @@ internal sealed class BoundedBytePipe
         if (_readerClosed.IsCancellationRequested) throw new ShellDescriptorReadException(OperationError.BadFileDescriptor);
     }
 
-    public async Task CloseReaderAsync()
+    // Signal pending operations before the reader gate can be acquired.
+    public void SignalReaderClosed() => _readerClosed.Cancel();
+
+    // Backing storage can be retired only after the reader gate has settled.
+    public async Task RetireReaderAsync()
     {
-        _readerClosed.Cancel();
         await _lifetime.DisposeAsync().ConfigureAwait(false);
         CloseEndpoint();
     }
@@ -91,6 +110,7 @@ internal sealed class BoundedBytePipe
     {
         if (_writeClosed) return;
         _writeClosed = true;
+        _writerWait?.TrySetResult();
         _ready.Writer.TryComplete();
         CloseEndpoint();
     }

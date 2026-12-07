@@ -21,7 +21,11 @@ int exitCode;
 using (var inputOwner = memory.CreateScope())
 {
     inputOwner.Reserve(checked(16 * 1024L + 4L * request.SourceBytes));
-    var source = new UTF8Encoding(false, true).GetString(ReadBounded(args[0], request.SourceBytes, inputOwner));
+    var sourceBytes = ReadBounded(args[0], request.SourceBytes, inputOwner);
+    var sourceSha256 = request.SourceSha256 == null ? null : Blob.Hash(sourceBytes);
+    if (sourceSha256 != request.SourceSha256)
+        throw new InvalidDataException("Probe source bytes differ from the timed driver digest.");
+    var source = new UTF8Encoding(false, true).GetString(sourceBytes);
     var input = ReadBounded("../stdin.bin", request.InputBytes, inputOwner);
     var files = request.Files.ToDictionary(pair => pair.Key,
         pair => (ReadOnlyMemory<byte>)ReadBounded(pair.Key, pair.Value, inputOwner), StringComparer.Ordinal);
@@ -31,21 +35,23 @@ using (var inputOwner = memory.CreateScope())
         : Console.OpenStandardOutput();
     using var stderr = Console.OpenStandardError();
     var timing = request.Mode == ProbeMode.HotPrepared ? new WallClock() : null;
-    await using var host = new BenchmarkHost(memory, input, files, stdout, stderr, timing);
-    using var evaluationOwner = memory.CreateScope();
-    var evaluation = request.Mode != ProbeMode.Public ? new Evaluation(Parser.Parse(source)) : null;
-    var gen0 = GC.CollectionCount(0); var gen1 = GC.CollectionCount(1); var gen2 = GC.CollectionCount(2);
-    var before = request.AllocationCounters ? GC.GetTotalAllocatedBytes(precise: true) : 0;
-    var result = evaluation == null
-        ? await BashScript.RunAsync(host, source, EvaluationOptions.Default, deadline.Token)
-        : await new Engine().RunAsync(evaluation, host, evaluationOwner, deadline.Token);
-    evaluationOwner.Dispose();
-    var allocated = request.AllocationCounters ? GC.GetTotalAllocatedBytes(precise: true) - before : 0;
-    var allocations = request.AllocationCounters ? new ProbeAllocations(allocated,
-        GC.CollectionCount(0) - gen0, GC.CollectionCount(1) - gen1, GC.CollectionCount(2) - gen2) : null;
+    await using var host = new BenchmarkHost(memory, input, files, stdout, stderr, timing, request.Fixture);
+    (Evaluation State, IMemoryScope Owner)? prepared = request.Mode == ProbeMode.Public
+        ? null : (new Evaluation(Parser.Parse(source)), memory.CreateScope());
+    using var evaluationOwner = prepared?.Owner;
+    var before = request.AllocationCounters
+        ? (Gen0: GC.CollectionCount(0), Gen1: GC.CollectionCount(1), Gen2: GC.CollectionCount(2),
+            Bytes: GC.GetTotalAllocatedBytes(precise: true))
+        : default;
+    var result = prepared is { } execution
+        ? await new Engine().RunAsync(execution.State, host, execution.Owner, deadline.Token)
+        : await BashScript.RunAsync(host, source, EvaluationOptions.Default, deadline.Token);
+    evaluationOwner?.Dispose();
+    var allocations = request.AllocationCounters ? new ProbeAllocations(GC.GetTotalAllocatedBytes(precise: true) - before.Bytes,
+        GC.CollectionCount(0) - before.Gen0, GC.CollectionCount(1) - before.Gen1, GC.CollectionCount(2) - before.Gen2) : null;
     var observed = new ProbeResult(Environment.Version.Major, System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
         System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString(), System.Runtime.GCSettings.IsServerGC,
-        request.Mode, host.FileDigests, host.Counts, memory.PeakBytes, allocations);
+        request.Mode, host.FileDigests, host.Counts, memory.PeakBytes, allocations) { SourceSha256 = sourceSha256 };
     using var outputFile = new FileStream(args[2], FileMode.CreateNew, FileAccess.Write, FileShare.Read);
     JsonSerializer.Serialize(outputFile, observed, WorkloadCatalog.Json);
     exitCode = result.ExitCode;
