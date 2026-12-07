@@ -20,9 +20,8 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-dotnet@v6.0.0
         with:
-          dotnet-version: |
-            10.0.x
-            11.0.100-rc.3.26522.148
+          dotnet-version: 10.0.x
+          global-json-file: global.json
       - name: Restore locked dependencies
         run: dotnet restore Lokad.Bash.slnx --locked-mode
       - name: Build Release
@@ -31,12 +30,13 @@ jobs:
         run: dotnet test Lokad.Bash.slnx -c Release --no-build --no-restore --logger trx --results-directory TestResults
       - name: Pack NuGet artifacts
         run: dotnet pack src/Lokad.Bash/Lokad.Bash.csproj -c Release --no-build --no-restore
-      - name: Verify installed package on both runtimes
+      - name: Verify symbols and installed package on both runtimes
         shell: pwsh
         run: |
           $package = (Get-ChildItem artifacts/nuget/Lokad.Bash.*.nupkg).FullName
+          $symbols = (Get-ChildItem artifacts/nuget/Lokad.Bash.*.snupkg).FullName
           $output = Join-Path $PWD 'artifacts/package-validation'
-          ./scripts/Test-NuGetPackage.ps1 -PackagePath $package -OutputDirectory $output
+          ./scripts/Test-NuGetPackage.ps1 -PackagePath $package -SymbolPackagePath $symbols -OutputDirectory $output
       - name: Verify benchmark correctness without timings
         shell: pwsh
         run: |
@@ -55,7 +55,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             dotnet run --project benchmarks/Lokad.Bash.Benchmarks -c Release -f $framework --no-build --no-restore -- verify-process artifacts/benchmarks/prepared
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            dotnet run --project benchmarks/Lokad.Bash.Benchmarks -c Release -f $framework --no-build --no-restore -- verify-gates artifacts/benchmarks/prepared
+            dotnet run --project benchmarks/Lokad.Bash.Benchmarks -c Release -f $framework --no-build --no-restore -- verify-gates artifacts/benchmarks/prepared --require-process
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           dotnet run --project benchmarks/Lokad.Bash.Benchmarks -c Release -f net11.0 --no-build --no-restore -- memory-managed artifacts/benchmarks/prepared arithmetic-branch-64 public
@@ -83,6 +83,7 @@ jobs:
           path: |
             artifacts/package-validation/**/results.json
             artifacts/package-validation/**/net*.log
+            artifacts/package-validation/**/restore.log
           if-no-files-found: ignore
       - name: Upload benchmark correctness evidence
         if: always()

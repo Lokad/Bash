@@ -27,28 +27,57 @@ from live-memory admission.
 
 ## Verify the build
 
-Use the SDK in `global.json` and run `dotnet test Lokad.Bash.slnx -c Release`.
-The suite targets .NET 10 and .NET 11. CI also performs locked restore, packs
-on Windows and Linux, and verifies the installed package on both runtimes.
+Install the SDK in `global.json` and the .NET 10 SDK, as in CI. Both targets
+use the ASP.NET Core shared framework for checkout tests. Run
+`dotnet test Lokad.Bash.slnx -c Release`. CI also performs locked restore,
+packs on Windows and Linux, and verifies the package on both runtimes.
 
-`scripts/Test-NuGetPackage.ps1 -PackagePath <nupkg>` restores the public
-consumer from an isolated feed and cache. It verifies the loaded assembly
-against the archive, checks for zero runtime package dependencies and records
-the probe results. Evidence defaults to `artifacts/package-validation`.
+CI also runs the benchmark harness's `verify-gates`, `micro-verify` and
+`build-check` developer checks. For `verify-gates`, run `prepare DIRECTORY`,
+`verify-managed DIRECTORY`, and `verify-gates DIRECTORY` on the same target
+framework. To require the fresh-process checks as CI does, run
+`verify-process DIRECTORY` before `verify-gates DIRECTORY --require-process`.
+
+Use `pwsh -NoProfile -File ./scripts/Test-NuGetPackage.ps1 -PackagePath <nupkg>`
+to restore the public consumer from an isolated feed and cache. It checks the
+archive's asset layout and empty runtime dependency groups, verifies the loaded
+assembly and records the probe results. Install the .NET 10 targeting and
+app-host packs requested by the selected .NET 11 SDK. The isolated feed
+contains only the Lokad.Bash package. Evidence defaults to
+`artifacts/package-validation` and includes the restore log.
+
+CI supplies `-SymbolPackagePath <snupkg>` to verify both portable PDBs
+against the DLLs in the runtime package.
 
 ## Verify against GNU Bash
 
 The [conformance catalog][catalog] pins reference versions and binary hashes.
 Compare status, exact stdout and stderr bytes and the complete synthetic file
-tree. `files` plus `fileEffects` defines the default expected tree.
-`finalEntries` can specify it outright for renames, removals or empty
-directories. Normalize only the declared anonymous GNU diagnostic prefix.
+tree. `files` plus `fileEffects` defines the default expected tree, with
+effects overriding fixture files at the same path. `finalEntries` can
+specify the complete tree outright for renames, removals or empty
+directories. When supplied, both the explicit tree and the listed file
+effects must match the observed entries. A declared GNU diagnostic prefix
+adds bytes at the specified offset in the reference expectation. The managed
+expectation uses the shared stderr bytes from the catalog.
 
-Run `scripts/Verify-GnuBash.ps1` with the pinned `-ReferencePath` and a fresh
-`-OutputPath`. On Windows, use the pinned MSYS executable or add
-`-WslDistribution Ubuntu` for the Linux reference. Linux `C.utf8` covers
+Paths in all three lists are relative to the fixture root and use forward
+slashes. Empty components, `.`, `..`, backslashes, colons, and NUL are
+rejected before any fixture input is created. Paths must be distinct under
+ordinal comparison within each list. The native runner also checks that
+the resolved paths stay within the fixture directory and retain their
+relative spelling.
+
+Run `pwsh -NoProfile -File ./scripts/Verify-GnuBash.ps1` with the pinned
+`-ReferencePath` and a fresh `-OutputPath`. On Windows, use the pinned MSYS
+executable or add `-WslDistribution Ubuntu` for the Linux reference. Linux `C.utf8` covers
 character semantics. The verifier uses `TZ=UTC0` and records explicit
 reference exclusions and managed departures.
+
+Direct Linux verification checks and launches one owned copy of the pinned
+Bash executable per run. Its loader, libraries and locale data come from
+the Linux host. The MSYS and WSL paths verify the executable in its live
+installation before using that installation for the cases.
 
 See the [benchmark guide](BENCHMARKS.md) for correctness gates and measurement.
 
