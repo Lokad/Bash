@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Lokad.Bash;
@@ -22,7 +24,8 @@ internal static class PackageConsumer
                 "sum=0; for ((i=0;i<4;i++)); do ((sum+=i)); done; printf '%s:' \"$sum\"; verify-bytes $'\\377'; printf '%s' \"${PIPESTATUS[0]}\"",
                 EvaluationOptions.Default, deadline.Token);
             Check(run.ExitCode == 0, "Public invocation failed.");
-            host.Expect("6:0"u8, []);
+            Check(host.ByteCommandCalls == 1, "Expected exactly one byte-argument command invocation.");
+            host.Expect("6:7"u8, []);
 
             var script = Parser.Parse("value=$((value+5)); printf '%s:' \"$((value+=2))\"; printf '%s' $'\\377\\r'");
             for (var repetition = 0; repetition < 2; repetition++)
@@ -36,11 +39,10 @@ internal static class PackageConsumer
             }
 
             host.Reset();
-            run = await BashScript.RunAsync(host, "printf before\nprintf 'unterminated",
+            run = await BashScript.RunAsync(host, "printf before\n{ :;\n",
                 EvaluationOptions.Default, deadline.Token);
             Check(run.ExitCode == 2, "Later syntax failure lost its status.");
-            Check(host.Output.AsSpan().SequenceEqual("before"u8) && host.Error.Length > 0,
-                "Complete command units lost earlier effects or the syntax diagnostic.");
+            host.Expect("before"u8, "line 3: syntax error: unexpected end of file\n"u8);
 
             host.Reset();
             run = await BashScript.RunAsync(host, "trap 'printf trap' EXIT; set -e; false; printf wrong",
@@ -53,7 +55,7 @@ internal static class PackageConsumer
             cancellation.Cancel();
             try
             {
-                await BashScript.RunAsync(host, "while :; do :; done", EvaluationOptions.Default, cancellation.Token);
+                await BashScript.RunAsync(host, "printf reached", EvaluationOptions.Default, cancellation.Token);
                 throw new InvalidOperationException("Cancellation did not propagate.");
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
@@ -91,6 +93,7 @@ internal static class PackageConsumer
             runtimeMajor = Environment.Version.Major,
             runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
             assembly = assembly.GetName().Version?.ToString(),
+            assemblyFramework = assembly.GetCustomAttribute<TargetFrameworkAttribute>()?.FrameworkName,
             loadedAssemblySha256 = Convert.ToHexStringLower(SHA256.HashData(assemblyFile)),
             checks = new[] { "public-invocation", "host-byte-arguments", "prepared-reuse", "byte-output",
                 "lazy-command-units", "errexit-exit-trap", "cancellation", "memory-refund", "public-utf8-matcher",
@@ -123,9 +126,8 @@ internal sealed class ConsumerHost : IBashHost, IDisposable
     public IMemoryBudget MemoryBudget { get; }
     public IShellTiming Timing { get; } = new ConsumerTiming();
     public ShellExecutionContext? Execution => null;
-    public byte[] Output => _output.ToArray();
-    public byte[] Error => _error.ToArray();
     public int PipeRequests { get; private set; }
+    public int ByteCommandCalls { get; private set; }
 
     public ConsumerHost(IMemoryBudget memory)
     {
@@ -161,7 +163,8 @@ internal sealed class ConsumerHost : IBashHost, IDisposable
         token.ThrowIfCancellationRequested();
         PackageConsumer.Check(command.CommandName == "verify-bytes" && command.Arguments.Count == 1
             && command.Arguments[0].Bytes.Span.SequenceEqual(new byte[] { 0xff }), "Host command argument bytes changed.");
-        return Task.FromResult<CommandExecutionResult>(new CommandExecutionResult.Completed(0));
+        ByteCommandCalls++;
+        return Task.FromResult<CommandExecutionResult>(new CommandExecutionResult.Completed(7));
     }
 
     public void Dispose() { _output.Dispose(); _error.Dispose(); _outputOwner.Dispose(); }

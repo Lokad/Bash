@@ -33,15 +33,22 @@ Applications that need OS isolation must supply it.
 
 ## Build and install locally
 
-Install the SDK in `global.json` and the .NET 10 runtime. Source tests also
-use the ASP.NET Core shared framework for both targets. From this checkout:
+Install the SDK in `global.json` and the .NET 10 SDK. The
+[test guide][testing] lists the prerequisites for checkout tests and
+isolated package validation. Use PowerShell (`pwsh`) for package verification.
+From this checkout:
 
 ```powershell
 dotnet restore Lokad.Bash.slnx --locked-mode
 dotnet test Lokad.Bash.slnx -c Release --no-restore
 dotnet pack src/Lokad.Bash/Lokad.Bash.csproj -c Release --no-restore
-./scripts/Test-NuGetPackage.ps1 -PackagePath artifacts/nuget/Lokad.Bash.0.2.0.nupkg
+pwsh -NoProfile -File ./scripts/Test-NuGetPackage.ps1 -PackagePath artifacts/nuget/Lokad.Bash.0.2.0.nupkg
 ```
+
+By default, package source links point to the checkout's committed revision.
+A local pack can include modified files, so its contents can differ from the
+linked source. For releases, pack from a clean checkout and confirm that the
+repository commit in the package's `.nuspec` matches `git rev-parse HEAD`.
 
 From your consumer project, point NuGet to the checkout's package directory:
 
@@ -59,10 +66,10 @@ from 0.1.0. Before 1.0, minor releases may change the public API.
 - [Testing][testing] covers the pinned GNU Bash checks and package validation.
 - [Benchmarks][benchmarks] gives hot .NET 11 results and reproduction steps.
 
-[changelog]: https://github.com/Lokad/Bash/blob/master/CHANGELOG.md
-[test-host]: https://github.com/Lokad/Bash/blob/master/tests/Lokad.Bash.Tests/EndToEnd/EndToEndHarness.cs
-[compatibility]: https://github.com/Lokad/Bash/blob/master/docs/COMPATIBILITY.md
-[runtime]: https://github.com/Lokad/Bash/blob/master/docs/RUNTIME.md
-[memory]: https://github.com/Lokad/Bash/blob/master/docs/MEMORY.md
-[testing]: https://github.com/Lokad/Bash/blob/master/docs/TESTING.md
-[benchmarks]: https://github.com/Lokad/Bash/blob/master/docs/BENCHMARKS.md
+[changelog]: CHANGELOG.md
+[test-host]: tests/Lokad.Bash.Tests/EndToEnd/EndToEndHarness.cs
+[compatibility]: docs/COMPATIBILITY.md
+[runtime]: docs/RUNTIME.md
+[memory]: docs/MEMORY.md
+[testing]: docs/TESTING.md
+[benchmarks]: docs/BENCHMARKS.md

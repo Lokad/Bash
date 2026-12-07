@@ -1,6 +1,8 @@
 <Project>
   <ItemGroup>
     <AllowedPackageReference Include="Microsoft.SourceLink.GitHub" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' != 'Lokad.Bash'">
     <AllowedPackageReference Include="Microsoft.NET.Test.Sdk" />
     <AllowedPackageReference Include="xunit" />
     <AllowedPackageReference Include="xunit.runner.visualstudio" />
@@ -12,6 +14,10 @@
     </ItemGroup>
     <Error Condition="'@(DisallowedPackageReference)' != ''"
            Text="PackageReference(s) not in allowlist: @(DisallowedPackageReference). Update versions and the allowlist intentionally." />
+    <Error Condition="'$(MSBuildProjectName)' == 'Lokad.Bash'
+          and '%(PackageReference.Identity)' == 'Microsoft.SourceLink.GitHub'
+          and ('%(PackageReference.PrivateAssets)' != 'All' or '%(PackageReference.IncludeAssets)' != 'build;buildTransitive')"
+           Text="Lokad.Bash must reference SourceLink with PrivateAssets=All and IncludeAssets=build;buildTransitive." />
   </Target>
   <Target Name="EnforceReleasePackageConfiguration" BeforeTargets="GenerateNuspec"
           Condition="'$(IsPackable)' == 'true' and '$(Configuration)' != 'Release'">

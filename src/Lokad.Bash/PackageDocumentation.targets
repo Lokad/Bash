@@ -1,0 +1,156 @@
+<Project>
+  <UsingTask TaskName="StagePackageDocumentation" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Documents ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <BundledFiles ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <RepositoryRoot ParameterType="System.String" Required="true" />
+      <OutputDirectory ParameterType="System.String" Required="true" />
+      <ProjectUrl ParameterType="System.String" Required="true" />
+      <Revision ParameterType="System.String" />
+      <StagedFiles ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text" />
+      <Using Namespace="System.Text.RegularExpressions" />
+      <Using Namespace="Microsoft.Build.Utilities" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        // Keep these Markdown code rules aligned with Test-NuGetPackage.ps1.
+        var fencedCode = new Regex(@"^ {0,3}(?=\u0060{3,}[^\u0060\n]*$|~{3,})(?<fence>(?<marker>[\u0060~])\k<marker>{2,})[^\n]*"
+            + @"(?:\n(?s:.*?)(?:^ {0,3}\k<fence>\k<marker>*[ \t]*$|\z)|\z)", RegexOptions.Multiline);
+        var title = @"(?:""(?:\\[^\n]|[^""\\\n])*""|'(?:\\[^\n]|[^'\\\n])*'|\((?:\\[^\n]|[^()\\\n])*\))";
+        var codeStart = @"(?<![\\\u0060])(?:\\\\)*(?<span>(?<ticks>\u0060+)(?!\u0060)";
+        var codeEnd = @"*?(?<!\u0060)\k<ticks>(?!\u0060))";
+        var inline = new Regex(@"^ {0,3}\[[^\]\n]+\]:[ \t]+[^ \t\n]+[ \t]+" + title + @"[ \t]*$"
+            + @"|\[(?>(?:" + codeStart + @"[^\n]" + codeEnd + @"|[^\]\n])+)\]\([^()\s]+[ \t]+" + title + @"[ \t]*\)"
+            + "|" + codeStart + @"(?:(?!\n[ \t]*\n)[\s\S])" + codeEnd, RegexOptions.Multiline);
+        var links = new Regex(@"^ {0,3}\[(?<label>[^\]\n]+)\]:[ \t]+(?<destination>[^ \t\n]+)(?:[ \t]+" + title + ")?"
+            + @"|\[(?<caption>[^\]\n]+)\]\((?<destination>[^()\s]+)"
+            + @"(?:[ \t]+" + title + @")?[ \t]*\)",
+            RegexOptions.Multiline);
+        var referenceUses = new Regex(@"\[(?<caption>[^\]\n]+)\]\[(?<label>[^\]\n]+)\]");
+
+        string RewriteProse(string input, Regex expression, Func<Match, string> replace)
+        {
+            // Read code and titled links in source order. A link owns its title,
+            // while code spans in its caption still mask brackets at the original offsets.
+            var prose = fencedCode.Replace(input, match => Regex.Replace(match.Value, @"[^\n]", " "));
+            prose = inline.Replace(prose, match =>
+            {
+                var spans = match.Groups["span"].Captures;
+                if (spans.Count == 0)
+                    return match.Value;
+                var spelling = match.Value.ToCharArray();
+                foreach (Capture span in spans)
+                {
+                    var start = span.Index - match.Index;
+                    for (var index = start; index < start + span.Length; index++)
+                        if (spelling[index] != '\n')
+                            spelling[index] = 'x';
+                }
+                return new string(spelling);
+            });
+            var matches = expression.Matches(prose);
+            if (matches.Count == 0)
+                return input;
+            var output = new StringBuilder(input.Length);
+            var position = 0;
+            foreach (Match match in matches)
+            {
+                output.Append(input, position, match.Index - position);
+                output.Append(replace(match));
+                position = match.Index + match.Length;
+            }
+            return output.Append(input, position, input.Length - position).ToString();
+        }
+        var bundled = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var document in Documents)
+            bundled.Add(document.GetMetadata("PackagePath"));
+        foreach (var file in BundledFiles)
+            bundled.Add(Path.GetFileName(file.ItemSpec)); // License and icon are packed at the root.
+
+        const string basePath = "/package/";
+        var packageRoot = new Uri("https://documentation.invalid" + basePath);
+        var revisionRoot = string.IsNullOrEmpty(Revision) ? null
+            : ProjectUrl.TrimEnd('/') + "/blob/" + Uri.EscapeDataString(Revision) + "/";
+        var staged = new List<ITaskItem>();
+        foreach (var document in Documents)
+        {
+            var packagePath = document.GetMetadata("PackagePath");
+            var documentUri = new Uri(packageRoot, packagePath);
+            var readme = packagePath == "README.md";
+            var omitted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var input = File.ReadAllText(document.GetMetadata("FullPath")).Replace("\r\n", "\n");
+            input = RewriteProse(input, links, match =>
+            {
+                var spelling = match.Groups["destination"];
+                var destination = Original(spelling);
+                if (destination.StartsWith("#", StringComparison.Ordinal)
+                    || destination.StartsWith("//", StringComparison.Ordinal)
+                    || !destination.StartsWith("/", StringComparison.Ordinal) && Uri.TryCreate(destination, UriKind.Absolute, out _))
+                    return Original(match);
+                if (!Uri.TryCreate(documentUri, destination, out var link)
+                    || !link.AbsolutePath.StartsWith(basePath, StringComparison.Ordinal))
+                    throw new InvalidDataException(packagePath + " has a link outside the repository: " + destination);
+                var path = Uri.UnescapeDataString(link.AbsolutePath.Substring(basePath.Length));
+                var isBundled = bundled.Contains(path);
+                // NuGet displays the README outside the archive. Bundled guides
+                // can still navigate to each other when the package is extracted.
+                if (isBundled && !readme)
+                    return Original(match);
+                if (!isBundled && !File.Exists(Path.Combine(RepositoryRoot, path)))
+                    throw new InvalidDataException(packagePath + " links to a missing source file: " + destination);
+                if (revisionRoot != null)
+                {
+                    var end = spelling.Index + spelling.Length;
+                    return input.Substring(match.Index, spelling.Index - match.Index) + revisionRoot
+                        + link.PathAndQuery.Substring(basePath.Length) + link.Fragment
+                        + input.Substring(end, match.Index + match.Length - end);
+                }
+
+                // Without a repository revision, retain the text of source links.
+                var label = match.Groups["label"];
+                if (!label.Success)
+                    return Original(match.Groups["caption"]);
+                omitted.Add(Original(label));
+                return "";
+            });
+            if (omitted.Count != 0)
+                input = RewriteProse(input, referenceUses, match => omitted.Contains(Original(match.Groups["label"]))
+                    ? Original(match.Groups["caption"]) : Original(match));
+            if (readme && revisionRoot == null)
+                input = input.TrimEnd('\n') + "\n\nThe package includes the changelog and guides in "
+                    + "\u0060CHANGELOG.md\u0060 and \u0060docs/\u0060.\n";
+
+            var target = Path.Combine(OutputDirectory, packagePath);
+            Directory.CreateDirectory(Path.GetDirectoryName(target));
+            if (!File.Exists(target) || File.ReadAllText(target) != input)
+                File.WriteAllText(target, input);
+            var file = new TaskItem(target);
+            file.SetMetadata("Pack", "true");
+            file.SetMetadata("PackagePath", packagePath);
+            staged.Add(file);
+
+            string Original(Capture capture) => input.Substring(capture.Index, capture.Length);
+        }
+        StagedFiles = staged.ToArray();
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="PreparePackageDocumentation" BeforeTargets="_GetPackageFiles"
+          DependsOnTargets="InitializeSourceControlInformation">
+    <PropertyGroup>
+      <_PackageDocumentationRevision Condition="'$(RepositoryCommit)' != ''">$(RepositoryCommit)</_PackageDocumentationRevision>
+      <_PackageDocumentationRevision Condition="'$(_PackageDocumentationRevision)' == ''">$(SourceRevisionId)</_PackageDocumentationRevision>
+    </PropertyGroup>
+    <StagePackageDocumentation Documents="@(PackageDocumentation)" BundledFiles="@(None->WithMetadataValue('Pack', 'true'))"
+                               ProjectUrl="$(PackageProjectUrl)" Revision="$(_PackageDocumentationRevision)"
+                               RepositoryRoot="$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '../..'))"
+                               OutputDirectory="$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'package-docs'))">
+      <Output TaskParameter="StagedFiles" ItemName="None" />
+    </StagePackageDocumentation>
+  </Target>
+</Project>
