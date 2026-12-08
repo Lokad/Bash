@@ -2,14 +2,10 @@
 
 ## Hot results
 
-The `3da622e` snapshot ran at or below 1× GNU Bash elapsed time in all 57
-workloads in the published corpus.
-**The highest ratio was 0.956×**, for scale-256 small prefix assignments.
-Lower is better.
-
-The December 4–5, 2026 measurements used Ubuntu x64, .NET
-`11.0.0-rc.3.26522.148` and pinned GNU Bash 5.2.21. The 62 measurements
-include independent repeats for cases closest to parity.
+On the `3da622e` snapshot, all 57 workloads ran at or below 1× Bash elapsed
+time. The highest ratio was **0.956×**. Lower is better. The 62 measurements,
+including repeats near parity, used Ubuntu x64, .NET `11.0.0-rc.3.26522.148`
+and pinned GNU Bash 5.2.21.
 
 | Workload | Scale 16 | Scale 64 | Scale 256 |
 | --- | ---: | ---: | ---: |
@@ -45,56 +41,38 @@ Batch medians from individual measurements for four cases near parity.
 ## Measurement method
 
 Both engines prepare the same driver and run identical batches in resident
-processes. Each measurement uses three launches per engine. Each launch
-discards at least six warmup batches and keeps seven. Startup and source
-preparation precede those batches. Retained elapsed time includes loop
-control, live output and any JIT work reached during the sample. The runner
-checks exit status, stdout bytes and stderr timing records. The observed
-regular-file set must be empty.
+processes. Each of three launches per engine discards at least six warmup
+batches and keeps seven. The timer includes loop control, live output and
+any remaining JIT work. The runner checks status, byte output, timing records
+and an empty regular-file inventory.
 
-The ratio divides Lokad.Bash's elapsed median by GNU Bash's. Each engine
-reports the median of its three launch medians. Cases with repeat
-measurements use the median of their ratios. A **≤** result uses 50 ms
-divided by the shortest Bash sample when all Lokad.Bash samples fall below
-the 50 ms floor and all Bash samples reach it.
+For each engine, take the median of the three launch medians. Divide
+Lokad.Bash's result by Bash's. Repeats use the median ratio. A **≤** result
+divides the 50 ms floor by the shortest Bash sample when all Lokad.Bash
+samples fall below the floor and all Bash samples reach it.
 
 ## Setup overhead
 
-The fresh-process `:` control measures child launch through exit and output
-drain. For Lokad.Bash this includes reading the request, creating the host,
-preparing and running the command, writing the child result, and disposing
-the host. Parent-side staging and result verification sit outside the interval.
-Across 186 launches per engine, the medians were **128.34 ms** for Lokad.Bash
-and **1.34 ms** for Bash.
+The fresh-process `:` control measures launch through exit and output drain,
+including child request handling, host setup and disposal. Parent staging
+and verification sit outside the timer. Across 186 launches per engine, the
+medians were **128.34 ms** for Lokad.Bash and **1.34 ms** for Bash.
 
 ## Interpreter coverage
 
-Use the warmed .NET 11 interpreter profile for input, pipelines, command
-substitution, file redirects, `source`, `eval`, and shell exit handling.
-The host uses in-memory descriptors, prebuilt directory listings, and a
-synthetic command that checks argument and environment handoff. The
-backpressure case holds the reader until the writer reaches a full buffer.
-It verifies that the write waited and that the payload arrived intact.
+The warmed .NET 11 interpreter profile uses an in-memory host for input,
+pipelines, command substitution, redirects, `source` and `eval`. It checks
+argument and environment handoff and verifies that a full pipe blocks its writer.
 
-The prepared lane times execution and evaluation cleanup with a warmed AST.
-Fixture setup, bounded capture buffers, hashing, and result verification sit
-outside the interval. The timed path includes copying bytes into the capture
-buffer and the in-memory host callbacks. The parse lane times `Parser.Parse`
-over source already in memory. Each profile warms every case, records the
-raw elapsed samples and median nanoseconds per work unit, and collects
-managed allocated bytes in a separate pass. Prepared receipts also report
-peak admitted bytes, including pre-admitted fixture memory. These are local
-.NET measurements. The published GNU Bash ratios use the resident comparison
-above.
+`prepared` times execution and cleanup on a warmed AST, including host
+callbacks and output copies. `parse` times `Parser.Parse` over source in
+memory. Setup, hashing and verification sit outside the timer. Receipts
+report raw samples and median nanoseconds per work unit, allocated bytes
+from a separate pass, and peak admitted bytes for prepared execution.
 
-The default profile uses three sizes for scaling cases and a representative
-size for byte and Unicode variants. Prefix cases vary command count and
-binding width separately. The binding-width script includes one seeding
-pass followed by 4,096 prefix commands. Record-width cases hold record
-count fixed. Directory width, export width, associative lookup, scope depth,
-nameref depth, conditional width, and here-document command units each have
-their own workloads. The existing catalog remains available for targeted
-runs.
+The default profile measures three sizes for scaling cases. Each varies one
+dimension, such as record width at a fixed record count or binding width
+across 4,096 prefix commands after seeding.
 
 ```bash
 catalog=artifacts/benchmarks/prepared
@@ -106,10 +84,9 @@ dotnet "$tool" measure-interpreter "$catalog" prepared
 dotnet "$tool" measure-interpreter "$catalog" parse
 ```
 
-Add a case ID prefix to measure a focused set, such as `command-environment-width`.
-Use a fresh catalog directory when preparing. Compare receipts on the same
-machine and runtime with matching case inputs, fixture geometry, and work
-units.
+Use a fresh catalog directory. Pass a case prefix such as
+`command-environment-width` to select workloads. Compare matching inputs
+and work units on the same machine and runtime.
 
 ## Reproduce the comparison
 
@@ -131,23 +108,15 @@ done
 dotnet "$tool" verify-native "$catalog" "$native"
 ```
 
-Catalogs use flat file names for input fixtures and expected file output.
-Each name identifies one file directly in the workload directory.
-The benchmark compares the final file names and byte digests. The [conformance
-suite](TESTING.md#verify-against-gnu-bash) covers complete directory trees.
+The catalog compares flat file names and byte digests. The [conformance
+suite](TESTING.md#verify-against-gnu-bash) checks complete directory trees.
 
-Choose a startup-amortized case from `catalog.json` that qualifies for direct
-Linux process comparison, exits successfully, and has empty stdin and
-expected stderr. Use a case with no file fixtures or expected file changes.
-Use up to 4,096 repetitions. A ratio requires every retained batch on both
-engines to reach 50 ms. The runner reports an upper bound when every
-Lokad.Bash batch falls below 50 ms and every Bash batch reaches it. Increase
-repetitions if any Bash batch falls below 50 ms or if Lokad.Bash batches
-straddle the floor.
-Increase warmup to as many as 64 batches if the measured samples still
-trend. Create `artifacts/benchmarks/vm.json` with `quietDedicated` set to
-`true` and record `machineLabel`, `isolation`, `backgroundLoad` and
-`powerPolicy`. See the [test guide](TESTING.md) for the developer checks.
+Choose a successful, startup-amortized Linux process case with empty stdin
+and stderr and no file fixtures or changes. Increase repetitions up to
+4,096 if Bash falls below 50 ms or Lokad.Bash straddles the floor. If sample
+times still trend, increase warmup up to 64 batches. In
+`artifacts/benchmarks/vm.json` set `quietDedicated` to `true` and record
+`machineLabel`, `isolation`, `backgroundLoad` and `powerPolicy`.
 
 ```bash
 case_id=shift-16-amortized
@@ -157,30 +126,15 @@ dotnet "$tool" hot-check "$catalog" "$native" "$case_id" "$repetitions"
 dotnet "$tool" measure-hot "$catalog" "$native" "$case_id" artifacts/benchmarks/vm.json "$repetitions" "$warmup_batches"
 ```
 
-When comparing revisions, match the driver hash, expected stdout digest,
-locale, work per sample, repetitions, warmup count, runtime and Bash pin.
-Timing runs check the managed assemblies' embedded build revisions against
-the clean checkout. Rebuild and requalify after changing revisions. Keep
-the raw launch samples with the timing receipt.
+Match drivers, expected output, locale, batch sizes, warmups, runtime and
+Bash pin when comparing revisions. Rebuild and requalify each checkout.
+The first hot check freezes inputs, verification reports, probe and Bash
+executable in `hot/evidence`. Prepare a fresh catalog when any input changes.
 
-A prepared catalog directory is one evidence window. The first hot check or
-measurement freezes the catalog, .NET 11 managed and process reports, direct
-Linux Bash report, reference pins, probe and pinned Bash executable in
-`hot/evidence`. All native launches in the window use that executable with
-the host Linux loader, libraries and locale data. Start with a fresh prepared
-catalog if the inputs or binaries change. Keep `evidence` beside downloaded
-case directories.
-Run `dotnet "$tool" verify-hot-evidence CASE_DIRECTORY` to check the workload,
-reference pin, frozen correctness reports and saved drivers and recompute the
-ratio or upper bound. Pass several case directories to reuse qualification of
-each shared evidence window while checking every receipt in argument order.
-Version 4 binds the case to the saved Bash image and the digest the managed
-probe computes from the timed driver bytes before parsing. Versions 3 and 4
-retain one `script.bash` after checking the independently staged drivers.
-Setup drivers and durations stay separate. Versions 2 through 4 include
-timing transcripts and the resident managed probe's GC mode. Versions 1 and
-2 use six saved timed drivers. Version 1 recomputes the summary from the
-samples in its receipt.
+Keep the raw receipts and `evidence` alongside their case directories.
+`dotnet "$tool" verify-hot-evidence CASE_DIRECTORY` checks the frozen inputs
+and recomputes the ratio or bound. Pass several directories to reuse checks
+of shared evidence.
 
 [pins]: ../tests/Lokad.Bash.Tests/Conformance/cases.json
 [sdk]: ../global.json

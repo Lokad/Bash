@@ -1,8 +1,7 @@
-# Test ownership
+# Testing
 
-Add regressions beside the code that owns the invariant. Keep separate cases
-when they establish different behavior, such as a stepped test for write order
-and an integrated test for output and file effects.
+Keep regressions beside the code that owns the invariant. Use stepped tests
+for operation order and integrated tests for output and effects.
 
 ## Pick the boundary
 
@@ -19,66 +18,55 @@ exercises the public command-unit reader, including earlier effects before a
 later syntax failure. Use `BothExecutionModes` when the same assertions should
 hold through both. The fixtures use synthetic commands and files.
 
-Use controlled pending reads, writes and closes to test cancellation and
-ownership. Await cleanup before checking refunds. For synchronous allocation,
-use caller-thread measurements and vary dimensions independently, such as
-binding width and frame depth. Benchmark asynchronous allocation separately
-from live-memory admission.
+Use controlled pending operations to test cancellation and refund after
+cleanup. Measure synchronous allocations on the caller thread. Vary one
+dimension at a time and measure managed allocation separately from admission.
 
 ## Verify the build
 
-Install the SDK in `global.json` and the .NET 10 SDK, as in CI. Both targets
-use the ASP.NET Core shared framework for checkout tests. Run
-`dotnet test Lokad.Bash.slnx -c Release`. CI also performs locked restore,
-packs on Windows and Linux, and verifies the package on both runtimes.
+Install the SDK in `global.json` and the .NET 10 SDK. The checkout tests use
+ASP.NET Core on both targets. Run `dotnet test Lokad.Bash.slnx -c Release`.
+CI also runs locked restore and package verification on Windows and Linux.
 
-CI also runs the benchmark harness's `verify-gates`, `micro-verify` and
-`build-check` developer checks. For `verify-gates`, run `prepare DIRECTORY`,
-`verify-managed DIRECTORY`, and `verify-gates DIRECTORY` on the same target
-framework. To require the fresh-process checks as CI does, run
-`verify-process DIRECTORY` before `verify-gates DIRECTORY --require-process`.
+For the [benchmark gates](BENCHMARKS.md), prepare a catalog and run
+`verify-managed` on the same target as `verify-gates`. CI also runs
+`verify-process` before `verify-gates DIRECTORY --require-process`, plus
+`micro-verify` and `build-check`.
 
-Use `pwsh -NoProfile -File ./scripts/Test-NuGetPackage.ps1 -PackagePath <nupkg>`
-to restore the public consumer from an isolated feed and cache. It checks the
-archive's asset layout and empty runtime dependency groups, verifies the loaded
-assembly and records the probe results. Install the .NET 10 targeting and
-app-host packs requested by the selected .NET 11 SDK. The isolated feed
-contains only the Lokad.Bash package. Evidence defaults to
-`artifacts/package-validation` and includes the restore log.
+## Verify the package
 
-CI supplies `-SymbolPackagePath <snupkg>` to verify both portable PDBs
-against the DLLs in the runtime package.
+Pack from a clean checkout and confirm the `.nuspec` repository commit
+matches `git rev-parse HEAD`. Install the .NET 10 targeting and app-host packs
+requested by the .NET 11 SDK. The isolated feed contains only Lokad.Bash.
+
+~~~powershell
+pwsh -NoProfile -File ./scripts/Test-NuGetPackage.ps1 `
+    -PackagePath artifacts/nuget/Lokad.Bash.0.2.0.nupkg `
+    -SymbolPackagePath artifacts/nuget/Lokad.Bash.0.2.0.snupkg
+~~~
+
+The verifier checks archive layout, runtime dependencies and the installed
+DLLs on both targets. Supply `-SymbolPackagePath <snupkg>` to match the
+portable PDBs against the DLLs. Evidence and restore logs go to
+`artifacts/package-validation` by default.
 
 ## Verify against GNU Bash
 
-The [conformance catalog][catalog] pins reference versions and binary hashes.
-Compare status, exact stdout and stderr bytes and the complete synthetic file
-tree. `files` plus `fileEffects` defines the default expected tree, with
-effects overriding fixture files at the same path. `finalEntries` can
-specify the complete tree outright for renames, removals or empty
-directories. When supplied, both the explicit tree and the listed file
-effects must match the observed entries. A declared GNU diagnostic prefix
-adds bytes at the specified offset in the reference expectation. The managed
-expectation uses the shared stderr bytes from the catalog.
+The [conformance catalog][catalog] pins executable hashes and compares
+status, stdout and stderr bytes, and the complete synthetic file tree.
+`fileEffects` overrides `files` in the expected tree. A supplied
+`finalEntries` defines the complete tree, and `fileEffects` still applies
+as an independent check. A GNU diagnostic prefix adds bytes at the declared
+offset in the reference stderr expectation.
 
-Paths in all three lists are relative to the fixture root and use forward
-slashes. Empty components, `.`, `..`, backslashes, colons, and NUL are
-rejected before any fixture input is created. Paths must be distinct under
-ordinal comparison within each list. The native runner also checks that
-the resolved paths stay within the fixture directory and retain their
-relative spelling.
+Use relative paths with forward slashes and nonempty components. The runner
+rejects ordinal duplicates within each list, `.`, `..`, backslashes, colons
+and NUL. Resolved paths must stay within the fixture root.
 
 Run `pwsh -NoProfile -File ./scripts/Verify-GnuBash.ps1` with the pinned
-`-ReferencePath` and a fresh `-OutputPath`. On Windows, use the pinned MSYS
-executable or add `-WslDistribution Ubuntu` for the Linux reference. Linux `C.utf8` covers
-character semantics. The verifier uses `TZ=UTC0` and records explicit
-reference exclusions and managed departures.
-
-Direct Linux verification checks and launches one owned copy of the pinned
-Bash executable per run. Its loader, libraries and locale data come from
-the Linux host. The MSYS and WSL paths verify the executable in its live
-installation before using that installation for the cases.
-
-See the [benchmark guide](BENCHMARKS.md) for correctness gates and measurement.
+`-ReferencePath` and a fresh `-OutputPath`. On Windows, use pinned MSYS Bash
+or `-WslDistribution Ubuntu` for Linux Bash. Direct Linux runs use a verified
+copy with the host loader and libraries. The verifier uses `TZ=UTC0` and
+records reference exclusions and managed departures.
 
 [catalog]: ../tests/Lokad.Bash.Tests/Conformance/cases.json

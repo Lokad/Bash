@@ -56,8 +56,8 @@ From your consumer project, point NuGet to the checkout's package directory:
 dotnet add package Lokad.Bash --version 0.2.0 --source '<absolute checkout path>/artifacts/nuget'
 ```
 
-This checkout prepares 0.2.0. See the [changelog][changelog] for migrations
-from 0.1.0. Before 1.0, minor releases may change the public API.
+See the [changelog][changelog] for upgrading from 0.1.0. Before 1.0, minor
+releases may change the public API.
 
 ## Guides
 
