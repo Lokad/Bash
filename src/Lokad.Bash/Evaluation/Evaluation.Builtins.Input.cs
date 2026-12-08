@@ -51,11 +51,13 @@ public sealed partial class Evaluation
     {
         public ByteMemoryBuilder Content { get; } = new(0, budget);
         public ByteMemoryBuilder? PhysicalLine { get; set; }
+        public MemoryCapacity ScalarFieldScratch { get; } = new(budget, 0);
 
         public void Dispose()
         {
             Content.Dispose();
             PhysicalLine?.Dispose();
+            ScalarFieldScratch.Dispose();
         }
     }
 
@@ -174,11 +176,16 @@ public sealed partial class Evaluation
             }
 
             using var fieldMemory = new MemoryCapacity(Memory.Budget, 0);
+            // A short scalar read publishes its only field before this command settles.
+            // Large records keep their per-command scratch so later commands do not retain it.
+            var fieldScratch = arrayTarget == null && fieldCount == 1 && memory != null
+                && input.Content.Length <= 256
+                ? memory.ScalarFieldScratch : fieldMemory;
             var separators = ignoreDelimiter ? FieldSeparators.Empty : FieldSeparators.FromVariables(scope.Variables);
             var fields = arrayTarget == null && separators.IsEmpty ? null : ReadFieldSplitter.Split(
                 input.Content, fieldCount, new ReadBuiltinOptions(separators, input.FieldBackslashMode,
                     arrayTarget.HasValue ? ReadFieldMode.SplitEveryField : ReadFieldMode.SplitWithRemainder),
-                fieldMemory, scope.Variables, Memory, _cancellationToken);
+                fieldScratch, scope.Variables, Memory, _cancellationToken);
             if (fields != null && arrayTarget is { } array)
             {
                 var attributes = array.AssignmentAttributes;
@@ -229,7 +236,7 @@ public sealed partial class Evaluation
                 }
                 var field = fields != null && index < fields.Count ? fields[index] : ShellValue.Empty;
                 if (fields == null && index == 0)
-                    field = ReadFieldSplitter.DecodeField(input.Content, input.FieldBackslashMode, fieldMemory, _cancellationToken);
+                    field = ReadFieldSplitter.DecodeField(input.Content, input.FieldBackslashMode, fieldScratch, _cancellationToken);
                 (List<ShellValue> Fields, MemoryCapacity Allowance)? pendingFields =
                     fields != null && index + 1 < fields.Count ? (fields, fieldMemory) : null;
                 var assignment = await AssignReadFieldAsync(reference, field, input.Content, pendingFields)
@@ -249,6 +256,11 @@ public sealed partial class Evaluation
         }
         finally
         {
+            if (memory != null && ReferenceEquals(_readWorkspace, memory))
+            {
+                var scratch = memory.ScalarFieldScratch;
+                scratch.Resize(0);
+            }
             if (memory != null && (memory.Content.Capacity > ReadScratchRetentionBytes
                 || memory.PhysicalLine?.Capacity > ReadScratchRetentionBytes))
                 ReleaseReadWorkspace();

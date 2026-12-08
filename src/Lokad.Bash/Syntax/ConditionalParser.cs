@@ -461,7 +461,8 @@ internal sealed class ConditionalParser : IDisposable
                 return new(TokenKind.EndCommand, _source.Slice(start, closing - start), start);
             }
         }
-        if (!regex)
+        var readableProcess = IsReadableProcessStart(start);
+        if (!regex && !readableProcess)
         {
             var shellOperator = Tokenizer.ReadShellOperator(_source, _context, start);
             if (shellOperator.Kind != ShellTokenKind.None)
@@ -500,7 +501,8 @@ internal sealed class ConditionalParser : IDisposable
             cursorStart += relative;
             var boundary = span[cursorStart];
             if (relative != 0 && Tokenizer.IsWordDelimiter(boundary)
-                && (!regex || boundary is not ((byte)'(' or (byte)'|')))
+                && (!regex || boundary is not ((byte)'(' or (byte)'|'))
+                && !IsReadableProcessStart(cursorStart))
                 return FinishWord(cursorStart, cursorStart);
         }
         var cursor = new ShellSourceCursor(_source, cursorStart, _context);
@@ -525,10 +527,27 @@ internal sealed class ConditionalParser : IDisposable
                 }
                 else if (ch == (byte)')' && parentheses > 0)
                     parentheses--;
-                else if (parentheses == 0 && Tokenizer.IsWordDelimiter(ch) && (!regex || ch != (byte)'|'))
+                else if (parentheses == 0 && Tokenizer.IsWordDelimiter(ch) && (!regex || ch != (byte)'|')
+                    && !IsReadableProcessStart(cursor.Position))
                     break;
             }
             var wasQuoted = cursor.IsQuoted;
+            if (!regex && !wasQuoted && cursor.Current == (byte)'<' && ShellSourceCursor.TryMatchLogicalText(
+                    _source, _context, cursor.Position, "<(", out var processOpenerEnd))
+            {
+                var status = CommandSubstitutionScanner.ScanParsedForLaterReuse(_context, _source, cursor.Position,
+                    doubleQuoted: false, out var end, out _, out var error, processOpenerEnd);
+                if (status != ShellScanStatus.Complete)
+                {
+                    if (error != null)
+                        _failure ??= error;
+                    else
+                        Fail("Unterminated process substitution.", cursor.Position);
+                    return new(TokenKind.Invalid, default, cursor.Position);
+                }
+                cursor.Skip(end + 1 - cursor.Position);
+                continue;
+            }
             var quotedLiteral = wasQuoted && !cursor.IsDoubleQuoted;
             var preceding = cursor.Position;
             if (cursor.TryConsumeShellIdentity() || cursor.TryConsumeQuoteOrEscape())
@@ -620,6 +639,9 @@ internal sealed class ConditionalParser : IDisposable
         // Regex-word reading can yield an empty operand before a shell metacharacter.
         // The next read uses conditional token rules and handles that character.
         return FinishWord(_position, trimFinalBackslash ? _position - 1 : _position);
+
+        bool IsReadableProcessStart(int position) => !regex && _source[position] == (byte)'<' &&
+            ShellSourceCursor.TryMatchLogicalText(_source, _context, position, "<(", out _);
 
         Token FinishWord(int end, int wordEnd)
         {

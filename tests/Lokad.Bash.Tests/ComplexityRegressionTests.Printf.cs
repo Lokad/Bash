@@ -6,6 +6,24 @@ namespace Lokad.Bash.Tests;
 public sealed partial class ComplexityRegressionTests
 {
     [Fact]
+    public void RepeatedTimeConversionsReuseAdmittedScratch()
+    {
+        const int Conversions = 1000;
+        var budget = new CountingMemoryBudget(new MemoryGovernor(4 * 1024 * 1024));
+        using var owner = budget.CreateScope();
+        var time = ShellValue.FromText("-1");
+        var arguments = Enumerable.Repeat(time, Conversions).ToArray();
+
+        var result = PrintfFormatting.EvaluateCommand(ShellValue.FromText("%(%Y)T"), arguments, owner);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.Diagnostics);
+        Assert.Equal(string.Concat(Enumerable.Repeat("1970", Conversions)),
+            System.Text.Encoding.ASCII.GetString(result.Output.Span));
+        Assert.InRange(budget.AdmissionCalls, 1, 64);
+    }
+
+    [Fact]
     public void CharacterFormattingDoesNotAllocatePerEmptyField()
     {
         const int FieldCount = 1024;

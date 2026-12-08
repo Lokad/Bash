@@ -1651,6 +1651,20 @@ public class ParserTests
         Assert.Equal(WordPartKind.ProcessSubstitution, Assert.Single(Assert.Single(command.Redirections).Target.Parts).Kind);
     }
 
+    [Fact]
+    public void Parse_ReadableProcessSubstitutionInConditionalOperands()
+    {
+        var command = Assert.IsType<ConditionalCommand>(Assert.Single(Parser.Parse(
+            "[[ -p <(printf x) && -e prefix<(printf ')') ]] ").Commands));
+
+        var logical = Assert.IsType<ConditionalExpression.Logical>(command.Condition);
+        var left = Assert.IsType<ConditionalExpression.Unary>(logical.Left);
+        var right = Assert.IsType<ConditionalExpression.Unary>(logical.Right);
+        Assert.Equal(WordPartKind.ProcessSubstitution, Assert.Single(left.Operand.Parts).Kind);
+        Assert.Equal(new[] { WordPartKind.Unquoted, WordPartKind.ProcessSubstitution },
+            right.Operand.Parts.Select(part => part.Kind));
+    }
+
     /// <summary>
     /// Asserts the script has a single command and returns it as a simple command.
     /// </summary>

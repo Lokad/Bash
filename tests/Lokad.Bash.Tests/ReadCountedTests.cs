@@ -6,6 +6,25 @@ namespace Lokad.Bash.Tests;
 
 public sealed class ReadCountedTests
 {
+    [Fact]
+    public async Task RepeatedScalarReadsReuseEvaluatorAdmission()
+    {
+        const int Records = 1000;
+        var governor = new MemoryGovernor(1024 * 1024);
+        var budget = new CountingMemoryBudget(governor);
+        using var owner = budget.CreateScope();
+        await using var host = new TestHost { MemoryBudget = owner };
+        var input = System.Text.Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("a b\n", Records)));
+
+        var result = await EndToEndHarness.RunScriptAsync("while read -r value; do :; done", host, input);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.StdErr);
+        Assert.InRange(budget.AdmissionCalls, 1, Records / 16);
+        owner.Dispose();
+        Assert.Equal(0, governor.ReservedBytes);
+    }
+
     [Theory]
     [InlineData("-rn3", "abcdef\n", "<0><abc><0><def>")]
     [InlineData("-rn3", "ab\ncd\n", "<0><ab><0><cd>")]

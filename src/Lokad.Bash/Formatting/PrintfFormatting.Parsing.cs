@@ -96,8 +96,14 @@ public static partial class PrintfFormatting
                 if (capacity.Bytes != 0)
                 {
                     capacity.Resize(0);
-                    capacity.ReleaseUnusedCapacity();
+                    // Reuse small conversion scratch across fields in this printf invocation.
+                    capacity.TrimExcess();
                 }
+            }
+
+            static void RefundConversionScratch(MemoryCapacity? capacity)
+            {
+                capacity?.ReleaseUnusedCapacity();
             }
 
             async ValueTask FormatCycleAsync()
@@ -112,7 +118,11 @@ public static partial class PrintfFormatting
                     if (timeClosers != null && index >= indexedTimeEnd)
                         ReleaseTimeIndex();
                     if (specification.Conversion == 'n' && _input.CountAssignments != CountAssignments.Reject)
+                    {
+                        RefundConversionScratch(timeScratch?.Capacity);
+                        RefundConversionScratch(numericMemory);
                         await ApplyCountConversionAsync().ConfigureAwait(false);
+                    }
                     else
                         ApplySpecification(specification, index - 1);
                     if (_pendingDiagnostics is { Count: > 0 })
