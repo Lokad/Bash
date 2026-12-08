@@ -248,11 +248,22 @@ public sealed partial class Evaluation
                         await ReportSyntaxErrorAsync(failure.Error).ConfigureAwait(false);
                         return FunctionImportResult.Rejected;
                     }
-                    if (parsed.Commands is not [FunctionDefinition definition] || !definition.Name.CanExport)
+                    if (parsed.Commands is not [FunctionDefinition definition]
+                        || definition.Name.Syntax.HasFlag(FunctionNameSyntax.Invalid))
                     {
                         await ReportSyntaxErrorAsync(new SyntaxError("Expected a single exported function definition.", 0))
                             .ConfigureAwait(false);
                         return FunctionImportResult.Rejected;
+                    }
+                    if (!definition.Name.CanExport)
+                    {
+                        var descriptor = GetStdErrDescriptor();
+                        if (!descriptor.IsClosed)
+                            await WriteDiagnosticAsync(descriptor, [ShellValue.FromText(inherited.CommandName)],
+                                [ShellValue.FromText("error importing function definition for `"), definition.Name.Value,
+                                    ShellValue.FromText("'")], scope: null).ConfigureAwait(false);
+                        skippedExport = true;
+                        continue;
                     }
                     owner.SyntaxMemory.ReleaseUnusedCapacityOnPublication();
                     if (parser.RejectedCaptureReads != 0 && !await ValidateImportSpellingAsync(definition).ConfigureAwait(false))

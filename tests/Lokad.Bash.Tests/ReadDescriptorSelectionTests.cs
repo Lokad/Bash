@@ -51,6 +51,6 @@ public sealed class ReadDescriptorSelectionTests
 
         Assert.Equal(2, result.ExitCode);
         Assert.Equal("", result.StdOut);
-        Assert.Equal("line 1: read: -u: option requires an argument\nread: usage: read [-ers] [-a array] [-d delim] [-i text] [-n count] [-N count] [-p prompt] [-u fd] [name ...]\n", result.StdErr);
+        Assert.Equal("line 1: read: -u: option requires an argument\nread: usage: read [-ers] [-a array] [-d delim] [-i text] [-n nchars] [-N nchars] [-p prompt] [-u fd] [name ...]\n", result.StdErr);
     }
 }

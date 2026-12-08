@@ -69,6 +69,19 @@ public sealed class BashScriptTests
     }
 
     [Fact]
+    public async Task SourceRefusalReturnsFailureWhenDiagnosticStorageIsAlsoRefused()
+    {
+        var budget = new MemoryGovernor(0);
+        await using var host = new WriteTrackingHost { MemoryBudget = budget, RefuseWrites = true };
+
+        var result = await BashScript.RunAsync(host, "true", EvaluationOptions.Default, CancellationToken.None);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal(1, host.WriteAttempts);
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    [Fact]
     public void RuntimeReferencesOnlyFrameworkAssemblies()
     {
         Assert.All(typeof(BashScript).Assembly.GetReferencedAssemblies(), reference =>
@@ -79,11 +92,14 @@ public sealed class BashScriptTests
     private sealed class WriteTrackingHost : TestHost
     {
         public int WriteAttempts { get; private set; }
+        public bool RefuseWrites { get; init; }
 
         public override ValueTask<DescriptorWriteResult> WriteAsync(FileDescriptor descriptor, ReadOnlyMemory<byte> content,
             CancellationToken cancel)
         {
             WriteAttempts++;
+            if (RefuseWrites)
+                throw new MemoryBudgetExceededException();
             return base.WriteAsync(descriptor, content, cancel);
         }
     }

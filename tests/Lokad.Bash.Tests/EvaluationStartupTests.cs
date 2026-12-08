@@ -631,6 +631,25 @@ public sealed class EvaluationStartupTests
         Assert.Equal(0, evaluation.RetainedFunctionMemoryBytes);
     }
 
+    [Fact]
+    public async Task InheritedFunctionWithPathSeparatorReportsErrorAndRunsChildScript()
+    {
+        var invocation = new CommandInvocation("bash", [], ShellPath.Root, [], null, null, null)
+        {
+            Functions = [new("function a/b { printf wrong; }"u8.ToArray())]
+        };
+        var evaluation = ShellEvaluationStartup.CreateInherited(invocation, Parser.Parse("printf ready"),
+            ShellValue.FromText("bash"), []);
+        await using var host = new MockFileSystem();
+        var result = await new Engine().RunAsync(evaluation, host, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("ready"u8.ToArray(), host.GetOutputBytes(FileDescriptor.StdOut));
+        Assert.Equal("bash: error importing function definition for `a/b'\n"u8.ToArray(),
+            host.GetOutputBytes(FileDescriptor.StdErr));
+        Assert.Equal(0, evaluation.RetainedFunctionMemoryBytes);
+    }
+
     [Theory]
     [InlineData(32 * 1024, true)]
     [InlineData(1024 * 1024, false)]

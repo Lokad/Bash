@@ -56,7 +56,7 @@ internal readonly record struct BuiltinDocumentation(string Arguments, string De
             + "    -n omits the final newline. The last -e or -E enables or disables backslash escapes.\n"
             + "    Enable escapes by default with shopt -s xpg_echo."),
         BuiltinKind.Printf => new("[-v var] format [arguments]", "Format and print arguments, or assign the result to var with -v."),
-        BuiltinKind.Read => new("[-ers] [-a array] [-d delim] [-i text] [-n count] [-N count] [-p prompt] [-u fd] [name ...]",
+        BuiltinKind.Read => new("[-ers] [-a array] [-d delim] [-i text] [-n nchars] [-N nchars] [-p prompt] [-u fd] [name ...]",
             "Read one record. With no destination, assign the whole record to REPLY.\n"
             + "    Split fields using IFS for named destinations. -a replaces an indexed array with all split fields.\n"
             + "    -d uses the first byte of delim instead of newline; an empty delim selects NUL.\n"

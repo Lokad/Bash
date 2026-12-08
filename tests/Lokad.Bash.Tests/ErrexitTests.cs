@@ -719,6 +719,17 @@ public sealed class ErrexitTests
         Assert.Contains("option", host.StandardError.TextContent);
     }
 
+    [Fact]
+    public async Task EnablingFixedPipefailSucceedsLikeBash()
+    {
+        await using var host = new TestHost();
+        var result = await host.RunAsync("set -o pipefail; printf '<%s>' \"$?\"", CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("<0>", host.StandardOutput.TextContent);
+        ByteCaptureAssert.Empty(host.StandardError.Content);
+    }
+
     [Theory]
     [InlineData("set +e; f(){ local -; set -e; flag; }; f; flag", 0, "onoff")]
     [InlineData("set -e; f(){ local -; set +o errexit; flag; }; f; flag; false; printf unreached", 1, "offon")]

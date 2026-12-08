@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Lokad.Bash.Evaluation;
 using Lokad.Bash.Helpers;
+using Lokad.Bash.Memory;
 using Lokad.Bash.Syntax;
 
 namespace Lokad.Bash;
@@ -30,7 +31,11 @@ public static class BashScript
         {
             if (!sourceMemory.Budget.TryReserve(byteCount, out _))
             {
-                await host.WriteAsync(FileDescriptor.StdErr, ShellDiagnostic.MemoryRefusal, cancel).ConfigureAwait(false);
+                try
+                {
+                    await host.WriteAsync(FileDescriptor.StdErr, ShellDiagnostic.MemoryRefusal, cancel).ConfigureAwait(false);
+                }
+                catch (MemoryBudgetExceededException) { /* Reporting cannot replace the original refusal. */ }
                 return new RunResult(1, options.CurrentDirectory);
             }
             var script = new ParsedScript([new ScriptCommand(ShellSource.FromMeasuredText(source, byteCount))]);

@@ -18,7 +18,7 @@ public sealed class ReadOptionDiagnosticTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("<2><data>", result.StdOut);
         Assert.Equal($"line 1: read: -{flag}: option requires an argument\n"
-            + "read: usage: read [-ers] [-a array] [-d delim] [-i text] [-n count] [-N count] [-p prompt] [-u fd] [name ...]\n",
+            + "read: usage: read [-ers] [-a array] [-d delim] [-i text] [-n nchars] [-N nchars] [-p prompt] [-u fd] [name ...]\n",
             result.StdErr);
     }
 
@@ -58,7 +58,7 @@ public sealed class ReadOptionDiagnosticTests
     {
         var result = await EndToEndHarness.RunScriptBytesAsync(script, EndToEndHarness.BuildTree([]));
         byte[] diagnostic = [.. "line 1: read: -"u8, .. Convert.FromHexString(optionHex),
-            .. ": invalid option\nread: usage: read [-ers] [-a array] [-d delim] [-i text] [-n count] [-N count] [-p prompt] [-u fd] [name ...]\n"u8];
+            .. ": invalid option\nread: usage: read [-ers] [-a array] [-d delim] [-i text] [-n nchars] [-N nchars] [-p prompt] [-u fd] [name ...]\n"u8];
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(Convert.FromHexString(outputHex), result.StdOut);

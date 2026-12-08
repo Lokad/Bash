@@ -437,9 +437,11 @@ public sealed partial class Evaluation
                     var name = words[++index];
                     var named = ShellOptions.Find(name.Bytes.Span, setOptions: true);
                     publishesOptions = true;
-                    if ((named & ShellOptions.MutableSet) == 0)
+                    if (named == ShellOption.None
+                        || ((named & ShellOptions.Fixed) != 0 && !enabled))
                         return await InvalidOptionAsync(name, ": invalid option name", 2).ConfigureAwait(false);
-                    _state.SetOption(named, enabled);
+                    if ((named & ShellOptions.Fixed) == 0)
+                        _state.SetOption(named, enabled);
                     continue;
                 }
 
