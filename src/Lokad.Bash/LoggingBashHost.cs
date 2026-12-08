@@ -36,6 +36,13 @@ public class LoggingBashHost(IBashHost inner) : IBashHost
             "ResolveCommandsAsync",
             () => _inner.ResolveCommandsAsync(commandNames, currentDirectory, environment, cancellationToken));
 
+    /// <inheritdoc/>
+    public Task<IReadOnlyList<ShellValue>> ListCommandNamesAsync(
+        ShellValue prefix, ShellPath currentDirectory, IReadOnlyList<EnvironmentVariable> environment,
+        IMemoryBudget resultBudget, CancellationToken cancellationToken) =>
+        LogAsync("ListCommandNamesAsync",
+            () => _inner.ListCommandNamesAsync(prefix, currentDirectory, environment, resultBudget, cancellationToken));
+
     public Task<CommandExecutionResult> RunCommandAsync(
         CommandInvocation command,
         CommandLaunchFailureReporting failureReporting,

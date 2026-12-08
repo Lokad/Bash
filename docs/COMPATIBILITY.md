@@ -108,6 +108,9 @@ script-file one-command mode.
 - `getopts` keeps its cursor in the variable owner, including a position inside
   a grouped option. The tests retain separate expectations where the pinned
   references differ on option offsets. `hash` uses an empty command cache.
+- `compgen -c [prefix]` lists supported keywords, builtins, currently defined
+  functions and names enumerated by the host. It filters by a literal byte
+  prefix and returns 1 when no names match.
 
 ## Host limits and verification
 

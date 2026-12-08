@@ -100,6 +100,7 @@ internal readonly record struct BuiltinDocumentation(string Arguments, string De
         BuiltinKind.Eval => new("[arg ...]", "Join arguments with spaces, then parse and execute them in the current shell context. A leading -- ends option parsing."),
         BuiltinKind.Getopts => new("optstring name [arg ...]",
             "Parse one short option from the supplied arguments or positional parameters into name.\n    A colon after an option requires an argument, stored in OPTARG. Set OPTIND=1 to restart the scan.\n    A leading colon selects silent errors. Set OPTERR=0 to suppress diagnostics without changing error results."),
+        BuiltinKind.Compgen => new("-c [--] [prefix]", "List command names, optionally limited to a literal prefix."),
         BuiltinKind.Command => new("[-pVv] command [arg ...]", "Run a command without function lookup, or describe its resolution."),
         BuiltinKind.Type => new("[-aftpP] [--] [name ...]", "Describe how names resolve. -a lists all matching shell definitions and the host result. -t prints the kind. -p prints the path of an external command. -P forces host lookup. -f skips shell functions."),
         BuiltinKind.Builtin => new("[shell-builtin [arg ...]]", "Execute a supported shell builtin, bypassing functions."),

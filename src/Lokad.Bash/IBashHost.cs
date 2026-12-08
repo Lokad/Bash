@@ -70,6 +70,18 @@ public interface IBashHost
         IReadOnlyList<EnvironmentVariable> environment,
         CancellationToken cancellationToken);
 
+    /// <summary>Lists host command names matching a byte prefix for shell completion.</summary>
+    /// <remarks>
+    /// Consult the same registry or search path as command lookup.
+    /// Each result is one available command name. The prefix and environment are borrowed through
+    /// completion. Results must stay immutable while the caller owns the supplied budget.
+    /// Charge materialized result storage to that budget. Hosts without enumeration return an empty list.
+    /// </remarks>
+    Task<IReadOnlyList<ShellValue>> ListCommandNamesAsync(
+        ShellValue prefix, ShellPath currentDirectory, IReadOnlyList<EnvironmentVariable> environment,
+        IMemoryBudget resultBudget, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<ShellValue>>([]);
+
     /// <summary>Executes one command, preserving launch failures separately from its exit code.</summary>
     /// <param name="command">The command invocation to execute.</param>
     /// <param name="failureReporting">Who reports launch failures; tool-emitted stderr is never suppressed.</param>

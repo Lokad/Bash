@@ -1889,7 +1889,7 @@ public sealed partial class Evaluation : IFileTester
                 lastArgument = printfArguments[^1];
             }
             else if (kind is null or BuiltinKind.Printf or BuiltinKind.Echo or BuiltinKind.Hash or BuiltinKind.Type or BuiltinKind.Help
-                or BuiltinKind.Set or BuiltinKind.Source or BuiltinKind.Getopts or BuiltinKind.Eval or BuiltinKind.Let
+                or BuiltinKind.Set or BuiltinKind.Source or BuiltinKind.Getopts or BuiltinKind.Compgen or BuiltinKind.Eval or BuiltinKind.Let
                 or BuiltinKind.Read or BuiltinKind.Mapfile or BuiltinKind.Unset or BuiltinKind.Return or BuiltinKind.Trap or BuiltinKind.Test
                 or BuiltinKind.Exit or BuiltinKind.Break or BuiltinKind.Continue or BuiltinKind.Cd or BuiltinKind.Shift
                 or BuiltinKind.Dirs or BuiltinKind.Pushd or BuiltinKind.Popd or BuiltinKind.Caller or BuiltinKind.Shopt)
@@ -2450,6 +2450,7 @@ public sealed partial class Evaluation : IFileTester
                 BuiltinKind.Echo => EvaluateBuiltinOutputAsync("echo",
                     TakeEchoContent(ref echoContent), echoMemory, builtinScope.Context),
                 BuiltinKind.Type => new(EvaluateBuiltinTypeAsync(byteOperands, commandVars, builtinScope.Context, false)),
+                BuiltinKind.Compgen => new(EvaluateBuiltinCompgenAsync(byteOperands, commandVars, builtinScope.Context)),
                 BuiltinKind.Help => new(AwaitWordExpansionAsync(
                     EvaluateBuiltinHelpAsync(byteOperands, builtinScope.Context, false))),
                 BuiltinKind.Printf => AwaitWordExpansionAsync(EvaluateBuiltinPrintfAsync(

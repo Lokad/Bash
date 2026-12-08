@@ -71,6 +71,9 @@ internal static class ShellOperationDispatcher
             ResolveCommandsOperation resolve => resolve.UseResult(state, static (request, state) =>
                 state.Host.ResolveCommandsAsync(
                     request.CommandNames, request.CurrentDirectory, request.Environment, state.CancellationToken)),
+            ListCommandNamesOperation names => names.UseResult(state, static (request, state) =>
+                state.Host.ListCommandNamesAsync(request.Prefix, request.CurrentDirectory, request.Environment,
+                    request.ResultBudget, state.CancellationToken)),
             RunCommand command => command.UseResult(state, static (request, state) =>
                 state.Host.RunCommandAsync(request.Command, request.SelectLaunchFailureReporting(), state.CancellationToken)),
             RunPipelineEvaluations pipeline => pipeline.UseResult(state, static (request, state) =>

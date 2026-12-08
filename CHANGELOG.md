@@ -46,6 +46,7 @@
 - Extend descriptor moves, variable allocations, file captures and here-input.
   Apply `|&` after explicit stage redirects and preserve logical alias and
   cleanup order across nested commands.
+- Add `compgen -c` with optional host command enumeration.
 
 ### Runtime and tooling
 

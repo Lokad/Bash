@@ -108,6 +108,75 @@ public sealed partial class Evaluation
         return FinalizeResult(EvaluationResult.FromExitCode(exitCode), negated: false);
     }
 
+    private async Task<EvaluationResult> EvaluateBuiltinCompgenAsync(
+        IReadOnlyList<ShellValue> words, Variables variables, EvaluationContext context)
+    {
+        var command = words[0];
+        var options = new ShortOptionCursor(words);
+        var listCommands = false;
+        var diagnosticPrefix = GetBuiltinDiagnosticPrefix(context);
+        while (options.TryReadFlag(out var flag))
+        {
+            CheckCancellation();
+            if (flag.Span[0] == (byte)'c')
+            {
+                listCommands = true;
+                continue;
+            }
+
+            await WriteInvalidShortOptionUnlessStderrClosedAsync(command, ShellValue.FromText("-"), flag,
+                BuiltinKind.Compgen, "compgen", diagnosticPrefix).ConfigureAwait(false);
+            return Complete(2);
+        }
+        if (options.RequestedHelp)
+            return await WriteBuiltinHelpUnlessStdoutClosedAsync(command, BuiltinKind.Compgen, "compgen", negated: false)
+                .ConfigureAwait(false);
+        if (!listCommands)
+            return Complete(0);
+
+        var prefix = options.ArgumentIndex < words.Count ? words[options.ArgumentIndex] : ShellValue.Empty;
+        using var output = new ByteMemoryBuilder(0, Memory.Budget);
+        var status = 1;
+        foreach (var name in Parser.SupportedKeywordNames)
+            if (!await WriteMatchAsync(name).ConfigureAwait(false))
+                return Complete(status);
+        foreach (var (name, _) in _state.EnumerateFunctions())
+            if (!await WriteMatchAsync(name).ConfigureAwait(false))
+                return Complete(status);
+        foreach (var builtin in BuiltinClassification.Entries)
+            if (!await WriteMatchAsync(builtin.NameValue).ConfigureAwait(false))
+                return Complete(status);
+
+        Memory.ReleaseUnusedCapacity();
+        using var resultOwner = Memory.Budget.CreateScope();
+        using var lookupMemory = new MemoryCapacity(resultOwner, 0);
+        var environment = BuildExportedEnvironment(variables, context, lookupMemory, replacement: null);
+        lookupMemory.ReleaseUnusedCapacity();
+        var hostNames = await ListCommandNamesOperation.AsTask(PublishOperation, prefix, _state.CurrentDirectory,
+            environment, resultOwner).ConfigureAwait(false);
+        CheckCancellation();
+        foreach (var name in hostNames)
+            if (!await WriteMatchAsync(name).ConfigureAwait(false))
+                break;
+        return Complete(status);
+
+        async ValueTask<bool> WriteMatchAsync(ShellValue name)
+        {
+            CheckCancellation();
+            if (name.IsEmpty || !name.Bytes.Span.StartsWith(prefix.Bytes.Span))
+                return true;
+
+            output.Truncate(0);
+            output.Append(name.Bytes).Append((byte)'\n');
+            var write = await WriteBuiltinOutputAsync(command, output.ToMemory(), diagnosticPrefix).ConfigureAwait(false);
+            status = write.IsError ? 1 : 0;
+            return write.CanAcceptMore;
+        }
+
+        EvaluationResult Complete(int exitCode) =>
+            FinalizeResult(EvaluationResult.FromExitCode(exitCode), negated: false);
+    }
+
     /// <summary>Handles reset, deletion and queries against the emulator's empty command cache.</summary>
     private async Task<EvaluationResult> EvaluateBuiltinHashAsync(IReadOnlyList<ShellValue> words, EvaluationContext context)
     {

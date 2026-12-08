@@ -47,12 +47,29 @@ public static class Parser
     private const string KeywordCase = "case";
     /// <summary> Shell keyword for <c>esac</c>. </summary>
     private const string KeywordEsac = "esac";
+    private const string KeywordTime = "time";
+    private const string KeywordConditionalOpen = "[[";
+    private const string KeywordConditionalClose = "]]";
+    private const string KeywordGroupOpen = "{";
+    private const string KeywordGroupClose = "}";
+    private const string KeywordNegate = "!";
 
     // A missing arm body has no command location or source to retain.
     private static readonly SimpleCommand EmptyCaseBody =
         new([], [], [], ReadOnlyDictionary<Word, AssignmentWord>.Empty);
 
     private enum KeywordKind { None, If, While, Until, For, Function, Case, Conditional, Time, Reserved }
+
+    internal static IReadOnlyList<ShellValue> SupportedKeywordNames => KeywordNames.Values;
+
+    private static class KeywordNames
+    {
+        internal static readonly ShellValue[] Values = Array.ConvertAll(
+            new[] { KeywordIf, KeywordThen, KeywordElse, KeywordElif, KeywordFi, KeywordCase, KeywordEsac, KeywordFor,
+                KeywordWhile, KeywordUntil, KeywordDo, KeywordDone, KeywordIn, KeywordFunction, KeywordTime,
+                KeywordGroupOpen, KeywordGroupClose, KeywordNegate, KeywordConditionalOpen, KeywordConditionalClose },
+            ShellValue.FromText);
+    }
 
     private static class ImplicitForList
     {
@@ -84,15 +101,15 @@ public static class Parser
             (byte)'f' when AsciiByte.EqualsAscii(word, KeywordFor) => KeywordKind.For,
             (byte)'f' when AsciiByte.EqualsAscii(word, KeywordFunction) => KeywordKind.Function,
             (byte)'c' when AsciiByte.EqualsAscii(word, KeywordCase) => KeywordKind.Case,
-            (byte)'[' when word.SequenceEqual("[["u8) => KeywordKind.Conditional,
-            (byte)'t' when word.SequenceEqual("time"u8) => KeywordKind.Time,
+            (byte)'[' when AsciiByte.EqualsAscii(word, KeywordConditionalOpen) => KeywordKind.Conditional,
+            (byte)'t' when AsciiByte.EqualsAscii(word, KeywordTime) => KeywordKind.Time,
             (byte)'d' when AsciiByte.EqualsAscii(word, KeywordDo) || AsciiByte.EqualsAscii(word, KeywordDone) => KeywordKind.Reserved,
             (byte)'e' when AsciiByte.EqualsAscii(word, KeywordElif) || AsciiByte.EqualsAscii(word, KeywordElse)
                 || AsciiByte.EqualsAscii(word, KeywordEsac) => KeywordKind.Reserved,
             (byte)'f' when AsciiByte.EqualsAscii(word, KeywordFi) => KeywordKind.Reserved,
             (byte)'i' when AsciiByte.EqualsAscii(word, KeywordIn) => KeywordKind.Reserved,
             (byte)'t' when AsciiByte.EqualsAscii(word, KeywordThen) => KeywordKind.Reserved,
-            (byte)']' when word.SequenceEqual("]]"u8) => KeywordKind.Reserved,
+            (byte)']' when AsciiByte.EqualsAscii(word, KeywordConditionalClose) => KeywordKind.Reserved,
             (byte)'!' or (byte)'{' or (byte)'}' when word.Length == 1 => KeywordKind.Reserved,
             _ => KeywordKind.None
         };

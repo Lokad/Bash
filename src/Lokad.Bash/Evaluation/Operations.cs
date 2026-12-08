@@ -339,6 +339,38 @@ public sealed class ResolveCommandsOperation(
     }
 }
 
+/// <summary>Requests the host command names matching a byte prefix.</summary>
+public sealed class ListCommandNamesOperation : EvaluationOperation<IReadOnlyList<ShellValue>>
+{
+    private ListCommandNamesOperation(TaskCompletionSource<IReadOnlyList<ShellValue>> completion,
+        ShellValue prefix, ShellPath currentDirectory, IReadOnlyList<EnvironmentVariable> environment,
+        IMemoryBudget resultBudget) : base(completion)
+    {
+        Prefix = prefix;
+        CurrentDirectory = currentDirectory;
+        Environment = environment;
+        ResultBudget = resultBudget;
+    }
+
+    /// <summary>The required prefix, empty when all names are requested.</summary>
+    public ShellValue Prefix { get; }
+    /// <summary>The working directory for command lookup.</summary>
+    public ShellPath CurrentDirectory { get; }
+    /// <summary>The environment used for command lookup.</summary>
+    public IReadOnlyList<EnvironmentVariable> Environment { get; }
+    /// <summary>The caller-owned allowance for materialized results.</summary>
+    public IMemoryBudget ResultBudget { get; }
+
+    internal static Task<IReadOnlyList<ShellValue>> AsTask(Action<EvaluationOperation> use,
+        ShellValue prefix, ShellPath currentDirectory, IReadOnlyList<EnvironmentVariable> environment,
+        IMemoryBudget resultBudget)
+    {
+        var completion = new TaskCompletionSource<IReadOnlyList<ShellValue>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        use(new ListCommandNamesOperation(completion, prefix, currentDirectory, environment, resultBudget));
+        return completion.Task;
+    }
+}
+
 /// <summary>Requests execution of one command with resolved arguments.</summary>
 public sealed class RunCommand(
     TaskCompletionSource<CommandExecutionResult> tcs,

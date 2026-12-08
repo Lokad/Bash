@@ -59,6 +59,9 @@ prepares a list of paths for a caller's creation operation.
   `PWD`. Preserve raw traversal and final-link policy when resolving paths.
   `ResolvePathsAsync` uses `FilePathInfoRequest` to select kind, metadata or
   metadata with exact size.
+- `ListCommandNamesAsync` optionally enumerates available commands for
+  `compgen -c` using the host's command registry or search path. Admit any
+  materialized results under the supplied budget.
 - Keep established absence, typed provider failures, and completed command exit
   statuses distinct. Preserve failure detail for the component that reports it.
   The evaluator writes caller-reported launch diagnostics through the reached
