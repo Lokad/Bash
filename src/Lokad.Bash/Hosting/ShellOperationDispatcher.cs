@@ -32,6 +32,12 @@ internal static class ShellOperationDispatcher
                 request.PipeInput is { } input ? input.CloseAsync(visitor) : visitor.CloseDescriptorAsync(request.Descriptor)),
             CreatePipeOperation pipe => pipe.UseResult(state, static (request, state) =>
                 state.Host.CreatePipeAsync(lifetimeToken: state.CancellationToken, state.CancellationToken)),
+            CreateReadablePipeOperation pipe => pipe.UseResult(state, static (request, state) =>
+                state.Host is IReadablePipeHost readable
+                    ? readable.CreateReadablePipeAsync(request.LifetimeToken, state.CancellationToken)
+                    : Task.FromResult(ReadablePipeCreationResult.Unsupported)),
+            StartReadablePipeProducerOperation producer => producer.UseResult(host, static (request, visitor) =>
+                new ValueTask<Task<int>>(ExecuteReadablePipeProducerAsync(request, visitor))),
             StartPipeInputOperation input => input.UseResult(state, static (request, state) =>
                 new ValueTask<OperationError?>(request.Writer.Start(state.Host, state.CancellationToken))),
             TerminalStatusesOperation terminals => terminals.UseResult(state, static (request, state) =>
@@ -304,6 +310,22 @@ internal static class ShellOperationDispatcher
     {
         try { await callbacks.ConfigureAwait(false); }
         catch (AggregateException) { /* Preserve the outcome that stopped the evaluation. */ }
+    }
+
+    private static async Task<int> ExecuteReadablePipeProducerAsync(StartReadablePipeProducerOperation request, IBashHost host)
+    {
+        // A producer can reach a pending write before the caller opens the read path.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        try
+        {
+            return await ExecuteStageAsync(request.Stage, host, request.LifetimeToken, reportFailure: null).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException error) when (request.LifetimeToken.IsCancellationRequested
+            && error.CancellationToken != request.LifetimeToken)
+        {
+            // Host I/O can report its own linked token when the producer's lifetime ends.
+            throw new OperationCanceledException(error.Message, error, request.LifetimeToken);
+        }
     }
 
     private static async Task<int> ExecuteStageAsync(

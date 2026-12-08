@@ -1342,8 +1342,10 @@ internal sealed class Tokenizer : IDisposable
             }
 
             if (current is (byte)'<' or (byte)'>'
-                && ShellSourceCursor.TryMatchLogicalText(span, Position, current == (byte)'<' ? "<(" : ">(", out _))
+                && ShellSourceCursor.TryMatchLogicalText(_input, _scanContext, Position, current == (byte)'<' ? "<(" : ">(", out _))
             {
+                if (current == (byte)'<')
+                    return Located(Token.FromWord(ReadWord(span)));
                 RecordError("process substitution is not supported", Position);
                 return Located(Token.EndOfInput());
             }
@@ -1922,6 +1924,16 @@ internal sealed class Tokenizer : IDisposable
                 continue;
             }
 
+            if (current == (byte)'<' && !quotedOperand && syntax is ExpansionWordSyntax.Parameter or ExpansionWordSyntax.BraceExpanded
+                && ShellSourceCursor.TryMatchLogicalText(_input, _scanContext, Position, "<(", out var processOpenerEnd))
+            {
+                FlushUnquoted();
+                if (ReadProcessSubstitutionPart(processOpenerEnd) is not { } process)
+                    return new Word([]);
+                AddPart(process);
+                continue;
+            }
+
             if (Position >= delimiterStart && IsWordDelimiter(current))
             {
                 break;
@@ -2180,6 +2192,23 @@ internal sealed class Tokenizer : IDisposable
         if (parsed is CommandSubstitutionSyntax.Parsed { CanRenderBody: true } capture)
             spelling.RecordCapture(start, Position, capture);
         return new CommandSubstitutionWordPart(kind, parsed);
+    }
+
+    private ProcessSubstitutionWordPart? ReadProcessSubstitutionPart(int openerEnd)
+    {
+        if (!TryReserveSyntax())
+            return null;
+        var start = Position;
+        var status = CommandSubstitutionScanner.ScanParsed(_scanContext, _input, start, doubleQuoted: false,
+            out var end, out var body, out var error, openerEnd);
+        if (status != ShellScanStatus.Complete || body == null)
+        {
+            RecordExpansionFailure(error, quoted: false, "Unterminated process substitution.", start);
+            return null;
+        }
+
+        Position = end + 1;
+        return new ProcessSubstitutionWordPart(_input.Slice(start, Position - start), body);
     }
 
     /// <summary>

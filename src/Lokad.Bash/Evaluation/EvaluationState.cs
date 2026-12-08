@@ -1015,7 +1015,7 @@ internal sealed partial class EvaluationState
         memory.Charge(EstimateForkBytes());
         var clone = CloneShellState(script, _redirections.ForkForNestedEvaluation(descriptors.Bindings, inheritedExitBindings), kind);
         // Pipeline forks mark the environment. A capture keeps that flag, and explicit parentheses clear it.
-        clone.CommandLaunchEnvironment = kind == ShellForkKind.CommandSubstitution
+        clone.CommandLaunchEnvironment = kind is ShellForkKind.CommandSubstitution or ShellForkKind.ProcessSubstitution
             ? CommandLaunchEnvironment : LaunchEnvironment.Pipeline;
         return clone;
     }

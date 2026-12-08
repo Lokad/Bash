@@ -194,13 +194,14 @@ public sealed partial class Evaluation : IFileTester
     }
 
     /// <summary>Forks bindings and shell state; descriptors stay borrowed and live memory shares the caller's allowance.</summary>
-    internal static Evaluation CreateCommandSubstitution(
+    internal static Evaluation CreateSubstitution(
         ScopedEvaluation scope,
         ParsedScript script,
         FileDescriptor output,
         int hereDocumentWarningLine,
         SimpleCommand? finalInput,
-        CommandSubstitutionSyntax.Parsed? renderedCapture)
+        CommandSubstitutionSyntax.Parsed? renderedCapture,
+        ShellForkKind forkKind = ShellForkKind.CommandSubstitution)
     {
         var outer = scope.Effects;
         var descriptors = outer.CreateCommandSubstitutionDescriptorSetup(output);
@@ -231,7 +232,7 @@ public sealed partial class Evaluation : IFileTester
             HereDocumentWarningLine = hereDocumentWarningLine
         });
         context = context with { TraceReaderDepth = context.TraceReaderDepth + 1 };
-        var state = outer._state.CloneForNestedEvaluation(script, descriptors, ShellForkKind.CommandSubstitution,
+        var state = outer._state.CloneForNestedEvaluation(script, descriptors, forkKind,
             outer.Memory, inheritedExitBindings: null);
         return new Evaluation(
             state,
@@ -589,7 +590,7 @@ public sealed partial class Evaluation : IFileTester
                     using var caller = callerSource is { } sourceName
                         ? _vars.EnterCaller(sourceName, 0, CallerFrameKind.File, ShellValue.Empty, Memory) : default;
                     result = await EvaluateParsedScriptAsync(_state.Script, scope, _rootFlowHandling).ConfigureAwait(false);
-                    if (_state.ForkKind == ShellForkKind.Subshell)
+                    if (_state.ForkKind is ShellForkKind.Subshell or ShellForkKind.ProcessSubstitution)
                         result = CompleteDiscardInChild(result);
                     result = await RunExitTrapAsync(scope, result).ConfigureAwait(false);
                 }

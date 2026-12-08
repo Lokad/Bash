@@ -832,6 +832,12 @@ internal static partial class WordExpansion
                         globQuoted: true)
                     .ConfigureAwait(false);
                 break;
+            case WordPartKind.ProcessSubstitution:
+                var path = await scope.Effects.ExpandProcessSubstitutionAsync(((ProcessSubstitutionWordPart)part).Body, scope)
+                    .ConfigureAwait(false);
+                if (!path.IsEmpty)
+                    builder.AppendValue(path, globQuoted: true);
+                break;
             case WordPartKind.HereDocument:
             {
                 var document = (SourceWordPart)part;

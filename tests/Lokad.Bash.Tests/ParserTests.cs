@@ -1630,16 +1630,25 @@ public class ParserTests
         Assert.Equal("fd", redirection.VariableName);
     }
 
-    [Theory]
-    [InlineData("cat <(find / -type f)", 4)]
-    [InlineData("cat >(sed s/a/b/)", 4)]
-    [InlineData("while read f; do echo \"$f\"; done < <(find / -type f)", 35)]
-    public void Parse_ProcessSubstitution_ReportsUnsupportedConstruct(string command, int offset)
+    [Fact]
+    public void Parse_OutputProcessSubstitution_ReportsUnsupportedConstruct()
     {
-        var error = Assert.Throws<SyntaxException>(() => Parser.Parse(command));
+        var error = Assert.Throws<SyntaxException>(() => Parser.Parse("cat >(sed s/a/b/)"));
 
         Assert.Equal("process substitution is not supported", error.Message);
-        Assert.Equal(offset, error.Offset);
+        Assert.Equal(4, error.Offset);
+    }
+
+    [Fact]
+    public void Parse_ReadableProcessSubstitutionRetainsSeparateWordParts()
+    {
+        var command = AssertSingleCommand(Parser.Parse("cat prefix<(printf ')') <(printf B) < <(printf C)"));
+
+        Assert.Equal(new[] { WordPartKind.Unquoted, WordPartKind.ProcessSubstitution },
+            command.Words[1].Parts.Select(part => part.Kind));
+        Assert.Equal("<(printf ')')", command.Words[1].Parts[1].GetUtf8Text());
+        Assert.Equal(WordPartKind.ProcessSubstitution, Assert.Single(command.Words[2].Parts).Kind);
+        Assert.Equal(WordPartKind.ProcessSubstitution, Assert.Single(Assert.Single(command.Redirections).Target.Parts).Kind);
     }
 
     /// <summary>

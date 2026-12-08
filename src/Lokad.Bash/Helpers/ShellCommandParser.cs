@@ -13,12 +13,12 @@ public static class ShellCommandParser
 {
     /// <summary>
     /// Attempts to parse <paramref name="commandLine"/> as a single simple command
-    /// for display, excluding pipes, sub-commands, and command substitutions in words.
+    /// for display, excluding pipes, sub-commands, and command or process substitutions in words.
     /// </summary>
     /// <param name="commandLine">The raw shell command line to parse.</param>
     /// <returns>
     /// The command name and argument list if the command is a single simple command
-    /// with UTF-8 words containing no command substitutions; <c>null</c> otherwise.
+    /// with UTF-8 words containing no command or process substitutions; <c>null</c> otherwise.
     /// </returns>
     /// <exception cref="EncoderFallbackException">The command line has malformed UTF-16 and its length does not already exceed the source limit.</exception>
     public static (string Name, IReadOnlyList<string> Arguments)? TryParse(string commandLine)
@@ -38,7 +38,7 @@ public static class ShellCommandParser
     /// <summary>
     /// Attempts to parse <paramref name="commandLine"/> as a single simple command or a plain,
     /// left-associative pipeline of simple commands (segments joined by <c>|</c>), with no
-    /// sequences, subshells, negation, or command substitutions in words. For display only.
+    /// sequences, subshells, negation, or command or process substitutions in words. For display only.
     /// </summary>
     /// <param name="commandLine">The raw shell command line to parse.</param>
     /// <returns>
@@ -240,7 +240,7 @@ public static class ShellCommandParser
 
     /// <summary>
     /// Flattens a word to its unquoted string value.
-    /// Returns false for command substitutions, malformed nested expansion or a non-UTF-8 result.
+    /// Returns false for substitutions, malformed nested expansion or a non-UTF-8 result.
     /// </summary>
     private static bool TryFlattenWord(Word word, out string result)
     {
@@ -267,7 +267,7 @@ public static class ShellCommandParser
 
     private static bool TryGetDisplayPart(WordPart part, out ShellValue value)
     {
-        if (part.Kind is WordPartKind.CommandSubstitution or WordPartKind.CommandSubstitutionQuoted
+        if (part.Kind is WordPartKind.CommandSubstitution or WordPartKind.CommandSubstitutionQuoted or WordPartKind.ProcessSubstitution
             || part.Kind is (WordPartKind.Unquoted or WordPartKind.DoubleQuoted)
                 && (part is not SourceWordPart source || ContainsNestedCommandSubstitutionOrMalformedExpansion(source)))
         {

@@ -11,7 +11,7 @@ records explicit expectations when the references or the managed profile differ.
 | --- | --- |
 | Commands | Lists, `&&` and `||`, groups, subshells, functions with compound bodies, loops, `case`, conditionals and foreground pipelines. |
 | Values | Scalars, sparse indexed arrays, associative arrays, namerefs and positional parameters. |
-| Expansion | Quotes, ANSI-C quotes, braces, tilde prefixes, parameters, arithmetic, command substitution, field splitting, pathname expansion and quote removal. |
+| Expansion | Quotes, ANSI-C quotes, braces, tilde prefixes, parameters, arithmetic, command substitution, readable process substitution, field splitting, pathname expansion and quote removal. |
 | I/O | File redirects, here-documents, here-strings, descriptor duplication, moves, closes and variable allocation. The host supplies the underlying operations. |
 | Builtins | Control flow, declarations and inspection, formatting, input, directory navigation, option handling, `source`, `eval`, `exec` and command discovery. |
 
@@ -42,6 +42,10 @@ patterns. Host metadata and time come from the application.
   delimiter disables body expansion. Here-strings expand one scalar and append
   LF. Physical source positions and command-unit effects are covered by the
   parser and reader tests.
+- `<(command)` supplies a readable path for a foreground command or input
+  redirect through `IReadablePipeHost`. Each substitution streams the
+  producer's original bytes through its own pipe. Its path lives through
+  the receiving command.
 
 ## Shell state and options
 
@@ -115,7 +119,7 @@ script-file one-command mode.
 ## Host limits and verification
 
 Interactive input, history, completion, aliases, startup files, background
-execution, job control, process substitution, `coproc`, `select`, network
+execution, job control, output process substitution `>(command)`, `coproc`, `select`, network
 redirection devices, `ulimit`, `umask` and OS signal handling are outside the profile. General
 descriptor-path metadata and timed input readiness require host capabilities
 outside the current interface. The interpreter consults no ambient filesystem

@@ -1,6 +1,6 @@
 namespace Lokad.Bash.Evaluation;
 
-internal enum ShellForkKind { Subshell, CommandSubstitution, PipelineSimpleCommand }
+internal enum ShellForkKind { Subshell, CommandSubstitution, ProcessSubstitution, PipelineSimpleCommand }
 
 internal enum ArrayAssignmentKind
 {

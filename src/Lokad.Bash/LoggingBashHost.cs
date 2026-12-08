@@ -13,7 +13,7 @@ namespace Lokad.Bash;
 /// Logs the start and elapsed time of host operations and scoped file operations.
 /// </summary>
 /// <remarks>Service properties and file lookup scope creation and disposal delegate directly to the inner host or scope.</remarks>
-public class LoggingBashHost(IBashHost inner) : IBashHost
+public class LoggingBashHost(IBashHost inner) : IReadablePipeHost
 {
     private readonly IBashHost _inner = inner;
 
@@ -119,15 +119,32 @@ public class LoggingBashHost(IBashHost inner) : IBashHost
 
     public Task<PipeCreationResult> CreatePipeAsync(CancellationToken lifetimeToken, CancellationToken cancellationToken)
     {
-        return LogAsync("CreatePipeAsync", () => _inner.CreatePipeAsync(lifetimeToken, cancellationToken), DiscardPipeAsync);
+        return LogAsync("CreatePipeAsync", () => _inner.CreatePipeAsync(lifetimeToken, cancellationToken),
+            result => DiscardPipeAsync(result.Descriptors));
+    }
 
-        async ValueTask DiscardPipeAsync(PipeCreationResult result)
+    /// <inheritdoc/>
+    public Task<ReadablePipeCreationResult> CreateReadablePipeAsync(
+        CancellationToken lifetimeToken, CancellationToken cancellationToken) =>
+        _inner is IReadablePipeHost pipes
+            ? LogAsync("CreateReadablePipeAsync", () => pipes.CreateReadablePipeAsync(lifetimeToken, cancellationToken),
+                result => DiscardPipeAsync(result.Descriptors))
+            : Task.FromResult(ReadablePipeCreationResult.Unsupported);
+
+    /// <inheritdoc/>
+    public ValueTask<FileOpenResult?> TryOpenReadablePipeAsync(FilePathLookup path, CancellationToken cancellationToken) =>
+        _inner is IReadablePipeHost pipes
+            ? LogValueTaskAsync("TryOpenReadablePipeAsync", (pipes, path, cancellationToken),
+                static state => state.pipes.TryOpenReadablePipeAsync(state.path, state.cancellationToken),
+                result => result is { } opened ? DiscardOpenedFileAsync(opened) : ValueTask.CompletedTask)
+            : default;
+
+    private async ValueTask DiscardPipeAsync(PipeDescriptors? descriptors)
+    {
+        if (descriptors is { } pipe)
         {
-            if (result.Descriptors is { } pipe)
-            {
-                _ = await ShellDescriptorCleanup.TryCloseOwnedAsync(_inner, pipe.Read).ConfigureAwait(false);
-                _ = await ShellDescriptorCleanup.TryCloseOwnedAsync(_inner, pipe.Write).ConfigureAwait(false);
-            }
+            _ = await ShellDescriptorCleanup.TryCloseOwnedAsync(_inner, pipe.Read).ConfigureAwait(false);
+            _ = await ShellDescriptorCleanup.TryCloseOwnedAsync(_inner, pipe.Write).ConfigureAwait(false);
         }
     }
 

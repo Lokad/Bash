@@ -44,5 +44,8 @@ public enum WordPartKind
     HereDocument,
 
     /// <summary>A direct arithmetic selector whose expansion precedes numeric evaluation.</summary>
-    ArithmeticSubscript
+    ArithmeticSubscript,
+
+    /// <summary>A readable process substitution of the form <c>&lt;(command)</c>.</summary>
+    ProcessSubstitution
 }

@@ -98,19 +98,32 @@ public sealed partial class Evaluation
             if (captureEnvironment != null)
                 captureEnvironment.CommandActive = true;
             var fileLookups = BeginFileLookupBoundary(!skipExecution && command is SimpleCommand);
+            var earlierSubstitutions = _processSubstitutions;
+            OperationError? processCloseError = null;
             var commandCompleted = false;
+            var commandFailed = true;
             try
             {
                 result = await EvaluateCommandCoreAsync(command, scope, negated, locationCommand, skipExecution,
                     deferExpressionStatus, authoredReader, readerUnit, renderedReader, resolveLocation).ConfigureAwait(false);
                 commandCompleted = true;
+                commandFailed = result.ExitCode != 0;
             }
             finally
             {
                 if (captureEnvironment != null)
                     captureEnvironment.CommandActive = false;
-                await fileLookups.EndAsync(commandCompleted).ConfigureAwait(false);
+                var producersSettled = false;
+                try
+                {
+                    if (!ReferenceEquals(_processSubstitutions, earlierSubstitutions))
+                        processCloseError = await FinishProcessSubstitutionsAsync(earlierSubstitutions, commandFailed).ConfigureAwait(false);
+                    producersSettled = true;
+                }
+                finally { await fileLookups.EndAsync(commandCompleted && producersSettled).ConfigureAwait(false); }
             }
+            if (processCloseError != null)
+                result = await ApplyCloseErrorAsync(result, processCloseError).ConfigureAwait(false);
             if (captureEnvironment != null && (!captureEnvironment.RetiresAfterInvocation
                 || captureEnvironment.InvocationReached || result.Flow != FlowControlKind.Exit))
             {

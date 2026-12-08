@@ -139,7 +139,7 @@ internal sealed class CommandSubstitutionEvaluation(CommandSubstitutionSyntax sc
             {
                 var warningLine = script is CommandSubstitutionSyntax.Deferred { ReadWarnings: not null }
                     ? scope.Context.Coordinates.HereDocumentWarningLine : 0;
-                Evaluation? nested = Evaluation.CreateCommandSubstitution(scope, parsed, pipe.Write, warningLine, finalInput,
+                Evaluation? nested = Evaluation.CreateSubstitution(scope, parsed, pipe.Write, warningLine, finalInput,
                     script as CommandSubstitutionSyntax.Parsed);
                 // Only the child uses this syntax from here through settlement.
                 parsed = null;

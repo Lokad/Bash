@@ -47,6 +47,7 @@
   Apply `|&` after explicit stage redirects and preserve logical alias and
   cleanup order across nested commands.
 - Add `compgen -c` with optional host command enumeration.
+- Add `<(command)` with host-backed readable pipes.
 
 ### Runtime and tooling
 

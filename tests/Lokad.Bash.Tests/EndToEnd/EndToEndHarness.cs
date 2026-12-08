@@ -114,6 +114,7 @@ public static class EndToEndHarness
 public class TestHost : MockFileSystem
 {
     private readonly ConcurrentDictionary<FileDescriptor, Endpoint> _pipes = new();
+    private readonly Lock _pipeHandles = new();
     private int _nextPipe = 1_000_000;
     internal int OpenPipeCount => _pipes.Count;
     public Capture StandardOutput => new(GetOutputBytes(FileDescriptor.StdOut));
@@ -451,10 +452,29 @@ public class TestHost : MockFileSystem
 
     public override async Task<OperationError?> CloseDescriptorAsync(FileDescriptor descriptor)
     {
-        if (!_pipes.TryRemove(descriptor, out var endpoint)) return await base.CloseDescriptorAsync(descriptor).ConfigureAwait(false);
+        Endpoint? endpoint;
+        lock (_pipeHandles)
+        {
+            if (_pipes.TryRemove(descriptor, out endpoint) && --endpoint.Handles != 0)
+                return null;
+        }
+        if (endpoint == null) return await base.CloseDescriptorAsync(descriptor).ConfigureAwait(false);
         if (endpoint.IsWriter) await endpoint.Pipe.Writer.CompleteAsync().ConfigureAwait(false);
         else await endpoint.Pipe.Reader.CompleteAsync().ConfigureAwait(false);
         return null;
+    }
+
+    internal FileDescriptor? DuplicatePipeReader(FileDescriptor descriptor)
+    {
+        lock (_pipeHandles)
+        {
+            if (!_pipes.TryGetValue(descriptor, out var endpoint) || endpoint.IsWriter)
+                return null;
+            var alias = new FileDescriptor(Interlocked.Increment(ref _nextPipe));
+            _pipes[alias] = endpoint;
+            endpoint.Handles++;
+            return alias;
+        }
     }
 
     private sealed class Endpoint
@@ -464,6 +484,7 @@ public class TestHost : MockFileSystem
         public CancellationToken Lifetime { get; }
         public DescriptorReadBufferOwner Owner { get; }
         public ReadOnlySequence<byte> Pending { get; set; }
+        public int Handles { get; set; } = 1;
         public Endpoint(Pipe pipe, bool isWriter, CancellationToken lifetime, Memory.IMemoryBudget memory)
         {
             Pipe = pipe;

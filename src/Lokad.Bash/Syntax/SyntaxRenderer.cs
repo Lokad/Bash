@@ -948,6 +948,7 @@ internal static class SyntaxRenderer
                         TryAppendSubstitution(command.Substitution, output, budget, cancellationToken, captureSpelling, observers),
                     WordPartKind.CommandSubstitution or WordPartKind.CommandSubstitutionQuoted =>
                         AppendCommandSubstitution(content),
+                    WordPartKind.ProcessSubstitution => output.TryAppend(content),
                     _ => throw new InvalidOperationException("A here-document body is not an ordinary word.")
                 };
                 if (!success) return false;

@@ -102,6 +102,12 @@ first failure. Ordinary shell statuses settle through shell flow. With
 `lastpipe`, stdin restores after the caller stage even when an independently
 retained alias keeps the pipe reader alive.
 
+Readable process substitution starts the producer in its own evaluator and
+streams its output while the foreground command runs. `IReadablePipeHost`
+publishes each read endpoint at a temporary path that `OpenFileAsync` can
+open. When the receiving command settles, the evaluator retires the path,
+stops any unfinished producer, and awaits its cleanup.
+
 ## Binding and execution boundaries
 
 - Prefix assignments take effect in their reached command scope, with

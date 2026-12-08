@@ -48,6 +48,7 @@ public abstract class WordPart
         WordPartKind.SingleQuoted or WordPartKind.Escaped => FromValue(kind, source.ToValue()),
         WordPartKind.CommandSubstitution or WordPartKind.CommandSubstitutionQuoted =>
             new CommandSubstitutionWordPart(kind, new CommandSubstitutionSyntax.Deferred(source)),
+        WordPartKind.ProcessSubstitution => throw new ArgumentOutOfRangeException(nameof(kind)),
         _ => new SourceWordPart(kind, source, memory),
     };
 
@@ -373,6 +374,16 @@ internal sealed class CommandSubstitutionWordPart : WordPart
     public override string GetUtf8Text() => Substitution.Source.ToUtf8String();
 
     public override ShellValue GetUnexpandedValue() => Substitution.Source.ToValue();
+}
+
+internal sealed class ProcessSubstitutionWordPart(ShellSource spelling, CommandSubstitutionSyntax body)
+    : WordPart(WordPartKind.ProcessSubstitution)
+{
+    internal CommandSubstitutionSyntax Body { get; } = body;
+
+    public override string GetUtf8Text() => spelling.ToUtf8String();
+
+    public override ShellValue GetUnexpandedValue() => spelling.ToValue();
 }
 
 /// <summary>Already-decoded literal bytes, protected from expansion.</summary>

@@ -104,9 +104,10 @@ public static class BashHostIOExtensions
         return result;
     }
 
-    /// <summary>Captures the current file version and opens an owned read-only descriptor.</summary>
+    /// <summary>Opens an owned reader for a live pipe path or the current file version.</summary>
     /// <remarks>
-    /// Retrieval may be deferred until the first read. Callers scheduling retrieval separately
+    /// Live pipe paths come from <see cref="IReadablePipeHost"/>. File retrieval may be deferred
+    /// until the first read. Callers scheduling file retrieval separately
     /// can prepare snapshots themselves and open them with FileReadOpenMode.Immediate.
     /// The caller closes every successful descriptor through CloseDescriptorAsync.
     /// </remarks>
@@ -127,6 +128,9 @@ public static class BashHostIOExtensions
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
+            if (captured == null && host is IReadablePipeHost pipes
+                && await pipes.TryOpenReadablePipeAsync(path, cancellationToken).ConfigureAwait(false) is { } pipe)
+                return pipe;
             captured ??= (await ResolveFileAsync(host, path, scope, cancellationToken).ConfigureAwait(false)).File;
             cancellationToken.ThrowIfCancellationRequested();
             return captured?.Snapshot is { } snapshot

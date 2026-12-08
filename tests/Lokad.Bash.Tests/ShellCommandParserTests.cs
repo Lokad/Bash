@@ -167,6 +167,20 @@ public class ShellCommandParserTests
     }
 
     [Fact]
+    public void TryParseChain_RetainsProcessSubstitutionWithoutFlatteningItsArgument()
+    {
+        const string script = "cat <(printf 'a;b') | cat";
+
+        Assert.Null(ShellCommandParser.TryParse("cat <(printf 'a;b')"));
+        Assert.Null(ShellCommandParser.TryParsePipeline(script));
+        var chain = Assert.IsAssignableFrom<IReadOnlyList<ShellCommandChainSegment>>(ShellCommandParser.TryParseChain(script + "; next"));
+        Assert.Equal(2, chain.Count);
+        Assert.Equal(script, chain[0].Text);
+        Assert.Null(chain[0].Stages);
+        Assert.NotNull(chain[1].Stages);
+    }
+
+    [Fact]
     public void TryParse_DeclarationAssignment_ReturnsUnquotedArgument()
     {
         var result = ShellCommandParser.TryParse("declare value='two words'");
