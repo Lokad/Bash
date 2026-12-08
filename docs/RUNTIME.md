@@ -75,9 +75,11 @@ An exception cancels peer stages and preserves the first failure. With
 `lastpipe`, stdin restores after the caller stage even if an alias keeps
 the pipe reader alive.
 
-`IReadablePipeHost` publishes each process substitution's read endpoint at
-a path that `OpenFileAsync` can open while its producer runs. At command
-settlement the evaluator retires the path, stops unfinished producers and
+`IBashHost.CreateReadablePipeAsync` publishes the read endpoint at a fresh
+absolute path. `OpenFileAsync` uses `TryOpenReadablePipeAsync` before ordinary
+file lookup. Closing the original reader retires the path. Previously opened
+readers keep their handles and can drain bytes while the pipe lifetime allows
+it. At command settlement the evaluator stops unfinished producers and
 awaits cleanup.
 
 ## Binding and execution boundaries

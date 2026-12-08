@@ -111,6 +111,16 @@ public sealed class TestOperationVisitor : IBashHost
         return _pipeDescriptors.Dequeue();
     }
 
+    public Task<ReadablePipeCreationResult> CreateReadablePipeAsync(
+        CancellationToken lifetimeToken, CancellationToken cancellationToken) =>
+        throw new InvalidOperationException("No readable pipe is available for this operation.");
+
+    public ValueTask<FileOpenResult?> TryOpenReadablePipeAsync(FilePathLookup path, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return default;
+    }
+
     public List<IReadOnlyList<FilePathLookup>> PathInfoBatches { get; } = [];
 
     public Task<IReadOnlyList<FilePathResolutionResult>> ResolvePathsAsync(

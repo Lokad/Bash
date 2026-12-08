@@ -33,9 +33,7 @@ internal static class ShellOperationDispatcher
             CreatePipeOperation pipe => pipe.UseResult(state, static (request, state) =>
                 state.Host.CreatePipeAsync(lifetimeToken: state.CancellationToken, state.CancellationToken)),
             CreateReadablePipeOperation pipe => pipe.UseResult(state, static (request, state) =>
-                state.Host is IReadablePipeHost readable
-                    ? readable.CreateReadablePipeAsync(request.LifetimeToken, state.CancellationToken)
-                    : Task.FromResult(ReadablePipeCreationResult.Unsupported)),
+                state.Host.CreateReadablePipeAsync(request.LifetimeToken, state.CancellationToken)),
             StartReadablePipeProducerOperation producer => producer.UseResult(host, static (request, visitor) =>
                 new ValueTask<Task<int>>(ExecuteReadablePipeProducerAsync(request, visitor))),
             StartPipeInputOperation input => input.UseResult(state, static (request, state) =>

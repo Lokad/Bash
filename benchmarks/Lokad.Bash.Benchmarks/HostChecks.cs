@@ -142,8 +142,35 @@ internal static class HostChecks
         }
         Check(partial.ReservedBytes == 0, "Refused host pipe retained storage after host cleanup.");
 
+        await CheckReadablePipeAsync(memory, deadline.Token);
         await CheckFileWritesAsync(deadline.Token);
         await CheckManagedCleanupAsync(deadline.Token);
+    }
+
+    private static async Task CheckReadablePipeAsync(MemoryGovernor memory, CancellationToken token)
+    {
+        await using var host = new BenchmarkHost(memory, ReadOnlyMemory<byte>.Empty,
+            new Dictionary<string, ReadOnlyMemory<byte>>(), null, null);
+        var baseline = memory.ReservedBytes;
+        var created = await host.CreateReadablePipeAsync(CancellationToken.None, token);
+        var pipe = created.Descriptors ?? throw new InvalidOperationException("Readable pipe creation failed.");
+        var path = new FilePathLookup(created.Path ?? throw new InvalidOperationException("Readable pipe has no path."),
+            FileLinkFollowing.Follow);
+        var opened = await host.OpenFileAsync(path, token);
+        var reader = opened.FileDescriptor ?? throw new InvalidOperationException("Live pipe path did not open.");
+        Check(reader != pipe.Read, "Pipe open reused the original reader.");
+        await host.CloseDescriptorAsync(pipe.Read);
+        Check(await host.TryOpenReadablePipeAsync(path, token) == null, "Closing the original reader left the pipe path live.");
+        var bytes = new byte[] { 0xFF, 0x00 };
+        Check((await host.WriteAsync(pipe.Write, bytes, token)).CanAcceptMore, "Path retirement closed an existing reader.");
+        await host.CloseDescriptorAsync(pipe.Write);
+        using (var owner = memory.CreateScope())
+        {
+            var read = await host.TryReadAllBytesAsync(reader, bytes.Length, owner, token);
+            Check(read.GetContentOrThrow().Span.SequenceEqual(bytes), "Reader lost the pipe bytes after path retirement.");
+        }
+        await host.CloseDescriptorAsync(reader);
+        Check(memory.ReservedBytes == baseline, "Readable pipe retained storage after both ends closed.");
     }
 
     private static async Task CheckManagedCleanupAsync(CancellationToken token)

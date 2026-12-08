@@ -36,7 +36,7 @@ matching for malformed input.
 - Command substitutions strip trailing LF and report and remove NUL.
   `$(<file)` reads a single file. Quoted here-document delimiters disable
   body expansion. Here-strings expand one scalar and append LF.
-- `<(command)` uses `IReadablePipeHost` to stream the producer's bytes
+- `<(command)` streams the producer's bytes through `IBashHost`
   through a path valid for the receiving command. It can appear in words,
   input redirects and conditional operands.
 

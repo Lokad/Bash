@@ -461,6 +461,16 @@ public class MockFileSystem : IBashHost, IAsyncDisposable
         throw new NotSupportedException("MockFileSystem does not create pipes.");
     }
 
+    public virtual Task<ReadablePipeCreationResult> CreateReadablePipeAsync(
+        CancellationToken lifetimeToken, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("MockFileSystem does not create pipes.");
+
+    public virtual ValueTask<FileOpenResult?> TryOpenReadablePipeAsync(FilePathLookup path, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return default;
+    }
+
     public List<(IReadOnlyList<FilePathLookup> Paths, FilePathInfoRequest Request)> PathInfoBatches { get; } = [];
 
     public async Task<IReadOnlyList<FilePathResolutionResult>> ResolvePathsAsync(

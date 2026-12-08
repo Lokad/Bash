@@ -86,7 +86,7 @@ internal sealed class MemoryInput : BenchDescriptor
 }
 
 /// <summary>Admitted consumer lookahead remains distinct from the pipe's bounded transport capacity.</summary>
-internal sealed class PipeInput : BenchDescriptor
+internal class PipeInput : BenchDescriptor
 {
     private readonly BoundedBytePipe _pipe;
     private readonly IMemoryScope _memory;

@@ -63,6 +63,13 @@ internal static class PackageConsumer
             Check(governor.ReservedBytes == ConsumerHost.OutputEstimate, "Evaluation retained memory after cleanup.");
             VerifyPublicMatcher();
 
+            host.Reset();
+            run = await BashScript.RunAsync(host, "printf reached <(printf data)",
+                EvaluationOptions.Default, deadline.Token);
+            Check(run.ExitCode == 1, "Readable pipe refusal lost its status.");
+            host.Expect([], "shell: probe readable pipe refusal\n"u8);
+            Check(governor.ReservedBytes == ConsumerHost.OutputEstimate, "Readable pipe refusal retained memory.");
+
             // Hold the syntax fixed while separating parser admission from host pipe refusal.
             host.Reset();
             var pipeline = string.Join(" | ", Enumerable.Repeat(":", 20000));
@@ -97,7 +104,7 @@ internal static class PackageConsumer
             loadedAssemblySha256 = Convert.ToHexStringLower(SHA256.HashData(assemblyFile)),
             checks = new[] { "public-invocation", "host-byte-arguments", "prepared-reuse", "byte-output",
                 "lazy-command-units", "errexit-exit-trap", "cancellation", "memory-refund", "public-utf8-matcher",
-                "source-memory-admission", "long-pipeline-containment" },
+                "readable-pipe-refusal", "source-memory-admission", "long-pipeline-containment" },
             estimatedPeakBytes = governor.PeakBytes
         }));
     }
@@ -184,6 +191,16 @@ internal sealed class ConsumerHost : IBashHost, IDisposable
         token.ThrowIfCancellationRequested();
         PipeRequests++;
         return Task.FromResult(PipeCreationResult.Failed(new OperationError("probe pipe refusal\n")));
+    }
+    public Task<ReadablePipeCreationResult> CreateReadablePipeAsync(CancellationToken lifetimeToken, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(ReadablePipeCreationResult.Failed(new OperationError("probe readable pipe refusal\n")));
+    }
+    public ValueTask<FileOpenResult?> TryOpenReadablePipeAsync(FilePathLookup path, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return default;
     }
     public Task<IReadOnlyList<FilePathResolutionResult>> ResolvePathsAsync(IReadOnlyList<FilePathLookup> paths,
         FilePathInfoRequest request, FileSnapshotRequest snapshots, CancellationToken token) => throw Unexpected();

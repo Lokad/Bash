@@ -14,6 +14,7 @@ internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
     private readonly Dictionary<string, FileContent> _files = new(StringComparer.Ordinal);
     private readonly List<ReadOnlyMemory<byte>> _capturedVersions = [];
     private readonly Lock _fileGate = new();
+    private Dictionary<string, ReadablePipeInput>? _readablePaths;
     private readonly DigestOutput _stdout;
     private readonly DigestOutput _stderr;
     private readonly BenchmarkFixture? _fixture;
@@ -82,30 +83,88 @@ internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
     {
         Interlocked.Increment(ref _closes);
         if (!_handles.TryGetValue(descriptor.Id, out var handle)) return null;
+        if (handle is ReadablePipeInput reader)
+        {
+            lock (_fileGate)
+            {
+                if (!_handles.TryRemove(descriptor.Id, out _)) return null;
+                if (descriptor == reader.OriginalReader && reader.Path is { } path)
+                    _readablePaths?.Remove(path.Path);
+                if (--reader.Handles != 0) return null;
+            }
+            return await reader.CloseAsync().ConfigureAwait(false);
+        }
         try { return await handle.CloseAsync().ConfigureAwait(false); }
         finally { _handles.TryRemove(new KeyValuePair<int, BenchDescriptor>(descriptor.Id, handle)); }
     }
-    public async Task<PipeCreationResult> CreatePipeAsync(CancellationToken lifetime, CancellationToken token)
+
+    public async Task<PipeCreationResult> CreatePipeAsync(CancellationToken lifetime, CancellationToken token) =>
+        PipeCreationResult.Created((await AllocatePipeAsync(lifetime, token, publishPath: false).ConfigureAwait(false)).Pipe);
+
+    public async Task<ReadablePipeCreationResult> CreateReadablePipeAsync(CancellationToken lifetimeToken, CancellationToken cancellationToken)
+    {
+        var (pipe, path) = await AllocatePipeAsync(lifetimeToken, cancellationToken, publishPath: true).ConfigureAwait(false);
+        return ReadablePipeCreationResult.Created(pipe, path ?? throw new InvalidOperationException("The pipe path was not published."));
+    }
+
+    public ValueTask<FileOpenResult?> TryOpenReadablePipeAsync(FilePathLookup path, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var paths = Volatile.Read(ref _readablePaths);
+        if (paths == null)
+            return default;
+        lock (_fileGate)
+        {
+            if (!paths.TryGetValue(path.Path, out var reader))
+                return default;
+            var handle = Add(reader);
+            reader.Handles++;
+            Interlocked.Increment(ref _opens);
+            return ValueTask.FromResult<FileOpenResult?>(FileOpenResult.Opened(handle, readSize: null));
+        }
+    }
+
+    private async ValueTask<(PipeDescriptors Pipe, ShellPath? Path)> AllocatePipeAsync(
+        CancellationToken lifetime, CancellationToken token, bool publishPath)
     {
         token.ThrowIfCancellationRequested();
         Interlocked.Increment(ref _pipes);
         var pipe = new BoundedBytePipe(_memory, lifetime, _fixture?.Kind == BenchmarkFixtureKind.BackpressuredPipe
             ? () => Interlocked.Increment(ref _blockedPipeWrites) : null);
         PipeInput? input = null;
-        FileDescriptor? read = null;
+        FileDescriptor? read = null, write = null;
         try
         {
-            input = new PipeInput(pipe, _memory);
+            input = publishPath ? new ReadablePipeInput(pipe, _memory) : new PipeInput(pipe, _memory);
             read = Add(input);
-            var write = Add(new PipeOutput(pipe));
-            return PipeCreationResult.Created(new PipeDescriptors(read.Value, write));
+            write = Add(new PipeOutput(pipe));
+            if (input is ReadablePipeInput reader)
+            {
+                lock (_fileGate)
+                {
+                    var name = "/.lokad-process-input-" + read.Value.Id;
+                    while (_files.ContainsKey(name) || _listings?.ContainsKey(name) == true)
+                        name += "-";
+                    reader.Path = new ShellPath(name);
+                    reader.OriginalReader = read.Value;
+                    (_readablePaths ??= new(StringComparer.Ordinal)).Add(name, reader);
+                }
+            }
+            return (new PipeDescriptors(read.Value, write.Value), (input as ReadablePipeInput)?.Path);
         }
         catch
         {
-            if (read is { } acquired) await CloseDescriptorAsync(acquired).ConfigureAwait(false);
-            else if (input != null) await input.CloseAsync().ConfigureAwait(false);
-            else await pipe.RetireReaderAsync().ConfigureAwait(false);
-            pipe.CloseWriter();
+            try
+            {
+                if (read is { } acquired) await CloseDescriptorAsync(acquired).ConfigureAwait(false);
+                else if (input != null) await input.CloseAsync().ConfigureAwait(false);
+                else await pipe.RetireReaderAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                if (write is { } acquired) await CloseDescriptorAsync(acquired).ConfigureAwait(false);
+                else pipe.CloseWriter();
+            }
             throw;
         }
     }
@@ -160,6 +219,8 @@ internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
         FileContent? file;
         lock (_fileGate)
         {
+            if (_readablePaths?.ContainsKey(path) == true)
+                return Task.FromResult(FileOpenResult.Failed(new OperationError("Cannot write to a readable pipe path\n")));
             file = _files.GetValueOrDefault(path);
             if (creation == FileCreationMode.CreateNew && file != null)
                 return Task.FromResult(FileOpenResult.Failed(new OperationError("File exists\n") { Kind = OperationErrorKind.AlreadyExists }));
@@ -258,6 +319,14 @@ internal sealed class BenchmarkHost : IBashHost, IAsyncDisposable
             _capturedVersions.Clear();
             _memory.Dispose();
         }
+    }
+
+    // The host's file gate protects path publication and ownership of the shared read endpoint.
+    private sealed class ReadablePipeInput(BoundedBytePipe pipe, IMemoryBudget memory) : PipeInput(pipe, memory)
+    {
+        public FileDescriptor OriginalReader { get; set; }
+        public ShellPath? Path { get; set; }
+        public int Handles { get; set; } = 1;
     }
 
     private sealed class Snapshot(BenchmarkHost owner, ReadOnlyMemory<byte> bytes) : FileSnapshot(bytes.Length, true)

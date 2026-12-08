@@ -7,9 +7,6 @@ namespace Lokad.Bash;
 public readonly record struct ReadablePipeCreationResult
 {
     private readonly PipeCreationResult _pipe;
-    internal static ReadablePipeCreationResult Unsupported { get; } =
-        Failed(new OperationError("Readable process substitution is not supported\n"));
-
     private ReadablePipeCreationResult(PipeCreationResult pipe, ShellPath? path)
     {
         _pipe = pipe;

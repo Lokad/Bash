@@ -115,8 +115,13 @@ public class TestHost : MockFileSystem
 {
     private readonly ConcurrentDictionary<FileDescriptor, Endpoint> _pipes = new();
     private readonly Lock _pipeHandles = new();
+    private Dictionary<string, FileDescriptor>? _readablePaths;
     private int _nextPipe = 1_000_000;
     internal int OpenPipeCount => _pipes.Count;
+    internal int LiveReadablePipeCount
+    {
+        get { lock (_pipeHandles) return _readablePaths?.Count ?? 0; }
+    }
     public Capture StandardOutput => new(GetOutputBytes(FileDescriptor.StdOut));
     public Capture StandardError => new(GetOutputBytes(FileDescriptor.StdErr));
     public readonly record struct Capture(ReadOnlyMemory<byte> Content)
@@ -421,6 +426,46 @@ public class TestHost : MockFileSystem
         return Task.FromResult(PipeCreationResult.Created(new PipeDescriptors(read, write)));
     }
 
+    public override async Task<ReadablePipeCreationResult> CreateReadablePipeAsync(
+        CancellationToken lifetimeToken, CancellationToken cancellationToken)
+    {
+        var result = await CreatePipeAsync(lifetimeToken, cancellationToken).ConfigureAwait(false);
+        if (result.Descriptors is not { } pipe)
+            return ReadablePipeCreationResult.Failed(result.Error.GetValueOrDefault());
+        try
+        {
+            var path = new ShellPath("/process-input/" + pipe.Read.Id);
+            lock (_pipeHandles)
+            {
+                var endpoint = _pipes[pipe.Read];
+                (_readablePaths ??= new(StringComparer.Ordinal)).Add(path.Path, pipe.Read);
+                endpoint.PublishedPath = path;
+            }
+            return ReadablePipeCreationResult.Created(pipe, path);
+        }
+        catch
+        {
+            try { await CloseDescriptorAsync(pipe.Read).ConfigureAwait(false); }
+            finally { await CloseDescriptorAsync(pipe.Write).ConfigureAwait(false); }
+            throw;
+        }
+    }
+
+    public override ValueTask<FileOpenResult?> TryOpenReadablePipeAsync(FilePathLookup path, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_pipeHandles)
+        {
+            if (_readablePaths?.TryGetValue(path.Path, out var descriptor) != true)
+                return default;
+            var endpoint = _pipes[descriptor];
+            var alias = new FileDescriptor(Interlocked.Increment(ref _nextPipe));
+            _pipes[alias] = endpoint;
+            endpoint.Handles++;
+            return ValueTask.FromResult<FileOpenResult?>(FileOpenResult.Opened(alias, readSize: null));
+        }
+    }
+
     public override async ValueTask<DescriptorWriteResult> WriteAsync(FileDescriptor descriptor, ReadOnlyMemory<byte> content, CancellationToken cancel)
     {
         if (descriptor.IsClosed) return DescriptorWriteResult.WriteFailure;
@@ -455,26 +500,18 @@ public class TestHost : MockFileSystem
         Endpoint? endpoint;
         lock (_pipeHandles)
         {
-            if (_pipes.TryRemove(descriptor, out endpoint) && --endpoint.Handles != 0)
-                return null;
+            if (_pipes.TryRemove(descriptor, out endpoint))
+            {
+                if (endpoint.PublishedPath is { } path && _readablePaths?.GetValueOrDefault(path.Path) == descriptor)
+                    _readablePaths.Remove(path.Path);
+                if (--endpoint.Handles != 0)
+                    return null;
+            }
         }
         if (endpoint == null) return await base.CloseDescriptorAsync(descriptor).ConfigureAwait(false);
         if (endpoint.IsWriter) await endpoint.Pipe.Writer.CompleteAsync().ConfigureAwait(false);
         else await endpoint.Pipe.Reader.CompleteAsync().ConfigureAwait(false);
         return null;
-    }
-
-    internal FileDescriptor? DuplicatePipeReader(FileDescriptor descriptor)
-    {
-        lock (_pipeHandles)
-        {
-            if (!_pipes.TryGetValue(descriptor, out var endpoint) || endpoint.IsWriter)
-                return null;
-            var alias = new FileDescriptor(Interlocked.Increment(ref _nextPipe));
-            _pipes[alias] = endpoint;
-            endpoint.Handles++;
-            return alias;
-        }
     }
 
     private sealed class Endpoint
@@ -484,6 +521,7 @@ public class TestHost : MockFileSystem
         public CancellationToken Lifetime { get; }
         public DescriptorReadBufferOwner Owner { get; }
         public ReadOnlySequence<byte> Pending { get; set; }
+        public ShellPath? PublishedPath { get; set; }
         public int Handles { get; set; } = 1;
         public Endpoint(Pipe pipe, bool isWriter, CancellationToken lifetime, Memory.IMemoryBudget memory)
         {

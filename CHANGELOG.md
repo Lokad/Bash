@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Host API.** Implement `CreateReadablePipeAsync` and
+  `TryOpenReadablePipeAsync` on `IBashHost`. Replace any use of
+  `IReadablePipeHost` with `IBashHost`.
+
 ## 0.2.0
 
 - Execute complete units in scripts, `source` and `eval`. Earlier units keep

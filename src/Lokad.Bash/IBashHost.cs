@@ -285,6 +285,26 @@ public interface IBashHost
     /// </remarks>
     Task<PipeCreationResult> CreatePipeAsync(CancellationToken lifetimeToken, CancellationToken cancellationToken);
 
+    /// <summary>Creates a pipe and publishes its read endpoint at a fresh absolute path.</summary>
+    /// <remarks>
+    /// Follow the streaming, admission and cancellation rules of <see cref="CreatePipeAsync"/>.
+    /// Choose a path distinct from host files and other live pipes. The caller owns both
+    /// endpoints. Closing the original read descriptor retires the path. Previously opened
+    /// readers remain valid, subject to the pipe's lifetime token, and can drain through EOF.
+    /// A failed or canceled acquisition leaves no path or handles behind.
+    /// </remarks>
+    Task<ReadablePipeCreationResult> CreateReadablePipeAsync(
+        CancellationToken lifetimeToken, CancellationToken cancellationToken);
+
+    /// <summary>Opens a live pipe path as an owned reader or returns null for an ordinary path.</summary>
+    /// <remarks>
+    /// Opening a pipe allocates a handle for the existing stream immediately, regardless of
+    /// producer progress. Bytes stay unread until a read operation. Readers share the stream,
+    /// and each returned handle can be closed independently through <see cref="CloseDescriptorAsync"/>.
+    /// Return a failure for a recognized path that cannot be opened.
+    /// </remarks>
+    ValueTask<FileOpenResult?> TryOpenReadablePipeAsync(FilePathLookup path, CancellationToken cancellationToken);
+
     /// <summary>Resolves paths to requested information and optional stable file snapshots.</summary>
     /// <param name="paths">Absolute lookup paths and final-link policies; duplicates retain their positions.</param>
     /// <param name="request">Kind only, metadata without reading contents, or metadata with an exact size.</param>

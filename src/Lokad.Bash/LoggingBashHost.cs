@@ -13,7 +13,7 @@ namespace Lokad.Bash;
 /// Logs the start and elapsed time of host operations and scoped file operations.
 /// </summary>
 /// <remarks>Service properties and file lookup scope creation and disposal delegate directly to the inner host or scope.</remarks>
-public class LoggingBashHost(IBashHost inner) : IReadablePipeHost
+public class LoggingBashHost(IBashHost inner) : IBashHost
 {
     private readonly IBashHost _inner = inner;
 
@@ -126,18 +126,14 @@ public class LoggingBashHost(IBashHost inner) : IReadablePipeHost
     /// <inheritdoc/>
     public Task<ReadablePipeCreationResult> CreateReadablePipeAsync(
         CancellationToken lifetimeToken, CancellationToken cancellationToken) =>
-        _inner is IReadablePipeHost pipes
-            ? LogAsync("CreateReadablePipeAsync", () => pipes.CreateReadablePipeAsync(lifetimeToken, cancellationToken),
-                result => DiscardPipeAsync(result.Descriptors))
-            : Task.FromResult(ReadablePipeCreationResult.Unsupported);
+        LogAsync("CreateReadablePipeAsync", () => _inner.CreateReadablePipeAsync(lifetimeToken, cancellationToken),
+            result => DiscardPipeAsync(result.Descriptors));
 
     /// <inheritdoc/>
     public ValueTask<FileOpenResult?> TryOpenReadablePipeAsync(FilePathLookup path, CancellationToken cancellationToken) =>
-        _inner is IReadablePipeHost pipes
-            ? LogValueTaskAsync("TryOpenReadablePipeAsync", (pipes, path, cancellationToken),
-                static state => state.pipes.TryOpenReadablePipeAsync(state.path, state.cancellationToken),
-                result => result is { } opened ? DiscardOpenedFileAsync(opened) : ValueTask.CompletedTask)
-            : default;
+        LogValueTaskAsync("TryOpenReadablePipeAsync", (Inner: _inner, path, cancellationToken),
+            static state => state.Inner.TryOpenReadablePipeAsync(state.path, state.cancellationToken),
+            result => result is { } opened ? DiscardOpenedFileAsync(opened) : ValueTask.CompletedTask);
 
     private async ValueTask DiscardPipeAsync(PipeDescriptors? descriptors)
     {

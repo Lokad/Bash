@@ -27,7 +27,7 @@ public sealed class ProcessSubstitutionTestsEndToEnd
         ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(2, host.OpenedPaths.Count);
         Assert.Equal(2, host.OpenedPaths.Distinct().Count());
-        Assert.Equal(0, host.LivePaths);
+        Assert.Equal(0, host.LiveReadablePipeCount);
         Assert.Equal(0, host.OpenPipeCount);
     }
 
@@ -46,7 +46,7 @@ public sealed class ProcessSubstitutionTestsEndToEnd
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("0:red:red", host.StandardOutput.TextContent);
         ByteCaptureAssert.Empty(host.StandardError.Content);
-        Assert.Equal(0, host.LivePaths);
+        Assert.Equal(0, host.LiveReadablePipeCount);
         Assert.Equal(0, host.OpenPipeCount);
     }
 
@@ -61,7 +61,7 @@ public sealed class ProcessSubstitutionTestsEndToEnd
         Assert.True(host.WriterWasBlocked);
         Assert.Equal(ReadablePipeHost.Payload, host.StandardOutput.Content.ToArray());
         ByteCaptureAssert.Empty(host.StandardError.Content);
-        Assert.Equal(0, host.LivePaths);
+        Assert.Equal(0, host.LiveReadablePipeCount);
         Assert.Equal(0, host.OpenPipeCount);
     }
 
@@ -76,7 +76,7 @@ public sealed class ProcessSubstitutionTestsEndToEnd
         Assert.True(host.WriterWasBlocked);
         Assert.Equal("p", host.StandardOutput.TextContent);
         ByteCaptureAssert.Empty(host.StandardError.Content);
-        Assert.Equal(0, host.LivePaths);
+        Assert.Equal(0, host.LiveReadablePipeCount);
         Assert.Equal(0, host.OpenPipeCount);
     }
 
@@ -113,7 +113,7 @@ public sealed class ProcessSubstitutionTestsEndToEnd
         Assert.Equal("red\n", host.StandardOutput.TextContent);
         ByteCaptureAssert.Empty(host.StandardError.Content);
         Assert.Equal(2, host.OpenedPaths.Count);
-        Assert.Equal(0, host.LivePaths);
+        Assert.Equal(0, host.LiveReadablePipeCount);
         Assert.Equal(0, host.OpenPipeCount);
     }
 
@@ -130,7 +130,7 @@ public sealed class ProcessSubstitutionTestsEndToEnd
         Assert.Equal("shell: Second pipe refused\n", host.StandardError.TextContent);
         Assert.True(host.ProducerSettled);
         Assert.Empty(host.OpenedPaths);
-        Assert.Equal(0, host.LivePaths);
+        Assert.Equal(0, host.LiveReadablePipeCount);
         Assert.Equal(0, host.OpenPipeCount);
         await host.DisposeAsync();
         Assert.Equal(0, budget.ReservedBytes);
@@ -147,37 +147,57 @@ public sealed class ProcessSubstitutionTestsEndToEnd
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => execution.WaitAsync(Deadline));
 
         Assert.True(host.ProducerSettled);
-        Assert.Equal(0, host.LivePaths);
+        Assert.Equal(0, host.LiveReadablePipeCount);
         Assert.Equal(0, host.OpenPipeCount);
     }
 
-    [Fact]
-    public async Task UnsupportedHostRejectsExpansionBeforeLaunchingConsumer()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClosingOriginalReaderRetiresPathAndKeepsOpenedReader(bool logging)
     {
-        await using var host = new TestHost();
-        var result = await host.RunAsync("printf reached <(printf data)", CancellationToken.None);
+        await using var implementation = new TestHost();
+        IBashHost host = logging ? new LoggingBashHost(implementation) : implementation;
+        using var deadline = new CancellationTokenSource(Deadline);
+        var token = deadline.Token;
+        var created = await host.CreateReadablePipeAsync(CancellationToken.None, token);
+        var pipe = Assert.IsType<PipeDescriptors>(created.Descriptors);
+        var path = new FilePathLookup(Assert.IsType<ShellPath>(created.Path), FileLinkFollowing.Follow);
+        var first = Assert.IsType<FileDescriptor>((await host.OpenFileAsync(path, token)).FileDescriptor);
+        Assert.NotEqual(pipe.Read, first);
+        Assert.Null(await host.CloseDescriptorAsync(first));
 
-        Assert.Equal(1, result.ExitCode);
-        ByteCaptureAssert.Empty(host.StandardOutput.Content);
-        Assert.Contains("Readable process substitution is not supported", host.StandardError.TextContent);
-        Assert.Equal(0, host.OpenPipeCount);
+        var reader = Assert.IsType<FileDescriptor>((await host.OpenFileAsync(path, token)).FileDescriptor);
+        Assert.NotEqual(first, reader);
+        Assert.NotEqual(pipe.Read, reader);
+        Assert.Null(await host.CloseDescriptorAsync(pipe.Read));
+        Assert.Null(await host.TryOpenReadablePipeAsync(path, token));
+
+        var bytes = new byte[] { 0xFF, 0x00, 0x0D, 0x0A };
+        Assert.True((await host.WriteAsync(pipe.Write, bytes, token)).CanAcceptMore);
+        Assert.Null(await host.CloseDescriptorAsync(pipe.Write));
+        using var owner = host.MemoryBudget.CreateScope();
+        var read = await host.TryReadAllBytesAsync(reader, bytes.Length, owner, token);
+        Assert.Equal(bytes, read.GetContentOrThrow().ToArray());
+        Assert.Null(await host.CloseDescriptorAsync(reader));
+        Assert.Equal(0, implementation.LiveReadablePipeCount);
+        Assert.Equal(0, implementation.OpenPipeCount);
     }
 
-    private sealed class ReadablePipeHost : TestHost, IReadablePipeHost
+    private sealed class ReadablePipeHost : TestHost
     {
-        private readonly ConcurrentDictionary<string, FileDescriptor> _paths = new(StringComparer.Ordinal);
         private readonly TaskCompletionSource _writerPending = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _acquisitions;
+        private FileDescriptor? _producerReader;
         internal static readonly byte[] Payload = Enumerable.Repeat((byte)'p', 128 * 1024).ToArray();
         internal TaskCompletionSource Parked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal ConcurrentQueue<string> OpenedPaths { get; } = new();
-        internal int LivePaths => _paths.Count;
         internal bool WaitForWriter { get; init; }
         internal bool RejectSecondPipe { get; init; }
         internal bool WriterWasBlocked { get; private set; }
         internal bool ProducerSettled { get; private set; }
 
-        public async Task<ReadablePipeCreationResult> CreateReadablePipeAsync(CancellationToken lifetimeToken,
+        public override async Task<ReadablePipeCreationResult> CreateReadablePipeAsync(CancellationToken lifetimeToken,
             CancellationToken cancellationToken)
         {
             if (RejectSecondPipe && Interlocked.Increment(ref _acquisitions) == 2)
@@ -185,29 +205,27 @@ public sealed class ProcessSubstitutionTestsEndToEnd
                 await Parked.Task.WaitAsync(cancellationToken);
                 return ReadablePipeCreationResult.Failed(new OperationError("Second pipe refused\n"));
             }
-            var result = await CreatePipeAsync(lifetimeToken, cancellationToken);
-            var pipe = result.Descriptors ?? throw new InvalidOperationException("The test pipe did not open.");
-            var path = new ShellPath(PathFor(pipe.Read));
-            Assert.True(_paths.TryAdd(path.Path, pipe.Read));
-            return ReadablePipeCreationResult.Created(pipe, path);
+            return await base.CreateReadablePipeAsync(lifetimeToken, cancellationToken);
         }
 
-        public async ValueTask<FileOpenResult?> TryOpenReadablePipeAsync(FilePathLookup path, CancellationToken cancellationToken)
+        public override async ValueTask<FileOpenResult?> TryOpenReadablePipeAsync(FilePathLookup path, CancellationToken cancellationToken)
         {
-            if (!_paths.TryGetValue(path.Path, out var descriptor))
-                return null;
-            if (WaitForWriter)
+            var result = await base.TryOpenReadablePipeAsync(path, cancellationToken);
+            if (result?.FileDescriptor is { } reader)
+            {
+                if (WaitForWriter)
+                    _producerReader = reader;
+                OpenedPaths.Enqueue(path.Path);
+            }
+            return result;
+        }
+
+        public override async ValueTask<DescriptorReadBuffer> ReadAsync(
+            FileDescriptor descriptor, DescriptorReadRequest request, CancellationToken cancellationToken)
+        {
+            if (descriptor == _producerReader)
                 await _writerPending.Task.WaitAsync(cancellationToken);
-            OpenedPaths.Enqueue(path.Path);
-            return DuplicatePipeReader(descriptor) is { } opened
-                ? FileOpenResult.Opened(opened, readSize: null)
-                : FileOpenResult.Failed(OperationError.BadFileDescriptor);
-        }
-
-        public override Task<OperationError?> CloseDescriptorAsync(FileDescriptor descriptor)
-        {
-            _paths.TryRemove(PathFor(descriptor), out _);
-            return base.CloseDescriptorAsync(descriptor);
+            return await base.ReadAsync(descriptor, request, cancellationToken);
         }
 
         protected override Task<CommandExecutionResult>? RunCustomFixtureCommandAsync(CommandInvocation command, CancellationToken cancel) =>
@@ -259,6 +277,5 @@ public sealed class ProcessSubstitutionTestsEndToEnd
             return new CommandExecutionResult.Completed(0);
         }
 
-        private static string PathFor(FileDescriptor descriptor) => "/process-input/" + descriptor.Id;
     }
 }
